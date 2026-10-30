@@ -1,8 +1,10 @@
-"""Drive the Lakeflow Connect query-based (QBC) wizard in your own signed-in Chrome and capture each step.
+"""Drive the Lakeflow Connect query-based (QBC) wizard and capture each step.
 
-Playwright attaches to the Chrome you already use (the socket named in its DevToolsActivePort file, opened by
-chrome://inspect/#remote-debugging), so no new browser has to get past single sign-on. Chrome allows one client on
-that socket: turn the Chrome DevTools MCP server off (/mcp) before a run, and back on for the fallback.
+By default Playwright launches its own browser with the workspace session saved from your Chrome (lfc_ui.auth
+ensure, run first: it reuses auth.json, and attaches to your Chrome for a new one only when that no longer signs
+in). So a run doesn't touch your Chrome and shows no Allow prompt. --attach drives your own Chrome instead (the
+socket in its DevToolsActivePort file): Chrome asks you to Allow each time, and takes one client on that socket,
+so the Chrome DevTools MCP server has to be off.
 
 Each step boxes the field just finished and the next click in red, blurs other people's objects, saves
 runs/<name>/png/NNN_<step>.png, then acts.
@@ -484,19 +486,24 @@ def main() -> int:
     ap.add_argument("--me", default=os.environ.get("LFC_UI_EMAIL", ""), help="your email: the only one left unblurred")
     ap.add_argument("--owner", default=re.sub(r"[^a-z0-9]", "", getpass.getuser().lower()))
     ap.add_argument("--keep", action="store_true", help="keep the job, pipelines, and schema")
-    ap.add_argument("--launch", action="store_true", help="start Playwright's own browser with auth.json (lfc_ui.auth save) instead of attaching to Chrome: no Allow prompt, and the Chrome DevTools MCP server can stay on")
-    ap.add_argument("--headed", action="store_true", help="with --launch: show the browser window")
-    ap.add_argument("--width", type=int, default=1600, help="with --launch: page width in pixels (PNG size at 1x)")
-    ap.add_argument("--height", type=int, default=900, help="with --launch: page height in pixels")
+    ap.add_argument("--attach", action="store_true", help="drive your own Chrome instead of Playwright's browser with the saved session: an Allow prompt each run, and the Chrome DevTools MCP server must be off")
+    ap.add_argument("--launch", action="store_true", help=argparse.SUPPRESS)  # the default now; kept for old commands
+    ap.add_argument("--headed", action="store_true", help="show Playwright's browser window")
+    ap.add_argument("--width", type=int, default=1600, help="page width in pixels (PNG size at 1x)")
+    ap.add_argument("--height", type=int, default=900, help="page height in pixels")
     a = ap.parse_args()
     src = SOURCES[a.source]
     name = re.sub(r"[^a-z0-9]", "_", f"{a.owner}_{src['connection']}_{int(time.time())}".lower())
     folder = REPO / "ui-demos/db" / a.source / a.mode / "runs" / name
     print(name, flush=True)
-    port, path = ("", "") if a.launch else (pathlib.Path.home() / "Library/Application Support/Google/Chrome/DevToolsActivePort").read_text().split()[:2]
+    launch = not a.attach
+    if launch:
+        from .auth import ensure  # auth imports this module's HOST, so import it here
+
+        auth = ensure(HOST)
+    port, path = ("", "") if launch else (pathlib.Path.home() / "Library/Application Support/Google/Chrome/DevToolsActivePort").read_text().split()[:2]
     with sync_playwright() as pw:
-        if a.launch:
-            auth = REPO / "ui-demos/auth.json"
+        if launch:
             browser = pw.chromium.launch(headless=not a.headed)
             ctx = browser.new_context(storage_state=str(auth), viewport={"width": a.width, "height": a.height})
         else:

@@ -52,22 +52,21 @@ The pipeline, its schema, and its schedule job get the same name, the one the **
 
 ## Run a capture with the script (QBC: PostgreSQL, SQL Server, MySQL)
 
-`lfc_ui/wizard.py` drives the wizard with Playwright **attached to your own signed-in Chrome** (it never launches a browser, so single sign-on isn't involved), boxes each step in red, saves the PNGs, runs the pipeline once, then deletes the job, the pipelines, and the schema (`--keep` keeps them). Measured: 27 steps in 2.5 minutes on PostgreSQL, against about 20 by hand.
+`lfc_ui/wizard.py` drives the wizard in Playwright's own browser with the workspace session saved from your Chrome (`--attach` drives your own Chrome instead), boxes each step in red, saves the PNGs, runs the pipeline once, then deletes the job, the pipelines, and the schema (`--keep` keeps them). Measured: 27 steps in 2.5 minutes on PostgreSQL, against about 20 by hand.
 
-**Usual way, no prompt:** save the workspace session once, then each run starts Playwright's own browser with it (headless, 1600x900; `--headed` to watch). The Chrome DevTools MCP server can stay on.
+**Usual way, one prompt at most:** each run starts Playwright's own browser with the saved session (headless, 1600x900; `--headed` to watch), and the Chrome DevTools MCP server can stay on. The wizard runs `auth ensure` first: it reuses `auth.json` while it signs in, and attaches to your Chrome for a new one (click **Allow**) only when it doesn't.
 
 ```bash
 cd ui-demos
-../.venv/bin/python -m lfc_ui.auth save      # once, and again when check fails: attaches to your Chrome, click Allow
-../.venv/bin/python -m lfc_ui.auth check     # Playwright's Chromium opens the workspace signed in
-../.venv/bin/python -m lfc_ui.wizard postgres --launch      # or sqlserver, mysql
+../.venv/bin/python -m lfc_ui.wizard postgres      # or sqlserver, mysql; runs `lfc_ui.auth ensure` first
+../.venv/bin/python -m lfc_ui.auth check           # optional: is the saved session still signed in? (headless; never touches Chrome)
 ```
 
-`auth save` keeps only the workspace host's cookies, in `auth.json` (mode 600, gitignored): a live session, so never share it, and `rm auth.json` when done. Tested 2026-10-18: Playwright's Chromium with it opened the workspace signed in, and a PostgreSQL run completed in 2.4 minutes.
+The session file keeps only the workspace host's cookies, in `auth.json` (mode 600, gitignored): a live session, so never share it. Keep it between runs, since reusing it is what saves the prompts, and `rm auth.json` when you're done with the workspace. `lfc_ui.auth shot` screenshots any other page with a saved session, and `--host` works for any workspace (`auth-<host>.json`). Tested 2026-10-18: Playwright's Chromium with it opened the workspace signed in, and a PostgreSQL run completed in 2.4 minutes.
 
-**Without a saved session:** run without `--launch` to attach to your own Chrome: `chrome://inspect/#remote-debugging` on, the Chrome DevTools MCP server **off** (Chrome allows one client on its debug socket; a second gets 403), and click **Allow** in Chrome's "Allow remote debugging?" prompt (Chrome's own, so no script can click it).
+**Driving your own Chrome instead:** `--attach`. `chrome://inspect/#remote-debugging` on, the Chrome DevTools MCP server **off** (Chrome allows one client on its debug socket; a second gets 403), and click **Allow** in Chrome's "Allow remote debugging?" prompt every run (Chrome's own, so no script can click it).
 
-On failure it stops and leaves `fail.png`, `fail.aria.txt` (the accessibility tree) and `trace.zip` (`../.venv/bin/playwright show-trace <run>/trace.zip`) in the run folder. Turn the MCP server back on, get past the changed screen by hand (the steps below), then fix that step in `wizard.py`.
+On failure it stops and leaves `fail.png`, `fail.aria.txt` (the accessibility tree) and `trace.zip` (`../.venv/bin/playwright show-trace <run>/trace.zip`) in the run folder. Get past the changed screen by hand in `lfc_ui.browse` (the skill's section 1), then fix that step in `wizard.py`.
 
 ## Run by hand
 

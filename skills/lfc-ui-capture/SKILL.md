@@ -1,19 +1,59 @@
 ---
 name: lfc-ui-capture
-description: "Capture the Lakeflow Connect UI wizard as numbered, masked PNGs and GIFs, by driving your own signed-in Chrome with the Chrome DevTools tools (never Playwright: device-trust sign-in refuses the browsers automation starts). Covers attaching to Chrome and when to reconnect, the shared pipeline/schema/job name, the screenshot steps, and finishing a run. Use for 'capture the UI', 'UI demo', 'screenshots of the wizard', or when the Chrome tools show only about:blank."
+description: "Capture workspace pages as screenshots: the Lakeflow Connect UI wizard as numbered, masked PNGs and GIFs, and any other page, such as an AI/BI dashboard. Default method: copy the workspace session out of your own signed-in Chrome once, then let Playwright launch its own browser with it (device-trust sign-in refuses browsers that automation starts, so they can't sign in by themselves). Driving your Chrome with the Chrome DevTools tools is the fallback, for steps not scripted yet. Covers saving the session, attaching to Chrome and when to reconnect, the shared pipeline/schema/job name, the screenshot steps, and finishing a run. Use for 'capture the UI', 'UI demo', 'screenshot the dashboard', 'screenshots of the wizard', or when the Chrome tools show only about:blank."
 ---
 
-# Lakeflow Connect UI captures from your own Chrome
+# Workspace UI captures with your Chrome's session
 
 The demos, their folders, and the finishing script are in [`ui-demos/`](../../ui-demos/README.md). This skill is the procedure.
 
+## Start here: one saved session, then Playwright
+
+Every capture runs in Playwright's own browser with the workspace session copied out of your Chrome. Your Chrome asks you to **Allow** each time anything attaches to it, so attach only when there's no saved session or it no longer signs in: `ensure` does exactly that, and `shot`, `wizard.py`, and `browse.py serve` run it first.
+
+```bash
+cd ui-demos
+../.venv/bin/python -m lfc_ui.auth ensure [--host https://<workspace>]   # reuses the saved session; attaches (Allow) only when it no longer signs in
+```
+
+- Without `--host` it's the demo workspace in `wizard.py`, saved to `auth.json`; with another host, `auth-<host>.json`. Only that host's cookies are kept.
+- **Keep the session file between runs** while you work with that workspace: reusing it is what saves the prompts. It's a live login: gitignored, mode 600, never shared, deleted when you're done with the workspace.
+- When `ensure` does attach: `chrome://inspect/#remote-debugging` must be on. If it waits, Chrome wants you to click **Allow** (no script can); after 2 minutes it stops and says so. A 403 means another client holds Chrome's DevTools port: turn the Chrome DevTools MCP server off and run it again.
+- Don't drive your own Chrome with the Chrome DevTools tools for a capture: each attach is a prompt. For a step by hand, use `browse.py` (section 1), which runs in Playwright's browser with the saved session.
+
+Then:
+
+- **The QBC wizard:** `wizard.py <source>` (section 0).
+- **Any other page**, such as a dashboard: `shot`, headless; it prints the files it wrote.
+
+  ```bash
+  ../.venv/bin/python -m lfc_ui.auth shot --host https://<workspace> \
+    --url /dashboardsv3/<dashboard-id>/published --out <dir>/<name>.png --height 3700 --tabs
+  ```
+
+  `--tabs` takes one screenshot per tab (a dashboard's pages). A page that scrolls inside its own panel, as dashboards and notebooks do, stops a full-page screenshot at the window's height, so set `--height` to the content's height and crop the blank space after. An AI/BI dashboard's link is `<host>/dashboardsv3/<id>/published`; with `/sql/` before it, the page says **Page not found** (seen 2026-10-30).
+
+Tested 2026-10-30 on a dashboard: the first `ensure` attached once (one Allow); the next `ensure`, `check`, and `shot --tabs` reused the session and didn't touch Chrome.
+
 ## 0. QBC on PostgreSQL, SQL Server, MySQL: run the script
 
-`ui-demos/lfc_ui/wizard.py` does sections 2 to 4 below on its own, in about 3 minutes: Playwright attached to your Chrome (`connect_over_cdp` to the socket in Chrome's `DevToolsActivePort` file; it never launches a browser). Usual way: `../.venv/bin/python -m lfc_ui.auth check` (if it fails, `auth save`: attaches to the user's Chrome once, they click **Allow**, it writes the workspace's cookies to `auth.json`), then `cd ui-demos && ../.venv/bin/python -m lfc_ui.wizard <postgres|sqlserver|mysql> --launch`: Playwright's own headless browser with that session, no prompt, and the MCP server can stay on. Without `--launch` it attaches to the user's Chrome instead: turn the Chrome DevTools MCP server **off** first (Chrome allows one client; a second gets 403), and the user clicks **Allow** (no script can). On failure it leaves `fail.png`, `fail.aria.txt` and `trace.zip` in the run folder: turn the MCP server back on, do that step by hand as below, and fix the step in `wizard.py`. For a new source or mode, do it by hand once, then add it to the script.
+`ui-demos/lfc_ui/wizard.py` does sections 2 to 4 below on its own, in about 3 minutes: `cd ui-demos && ../.venv/bin/python -m lfc_ui.wizard <postgres|sqlserver|mysql>`. It runs `ensure` first, then Playwright's own headless browser with the saved session (`--headed` to watch): no prompt, and the Chrome DevTools MCP server can stay on. `--attach` drives your own Chrome instead (`connect_over_cdp` to the socket in Chrome's `DevToolsActivePort` file): an Allow prompt every run, and the MCP server must be off; use it only when the saved session can't do the step. On failure it leaves `fail.png`, `fail.aria.txt` and `trace.zip` in the run folder: do that step by hand in `browse.py` (section 1), and fix the step in `wizard.py`. For a new source or mode, do it by hand once, then add it to the script.
 
 Script runs save `runs/<name>/png/`, masked in the page before every screenshot (list rows and options that don't name this run's objects, and every email but `--me`), so they can be committed; there's no `redacted/` copy. The steps below (hand captures) save `clear/`, which isn't masked: keep it local and share only `redacted/`.
 
-## 1. Attach to your Chrome (check every session)
+## 1. By hand: `browse.py` first, your own Chrome last
+
+For steps no script does yet, use Playwright's browser with the saved session, not your Chrome:
+
+```bash
+cd ui-demos
+../.venv/bin/python -m lfc_ui.browse serve [--headed] [--host https://<workspace>] &   # runs ensure, then keeps a browser on port 9333
+../.venv/bin/python -m lfc_ui.browse do 'p.goto("<url>")'                            # act with `p`; prints the page's tree, saves /tmp/browse.png
+```
+
+It takes any number of clients and never prompts. Attach the Chrome DevTools tools to your own Chrome (below) only when the step needs your Chrome itself; each attach is an Allow prompt.
+
+### Attaching the Chrome DevTools tools to your Chrome
 
 ```bash
 bash skills/lfc-ui-capture/scripts/check-chrome-attach.sh     # changes nothing; prints the fix when something's off
