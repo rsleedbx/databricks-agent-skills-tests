@@ -6,6 +6,7 @@ USE CONNECTION grant. One pattern for every write a test makes on a source (DDL,
     db = JdbcSql(spark, "my_pg_jdbc")
     db.execute(guarded("SELECT 1 FROM pg_publication WHERE pubname = 'p'", "CREATE PUBLICATION p FOR TABLE s.t"))
     db.query("SELECT count(*) AS n FROM s.t")            # [(n,)]
+    con = dbapi(spark, "my_pg_jdbc")                     # a DB-API connection over it, for code written for a driver
 
 execute() runs the statement as Spark's JDBC option sessionInitStatement on a read with one partition and one action.
 Spark runs that statement on every connection it opens: once here, and again on a task retry. So every statement
@@ -22,6 +23,9 @@ second changing nothing; a FOR TABLES IN SCHEMA publication needs a superuser, a
 The drivers and URLs are the ones a long-running demo's connections use, one per engine, each checked with a read.
 """
 from __future__ import annotations
+
+import json
+import re
 
 MAVEN = {                                               # environment_settings.java_dependencies, per engine
     "postgres": ["org.postgresql:postgresql:42.7.4"],
@@ -90,3 +94,75 @@ class JdbcSql:
         if init:
             r = r.option("sessionInitStatement", init)
         return [tuple(x) for x in r.load().collect()]
+
+
+def literal(v) -> str:
+    """A SQL literal for a parameter: numbers as they are, text quoted with '' doubled (standard SQL)."""
+    if isinstance(v, bool) or v is None:
+        return {True: "true", False: "false", None: "NULL"}[v]
+    if isinstance(v, (int, float)):
+        return str(v)
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+class _Cursor:
+    def __init__(self, con):
+        self.con, self.rows, self.description, self.rowcount = con, [], None, -1
+
+    def execute(self, sql: str, params=None):
+        if params is not None:                           # the driver's %s and %% (pyformat), filled here
+            vals = iter(params)
+            sql = re.sub(r"%(%|s)", lambda m: "%" if m.group(1) == "%" else literal(next(vals)), sql)
+        head = (sql.lstrip().split(None, 1) or [""])[0].upper()
+        init = ";\n".join(self.con.session) or None
+        if head == "SET":                                # session state: kept, and run before every later statement
+            name = sql.split(None, 2)[1].lower() if len(sql.split()) > 1 else ""
+            self.con.session = [s for s in self.con.session if s.split(None, 2)[1].lower() != name] + [sql.strip().rstrip(";")]
+            self.rows = []
+        elif head in ("SELECT", "WITH", "VALUES", "TABLE"):
+            out = self.con.db.query(f"SELECT coalesce(json_agg(row_to_json(row(q.*))), '[]')::text AS j FROM ({sql}) q", init)
+            self.rows = [tuple(d.values()) for d in json.loads(out[0][0])] if out else []
+        else:
+            self.con.db.execute(f"{init};\n{sql}" if init else sql)
+            self.rows = []
+        return self
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def close(self):
+        pass
+
+
+class _Connection:
+    autocommit = True
+
+    def __init__(self, db: JdbcSql):
+        self.db, self.session = db, []
+
+    def cursor(self):
+        return _Cursor(self)
+
+    def execute(self, sql: str, params=None):
+        return self.cursor().execute(sql, params)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def dbapi(spark, connection: str) -> _Connection:
+    """A DB-API connection (PostgreSQL) over a TYPE JDBC connection, so code written for a driver (cursor().execute with
+    %s parameters, fetchall) runs through Unity Catalog with no password. Each statement is its own JDBC session, in
+    autocommit: SET statements are kept and run before every later one, as a session would keep them; a SELECT comes
+    back as one JSON value (each row's columns f1..fn), so any Postgres type reads. Writes run as sessionInitStatement:
+    they must be safe to run again (a task retry runs them again)."""
+    return _Connection(JdbcSql(spark, connection))
