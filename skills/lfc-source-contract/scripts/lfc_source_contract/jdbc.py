@@ -105,6 +105,9 @@ def literal(v) -> str:
     return "'" + str(v).replace("'", "''") + "'"
 
 
+_WRITE_AFTER_CTE = re.compile(r"\)\s*(INSERT|UPDATE|DELETE|MERGE)\b", re.IGNORECASE)   # WITH d AS (...) UPDATE ...: a write
+
+
 class _Cursor:
     def __init__(self, con):
         self.con, self.rows, self.description, self.rowcount = con, [], None, -1
@@ -119,7 +122,7 @@ class _Cursor:
             name = sql.split(None, 2)[1].lower() if len(sql.split()) > 1 else ""
             self.con.session = [s for s in self.con.session if s.split(None, 2)[1].lower() != name] + [sql.strip().rstrip(";")]
             self.rows = []
-        elif head in ("SELECT", "WITH", "VALUES", "TABLE"):
+        elif head in ("SELECT", "VALUES", "TABLE") or (head == "WITH" and not _WRITE_AFTER_CTE.search(sql)):
             out = self.con.db.query(f"SELECT coalesce(json_agg(row_to_json(row(q.*))), '[]')::text AS j FROM ({sql}) q", init)
             self.rows = [tuple(d.values()) for d in json.loads(out[0][0])] if out else []
         else:

@@ -13,11 +13,12 @@ psycopg:
     slot(connect, "orders_slot")                        # after the gateway and ingestion pipeline exist
     # laptop: connect = Pg(host=..., password=...).connector("orders_db"), or lakebase(project, profile=...).connector(...)
 
-Per source: spec TPC-H at the source's scale (tpc_schema, then statschema's ddl_to_schema and ddl), filled by the
-skill's planner (python/fill.py's fill(), on the same connections), checked against the spec (tpc/tpch-verify.sql),
-renamed to the source, the spec's words in its text columns (tpc/tpch-labels.sql), optional lead times a model can
-learn (tpc/tpch-lead-times.sql: commit,handle_min,handle_span,slow_nation,slow_every,air,truck,sea,jitter), and SELECT
-for the connection's login. Then one publication FOR TABLE every source's tables (a FOR TABLES IN SCHEMA one needs a
+Per source, in copy tpch_<n>: spec TPC-H at the source's scale (tpc_schema, then statschema's ddl_to_schema and ddl),
+filled by the skill's planner (python/fill.py's fill(), on the same connections), checked against the spec
+(tpc/tpch-verify.sql), the spec's words in its text columns (tpc/tpch-labels.sql), optional lead times a model can
+learn (tpc/tpch-lead-times.sql: commit,handle_min,handle_span,slow_nation,slow_every,air,truck,sea,jitter), SELECT for
+the connection's login, and last the source's name: a schema with that name is a finished source, and a rerun after a
+failure resumes in tpch_<n>. Then one publication FOR TABLE every source's tables (a FOR TABLES IN SCHEMA one needs a
 superuser; FOR TABLE only the tables' owner): created, or the missing tables added; one that already has them all, by
 schema or by table, is kept. Every write is safe to run again, as a JDBC connection runs it again on a task retry:
 the DDL and the rename in guarded DO blocks, the planner's INSERTs size themselves from the key already there, the
@@ -46,6 +47,7 @@ TPC = os.path.join(HERE, "_tpc") if os.path.isdir(os.path.join(HERE, "_tpc")) el
 PLANNER = os.path.join(HERE, "_planner") if os.path.isdir(os.path.join(HERE, "_planner")) else os.path.join(SCRIPTS, "python")
 LEAD = ("commit", "handle_min", "handle_span", "slow_nation", "slow_every", "air", "truck", "sea", "jitter")
 NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+CHECKED = "lfc:tpch-spec-checked"     # tpch_<n>'s comment once its spec checks passed
 
 
 @dataclass
@@ -182,41 +184,48 @@ def tpch_sources(connect, sources, login: str | None = None, labels: str = "spec
             log(f"tpch-sources: {database}.{name} exists: kept")
             continue
         cp = f"tpch_{n:04d}"
-        # 1. spec TPC-H at the source's scale in copy n (all or nothing), filled, checked against the spec
+        # The source is built in copy n and takes its name last, so a schema with the name is a finished source and a
+        # rerun after any failure resumes in tpch_<n>: every step there is safe to repeat.
+        # 1. spec TPC-H at the source's scale (all or nothing), filled, checked against the spec once (a schema comment
+        #    marks it: after the lead times the spec's date rules no longer hold)
         pg_ddl = ddl(ddl_to_schema(tpc_schema("tpch", sf), "mysql"), "postgres")
         cur.execute(guarded(f"SELECT 1 FROM information_schema.tables WHERE table_schema = {literal(cp)}",
                             f"CREATE SCHEMA IF NOT EXISTS {_ident(cp)}", f"SET LOCAL search_path = {_ident(cp)}",
                             *_statements(pg_ddl)))
         log(f"tpch-sources: {name}: TPC-H at {sf:g} in {database}.{cp}, filling")
         _fill(connect, cp, sessions)
-        # the checks name the tables bare: qualified here, as a JDBC read resolves names before any SET search_path
-        verify = re.sub(r"DATEDIFF\(([^,]+), ([^)]+)\)", r"(\1 - \2)", _read("tpch-verify.sql"))
-        verify = re.sub(r"(\b(?:FROM|JOIN)\s+)(region|nation|supplier|part|partsupp|customer|orders|lineitem)\b",
-                        lambda m: f"{m.group(1)}{_ident(cp)}.{m.group(2)}", verify, flags=re.IGNORECASE)
-        bad = sum(1 for s in _statements(verify) for r in _all(cur, s)
-                  if str(r[0]).startswith("bad") for v in r[1:] if v not in (0, None))
-        if bad:
-            raise RuntimeError(f"{bad} TPC-H rules broken in {database}.{cp}")
-        # 2. the source's name, the spec's words, and the lead times (deterministic: safe to repeat)
-        cur.execute(guarded(f"SELECT 1 FROM pg_namespace WHERE nspname = {literal(name)}",
-                            f"ALTER SCHEMA {_ident(cp)} RENAME TO {_ident(name)}"))
+        if _all(cur, "SELECT obj_description(oid, 'pg_namespace') FROM pg_namespace WHERE nspname = %s", (cp,))[0][0] != CHECKED:
+            # the checks name the tables bare: qualified here, as a JDBC read resolves names before any SET search_path
+            verify = re.sub(r"DATEDIFF\(([^,]+), ([^)]+)\)", r"(\1 - \2)", _read("tpch-verify.sql"))
+            verify = re.sub(r"(\b(?:FROM|JOIN)\s+)(region|nation|supplier|part|partsupp|customer|orders|lineitem)\b",
+                            lambda m: f"{m.group(1)}{_ident(cp)}.{m.group(2)}", verify, flags=re.IGNORECASE)
+            bad = sum(1 for s in _statements(verify) for r in _all(cur, s)
+                      if str(r[0]).startswith("bad") for v in r[1:] if v not in (0, None))
+            if bad:
+                raise RuntimeError(f"{bad} TPC-H rules broken in {database}.{cp}")
+            cur.execute(f"COMMENT ON SCHEMA {_ident(cp)} IS {literal(CHECKED)}")
+        # 2. the spec's words and the lead times (deterministic: safe to repeat)
         scon = connect()
         scur = scon.cursor()
-        scur.execute(f"SET search_path = {_ident(name)}")
+        scur.execute(f"SET search_path = {_ident(cp)}")
         for s in _statements(_psql_vars(_read("tpch-labels.sql"), {"names": labels})):
             scur.execute(s)
         if lt:
             for s in _statements(_psql_vars(_read("tpch-lead-times.sql"), dict(zip(LEAD, lt.split(","))))):
                 scur.execute(s)
         scon.close()
-        # 3. the connection's login reads it
+        # 3. the connection's login reads it (the grants stay with the schema and tables through the rename)
         if login:
             cur.execute(f"DO $g$ BEGIN EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), "
                         f"{literal(login)}); END $g$")
-            cur.execute(f"GRANT USAGE ON SCHEMA {_ident(name)} TO {_ident(login)}")
-            cur.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA {_ident(name)} TO {_ident(login)}")
+            cur.execute(f"GRANT USAGE ON SCHEMA {_ident(cp)} TO {_ident(login)}")
+            cur.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA {_ident(cp)} TO {_ident(login)}")
+        # 4. the source's name, last
+        cur.execute(guarded(f"SELECT 1 FROM pg_namespace WHERE nspname = {literal(name)}",
+                            f"COMMENT ON SCHEMA {_ident(cp)} IS NULL",
+                            f"ALTER SCHEMA {_ident(cp)} RENAME TO {_ident(name)}"))
 
-    # 4. one publication with every source's tables: created, or the missing ones added; kept when it has them all
+    # 5. one publication with every source's tables: created, or the missing ones added; kept when it has them all
     names = [s[0] for s in srcs]
     tables = [f"{a}.{b}" for a, b in _all(cur, "SELECT table_schema, table_name FROM information_schema.tables WHERE "
                                                "table_type = 'BASE TABLE' AND table_schema = ANY(%s::text[]) ORDER BY 1, 2",
@@ -244,7 +253,7 @@ def tpch_sources(connect, sources, login: str | None = None, labels: str = "spec
                                    f"{str(e).strip()[:300]}): it belongs to another login (by schema, it needs a "
                                    "superuser); have its owner add the tables, or name another publication") from None
 
-    # 5. what each source looks like
+    # 6. what each source looks like
     rows = []
     for name in names:
         lines, late, median = _all(cur, f"SELECT COUNT(*), ROUND(100.0 * AVG((l_receiptdate > l_commitdate)::int), 1), "
