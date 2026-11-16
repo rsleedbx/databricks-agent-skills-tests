@@ -77,6 +77,8 @@ class Jdbc(unittest.TestCase):
                                      "numPartitions": "1", "sessionInitStatement": "UPDATE t SET v = 1"})
         self.assertEqual(db.query("SELECT n, v FROM t"), [(3, "a")])
         self.assertEqual(sp.log[1], {"format": "jdbc", "databricks.connection": "conn", "query": "SELECT n, v FROM t"})
+        db.query("SELECT 1", init="SET search_path = s")
+        self.assertEqual(sp.log[2]["sessionInitStatement"], "SET search_path = s")
 
 
 if __name__ == "__main__":

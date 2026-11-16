@@ -83,6 +83,10 @@ class JdbcSql:
         (self._reader().option("query", "SELECT 1 AS lfc_one").option("numPartitions", "1")
          .option("sessionInitStatement", statement).load().collect())
 
-    def query(self, sql: str) -> list[tuple]:
-        """A SELECT's rows as tuples (Spark wraps it as SELECT * FROM (<sql>), so it must be one SELECT)."""
-        return [tuple(r) for r in self._reader().option("query", sql).load().collect()]
+    def query(self, sql: str, init: str | None = None) -> list[tuple]:
+        """A SELECT's rows as tuples (Spark wraps it as SELECT * FROM (<sql>), so it must be one SELECT); init, a
+        statement run first on the same connection (e.g. SET search_path), must be safe to repeat."""
+        r = self._reader().option("query", sql)
+        if init:
+            r = r.option("sessionInitStatement", init)
+        return [tuple(x) for x in r.load().collect()]
