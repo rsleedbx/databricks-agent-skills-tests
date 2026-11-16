@@ -189,13 +189,12 @@ def tpch_sources(connect, sources, login: str | None = None, labels: str = "spec
                             *_statements(pg_ddl)))
         log(f"tpch-sources: {name}: TPC-H at {sf:g} in {database}.{cp}, filling")
         _fill(connect, cp, sessions)
-        vcon = connect()
-        vcur = vcon.cursor()
-        vcur.execute(f"SET search_path = {_ident(cp)}")
+        # the checks name the tables bare: qualified here, as a JDBC read resolves names before any SET search_path
         verify = re.sub(r"DATEDIFF\(([^,]+), ([^)]+)\)", r"(\1 - \2)", _read("tpch-verify.sql"))
-        bad = sum(1 for s in _statements(verify) for r in _all(vcur, s)
+        verify = re.sub(r"(\b(?:FROM|JOIN)\s+)(region|nation|supplier|part|partsupp|customer|orders|lineitem)\b",
+                        lambda m: f"{m.group(1)}{_ident(cp)}.{m.group(2)}", verify, flags=re.IGNORECASE)
+        bad = sum(1 for s in _statements(verify) for r in _all(cur, s)
                   if str(r[0]).startswith("bad") for v in r[1:] if v not in (0, None))
-        vcon.close()
         if bad:
             raise RuntimeError(f"{bad} TPC-H rules broken in {database}.{cp}")
         # 2. the source's name, the spec's words, and the lead times (deterministic: safe to repeat)

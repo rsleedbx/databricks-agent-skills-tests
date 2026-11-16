@@ -162,7 +162,9 @@ class _Connection:
 def dbapi(spark, connection: str) -> _Connection:
     """A DB-API connection (PostgreSQL) over a TYPE JDBC connection, so code written for a driver (cursor().execute with
     %s parameters, fetchall) runs through Unity Catalog with no password. Each statement is its own JDBC session, in
-    autocommit: SET statements are kept and run before every later one, as a session would keep them; a SELECT comes
+    autocommit: SET statements are kept and run before every later one, as a session would keep them (a SELECT's
+    names, though, resolve before them: Spark reads a query's columns on a connection of its own, so qualify the
+    names a SELECT uses rather than rely on SET search_path); a SELECT comes
     back as one JSON value (each row's columns f1..fn), so any Postgres type reads. Writes run as sessionInitStatement:
     they must be safe to run again (a task retry runs them again)."""
     return _Connection(JdbcSql(spark, connection))
