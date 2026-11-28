@@ -82,7 +82,7 @@ It writes one portable archive. Unpacked into a folder, every file named in `fil
 ## Producers and consumers
 
 - **Producer**: the shape layer's `workload.py` in lfc-source-datagen. It runs statschema's `shape.py` and `ddl.py`, checks the model file with `validate-model.py`, and writes `model.yaml`, `model.sql` and `workload.json` for one model at one scale. It checks its own workload file with `workload_env.py` before it returns. The fill and bundle commands it writes are datagen's `copies.py` and `bundle.py`.
-- **Consumers**: the Lakeflow tests that need many tables. The first is lfc-schema-change-test's `sqlserver-scale.sh` (`WORKLOAD_JSON`); it runs the fill locally with `BUILD_HERE=1`, or bundles it and runs it on the source VM. `postgres-tpch-cdc.sh` fills one copy of the spec TPC-H on a PostgreSQL source and runs `verify` before and after its change rounds.
+- **Consumers**: the Lakeflow tests that need many tables. The first is lfc-schema-change-test's `sqlserver-scale` (`WORKLOAD_JSON`); it runs the fill locally with `BUILD_HERE=1`, or bundles it and runs it on the source VM. `postgres-tpch-cdc.sh` fills one copy of the spec TPC-H on a PostgreSQL source and runs `verify` before and after its change rounds.
 - A consumer may use only the exports above. It doesn't read the model file, the DDL's contents, or the fill's options.
 
 ## What a producer guarantees
