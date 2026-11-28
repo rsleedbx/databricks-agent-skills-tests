@@ -186,11 +186,11 @@ def checkpointed(prev: dict, name: str) -> dict:
 
 
 def checkpoint(session, schema: str, sources: dict, to, into: str, names: list | None = None, trim: bool = True,
-               threads: int = 16) -> dict:
+               threads: int = 16, extra: dict | None = None) -> dict:
     """An internal resnapshot of `names` (default: every table) at `to` (silver.checkpoint), recorded in
     <schema>._flowthrough so every later round starts from it, then (trim) the log's changes up to `to` for those
     tables deleted (lfc_change_source land.trim; their silver keeps a position at or after `to`). No source read.
-    {"tables": n, "seconds": s, "trimmed": rows}."""
+    extra: step()'s, for a table whose snapshot only the caller knows. {"tables": n, "seconds": s, "trimmed": rows}."""
     from lfc_change_source import land
     t0 = time.time()
     prev = load(session, schema)
@@ -200,7 +200,7 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     for n in names:
         r = prev[n][0]
         method, only = silver.method_of(sources[n], r["silver"])
-        tables[n] = silver.Table(sources[n], method, only, group=r.get("group") or "", **snapshot_of(prev, n))
+        tables[n] = silver.Table(sources[n], method, only, group=r.get("group") or "", **snapshot_of(prev, n, extra))
     got = silver.checkpoint(session, tables, schema, to, into, threads)
     save(session, schema, {n: {**prev[n][0], "snapshot_table": got[n]["snapshot_table"], "checkpoint": got[n]}
                            for n in got}, {n: prev[n][1] for n in got}, prev[names[0]][2] if names else time.time())
@@ -245,21 +245,24 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     the same `to`), by lfc-routing routing.upkeep on since()'s numbers: the logs of the tables due a compaction
     compacted (lfc_change_source land.compact, one statement a log), then the tables due a checkpoint checkpointed
     (checkpoint(), the log trimmed). No source read (docs/design-no-full-refresh.md, what a checkpoint costs). extra:
-    step()'s. {"compact": {name: why}, "checkpoint": {name: why}, "unmeasured": [names whose source doesn't count
-    changed keys], "compacted": rows deleted, "checkpointed": checkpoint()'s}."""
+    step()'s. {"compact": {name: why}, "checkpoint": {name: why}, "skipped": {name: why} (a source that counts no
+    changed keys; a compaction due on a table read across logs, routing.history_fq), "compacted": rows deleted,
+    "checkpointed": checkpoint()'s}."""
     from lfc_change_source import land
     from lfc_routing import routing
     prev = load(session, schema)
     names = [n for n in sources if n in prev and sources[n].keys]
     due: dict = {"compact": {}, "checkpoint": {}}
-    unmeasured = []
+    skipped = {}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():
         if keys is None:
-            unmeasured.append(n)
+            skipped[n] = "its source counts no changed keys"
             continue
         history = policy.history == "all" or n in policy.history
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
-        if what:
+        if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
+            skipped[n] = f"compaction due ({why}), but it reads several logs"
+        elif what:
             due[what][n] = why
     compacted = 0
     for fq, dests in _by_log(sources, due["compact"]).items():
@@ -268,9 +271,9 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         state = load(session, schema)
         save(session, schema, {n: state[n][0] for n in due["compact"]}, counts(session, {n: sources[n] for n in
                                                                                        due["compact"]}), state[names[0]][2])
-    ck = checkpoint(session, schema, sources, to, into, list(due["checkpoint"]), threads=threads) \
+    ck = checkpoint(session, schema, sources, to, into, list(due["checkpoint"]), threads=threads, extra=extra) \
         if due["checkpoint"] else {"tables": 0, "seconds": 0.0, "trimmed": 0}
-    return {**due, "unmeasured": sorted(unmeasured), "compacted": compacted, "checkpointed": ck}
+    return {**due, "skipped": skipped, "compacted": compacted, "checkpointed": ck}
 
 def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int) -> None:
     """Keyless tables on their first round as append (after observe's view, or a route's object from before): the

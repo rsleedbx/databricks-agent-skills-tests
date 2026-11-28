@@ -5,6 +5,7 @@ by method, and the AUTO CDC lists.
     python3 -m unittest skills/lfc-log-silver/tests/test_log_silver.py
 """
 import json
+from dataclasses import replace
 import os
 import sys
 import types
@@ -268,10 +269,11 @@ class Checkpoint(unittest.TestCase):
         state = {n: ({"silver": m, "snapshot_table": f"`c`.`snap`.`{n}`", "checkpoint": {
             **pos, "snapshot_table": f"`c`.`snap`.`{n}`"}}, 10, 1000.0) for n, m in
                  (("hot", "view"), ("churn", "merge_changed"), ("quiet", "view"), ("piped", "auto_cdc"),
-                  ("staged", "view"))}
+                  ("staged", "view"), ("moved", "view"))}
         # (rows, events, distinct keys) after the snapshot: hot repeats keys, churn changed most of its rows
         numbers = {"hot": (1_000_000, 500_000, 1_000), "churn": (200_000, 150_000, 150_000),
-                   "quiet": (1_000_000, 10, 10), "piped": (1_000_000, 600_000, 600_000), "staged": (1_000_000, 0, 0)}
+                   "quiet": (1_000_000, 10, 10), "piped": (1_000_000, 600_000, 600_000), "staged": (1_000_000, 0, 0),
+                   "moved": (1_000_000, 500_000, 1_000)}
         seen = []
 
         def sql(q):
@@ -289,10 +291,12 @@ class Checkpoint(unittest.TestCase):
         sources = {n: src(n) for n in state}
         sources["staged"] = types.SimpleNamespace(keys=["id"], fq=LOG, destination="db.s.staged",   # counts no keys
                                                   stats=lambda s, after: Stats(500_000, None, None))
+        sources["moved"] = replace(src("moved"), fq=f"(SELECT * FROM {LOG} UNION ALL SELECT * FROM `c`.`x`.`own`)")
         got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", sources, routing.Policy(shared_log=LOG),
                                  Position("gateway_cursor", "09"), "`c`.`ck`", threads=1)
         self.assertEqual((sorted(got["compact"]), sorted(got["checkpoint"])), (["hot"], ["churn"]))   # piped: streamed
-        self.assertEqual(got["unmeasured"], ["staged"])                             # said, not skipped silently
+        self.assertEqual(sorted(got["skipped"]), ["moved", "staged"])               # said, not skipped silently
+        self.assertIn("several logs", got["skipped"]["moved"])
         compact = [q for q in seen if q.startswith("MERGE INTO `c`.`x`.`cdc_log` t")]
         self.assertEqual(len(compact), 1)
         self.assertIn("('db.s.hot')", compact[0])
