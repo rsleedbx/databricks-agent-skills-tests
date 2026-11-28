@@ -15,6 +15,11 @@ all, there is never a full table refresh, by design.
   method it came through. [design-fanin.md](design-fanin.md)
 - **No full refresh:** the source is read once a table; a schema change is an event at its position, a suspect part is
   re-read alone, and a checkpoint resnapshots from silver. [design-no-full-refresh.md](design-no-full-refresh.md)
+- **Upkeep that costs the changes, not the table:** a table whose log repeats a few keys is compacted to each key's
+  last change (costs the log); a checkpoint is due only once its distinct changed keys pass a share of its rows, and a
+  MERGE table's is a repeated `DEEP CLONE` that copies only the files changed since the last one. Where FlowThrough
+  fits poorly follows from this: [below](#where-flowthrough-fits-poorly).
+  [design-no-full-refresh.md](design-no-full-refresh.md)
 
 FlowThrough is a technique, not a package: six layers, each with many sources or ways in, and no layer depends on
 another's choices.
@@ -86,6 +91,27 @@ A transport lands contract data from a source into FlowThrough's staging. The on
 | Plan | | introspection: the source's schema and statistics |
 | Snapshot | the customer's own export (files, landed by `intake.files`) | Lakeflow Connect gateway, QBC, `spark.read.jdbc` |
 | Append-only log | Debezium + Zerobus | Lakeflow Connect gateway, Debezium + Zerobus |
+
+## Where FlowThrough fits poorly
+
+A checkpoint copies the files its changes touched (findings:
+[deep-clone-copies-touched-files](findings.md#deep-clone-copies-touched-files)). "Contiguous" there means contiguous in
+the table's files, not in its key as such: the changed rows sit in few files when the table is laid out in the order
+they change in. That's primary-key order when the table is written in key order (a snapshot read in key order, or
+`CLUSTER BY` its key) and its changes come in key ranges (new keys, a range of accounts); it's time order for a table
+whose changes follow time (new orders, recent rows). Deletion vectors don't change it: a file whose deletion vector
+changed is copied again.
+
+| Table | Upkeep | Fit |
+|---|---|---|
+| Changes follow its layout (appends, recent rows, key ranges) | the clone copies the few files touched | good |
+| A few keys changed over and over (counters, status rows) | compaction cuts the log to a row a key; checkpoints are rare | good |
+| Big, and many distinct keys changed at random all the time (balances, inventory, session state over a large key space) | every checkpoint copies the whole table; between them the log is large, so silver must be a MERGE or AUTO CDC | poor |
+
+For the poor case FlowThrough costs about what Lakeflow Connect's applier does: a materialized table kept every round,
+plus a whole copy each time the changed keys pass the share (with a 50% share, about two bytes written for each byte
+of rows changed). What it still keeps is the log, so it needs no source re-read and downstream history survives. A
+higher `checkpoint_share` writes less often, and the log grows instead.
 
 ## Layers
 

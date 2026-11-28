@@ -4,6 +4,7 @@ by method, and the AUTO CDC lists.
 
     python3 -m unittest skills/lfc-log-silver/tests/test_log_silver.py
 """
+import json
 import os
 import sys
 import types
@@ -218,6 +219,9 @@ class FlowThrough(unittest.TestCase):
             self.assertEqual((got["views"], got["pinned"], state["a"][0]["silver"]), (["b"], 1, "merge_round"))
 
 
+CLONE = "CREATE OR REPLACE TABLE `c`.`ck`.`m__ck` DEEP CLONE `c`.`s`.`m`"
+
+
 class Checkpoint(unittest.TestCase):
     def test_a_checkpoint_from_silver_and_the_log_trimmed(self):
         from lfc_change_source import land
@@ -226,24 +230,73 @@ class Checkpoint(unittest.TestCase):
         seen = []
         got = silver.checkpoint(session(seen, kept=[("m", "gateway_cursor", "07")]), tables, "`c`.`s`", to,
                                 "`c`.`ck`", threads=1, stamp="1")
-        self.assertEqual(got["m"], {"snapshot_table": "`c`.`ck`.`m__ck1`", "kind": "gateway_cursor", "position": "09"})
-        self.assertIn("CREATE TABLE `c`.`ck`.`m__ck1` AS SELECT `id`, `v` FROM `c`.`s`.`m`", seen)   # from silver
+        self.assertEqual(got["m"], {"snapshot_table": "`c`.`ck`.`m__ck`", "kind": "gateway_cursor", "position": "09"})
+        self.assertIn(CLONE, seen)   # from silver, into one kept target
         mk = next(q for q in seen if q.startswith("CREATE TABLE `c`.`ck`.`v__ck1`"))
         self.assertIn("FROM `c`.`x`.`cdc_log`", mk)                                 # a view's rows: snapshot + log
         view = next(q for q in seen if q.startswith("CREATE OR REPLACE VIEW `c`.`s`.`v`"))
         self.assertIn("FROM `c`.`ck`.`v__ck1`", view)                               # recreated over the checkpoint
         self.assertIn("value:cursor.sequence::STRING > '09'", view)                 # and only the changes after it
         self.assertFalse(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`m`") for q in seen))   # m: no rebuild
-        state = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "m__ck1" in q)
-        self.assertIn("('m', 'gateway_cursor', '09', 0, 0.000, '`c`.`ck`.`m__ck1`')", state)   # at `to`
+        state = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "m__ck" in q)
+        self.assertIn("('m', 'gateway_cursor', '09', 0, 0.000, '`c`.`ck`.`m__ck`')", state)   # at `to`
         merge = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`.`m`"))
         self.assertIn("> '07'", merge)                                              # brought up to `to` first
-        self.assertLess(seen.index(merge), seen.index("CREATE TABLE `c`.`ck`.`m__ck1` AS SELECT `id`, `v` FROM `c`.`s`.`m`"))
+        self.assertLess(seen.index(merge), seen.index(CLONE))
         seen.clear()
         land.trim(session(seen), LOG, ["db.s.m", "db.s.v"], "gateway_cursor", "09")
         self.assertEqual(seen, ["DELETE FROM `c`.`x`.`cdc_log` WHERE destination IN ('db.s.m', 'db.s.v') AND "
                                 "operation <> 'resolved' AND value:cursor.sequence::STRING <= '09'"])
 
+
+    def test_compaction_keeps_each_keys_last_change(self):
+        from lfc_change_source import land
+        seen = []
+        land.compact(session(seen), LOG, ["db.s.h"], "gateway_cursor", "09")
+        q, = seen
+        self.assertTrue(q.startswith("MERGE INTO `c`.`x`.`cdc_log` t USING (SELECT destination AS d, to_json(key) AS k, "
+                                     "max(value:cursor.sequence::STRING) AS m FROM `c`.`x`.`cdc_log` WHERE destination IN "
+                                     "('db.s.h') AND operation <> 'resolved' AND key IS NOT NULL AND "
+                                     "value:cursor.sequence::STRING <= '09' GROUP BY"))
+        self.assertIn("HAVING count(*) > 1", q)                                   # a key changed once: nothing to cut
+        self.assertIn("t.value:cursor.sequence::STRING < s.m WHEN MATCHED THEN DELETE", q)   # ties at the last stay
+        self.assertEqual(land.compact(session(seen), LOG, [], "gateway_cursor", "09"), 0)
+
+    def test_upkeep_compacts_hot_tables_and_checkpoints_changed_ones(self):
+        from lfc_log_silver import flowthrough
+        pos = {"kind": "gateway_cursor", "position": "05"}
+        state = {n: ({"silver": m, "snapshot_table": f"`c`.`snap`.`{n}`", "checkpoint": {
+            **pos, "snapshot_table": f"`c`.`snap`.`{n}`"}}, 10, 1000.0) for n, m in
+                 (("hot", "view"), ("churn", "merge_changed"), ("quiet", "view"), ("piped", "auto_cdc"))}
+        # (rows, events, distinct keys) after the snapshot: hot repeats keys, churn changed most of its rows
+        numbers = {"hot": (1_000_000, 500_000, 1_000), "churn": (200_000, 150_000, 150_000),
+                   "quiet": (1_000_000, 10, 10), "piped": (1_000_000, 500_000, 1_000)}
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT name, route"):
+                rows = [(n, json.dumps(r), e, a) for n, (r, e, a) in state.items()]
+            elif q.startswith("SELECT count(*) FROM `c`.`snap`."):
+                rows = [(numbers[q.split("`")[-2]][0],)]
+            elif q.startswith("SELECT count(*), count(DISTINCT"):
+                n = q.split("destination = 'db.s.")[1].split("'")[0]
+                rows = [numbers[n][1:]]
+            else:
+                rows = []
+            return types.SimpleNamespace(collect=lambda: rows)
+        sources = {n: src(n) for n in state}
+        got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", sources, routing.Policy(shared_log=LOG),
+                                 Position("gateway_cursor", "09"), "`c`.`ck`", threads=1)
+        self.assertEqual((sorted(got["compact"]), sorted(got["checkpoint"])), (["hot"], ["churn"]))   # piped: streamed
+        compact = [q for q in seen if q.startswith("MERGE INTO `c`.`x`.`cdc_log` t")]
+        self.assertEqual(len(compact), 1)
+        self.assertIn("('db.s.hot')", compact[0])
+        stats = next(q for q in seen if q.startswith("SELECT count(*), count(DISTINCT") and "db.s.hot" in q)
+        self.assertIn("value:cursor.sequence::STRING > '05'", stats)               # after its snapshot only
+        self.assertIn("CREATE OR REPLACE TABLE `c`.`ck`.`churn__ck` DEEP CLONE `c`.`s`.`churn`", seen)
+        self.assertTrue(any(q.startswith("DELETE FROM `c`.`x`.`cdc_log` WHERE destination IN ('db.s.churn')")
+                            for q in seen))                                         # trimmed after its checkpoint
 
     def test_a_tables_snapshot_checkpoint_then_caller_then_recorded(self):
         from lfc_log_silver import flowthrough

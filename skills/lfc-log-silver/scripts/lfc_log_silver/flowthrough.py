@@ -206,16 +206,64 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
                            for n in got}, {n: prev[n][1] for n in got}, prev[names[0]][2] if names else time.time())
     trimmed = 0
     if trim:
-        by_log: dict = {}
-        for n in got:
-            by_log.setdefault(sources[n].fq, []).append(sources[n].destination)
-        for fq, dests in by_log.items():
+        for fq, dests in _by_log(sources, got).items():
             trimmed += land.trim(session, fq, dests, to.kind, to.value) or 0
     if trim:   # the counts after the trim, so the next round's rate isn't read as zero
         after = counts(session, {n: sources[n] for n in got})
         save(session, schema, {n: {**prev[n][0], "snapshot_table": got[n]["snapshot_table"], "checkpoint": got[n]}
                                for n in got}, after, prev[names[0]][2] if names else time.time())
     return {"tables": len(got), "seconds": round(time.time() - t0, 1), "trimmed": trimmed}
+
+
+def _by_log(sources: dict, names) -> dict:
+    """{log: [destination]} for `names`: one trim or compaction statement a log."""
+    out: dict = {}
+    for n in names:
+        out.setdefault(sources[n].fq, []).append(sources[n].destination)
+    return out
+
+
+def since(session, sources: dict, prev: dict, names: list, threads: int = 16) -> dict:
+    """{name: (rows, events, keys)}: its snapshot table's rows (0: none, built from the log alone) and its log's change
+    events and distinct changed keys after that snapshot's position (the source's stats), `threads` at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(n):
+        snap = snapshot_of(prev, n)
+        rows = int(session.sql(f"SELECT count(*) FROM {snap['snapshot_table']}").collect()[0][0]) \
+            if snap.get("snapshot_table") else 0
+        st = sources[n].stats(session, snap.get("position"))
+        return n, (rows, st.change_rows or 0, st.changed_keys or 0)
+    with ThreadPoolExecutor(threads) as pool:
+        return dict(pool.map(one, names))
+
+
+def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: int = 16) -> dict:
+    """Each pinned keyed table's upkeep at `to` (a position every table's silver has reached: run after step() with
+    the same `to`), by lfc-routing routing.upkeep on since()'s numbers: the logs of the tables due a compaction
+    compacted (lfc_change_source land.compact, one statement a log), then the tables due a checkpoint checkpointed
+    (checkpoint(), the log trimmed). No source read (docs/design-no-full-refresh.md, what a checkpoint costs).
+    {"compact": {name: why}, "checkpoint": {name: why}, "compacted": rows deleted, "checkpointed": checkpoint()'s}."""
+    from lfc_change_source import land
+    from lfc_routing import routing
+    prev = load(session, schema)
+    names = [n for n in sources if n in prev and sources[n].keys]
+    due: dict = {"compact": {}, "checkpoint": {}}
+    for n, (rows, events, keys) in since(session, sources, prev, names, threads).items():
+        history = policy.history == "all" or n in policy.history
+        what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
+        if what:
+            due[what][n] = why
+    compacted = 0
+    for fq, dests in _by_log(sources, due["compact"]).items():
+        compacted += land.compact(session, fq, dests, to.kind, to.value) or 0
+    if due["compact"]:   # the counts after the compaction, so the next round's rate isn't read as zero
+        state = load(session, schema)
+        save(session, schema, {n: state[n][0] for n in due["compact"]}, counts(session, {n: sources[n] for n in
+                                                                                       due["compact"]}), state[names[0]][2])
+    ck = checkpoint(session, schema, sources, to, into, list(due["checkpoint"]), threads=threads) \
+        if due["checkpoint"] else {"tables": 0, "seconds": 0.0, "trimmed": 0}
+    return {**due, "compacted": compacted, "checkpointed": ck}
 
 def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int) -> None:
     """Keyless tables on their first round as append (after observe's view, or a route's object from before): the

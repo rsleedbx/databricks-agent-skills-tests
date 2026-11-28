@@ -107,6 +107,24 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class Upkeep(unittest.TestCase):
+    def test_checkpoint_by_changed_keys_compaction_by_repeats(self):
+        from lfc_routing import routing
+        p = routing.Policy(shared_log="`c`.`x`.`log`")
+        def up(rows, events, keys, **k):
+            return routing.upkeep(rows, events, keys, p, **k)[0]
+        self.assertEqual(up(1_000_000, 600_000, 600_000), "checkpoint")      # most rows changed once: a copy is due
+        self.assertEqual(up(1_000_000, 900_000, 1_000), "compact")           # hot keys: the log, not the table
+        self.assertEqual(up(1_000_000, 300_000, 300_000), "")                # spread, under the share: nothing yet
+        self.assertEqual(up(1_000_000, 50_000, 10), "")                      # under upkeep_min_events
+        self.assertEqual(up(0, 200_000, 200_000), "checkpoint")              # built from the log alone
+        self.assertEqual(up(1_000_000, 900_000, 1_000, history=True), "")    # every version read: not compacted
+        self.assertEqual(up(1_000_000, 900_000, 1_000, silver="auto_cdc"), "")   # a pipeline streams its log
+        self.assertEqual(up(1_000_000, 2_000_000, 600_000), "checkpoint")    # past the share wins over repeats
+        _, why = routing.upkeep(1_000_000, 900_000, 1_000, p)
+        self.assertIn("900.0 a key", why)
+
+
 class ChosenWins(unittest.TestCase):
     def test_a_chosen_shared_table_stays_in_its_group(self):   # the busy-table rule doesn't overrule a person
         from lfc_routing import routing
