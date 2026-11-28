@@ -72,9 +72,10 @@ def keep(run, days: int, path: str = KEPT, log=print) -> dict:
         left = run.drop_source()
         dropped = left == 0
         log(f"source database {run.db.name} dropped (KEEP_SOURCE=0)" if dropped else
-            f"WARNING: source database {run.db.name} not dropped (left: {left}): the sweep tries again")
+            f"WARNING: source database {run.db.name} not dropped after 3 tries (left: {left}): drop it by hand; it isn't "
+            "recorded, since a later run may reuse the name and the sweep would delete that build")
     rec = record(run, stopped, run.drop_slot_for_keep(), days)
-    if fixed_name and (run.keep_source or dropped):   # kept on purpose, or gone: nothing for the sweep
+    if fixed_name:   # never for the sweep: a later run may be reusing the name
         rec["db"] = ""
     with lock(path), open(path, "a") as f:
         f.write(json.dumps(rec, separators=(",", ":")) + "\n")

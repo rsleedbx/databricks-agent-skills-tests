@@ -317,10 +317,12 @@ class Kept(unittest.TestCase):
         rec = kept.keep(r, 14, self.path, log=lambda *a: None)
         self.assertTrue(any("DROP DATABASE" in q for _, q in src.sql))
         self.assertEqual(rec["db"], "")
-        src2 = Src(["", "", "1", "", "", "1", "", "", "1"])     # the drop doesn't take: the sweep gets the name
+        src2 = Src(["", "", "1", "", "", "1", "", "", "1"])     # the drop doesn't take: a warning, no record
         r.db = scenario.sqlserver.Database(src2, "me_scale_tpch_x10_sf1", "lfc_user", log=lambda *a: None,
                                            sleep=lambda s: None)
-        self.assertEqual(kept.keep(r, 14, self.path, log=lambda *a: None)["db"], "me_scale_tpch_x10_sf1")
+        said = []
+        self.assertEqual(kept.keep(r, 14, self.path, log=said.append)["db"], "")   # never for the sweep
+        self.assertTrue(any("WARNING" in x and "drop it by hand" in x for x in said))
 
     def test_a_failed_stop_is_recorded(self):
         api = Api()
