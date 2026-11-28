@@ -3,7 +3,11 @@ name = "lfc-log-silver"
 version = "0.1.0"
 description = "Silver from a change log: a typed table per source table, by view, MERGE (every round or when changed) or AUTO CDC"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+  "lfc-change-source @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-change-source/scripts",
+  "lfc-rest @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-rest/scripts",
+  "lfc-routing @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-routing/scripts",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -11,3 +15,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["lfc_log_silver"]
+
+[tool.setuptools.package-data]
+lfc_log_silver = ["lvdash/*.json"]

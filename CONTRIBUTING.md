@@ -20,6 +20,10 @@ Record each result with `record.py` ([lfc-test-results](skills/lfc-test-results/
 
 Every skill and bin script is in a layer ([docs/layers.md](docs/layers.md)). A new one goes into [layers.yaml](layers.yaml) under the layer it belongs to, and a reference may only point to a layer that layer may use: `bin/check_layers.py` (run by `bin/test_scripts.sh`) fails otherwise. A fix that removes a reference from [layers-baseline.txt](layers-baseline.txt) is welcome; adding a line to it needs a reason in the pull request.
 
+## Packages
+
+A skill's Python package (a folder with `__init__.py` in its `scripts/`) is a pip package with one `pyproject.toml`, so other repos, workspace notebooks and Genie Code install it by its archive URL instead of putting a checkout on `sys.path`. Its `dependencies` list each sibling package its code imports as `"<name> @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=<its folder>"` (a bare name would make pip look on PyPI), files it reads ship in it as package-data, and no two skills import each other. `bin/check_packages.py` (run by `bin/test_scripts.sh`) checks all three. To work on several at once, install them editable with no dependencies: `pip install --no-deps -e skills/<skill>/scripts ...`.
+
 ## What can't go in
 
 This repo is public. No customer data, internal information, IPs, hostnames, IDs, emails, workspace or catalog names, or credentials, in code, results, docs or commit messages ([SECURITY.md](SECURITY.md)).

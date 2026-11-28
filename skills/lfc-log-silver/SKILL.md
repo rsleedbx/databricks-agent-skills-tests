@@ -73,7 +73,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   changed keys since its snapshot (`since`), lfc-routing `routing.upkeep` on them, then the hot tables' logs
   compacted (lfc-change-source `land.compact`: each key's last change) and the much-changed ones checkpointed. A
   MERGE table's checkpoint is a `DEEP CLONE` into one kept `<name>__ck`, so a later one copies only changed files.
-- The dashboard [dashboard/flowthrough.lvdash.json](dashboard/flowthrough.lvdash.json) shows that schema: change events a
+- The dashboard [scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json](scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json) shows that schema: change events a
   minute by table and the newest one's age (its `cdc_log`, a view over the log), snapshots waiting and ready, each
   table's route now and proposed, and the stored tables' positions (`_log_silver`). Each table's row starts with
   links to its raw CDC (the Raw CDC page, filtered to it), raw snapshot and silver (CDC + snapshot, Catalog Explorer's

@@ -68,6 +68,8 @@ check "results dir: checkout, LFC_TESTS_RESULTS, an installed plugin copy" pytho
 check "SCRIPTS.md is current" python3 "$R/bin/scripts_index.py" --check
 check "layers: every skill and bin script is in layers.yaml, every cross-skill reference is allowed or in layers-baseline.txt" python3 "$R/bin/check_layers.py"
 check "check_layers: unit tests on a fixture tree" python3 -m unittest -q "$R/bin/test_check_layers.py"
+check "packages: each skill's package declares the siblings it imports (archive URLs), no cycles, no reads outside it" python3 "$R/bin/check_packages.py"
+check "check_packages: unit tests on a fixture tree" python3 -m unittest -q "$R/bin/test_check_packages.py"
 check "test_gate: a check's inputs (skill, its code references, a bin tool, none) and the \$T group" python3 -m unittest -q "$R/bin/test_test_gate.py"
 check "test_skip: fingerprints, passes, failures, TEST_SKIP_AGAIN" python3 -m unittest -q "$R/bin/test_skip/tests/test_test_skip.py"
 check "repo_reuse_hook: the repo's reuse hook on fixtures" python3 -m unittest -q "$R/bin/repo_reuse_hook/tests/test_repo_reuse_hook.py"

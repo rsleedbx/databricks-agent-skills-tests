@@ -3,7 +3,13 @@ name = "lfc-fanin"
 version = "0.1.0"
 description = "A fan-in ingestion set up like an integrated CDC pipeline: Debezium through Zerobus, or CockroachDB changefeed files, into one change log and silver"
 requires-python = ">=3.10"
-dependencies = ["pyyaml"]
+dependencies = [
+  "pyyaml",
+  "lfc-change-source @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-change-source/scripts",
+  "lfc-log-silver @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-log-silver/scripts",
+  "lfc-medallion @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-medallion/scripts",
+  "lfc-routing @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-routing/scripts",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

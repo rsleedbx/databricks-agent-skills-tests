@@ -3,7 +3,11 @@ name = "lfc-routing"
 version = "0.1.0"
 description = "FlowThrough routing: each table's class, change log, shards, snapshot method and silver cell from its size and change rate"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+  "lfc-change-source @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-change-source/scripts",
+  "lfc-introspection @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-introspection/scripts",
+  "lfc-medallion @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-medallion/scripts",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -5,7 +5,13 @@ description = "Model packs and their runner: a schema repeated across many LOBs,
 requires-python = ">=3.10"
 # lfc-source-datagen and lfc-medallion by name: install them from the same archive (a branch or tag) in the same pip
 # command
-dependencies = ["pyyaml>=6", "sqlglot>=25", "lfc-source-datagen", "lfc-medallion"]
+dependencies = [
+  "pyyaml>=6",
+  "sqlglot>=25",
+  "lfc-medallion @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-medallion/scripts",
+  "lfc-source-contract @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-contract/scripts",
+  "lfc-source-datagen @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-datagen/scripts",
+]
 
 [project.scripts]
 lfc-medallion-pack = "lfc_medallion_pack.cli:main"

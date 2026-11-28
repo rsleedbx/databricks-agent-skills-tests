@@ -1,0 +1,15 @@
+[project]
+name = "lfc-pipeline-watch"
+version = "0.1.0"
+description = "A pipeline's flows and staging read from its events and volume: ready, failed or stalled"
+requires-python = ">=3.10"
+dependencies = [
+  "lfc-rest @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-rest/scripts",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_watch"]
