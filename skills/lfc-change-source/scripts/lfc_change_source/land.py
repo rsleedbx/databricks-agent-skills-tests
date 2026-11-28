@@ -131,6 +131,28 @@ def trim(session, log: str, destinations: list, kind: str, upto: str) -> int | N
                        f"AND operation <> 'resolved' AND {SEQUENCES[kind]} <= {lit}").collect()
     return _inserted(rows, "num_affected_rows") if rows else None
 
+
+def compact(session, log: str, destinations: list, kind: str, upto: str) -> int | None:
+    """Each key's change events of `destinations` at or before position `upto` deleted but its last there (a delete
+    kept, as the last): a current-state reader (a view, a MERGE) reading up to `upto` or later gets the same rows,
+    and the log keeps one event a changed key. Not for a table whose every version is read (history) or a stream
+    reading the log. Events sharing a key's last position stay; keyless events and resolved marks stay. One MERGE for
+    every table compacted at that position. The rows deleted."""
+    import re
+
+    from .cdc_log import SEQUENCES, TEXT
+    if not destinations:
+        return 0
+    lit = _lit(upto) if kind in TEXT else str(int(upto))
+    seq, tseq = SEQUENCES[kind], re.sub(r"\bvalue:", "t.value:", SEQUENCES[kind])
+    last = (f"SELECT destination AS d, to_json(key) AS k, max({seq}) AS m FROM {log} WHERE destination IN "
+            f"({', '.join(_lit(d) for d in destinations)}) AND operation <> 'resolved' AND key IS NOT NULL AND "
+            f"{seq} <= {lit} GROUP BY destination, to_json(key) HAVING count(*) > 1")
+    rows = session.sql(f"MERGE INTO {log} t USING ({last}) s ON t.destination = s.d AND to_json(t.key) = s.k AND "
+                       f"t.operation <> 'resolved' AND {tseq} < s.m WHEN MATCHED THEN DELETE").collect()
+    return _inserted(rows, "num_deleted_rows") if rows else None
+
+
 def _inserted(rows, field: str = "num_inserted_rows") -> int | None:
     try:
         return int(rows[0].asDict().get(field)) if rows else 0

@@ -93,10 +93,28 @@ snapshot, each step in the layer that already does that job:
 
 | Step | Layer |
 |---|---|
-| decide when: a table's changes since its snapshot pass a share of its rows, or a schedule | 1. Routing |
-| write its current rows as of a position P into a new snapshot table: silver is one more snapshot source, beside QBC, files and a gateway (a MERGE table's is a copy of itself; a view's or a shared member's is its rows) | 3. Snapshot |
+| decide when: its distinct changed keys since its snapshot pass a share of its rows (`routing.upkeep`), or a schedule | 1. Routing |
+| write its current rows as of a position P into a new snapshot table: silver is one more snapshot source, beside QBC, files and a gateway (a MERGE table's is a `DEEP CLONE` of itself into one kept table; a view's or a shared member's is its rows) | 3. Snapshot |
 | switch to it: views recreated over it, a MERGE table recorded at P, not rebuilt (`silver.renewed`) | 4. Silver |
 | trim the log up to P, once every table reading that log has a checkpoint at or past it (`land.trim`) | 2. CDC |
 
 The log then holds only what's after the last checkpoint. A rebuild after a schema change is different: silver
 recomputing from its own inputs, the snapshot table and the log, with no new snapshot.
+
+**What a checkpoint costs.** A whole-table checkpoint writes the table once, whatever its size: the same bytes as a
+full refresh's reload, without the source read. Two cheaper steps cover most of it, each costing what changed rather
+than the table (lfc-log-silver `tests/live_checkpoint_cost.py`):
+
+| Step | Costs | Pays off when | Measured |
+|---|---|---|---|
+| compact the log: each key's last change, a delete kept as one | the log's size | events far outnumber the distinct keys they change (hot keys) | [log-compaction-follows-changed-keys](findings.md#log-compaction-follows-changed-keys) |
+| a MERGE table's checkpoint as a repeated `DEEP CLONE` into one kept target | the files the changes touched | changes cluster in few files (appends, time-ordered or clustered keys) | [deep-clone-copies-touched-files](findings.md#deep-clone-copies-touched-files) |
+
+Deletion vectors don't make the clone cheaper: a file whose deletion vector changed is copied again. So the trigger
+counts a table's distinct changed keys, not its events, against the share of rows: compaction handles the repeats,
+and a checkpoint is due only when the changed keys themselves pass the share; for a table whose changes spread over
+every file, that checkpoint is a whole copy whichever way it's taken ([where FlowThrough fits
+poorly](design.md#where-flowthrough-fits-poorly)). lfc-routing `routing.upkeep` decides (`checkpoint_share` 0.5,
+`compact_repeats` 4, `upkeep_min_events` 100,000; neither for an AUTO CDC table, whose pipeline streams the log, or a
+history table, whose history isn't brought up to the position first); lfc-log-silver `flowthrough.upkeep` measures each table (`since`) and runs the compaction (lfc-change-source
+`land.compact`) and the checkpoint after a round, at its position (`tests/live_upkeep.py`).

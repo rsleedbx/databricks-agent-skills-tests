@@ -543,16 +543,18 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
     """An internal resnapshot: each table's current rows as of `to` into a new snapshot table in `into` (a quoted
     catalog.schema), from silver, never the source, so a rebuild or a view starts there instead of from the first
     snapshot and every change since (and the log up to `to` can be trimmed: lfc_change_source land.trim). A MERGE
-    table's copy is the table itself (a copy, not a clone: VACUUM on silver can't break it), recorded so it isn't
-    rebuilt; a view's or a shared member's is its rows, and its view is recreated over the new table; an AUTO CDC
-    table's is its rows, for its pipeline's next start. {name: {"snapshot_table", "kind", "position"}}."""
+    table's copy is the table itself, a DEEP CLONE into one kept <name>__ck (a copy, not a shallow clone: VACUUM on
+    silver can't break it), so each later checkpoint copies only the files changed since the last
+    (findings.md#deep-clone-copies-touched-files), recorded so it isn't rebuilt; a view's or a shared member's is its
+    rows in a new table, and its view is recreated over it; an AUTO CDC table's is its rows, for its pipeline's next
+    start. {name: {"snapshot_table", "kind", "position"}}."""
     stamp = stamp or time.strftime("%Y%m%d%H%M%S", time.gmtime())
     merges = {n: t for n, t in tables.items() if t.method == "merge"}
     if merges:   # each MERGE table up to `to` first: its copy is then the table as of `to`, and the trim loses nothing
         apply(session, {n: replace(t, only_changed=False) for n, t in merges.items()}, schema, to, threads)
-    new = {n: f"{into}.{_q(f'{n}__ck{stamp}')}" for n in tables}
+    new = {n: f"{into}.{_q(f'{n}__ck' + ('' if t.method == 'merge' else stamp))}" for n, t in tables.items()}
     cols = lambda t: ", ".join(_q(c) for c in t.src.columns)
-    stmts = {n: (f"CREATE TABLE {new[n]} AS SELECT {cols(t)} FROM {_target(schema, n)}" if t.method == "merge" else
+    stmts = {n: (f"CREATE OR REPLACE TABLE {new[n]} DEEP CLONE {_target(schema, n)}" if t.method == "merge" else
                  f"CREATE TABLE {new[n]} AS SELECT {cols(t)} FROM ({t.current_sql()})") for n, t in tables.items()}
     _each(session, stmts, threads)
     moved = {n: replace(t, snapshot_table=new[n], position=to) for n, t in tables.items()}
