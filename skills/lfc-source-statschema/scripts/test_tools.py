@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from statschema.tools import ddl, ddl_to_schema
 
-TPC = os.path.join(HERE, "..", "..", "lfc-source-datagen", "scripts", "tpc", "tpc-schema.sh")
+TPC = os.path.join(HERE, "..", "..", "lfc-source-datagen", "scripts", "tpc", "tpc-schema.py")
 
 
 def cli(script, *args, stdin=""):
@@ -31,7 +31,7 @@ def cli(script, *args, stdin=""):
 class Tools(unittest.TestCase):
     def test_same_as_the_wrappers(self):
         for w in ("tpcb", "tpch"):
-            my = subprocess.run(["bash", TPC, w, "1"], capture_output=True, text=True, check=True).stdout
+            my = subprocess.run([sys.executable, TPC, w, "1"], capture_output=True, text=True, check=True).stdout
             y = ddl_to_schema(my, "mysql")
             self.assertEqual(y, cli("ddl-to-schema.py", "--dialect", "mysql", stdin=my), w)
             with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
@@ -155,6 +155,14 @@ class Roles(unittest.TestCase):
         self.assertIsNone(CanonicalTableSchema.from_dict({"name": "x", "columns": []}).kind)   # a collected schema
         with self.assertRaises(ValueError):
             CanonicalTableSchema.from_dict({"name": "x", "role": "facts", "columns": []})
+
+    def test_describe_mermaid_draws_keys_and_relationships(self):
+        m = cli("describe.py", os.path.join(SCHEMAS, "tpch.yaml"), "--mermaid")
+        self.assertTrue(m.startswith("erDiagram"))
+        self.assertIn("integer ps_partkey PK,FK", m)                       # a key that is both
+        self.assertIn('region ||--o{ nation : "n_regionkey"', m)           # parent to child, by the FK columns
+        self.assertIn('string _ "lookup, 5"', m)                            # role and rows
+        self.assertNotIn("r_comment", m)                                    # key columns only
 
     def test_describe_lists_by_kind_and_tpch_has_its_lateness(self):
         d = json.loads(cli("describe.py", os.path.join(SCHEMAS, "tpch.yaml"), "--json"))

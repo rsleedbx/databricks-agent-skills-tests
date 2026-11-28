@@ -14,6 +14,7 @@ layers:
   common:
     may_use: []
     skills:
+      - lfc-pipeline-watch
       - account-token-fallback
       - options-first
       - podman-desktop-remove
@@ -24,18 +25,21 @@ layers:
       - watch-progress
       - skill-token-budget
       - git-topic-branches
+      - lfc-rest
 
   shape:
     may_use: [contract, common]
     skills:
       - lfc-source-statschema
       - lfc-source-datagen
+      - lfc-introspection
 
   contract:
     may_use: [common]
     skills:
       - lfc-source-contract
       - lfc-workload-contract
+      - lfc-change-source
 
   sources:
     may_use: [shape, contract, common]
@@ -56,7 +60,7 @@ layers:
       - lfc-medallion-pack
 
   lakeflow:
-    may_use: [contract, common]
+    may_use: [shape, contract, common]
     skills:
       - lfc-source-setup
       - lfc-source-log-state
@@ -64,6 +68,9 @@ layers:
       - lfc-schema-change-test
       - lfc-downstream-history
       - lfc-medallion
+      - lfc-routing
+      - lfc-log-silver
+      - lfc-fanin
       - lfc-connection-sync
       - lfc-workspace-setup
       - lfc-meta-ads
@@ -80,10 +87,13 @@ layers:
       - zerobus-sdk-freshness-test
       - lfc-kafka-freshness-test
     bin:
+      - lfc_events.py
       - lfc-events.sh
+      - lfc_runtime.py
       - lfc-runtime.sh
-      - compute_report.sh
-      - stop_after.sh
+      - compute_report.py
+      - stop_after.py
+      - pipeline_api.py
 
   repo:
     may_use: [all]
@@ -95,9 +105,9 @@ layers:
       - check_layers.py
       - check_model_counts.py
       - lint_scripts.py
-      - plugin-session.sh
-      - run_batch.sh
-      - run_matrix.sh
+      - plugin_session.py
+      - run_batch.py
+      - run_matrix.py
       - scripts_index.py
       - test_check_layers.py
       - test_gate.py
@@ -106,4 +116,11 @@ layers:
       - test_coverage_page.py
       - test_results_dir.py
       - test_shape_order.py
+      - test_scripts.py
       - test_scripts.sh
+      - test_timings.py
+      - test_pipeline_tools.py
+      - test_workspace_tools.py
+      - test_runner_tools.py
+      - genie_skills_sync.py
+      - workspace_files.py

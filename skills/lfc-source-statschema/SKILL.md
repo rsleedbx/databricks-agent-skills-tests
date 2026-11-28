@@ -44,13 +44,13 @@ Step 1a gives totals; it doesn't say *when*. The busy tables change with the tim
 | PostgreSQL | WAL | no per-table history is kept beyond the WAL; sample `pg_stat_user_tables` (`n_tup_ins`, `n_tup_upd`, `n_tup_del`) every hour with step 1a's collector and take the differences (not run yet) |
 | Oracle | redo | LogMiner `V$LOGMNR_CONTENTS` grouped by `SEG_NAME` and the hour of `TIMESTAMP` (not run yet) |
 
-Without the customer's database, the TPC workloads give the usual shapes: which tables each transaction writes, and which a batch maintains ([lfc-source-sizing references/workload-patterns.md](../lfc-source-sizing/references/workload-patterns.md)). Use both phases in a test: a few hot tables, then a different hot set (lfc-schema-change-test `sqlserver-ct-net-changes.sh` `BUSY_PCT`).
+Without the customer's database, the TPC workloads give the usual shapes: which tables each transaction writes, and which a batch maintains ([lfc-source-sizing references/workload-patterns.md](../lfc-source-sizing/references/workload-patterns.md)). Use both phases in a test: a few hot tables, then a different hot set (lfc-schema-change-test `sqlserver-ct-net-changes` `BUSY_PCT`).
 
 [`validate.py`](scripts/validate.py) loads any of the YAML files with statschema's own model, to confirm a file is still its format. For a TPC benchmark, skip steps 1–3 and start at step 4 with a schema from [`schemas/`](schemas/).
 
 **Fact or dimension:** every TPC table in `schemas/` carries `role:` (dimension, lookup, bridge, fact, log, queue) from its specification. Dimension and lookup are dimensions; the others carry the events (the model's `kind`). [`describe.py`](scripts/describe.py) `schemas/<model>.yaml` lists the tables by kind and role, with their rows, and the model's `signals:`: patterns a model can learn that the source build writes over the spec's random values (TPC-H's lineitem lateness). A report on data built with a signal names it and its parameters.
 
-Python steps run with `uv run scripts/<script>.py`: each script declares its packages (PyYAML, sqlglot) in its first lines, so uv builds the environment itself; the checks need DuckDB and the MySQL collector jq. **Tools:** see **lfc-source-setup** "Tools" (`check-tools.sh base`).
+Python steps run with `uv run scripts/<script>.py`: each script declares its packages (PyYAML, sqlglot) in its first lines, so uv builds the environment itself; the checks need DuckDB and the MySQL collector jq. **Tools:** see **lfc-source-setup** "Tools" (`check_tools.py base`).
 
 ## Run
 
@@ -82,7 +82,7 @@ $PY $S/to-canonical.py raw.json schema.yaml stats.yaml
 $PY $S/shape.py schema.yaml --stats stats.yaml --scale 0.01 > shaped.yaml                   # also writes expected.json
 $PY $S/ddl.py shaped.yaml --dialect postgres --source-dialect postgres > schema.sql          # or mysql, tsql, oracle, db2, informix, databricks
 psql -v ON_ERROR_STOP=1 -c "CREATE SCHEMA sales_s" -c "SET search_path = sales_s" -f schema.sql
-DIR=skills/lfc-source-datagen/scripts/postgres bash skills/lfc-source-datagen/scripts/fill.sh pg sales_s
+DIR=skills/lfc-source-datagen/scripts/postgres PSQL=psql python3 skills/lfc-source-datagen/scripts/python/fill.py pg sales_s
 psql -c ANALYZE && psql -X -At -v schema=sales_s -v values=ranges -f $S/collect-postgres.sql > got.json
 duckdb -c "SET VARIABLE expected = 'expected.json'; SET VARIABLE actual = 'got.json';" -c ".read $S/compare.sql"
 $PY $S/replay.py explain queries.json --dialect postgres > explain.sql

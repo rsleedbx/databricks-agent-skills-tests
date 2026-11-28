@@ -1,10 +1,10 @@
 # Test databases for several people on one VM
 
-`scripts/slot.sh` runs on a VM with a JuiceFS mount ([juicefs-branches.md](juicefs-branches.md)) and gives each person their own Postgres, MySQL or SQL Server container. A database starts empty or as a `juicefs clone -p` of a master ([engine-masters.md](engine-masters.md), `scripts/tpc-master.sh`). Its data lives on JuiceFS. A parked database has no container and no CPU or memory in use, and its data stays in object storage. `scripts/slot-ssh.sh` ties each person's SSH key to their owner name.
+`lfc-slot` (the `scripts/lfc_vm` package, installed as one zipapp) runs on a VM with a JuiceFS mount ([juicefs-branches.md](juicefs-branches.md)) and gives each person their own Postgres, MySQL or SQL Server container. A database starts empty or as a `juicefs clone -p` of a master ([engine-masters.md](engine-masters.md), `lfc-vm masters build`). Its data lives on JuiceFS. A parked database has no container and no CPU or memory in use, and its data stays in object storage. `scripts/slot-ssh.sh` ties each person's SSH key to their owner name.
 
 ## Commands
 
-On the VM as root (`slot.sh [--owner <owner>] <command>`), or from a laptop through the person's key (`ssh slot@<vm> <command>`):
+On the VM as root (`lfc-slot [--owner <owner>] <command>`), or from a laptop through the person's key (`ssh slot@<vm> <command>`):
 
 | Command | Does |
 |---|---|
@@ -19,7 +19,7 @@ On the VM as root (`slot.sh [--owner <owner>] <command>`), or from a laptop thro
 | `ls [--all]` | your databases (`--all`: everyone's): engine, state, port, created, from |
 | `usage [--days n] [--all]` | hours running per owner and database in the last n days (default 7) |
 | `sql <name> [database] [--wide]` | runs SQL from stdin as the engine's admin in your running database (CDC, change tracking, test tables): tab-separated rows, no headers, the SQL's exit status; `--wide`: SQL Server long values whole. The harness's `SRC_SQL` is [scripts/slot-sql.sh](../scripts/slot-sql.sh) |
-| `info <name>` | the host OS, Podman, the image and digest, and the VM (`slot-sql.sh --env`, the harness's `SRC_ENV`) |
+| `info <name>` | the host OS, Podman, the image and digest, and the VM (`slot.py sql --env`, the harness's `SRC_ENV`) |
 
 Engines: `postgres` (16), `mysql` (8.4), `sqlserver` (2022), `oracle` (`gvenzl/oracle-free:23-slim`: CDB `FREE`, PDB `FREEPDB1`), `mariadb` (11.4), `db2` (Community 11.5.9: database `LFCDB`), `informix` (Developer 14.10: `lfcdb`), `cockroachdb` (v25.4, insecure: `lfc`), `yugabytedb` (2026.1, insecure: `lfc`). Masters exist for the first three; a master works with its own engine only.
 
@@ -29,7 +29,7 @@ Engines: `postgres` (16), `mysql` (8.4), `sqlserver` (2022), `oracle` (`gvenzl/o
 {"contract":1,"name":"pg1","engine":"postgres","host":"203.0.113.10","port":30000,"user":"lfc_user","password":"...","container":"lfc-slot-alice-pg1","state":"running"}
 ```
 
-`contract` is the source contract's version ([lfc-source-contract](../../lfc-source-contract/SKILL.md)). [scripts/slot-source.sh](../scripts/slot-source.sh) writes that contract for the database: `SLOT_HOST=<vm address> slot-source.sh --connection <uc connection> --out <file> < up.json`, with `sql_cmd` set to `slot-sql.sh` for the database. [scripts/test-slot-source.sh](../scripts/test-slot-source.sh) checks it offline.
+`contract` is the source contract's version ([lfc-source-contract](../../lfc-source-contract/SKILL.md)). lfc-source-contract's [slot.py](../../lfc-source-contract/scripts/lfc_source_contract/slot.py) writes that contract for the database: `SLOT_HOST=<vm address> python3 -I slot.py source --connection <uc connection> --out <file> < up.json` (or [scripts/slot-source.sh](../scripts/slot-source.sh), which runs it), with `sql_cmd` set to `slot.py sql` for the database. [scripts/test-slot-source.sh](../scripts/test-slot-source.sh) checks it offline.
 
 `service` is added for Oracle only: `FREEPDB1`, the PDB `lfc_user` lives in (the UC connection's `service_name`). `database` is added where a test uses one: `LFCDB`, `lfcdb`, `lfc`, `lfc`.
 
@@ -50,7 +50,7 @@ Db2, Informix, CockroachDB and YugabyteDB get no CDC settings here: each test se
 | `LOCK` | `$STATE/.lock` | the lock for one command at a time; a personal VM's is on the VM's disk |
 | `LIMITS` | `/etc/lfc-slot.limits` | per-owner limits, below |
 
-**Per-owner limits** (`/etc/lfc-slot.limits`, read on every command, so a change needs no new slot.sh): one line per owner, and a `default` line for everyone not listed. A key missing from both lines falls back to the setting (`max_running` to `MAX_PER_OWNER`; `hours_per_week` to the client's own default).
+**Per-owner limits** (`/etc/lfc-slot.limits`, read on every command, so a change needs no new lfc-slot): one line per owner, and a `default` line for everyone not listed. A key missing from both lines falls back to the setting (`max_running` to `MAX_PER_OWNER`; `hours_per_week` to the client's own default).
 
 ```
 default max_running=1 hours_per_week=29
@@ -60,15 +60,15 @@ alice max_running=4 hours_per_week=60
 - `max_running`: how many of your databases may run at once before `up` asks (0 = no limit). It's a soft limit: at it, `up` exits 3 with your running databases named, `lfc db up` asks whether to start another anyway, and an agent asks you before it adds `--over-limit`. The VM's own limit, `MAX_RUNNING` (one database per `CPUS_PER_DB` vCPUs), stays a hard stop.
 - `hours_per_week`: above it, the client suggests a VM of your own. A suggestion, not enforced.
 
-`slot.sh limits` prints yours: `{"owner": "alice", "max_running": 4, "hours_per_week": 60}`.
+`lfc-slot limits` prints yours: `{"owner": "alice", "max_running": 4, "hours_per_week": 60}`.
 
-A clone of a master uses the master's admin env file (`$SECRETS/<engine>.env`, the one `tpc-master.sh` built it with); an empty database gets a new admin password. Passwords and env files stay in `$STATE/<owner>/` (mode 700, root).
+A clone of a master uses the master's admin env file (`$SECRETS/<engine>.env`, the one its build used); an empty database gets a new admin password. Passwords and env files stay in `$STATE/<owner>/` (mode 700, root).
 
 ## Masters in object storage, and admin passwords
 
-`scripts/masters-export.sh` (root, on a VM that has the masters) writes each master to a Blob container as `<master>.tar.zst` (tar `--numeric-owner`, zstd), each engine's admin env as `<engine>.env`, and `manifest.json` (`masters: {<name>: {engine, bytes, sha256, files}}`, `envs: [{engine, file, bytes, sha256}]`, `created`). Settings: `MASTERS_URL=https://<account>.blob.core.windows.net/<container>`, `MASTERS=all|<comma list>`, `MASTERS_SAS_FILE` (root-only, mode 600, a SAS with read and write; read from the file, never on a command line). The archive goes to a temp file under `EXPORT_TMP` (default `/var/lib/containers/masters-export`, free space checked first). A master whose blob already has its sha256 isn't uploaded again. Each master's engine comes from `<master>.engine` beside it (`tpc-master.sh` writes it) or `MASTER_ENGINES=name=engine,...`.
+`lfc-vm masters export` (root, on a VM that has the masters; `scripts/lfc_vm/masters.py`) writes each master to a Blob container as `<master>.tar.zst` (tar `--numeric-owner`, zstd), each engine's admin env as `<engine>.env`, and `manifest.json` (`masters: {<name>: {engine, bytes, sha256, files}}`, `envs: [{engine, file, bytes, sha256}]`, `created`). Settings: `MASTERS_URL=https://<account>.blob.core.windows.net/<container>`, `MASTERS=all|<comma list>`, `MASTERS_SAS_FILE` (root-only, mode 600, a SAS with read and write; read from the file, never on a command line). The archive goes to a temp file under `EXPORT_TMP` (default `/var/lib/containers/masters-export`, free space checked first). A master whose blob already has its sha256 isn't uploaded again. Each master's engine comes from `<master>.engine` beside it (`lfc-vm masters build` writes it) or `MASTER_ENGINES=name=engine,...`.
 
-`scripts/slot-vm-setup.sh` takes them back: `MASTERS_URL`, `MASTERS` (`all`, a comma list, or `none` for the admin envs only) and `MASTERS_SAS_FILE` (a read SAS, mode 600, deleted when the run ends). Each archive streams through sha256 and zstd into a staging folder, which becomes the master only when the sum matches; a mismatch removes it and stops. Every admin env in the manifest goes to `$SECRETS` (mode 600); a different file already there stops the run. To add masters to a VM that's set up: `slot-vm-setup.sh masters` with the same settings, or on a JuiceFS VM the same settings with no `VOLUME` (the volume is never formatted or re-created; the mount must be there).
+`scripts/slot-vm-setup.sh` takes them back (`lfc-vm masters import`): `MASTERS_URL`, `MASTERS` (`all`, a comma list, or `none` for the admin envs only) and `MASTERS_SAS_FILE` (a read SAS, mode 600, deleted when the run ends). Each archive streams through sha256 and zstd into a staging folder, which becomes the master only when the sum matches; a mismatch removes it and stops. Every admin env in the manifest goes to `$SECRETS` (mode 600); a different file already there stops the run. To add masters to a VM that's set up: `slot-vm-setup.sh masters` with the same settings, or on a JuiceFS VM the same settings with no `VOLUME` (the volume is never formatted or re-created; the mount must be there).
 
 **Admin password of a clone.** A database `up --from <master>` (and a `clone`) gets a new admin password at its first start: the master's password is the one its data was built with, so the change logs in with it, sets a new random one, writes the env file after the change succeeded, and starts the container again where the engine's admin helpers read the env (MySQL, MariaDB, SQL Server, Db2). A failed change keeps the working password and tries again at the next `up`. Cockroachdb and yugabytedb run insecure: nothing to change. An empty database already has its own password.
 
@@ -81,7 +81,7 @@ VOLUME=<volume> BUCKET=https://<container>.core.windows.net HOST=<public IP> SLO
   bash slot-vm-setup.sh
 ```
 
-It installs podman, fuse3, jq and JuiceFS, formats the data disk as XFS at `/var/lib/containers`, starts Redis for the metadata on 127.0.0.1, formats the volume if it's new and mounts it at boot. Safe to rerun. `KIND=personal` (a VM for one person) keeps the state on the volume at `/mnt/jfs/.state` with the lock on the VM's disk; `RESTORE_DUMP=<gzipped juicefs dump>` loads that dump into an empty metadata store instead of formatting it, so a VM rebuilt over its volume's data gets the data back. With `META_URL` (for example `postgres://<role>@<host>:5432/<database>?sslmode=require`, password as `META_PASSWORD` in `azure.env`), the metadata is in that store, with no Redis on the VM: it outlives the VM, and several VMs can each keep their volume's metadata in one managed Postgres (a database per volume). Put masters in `/mnt/jfs/masters` (`tpc-master.sh`, or a copy with `tar --numeric-owner`, which keeps the engines' uids) and their admin env files in `/root/lfc-src`.
+It installs podman, fuse3, jq and JuiceFS, formats the data disk as XFS at `/var/lib/containers`, starts Redis for the metadata on 127.0.0.1, formats the volume if it's new and mounts it at boot. Safe to rerun. `KIND=personal` (a VM for one person) keeps the state on the volume at `/mnt/jfs/.state` with the lock on the VM's disk; `RESTORE_DUMP=<gzipped juicefs dump>` loads that dump into an empty metadata store instead of formatting it, so a VM rebuilt over its volume's data gets the data back. With `META_URL` (for example `postgres://<role>@<host>:5432/<database>?sslmode=require`, password as `META_PASSWORD` in `azure.env`), the metadata is in that store, with no Redis on the VM: it outlives the VM, and several VMs can each keep their volume's metadata in one managed Postgres (a database per volume). Put masters in `/mnt/jfs/masters` (`lfc-vm masters build`, or a copy with `tar --numeric-owner`, which keeps the engines' uids) and their admin env files in `/root/lfc-src`.
 
 By hand:
 
@@ -89,7 +89,8 @@ By hand:
 2. The scripts and the user people log in as:
 
 ```bash
-install -m 755 slot.sh /usr/local/sbin/lfc-slot
+python3 -m lfc_vm build lfc-slot     # in scripts/: the lfc_vm package as one zipapp (python3 3.8+ on the VM)
+install -m 755 lfc-slot /usr/local/sbin/lfc-slot
 install -m 755 slot-ssh.sh /usr/local/sbin/lfc-slot-ssh
 printf 'HOST=%s\n' "<public IP>" > /etc/lfc-slot.env
 useradd -m -s /bin/bash slot
@@ -103,7 +104,7 @@ install -d -o slot -g slot -m 700 ~slot/.ssh
 command="/usr/local/sbin/lfc-slot-ssh alice",restrict ssh-ed25519 AAAA... alice
 ```
 
-`slot-ssh.sh` passes the words of the typed command to `slot.sh --owner <owner>`. It refuses `--owner` and any word with characters other than letters, digits, `.`, `_`, `-`; a login without a command runs `ls`.
+`slot-ssh.sh` passes the words of the typed command to `lfc-slot --owner <owner>`. It refuses `--owner` and any word with characters other than letters, digits, `.`, `_`, `-`; a login without a command runs `ls`.
 
 4. The firewall opens SSH and `PORT_MIN`-`PORT_MAX` to the people's addresses and to the workspace's serverless egress.
 

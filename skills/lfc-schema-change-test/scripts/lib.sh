@@ -1,5 +1,5 @@
 # lib.sh: shared steps of the SQL Server Lakeflow Connect scenario tests. Source it from a test script after setting
-# PROFILE, CONNECTION, CATALOG, SRC_SQL, CONN_USER (see sqlserver-add-column.sh for what each is), or SOURCE_JSON=<contract
+# PROFILE, CONNECTION, CATALOG, SRC_SQL, CONN_USER (what each is: lfc_schema_change/scenario.py, the same settings), or SOURCE_JSON=<contract
 # file> for the source (lfc-source-contract), then:
 # (ENGINE=postgres for a PostgreSQL source: SRC_SQL is then scripts/vm-psql.sh or alike, src_util and track are not
 # used, and each pipeline gets its own publication and slot, both named $SLOT)
@@ -18,7 +18,7 @@
 #   errs_for <table>, needs_refresh <table>, q <sql>, claim, observe, result_md <title>
 #
 # FP_TABLES (space-separated destination tables) drives the integrated-CDC early stop. The EXIT trap stops the
-# pipelines and keeps them, the schemas and the source database for KEEP_DAYS days (default 7), recorded in $LFC_KEPT;
+# pipelines and keeps them, the schemas and the source database for KEEP_DAYS days (default 14), recorded in $LFC_KEPT;
 # kept-sweep.sh deletes them after that, or earlier on request. KEEP_DAYS=0 deletes at exit; KEEP=1 leaves everything
 # as it is (running) and unrecorded.
 export PATH=/opt/homebrew/bin:$PATH
@@ -189,7 +189,7 @@ pipelines_create() {
   return 0
 }
 pipeline_diagram() {
-  DIAGRAM_MD="$W/diagram.md" bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lfc-pipeline-diagram/scripts" && pwd)/show-diagram.sh" "$AP"
+  DIAGRAM_MD="$W/diagram.md" python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lfc-pipeline-diagram/scripts" && pwd)/show_diagram.py" "$AP"
 }
 # set_objects <objs>: replace the ingestion pipeline's table list (pipelines update needs the whole spec)
 set_objects() {
@@ -334,7 +334,7 @@ settle_rows() {
 # so cleanup left those databases behind while reporting none left.
 src_owned() { [[ "${DB:-}" == *"_${E:-none}" ]] && echo 1 || echo 0; }
 LFC_KEPT=${LFC_KEPT:-$HOME/.local/state/lfc-tests/kept.jsonl}
-KEEP_DAYS=${KEEP_DAYS:-7}
+KEEP_DAYS=${KEEP_DAYS:-14}
 # A script's own resources besides AP, GW, S and STG (space-separated): kept and deleted with the run.
 #   EXTRA_PIPELINES="<id> ..."  EXTRA_SCHEMAS="<catalog>.<schema> ..."  EXTRA_SQL="<SQL run in $DB when the run is deleted>"
 EXTRA_PIPELINES=${EXTRA_PIPELINES:-}; EXTRA_SCHEMAS=${EXTRA_SCHEMAS:-}; EXTRA_SQL=${EXTRA_SQL:-}
