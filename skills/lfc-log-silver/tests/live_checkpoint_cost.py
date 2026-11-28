@@ -6,12 +6,14 @@ byte is linear). Not an offline test.
    Cells: size (ROWS, 10 x ROWS) x changed keys (scattered over every file, or one contiguous range) x deletion
    vectors (on, off). Each: build, clone, MERGE the same CHANGED keys, clone again; the second clone's copied
    files/bytes against the table's, and the clone equal to the table (count, SUM(hash(*))).
-   Prediction: with deletion vectors on, or the keys contiguous, the second clone copies about the same bytes at
-   both sizes; with them off and the keys scattered, it copies about the whole table (10x at 10x).
+   Predicted: deletion vectors on, or the keys contiguous, copy about the same bytes at both sizes; off and
+   scattered, about the whole table. Result 2026-11-28: contiguous 2 files at both sizes; scattered the whole
+   table with deletion vectors on too (findings: deep-clone-copies-touched-files).
 2. compact: a view's log cut to each key's last change, against a whole-table checkpoint. Workloads: hot (HOT keys,
    EACH events each, some last ones deletes) and spread (HOT x EACH keys once). Each: the view's rows and the bytes
    it reads, before and after the compaction.
-   Prediction: hot: the log falls EACH-fold, the view reads less, its rows are the same; spread: nothing to cut.
+   Predicted: hot: the log falls EACH-fold, the view reads less, its rows are the same; spread: nothing to cut.
+   Result 2026-11-28: as predicted (findings: log-compaction-follows-changed-keys).
 
     PROFILE=<p> WAREHOUSE=<id> CATALOG=<c> [SCHEMA=<scratch>] [ROWS=2000000] [CHANGED=10000] [ROWS_PER_FILE=100000]
     [ONLY=clone|compact] python3 -I live_checkpoint_cost.py
@@ -33,7 +35,7 @@ from lfc_log_silver import silver  # noqa: E402
 api = Rest.connect(os.environ["PROFILE"])
 CAT, SCH = target_catalog(api, os.environ.get("CATALOG")), os.environ.get("SCHEMA", "lfc_log_silver_checkpoint_cost")
 S = f"`{CAT}`.`{SCH}`"
-ROWS, CHANGED, FILE = int(os.environ.get("ROWS", "2000000")), int(os.environ.get("CHANGED", "10000")), os.environ.get("FILE", "1mb")
+ROWS, CHANGED = int(os.environ.get("ROWS", "2000000")), int(os.environ.get("CHANGED", "10000"))
 ROWS_PER_FILE = int(os.environ.get("ROWS_PER_FILE", "100000"))
 HOT, EACH = 1_000, 100
 ONLY = os.environ.get("ONLY")
@@ -44,8 +46,8 @@ ok, results = True, {"clone": [], "compact": []}
 
 
 def props(dv: bool) -> str:
-    # small files so a small table has many; no write or compaction step of Delta's own merging them meanwhile
-    return (f"TBLPROPERTIES ('delta.enableDeletionVectors' = '{str(dv).lower()}', 'delta.targetFileSize' = '{FILE}', "
+    # no write or compaction step of Delta's own merging the files meanwhile (their count is set in probe_clone)
+    return (f"TBLPROPERTIES ('delta.enableDeletionVectors' = '{str(dv).lower()}', "
             "'delta.autoOptimize.optimizeWrite' = 'false', 'delta.autoOptimize.autoCompact' = 'false')")
 
 
