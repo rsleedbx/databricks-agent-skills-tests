@@ -1,0 +1,20 @@
+{
+  "id": "deep-clone-copies-touched-files",
+  "title": "A repeated DEEP CLONE copies every file a change touched, deletion vectors or not",
+  "kind": "pattern",
+  "status": "by-design",
+  "applies": {
+    "source": ["*"],
+    "route": ["*"],
+    "layer": ["silver"],
+    "topology": ["*"]
+  },
+  "found": {
+    "date": "2026-11-28",
+    "by": "lfc-log-silver tests/live_checkpoint_cost.py on a serverless warehouse, 2M and 20M rows, 100,000 rows a file, 10,000 keys changed by one MERGE"
+  },
+  "symptom": "A MERGE of 10,000 keys spread over every file made the next CREATE OR REPLACE ... DEEP CLONE into the same target copy 100% of the table at both sizes, with deletion vectors on (the MERGE wrote 7 files and 200 deletion vectors) or off. The same keys in one id range copied 2 files (3.7 MB) at both sizes: 5.5% of the 2M table, 0.5% of the 20M one",
+  "cause": "The clone copies a data file again when its deletion vector changes, as when the file is rewritten; it skips only files no change touched",
+  "effect": "An incremental clone as a MERGE table's checkpoint costs the files the changes touched, not the table's size: little for changes clustered in key or time, the whole table for changes spread over it",
+  "fix": "Checkpoint by incremental DEEP CLONE only where the changes cluster (appends, time-ordered or liquid-clustered keys on the changed columns); for spread changes, compact the log instead and checkpoint rarely"
+}

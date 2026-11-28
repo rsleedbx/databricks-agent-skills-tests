@@ -189,7 +189,7 @@ pipelines_create() {
   return 0
 }
 pipeline_diagram() {
-  DIAGRAM_MD="$W/diagram.md" bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lfc-pipeline-diagram/scripts" && pwd)/show-diagram.sh" "$AP"
+  DIAGRAM_MD="$W/diagram.md" python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lfc-pipeline-diagram/scripts" && pwd)/show_diagram.py" "$AP"
 }
 # set_objects <objs>: replace the ingestion pipeline's table list (pipelines update needs the whole spec)
 set_objects() {

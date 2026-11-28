@@ -198,7 +198,7 @@ class Run:
             raise Setup(f"ingestion pipeline create failed: {self.create_err}")
         self.log(f"LINK pipeline {self.host}/pipelines/{self.ap}")
         if self.e.get("DIAGRAM", "1") == "1":
-            subprocess.run(["bash", str(SKILLS / "lfc-pipeline-diagram/scripts/show-diagram.sh"), self.ap],
+            subprocess.run([sys.executable, str(SKILLS / "lfc-pipeline-diagram/scripts/show_diagram.py"), self.ap],
                            env={**os.environ, **({"PROFILE": self.profile} if self.profile else {})}, check=False)
         return True
 

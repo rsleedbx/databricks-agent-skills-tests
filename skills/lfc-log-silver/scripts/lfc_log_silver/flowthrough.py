@@ -69,7 +69,7 @@ def counts(session, sources: dict) -> dict:
 def route_dict(r) -> dict:
     return {"class": r.cls, "log": r.log, "shards": r.shards, "silver": r.silver,
             "group": r.group, "why": r.why,
-            "snapshot_by": r.snapshot_by}
+            "snapshot_by": r.snapshot_by, "history": bool(getattr(r, "history", False))}
 
 
 def _drop(session, schema: str, names: list, kind: str) -> None:
@@ -186,11 +186,11 @@ def checkpointed(prev: dict, name: str) -> dict:
 
 
 def checkpoint(session, schema: str, sources: dict, to, into: str, names: list | None = None, trim: bool = True,
-               threads: int = 16) -> dict:
+               threads: int = 16, extra: dict | None = None) -> dict:
     """An internal resnapshot of `names` (default: every table) at `to` (silver.checkpoint), recorded in
     <schema>._flowthrough so every later round starts from it, then (trim) the log's changes up to `to` for those
     tables deleted (lfc_change_source land.trim; their silver keeps a position at or after `to`). No source read.
-    {"tables": n, "seconds": s, "trimmed": rows}."""
+    extra: step()'s, for a table whose snapshot only the caller knows. {"tables": n, "seconds": s, "trimmed": rows}."""
     from lfc_change_source import land
     t0 = time.time()
     prev = load(session, schema)
@@ -200,22 +200,86 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     for n in names:
         r = prev[n][0]
         method, only = silver.method_of(sources[n], r["silver"])
-        tables[n] = silver.Table(sources[n], method, only, group=r.get("group") or "", **snapshot_of(prev, n))
+        tables[n] = silver.Table(sources[n], method, only, group=r.get("group") or "", **snapshot_of(prev, n, extra))
     got = silver.checkpoint(session, tables, schema, to, into, threads)
     save(session, schema, {n: {**prev[n][0], "snapshot_table": got[n]["snapshot_table"], "checkpoint": got[n]}
                            for n in got}, {n: prev[n][1] for n in got}, prev[names[0]][2] if names else time.time())
     trimmed = 0
     if trim:
-        by_log: dict = {}
-        for n in got:
-            by_log.setdefault(sources[n].fq, []).append(sources[n].destination)
-        for fq, dests in by_log.items():
+        for fq, dests in _by_log(sources, got).items():
             trimmed += land.trim(session, fq, dests, to.kind, to.value) or 0
     if trim:   # the counts after the trim, so the next round's rate isn't read as zero
         after = counts(session, {n: sources[n] for n in got})
         save(session, schema, {n: {**prev[n][0], "snapshot_table": got[n]["snapshot_table"], "checkpoint": got[n]}
                                for n in got}, after, prev[names[0]][2] if names else time.time())
     return {"tables": len(got), "seconds": round(time.time() - t0, 1), "trimmed": trimmed}
+
+
+def _by_log(sources: dict, names) -> dict:
+    """{log: [destination]} for `names`: one trim or compaction statement a log."""
+    out: dict = {}
+    for n in names:
+        out.setdefault(sources[n].fq, []).append(sources[n].destination)
+    return out
+
+
+def since(session, sources: dict, prev: dict, names: list, threads: int = 16, extra: dict | None = None) -> dict:
+    """{name: (rows, events, keys)}: its snapshot table's rows (0: none, built from the log alone) and its log's change
+    events and distinct changed keys after that snapshot's position (snapshot_of, extra as step()'s), from the source's
+    stats (keys None: a source that doesn't count them), `threads` at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(n):
+        snap = snapshot_of(prev, n, extra)
+        rows = int(session.sql(f"SELECT count(*) FROM {snap['snapshot_table']}").collect()[0][0]) \
+            if snap.get("snapshot_table") else 0
+        st = sources[n].stats(session, snap.get("position"))
+        return n, (rows, st.change_rows or 0, st.changed_keys)
+    with ThreadPoolExecutor(threads) as pool:
+        return dict(pool.map(one, names))
+
+
+def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: int = 16,
+           extra: dict | None = None) -> dict:
+    """Each pinned keyed table's upkeep at `to` (a position every table's silver has reached: run after step() with
+    the same `to`), by lfc-routing routing.upkeep on since()'s numbers: the logs of the tables due a compaction
+    compacted (lfc_change_source land.compact, one statement a log), then the tables due a checkpoint checkpointed
+    (checkpoint(), the log trimmed). No source read (docs/design-no-full-refresh.md, what a checkpoint costs). extra:
+    step()'s. {"compact": {name: why}, "checkpoint": {name: why}, "skipped": {name: why} (a source that counts no
+    changed keys; a compaction due on a table read across logs, routing.history_fq), "compacted": rows deleted,
+    "checkpointed": checkpoint()'s}."""
+    from lfc_change_source import land
+    from lfc_routing import routing
+
+    from .history import SUFFIX
+    prev = load(session, schema)
+    # pinned only: a table observe() still holds may have no snapshot yet, and its view is recreated without a position
+    names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"]
+    due: dict = {"compact": {}, "checkpoint": {}}
+    skipped = {}
+    # a table with a history table counts as history, whichever runner made it (planned's too)
+    kept = {r[1].lower() for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
+    for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():
+        if keys is None:
+            skipped[n] = "its source counts no changed keys"
+            continue
+        history = (policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
+                   or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased
+        what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
+        if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
+            skipped[n] = f"compaction due ({why}), but it reads several logs"
+        elif what:
+            due[what][n] = why
+    compacted = 0
+    for fq, dests in _by_log(sources, due["compact"]).items():
+        compacted += land.compact(session, fq, dests, to.kind, to.value) or 0
+    if due["compact"]:   # the counts after the compaction, so the next round's rate isn't read as zero
+        state = load(session, schema)
+        save(session, schema, {n: state[n][0] for n in due["compact"]}, counts(session, {n: sources[n] for n in
+                                                                                       due["compact"]}), state[names[0]][2])
+    ck = checkpoint(session, schema, sources, to, into, list(due["checkpoint"]), threads=threads, extra=extra) \
+        if due["checkpoint"] else {"tables": 0, "seconds": 0.0, "trimmed": 0}
+    return {**due, "skipped": skipped, "compacted": compacted, "checkpointed": ck}
 
 def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int) -> None:
     """Keyless tables on their first round as append (after observe's view, or a route's object from before): the

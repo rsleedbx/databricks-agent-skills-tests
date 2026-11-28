@@ -44,6 +44,7 @@ class Stats(NamedTuple):
     change_rows: int | None = None
     change_bytes: int | None = None
     files: int | None = None
+    changed_keys: int | None = None   # distinct keys among the change rows (None: not counted)
 
 
 class Source(Protocol):

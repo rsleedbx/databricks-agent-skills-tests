@@ -18,7 +18,7 @@ usage: pipeline-diagram.py --pipeline <ingestion pipeline id> [--profile P] [opt
   --secret-kind uc|workspace|inline         where the connection's password comes from (default inline)
   --capture cdc|ct|cdc+ct        SQL Server: how the tables are captured (default: from the pipeline's events after
                                  its first run, "Replication tables: <n> CT tables, <m> CDC tables")
-  --source-facts FILE            VM type, vCPU, RAM, disks, JuiceFS, container limits: the JSON from vm-facts.sh or
+  --source-facts FILE            VM type, vCPU, RAM, disks, JuiceFS, container limits: the JSON from vm_facts.py or
                                  slot.sh facts (default: $LFC_FACTS_DIR/<connection>.json, ~/.config/lfc/source-facts,
                                  which lfc db up writes)
   --vm TEXT                      or the VM line as text, e.g. "Standard_D2s_v5, 2 vCPU, 8 GB RAM, 64 GB Premium SSD"
