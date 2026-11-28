@@ -258,13 +258,13 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     due: dict = {"compact": {}, "checkpoint": {}}
     skipped = {}
     # a table with a history table counts as history, whichever runner made it (planned's too)
-    kept = {r[1] for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
+    kept = {r[1].lower() for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():
         if keys is None:
             skipped[n] = "its source counts no changed keys"
             continue
         history = (policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
-                   or f"{n}{SUFFIX}" in kept)
+                   or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
         if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
             skipped[n] = f"compaction due ({why}), but it reads several logs"
