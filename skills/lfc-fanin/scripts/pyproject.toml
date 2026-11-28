@@ -5,10 +5,10 @@ description = "A fan-in ingestion set up like an integrated CDC pipeline: Debezi
 requires-python = ">=3.10"
 dependencies = [
   "pyyaml",
-  "lfc-change-source @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-change-source/scripts",
-  "lfc-log-silver @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-log-silver/scripts",
-  "lfc-medallion @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-medallion/scripts",
-  "lfc-routing @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-routing/scripts",
+  "lfc-change-source",
+  "lfc-log-silver",
+  "lfc-medallion",
+  "lfc-routing",
 ]
 
 [build-system]

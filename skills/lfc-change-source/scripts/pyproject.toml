@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "The change-source contract: snapshot, changes, watermark and stats per source and table, whatever carries the changes"
 requires-python = ">=3.10"
 dependencies = [
-  "lfc-rest @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-rest/scripts",
+  "lfc-rest",
 ]
 
 [build-system]

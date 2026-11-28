@@ -4,11 +4,11 @@ version = "0.1.0"
 description = "Debezium Server -> Zerobus tests: each engine's capture settings, the source, the destination, the rounds"
 requires-python = ">=3.10"
 dependencies = [
-  "lfc-change-source @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-change-source/scripts",
-  "lfc-log-silver @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-log-silver/scripts",
-  "lfc-rest @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-rest/scripts",
-  "lfc-routing @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-routing/scripts",
-  "lfc-source-contract @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-contract/scripts",
+  "lfc-change-source",
+  "lfc-log-silver",
+  "lfc-rest",
+  "lfc-routing",
+  "lfc-source-contract",
 ]
 
 [project.scripts]

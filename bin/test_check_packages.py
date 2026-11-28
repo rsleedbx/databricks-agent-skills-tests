@@ -10,10 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_packages as cp  # noqa: E402
 
 
-def ref(name: str, folder: str) -> str:
-    return f'"{name} @ {cp.ARCHIVE}#subdirectory={folder}"'
-
-
 def tree(files: dict) -> Path:
     root = Path(tempfile.mkdtemp())
     for rel, text in files.items():
@@ -40,18 +36,21 @@ class Packages(unittest.TestCase):
     def problems(self, extra: dict) -> list:
         return cp.check(tree({**BASE, **extra}))[1]
 
-    def test_declared_by_archive_url(self):
-        ok = {"skills/b/scripts/pyproject.toml": pyproject("b", [ref("a", "skills/a/scripts")])}
+    def test_declared_by_bare_name(self):
+        ok = {"skills/b/scripts/pyproject.toml": pyproject("b", ['"a"', '"pyyaml>=6"'])}
         self.assertEqual(self.problems(ok), [])
-        bare = {"skills/b/scripts/pyproject.toml": pyproject("b", ['"a"'])}
-        got = self.problems(bare)
+        pinned = {"skills/b/scripts/pyproject.toml": pyproject("b", ['"a @ https://example.com/main.zip#subdirectory=x"'])}
+        got = self.problems(pinned)
         self.assertEqual(len(got), 1)
-        self.assertIn('need "a @ https://', got[0])
-        self.assertIn('(has "a")', got[0])        # a bare name: pip would look on PyPI
+        self.assertIn('the bare name "a"', got[0])   # a pin: another branch's install would get main's a
         self.assertIn("declared: b imports a", self.problems({"skills/b/scripts/pyproject.toml": pyproject("b", [])})[0])
 
+    def test_multiline_dependencies_with_brackets(self):
+        text = '[project]\nname = "b"\ndependencies = [\n  "psycopg[binary]>=3.2",\n  "a",\n]\n\n[tool.x]\nname = "no"\n'
+        self.assertEqual(cp.read_project(text), ("b", ["psycopg[binary]>=3.2", "a"]))
+
     def test_unpackaged_dependency_and_cycle(self):
-        files = {"skills/b/scripts/pyproject.toml": pyproject("b", [ref("c", "skills/c/scripts")]),
+        files = {"skills/b/scripts/pyproject.toml": pyproject("b", ['"c"']),
                  "skills/b/scripts/pb/z.py": "import pc.w\n",
                  "skills/c/scripts/pc/__init__.py": "", "skills/c/scripts/pc/w.py": "import pb\n",
                  "skills/a/scripts/pyproject.toml": pyproject("a", [])}
@@ -61,7 +60,7 @@ class Packages(unittest.TestCase):
                       [p.split(": ", 1)[0] + ": " + p.split(": ", 1)[1] for p in got if p.startswith("acyclic")])
 
     def test_root_pyproject_and_reads_outside(self):
-        files = {"skills/b/pyproject.toml": pyproject("b", [ref("a", "skills/a/scripts")]),
+        files = {"skills/b/pyproject.toml": pyproject("b", ['"a"']),
                  "skills/b/scripts/pb/data.py": 'F = os.path.join(os.path.dirname(__file__), "..", "x.json")\n'
                                                 'sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "a"))\n'}
         got = self.problems(files)
