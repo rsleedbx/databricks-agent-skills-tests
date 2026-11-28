@@ -83,7 +83,7 @@ def run(r) -> None:
 
     # the source: reuse the kept database, or restore its backup, or build it
     have = tracked(r, name)
-    if have == "":   # no answer is not "incomplete": dropping would lose a build that can take hours
+    if not re.fullmatch(r"-?\d+", have):   # no clear answer is not "incomplete": dropping would lose a build of hours
         raise r.Setup(f"the source didn't answer how many tables of {name} are tracked; nothing was changed")
     if have == "-1" and can(r, f"SET NOCOUNT ON; RESTORE HEADERONLY FROM DISK = '{bak}';\n"):
         r.log(f"restoring {name} from {bak}")
@@ -93,7 +93,7 @@ def run(r) -> None:
             raise r.Setup(f"restore failed: {grep1(output_of(e), 'Msg', 300)}")
         quiet(r, "EXEC sys.sp_cdc_add_job @job_type = 'capture'; EXEC sys.sp_cdc_add_job @job_type = 'cleanup';\n")
         have = tracked(r, name)
-        if have == "":
+        if not re.fullmatch(r"-?\d+", have):
             raise r.Setup(f"the source didn't answer after restoring {name}; nothing was dropped")
     # the tracked count covers every tracked table (the utility objects track their DDL audit table too)
     reused = num(have) >= total
@@ -124,7 +124,7 @@ def run(r) -> None:
 
 def build_here(r, wl: dict, name: str, copies: int, fills: int) -> None:
     """The workload's fill command, run from this machine against the source (its MSSQL is the source command)."""
-    env = {**os.environ, "MSSQL": f"env SQLCMD_FLAGS=-b\\ -y\\ 0 {r.src.cmd} {name}"}
+    env = {**os.environ, **r.src.env, "MSSQL": f"env SQLCMD_FLAGS=-b\\ -y\\ 0 {r.src.cmd} {name}"}
     p = subprocess.run(shlex.split(wl["WL_FILL"]) + [wl["WL_DDL"], wl["WL_MODEL"], "1", str(copies), str(fills)],
                        env=env, capture_output=True, text=True, check=False)
     for ln in p.stdout.splitlines():

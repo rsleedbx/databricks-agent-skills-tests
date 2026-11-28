@@ -141,7 +141,20 @@ def _measure(r, db, t, cts, all_t, busy, busy_cts, b1, n_all, n_busy, burst_n, g
 
     # per SCD type 2 table: kept rounds of id 1, the largest gap between kept rounds, kept f values of id 2
     stats_q = " UNION ALL ".join(stats_sql(t, x) for x in ["c2", *busy_cts])
-    stats = [(ln.split("\t") + ["", "", "", ""])[:4] for ln in r.q_or(stats_q).splitlines() if ln]   # error text: blanks
+    try:
+        out = r.q(stats_q)
+    except Exception as e:  # noqa: BLE001  a failed read is no evidence either way: say so, judge nothing
+        out, read_err = "", f"{e.__class__.__name__}: {str(e)[:200]}"
+    else:
+        read_err = ""
+    names = {"c2", *busy_cts}
+    stats = [row for row in ((ln.split("\t") + ["", "", "", ""])[:4] for ln in out.splitlines() if ln) if row[0] in names]
+    missing = sorted(names - {row[0] for row in stats})
+    if read_err or missing:
+        r.claim("stats-read", "FAIL", f"the destination's per-table stats couldn't be read ({read_err or 'no rows for ' + ', '.join(missing[:5])}): "
+                "the change-tracking claims aren't judged")
+        r.result_md("sqlserver-ct-net-changes")
+        return
     for row in stats:
         r.log("  " + "\t".join(row))
     c2 = next((row for row in stats if row[0] == "c2"), ["c2", "", "", ""])
