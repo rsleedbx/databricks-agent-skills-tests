@@ -10,7 +10,7 @@
 #    (the VM running, then the same). Containers run rootful through the root Podman socket, with no sudo, in the one
 #    store the databases use too.
 #    SWEEP=1 first removes what earlier runs left behind (sweep.sh --apply; runs younger than 2 hours are kept).
-# 2. zerobus-workspace-setup/scripts/check.sh: the Zerobus previews, and TCP to the endpoint from where the producer runs.
+# 2. zerobus-workspace-setup/scripts/check.py: the Zerobus previews, and TCP to the endpoint from where the producer runs.
 # 3. debezium-zerobus.sh for every source in SOURCES, in parallel, each on its own port (crdb 30026, yb 30031), each
 #    cleaning up after itself. SOURCES defaults to "crdb yb" on a VM, "crdb" on the laptop (its schema dump, through
 #    the volume, is CockroachDB only so far). MODEL (default shop) and SF go to every run: the source's schema, a
@@ -50,7 +50,7 @@ fi
 echo "commit $COMMIT${DIRTY:+ with uncommitted changes}; results in $RESULTS"
 
 # --- 2. the workspace
-bash skills/zerobus-workspace-setup/scripts/check.sh "$PROFILE" --interfaces "grpc$(case " $SOURCES " in (*" yb "*) echo ,kafka;; esac)" \
+python3 skills/zerobus-workspace-setup/scripts/check.py --profile "$PROFILE" --interfaces "grpc$(case " $SOURCES " in (*" yb "*) echo ,kafka;; esac)" \
   --from "$FROM" > "$RESULTS/check.txt" 2>&1; CHECK=$?
 grep -E '^(PASS|FAIL|WARN)' "$RESULTS/check.txt" | cut -c1-100
 

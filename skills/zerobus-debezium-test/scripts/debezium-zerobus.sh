@@ -9,9 +9,9 @@
 # Developer 14.10, its CDC API, ROUNDS=3 so far) or SOURCE=mysql (MySQL 8.4, its binlog; with APP=mautic
 # so far).
 # APP=mautic (SOURCE=mysql): the source is a real application's database, made by the application: Mautic installed
-#   into each database (mautic-source's setup.sh, its own schema and sample data), the model collected from it
+#   into each database (mautic-source's setup.py, its own schema and sample data), the model collected from it
 #   (lfc-source-statschema's collector), and in place of rounds 1 to 5, APP_ROUNDS (default 2) rounds of the app's own
-#   traffic (traffic.sh: page hits, form posts, contacts through the REST API, e-mails sent and opened, the cron jobs),
+#   traffic (traffic.py: page hits, form posts, contacts through the REST API, e-mails sent and opened, the cron jobs),
 #   each followed by silver and a digest of every table against every source. PLAN (default auto: cdc-table-plan's
 #   classify.py on the collected schema, with --review truth/<APP>.yaml) says what each table gets in silver; with
 #   PLAN_CHANGE=1 (the default) an edit of it after round 1 is applied (plan.py diff, then a full refresh of what it
@@ -187,7 +187,7 @@ SCHEMA_VIA=${SCHEMA_VIA:-$([ -n "${LIMA:-}" ] || [ "$SOURCE" = mysql ] || [ "$SO
 STATSCHEMA=${STATSCHEMA:-$PWD/../lfc-source-statschema/scripts}; DATAGEN=${DATAGEN:-$PWD/../lfc-source-datagen/scripts}
 HERE=$(cd "$(dirname "$CHECK")" && pwd)
 MODEL_YAML=$HERE/../models/$MODEL.yaml; [ -f "$MODEL_YAML" ] || MODEL_YAML=$STATSCHEMA/../schemas/$MODEL.yaml
-APPDIR=$HERE/../../$APP-source/scripts; [ -n "$APP" ] && { [ -x "$APPDIR/setup.sh" ] || { echo "APP=$APP: no $APP-source skill's setup.sh"; exit 2; }
+APPDIR=$HERE/../../$APP-source/scripts; [ -n "$APP" ] && { [ -f "$APPDIR/setup.py" ] || { echo "APP=$APP: no $APP-source skill's setup.py"; exit 2; }
   MODEL_YAML=$(mktemp -t app.XXXXXX); MIXF=$MODEL_YAML; echo "tables: []" > "$MODEL_YAML"; }   # collected once the app made it
 if [ -n "${MIX:-}" ]; then MODEL_YAML=$(mktemp -t mix.XXXXXX); MIXF=$MODEL_YAML; python3 -I "$HERE/mix-models.py" --tables "$MIX" --schemas "$STATSCHEMA/../schemas" > "$MODEL_YAML" || exit 2; fi
 [ -f "$MODEL_YAML" ] || { echo "MODEL $MODEL: no models/$MODEL.yaml, nor lfc-source-statschema schemas/$MODEL.yaml"; exit 2; }
@@ -443,11 +443,11 @@ elif [ "$SOURCE" = mysql ]; then
     python3 -I "$HERE/sources/audit-triggers.py" --dialect mysql "$MODEL_YAML" | src > "$W/cdc.out" 2>&1 || { echo "MySQL audit triggers in $SRC_DB failed: $(head -c 300 "$W/cdc.out")"; exit 2; }
   done; use 1
   else
-  # APP: the application into each database (its setup.sh on the host, a web container per database for its traffic)
-  COPYFILE_DISABLE=1 tar --no-xattrs -C "$APPDIR" -cf - setup.sh traffic.sh | vm "mkdir -p $RD/app && tar -xf - -C $RD/app" || { echo "$APP scripts copy failed"; exit 2; }
+  # APP: the application into each database (its setup.py on the host, a web container per database for its traffic)
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$APPDIR" -cf - setup.py traffic.py mautic_host.py | vm "mkdir -p $RD/app && tar -xf - -C $RD/app" || { echo "$APP scripts copy failed"; exit 2; }
   for i in $(seq 1 "$NSRC"); do use "$i"
     p=$((18100 + i)); while vm "ss -ltnH 'sport = :$p' | grep -q ." 2>/dev/null; do p=$((p + NSRC)); done; APORT[$i]=$p
-    T0=$SECONDS; r=$(vm "NET=$NET DB_HOST=mysql DB_PW_FILE=$RD/mysql.pw DIR=$RD/app/$i NAME=${APPC[$i]} PODMAN='$PODMAN' bash $RD/app/setup.sh $SRC_DB $p") \
+    T0=$SECONDS; r=$(vm "NET=$NET DB_HOST=mysql DB_PW_FILE=$RD/mysql.pw DIR=$RD/app/$i NAME=${APPC[$i]} PODMAN='$PODMAN' python3 $RD/app/setup.py $SRC_DB $p") \
       || { echo "$APP into $SRC_DB failed: $r"; exit 2; }
     echo "$r ($((SECONDS - T0))s)"
   done; use 1
@@ -660,7 +660,7 @@ FILLED=; for i in $(seq 1 "$NSRC"); do use "$i"; f=$(filled); FILLED="$FILLED${F
   # the key maxima, so the workload's new keys come after every generated one
   case $ROUNDS in 3|5) msql state | src > "$W/state-$i.tsv" || { echo "key maxima in $SRC_DB failed"; exit 2; };; esac; done
 use 1
-[ -n "$APP" ] && claim model-fill PASS "$APP installed by itself into $NSRC database(s) (mautic:install, then its fixtures: setup.sh), $NT tables, schema collected from ${SDB[1]} (collect-mysql.sql, to-canonical.py): $FILLED"
+[ -n "$APP" ] && claim model-fill PASS "$APP installed by itself into $NSRC database(s) (mautic:install, then its fixtures: setup.py), $NT tables, schema collected from ${SDB[1]} (collect-mysql.sql, to-canonical.py): $FILLED"
 [ -n "$APP" ] || claim model-fill PASS "$MODEL at SF $SF (shape.py, ddl.py$([ "$EMPTY" = 1 ] && echo ', no rows' || echo ', fill.py')$([ "$FKS" = 0 ] && echo ', no foreign keys')), $NSRC database(s): $FILLED"
 # the tables: every base table in the source schema (but the audit table, the history check's truth), so nothing below
 # names one; the model decides what they are (the same in every source). CockroachDB's client connects to defaultdb, so
@@ -1814,7 +1814,7 @@ if [ "$PHASE" -ge 2 ]; then
     # transaction (its GTID) in bronze
     local n=$1 i g got t0 out
     for i in $(seq 1 "$NSRC"); do use "$i"
-      out=$(vm "BASE=http://127.0.0.1:${APORT[$i]} AUTH='admin:Maut1cR0cks!' WEB=${APPC[$i]} PODMAN='$PODMAN' SEED=$n$i bash $RD/app/traffic.sh" 2>&1)
+      out=$(vm "BASE=http://127.0.0.1:${APORT[$i]} AUTH='admin:Maut1cR0cks!' WEB=${APPC[$i]} PODMAN='$PODMAN' SEED=$n$i python3 $RD/app/traffic.py" 2>&1)
       echo "$out" | grep -v ' ok$' | sed "s/^/  $SRC_DB: /"
       echo "$out" | grep -q -E 'failed$|[1-9][0-9]* failed' && observe "app-traffic-$n-$i" "$SRC_DB: $(echo "$out" | tr '\n' ';' | cut -c1-400)"
       GT[$i]=$(echo 'SELECT @@global.gtid_executed;' | src | tail -1 | grep -o -E '[0-9]+$')
@@ -2017,7 +2017,7 @@ fi
   echo "- Date (UTC): $(date -u +%F)"
   echo "- Source: $SRC_NAME $SRC_VERSION, image $SRC_IMAGE ($(vm "$PODMAN inspect -f '{{.ImageDigest}}' $SRCC"))"
   echo "- Sources: $NSRC database(s) on the one host ($(echo "${SDB[*]}" | tr ' ' ',')), merged by silver$([ "$NSRC" -gt 1 ] && echo ', keyed by _source'); bronze $BRONZE${BT:+ (silver reads $BT)}; schema drift: $ON_DRIFT"
-  if [ -n "$APP" ]; then echo "- Model: $APP, installed by itself ($(grep -o 'mautic:[0-9.]*-apache' "$APPDIR/setup.sh" | head -1 || true)), $NT tables, schema collected from ${SDB[1]}: $FILLED; plan: $PLAN"
+  if [ -n "$APP" ]; then echo "- Model: $APP, installed by itself ($(grep -o 'mautic:[0-9.]*-apache' "$APPDIR/setup.py" | head -1 || true)), $NT tables, schema collected from ${SDB[1]}: $FILLED; plan: $PLAN"
   else echo "- Model: $MODEL ($(basename "$(dirname "$MODEL_YAML")")/$(basename "$MODEL_YAML")) at SF $SF, filled by lfc-source-datagen's fill.py: $FILLED; gold: ${GOLD:-none}"; fi
   if [ "$SINK" = kafka ]; then
     echo "- Producer: Kafka Connect standalone, $CONNECT_IMAGE ($(vm "$PODMAN inspect -f '{{.ImageDigest}}' $DBZ")), no broker; Yugabyte connector $(basename "$YB_CONNECTOR_URL" .jar | sed 's/-jar-with-dependencies//'), pgoutput on a logical replication slot; StringifyField; into Zerobus's Kafka-compatible endpoint (one change-log table, VARIANT value)"
