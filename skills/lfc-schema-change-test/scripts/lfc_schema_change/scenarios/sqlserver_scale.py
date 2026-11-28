@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -37,12 +38,12 @@ def copy_name(model: str, i: int) -> str:
 
 
 def workload(r) -> dict:
-    """The workload file's exports. workload-env.sh validates it (it exits 2 with one line when the file breaks contract
+    """The workload file's exports. workload_env.py validates it (it exits 2 with one line when the file breaks contract
     1); LFC_WORKLOAD_ENV: where it is."""
-    exe = r.e.get("LFC_WORKLOAD_ENV") or str(SKILLS / "lfc-workload-contract/scripts/workload-env.sh")
-    p = subprocess.run([exe, r.e["WORKLOAD_JSON"]], capture_output=True, text=True, check=False)
+    exe = r.e.get("LFC_WORKLOAD_ENV") or str(SKILLS / "lfc-workload-contract/scripts/workload_env.py")
+    p = subprocess.run([sys.executable, exe, r.e["WORKLOAD_JSON"]], capture_output=True, text=True, check=False)
     if p.returncode:
-        raise r.Setup((p.stderr or p.stdout).strip()[-300:] or "workload-env.sh failed")
+        raise r.Setup((p.stderr or p.stdout).strip()[-300:] or "workload_env.py failed")
     return exports(p.stdout)
 
 
@@ -65,6 +66,7 @@ def run(r) -> None:
     if not r.e.get("WORKLOAD_JSON"):
         raise r.Setup("set WORKLOAD_JSON to a workload file (the workload.sh of lfc-source-datagen writes one)")
     r.keep_source = r.e.get("KEEP_SOURCE", "1") == "1"   # the shell's default: kept for the next run
+    r.owns_source = not r.keep_source   # its name has no epoch: KEEP_SOURCE=0 still makes it this run's to drop
     wl = workload(r)
     model, sf = wl["WL_MODEL"], wl["WL_SCALE"]
     copies = int(r.e.get("COPIES") or 10)
@@ -81,6 +83,8 @@ def run(r) -> None:
 
     # the source: reuse the kept database, or restore its backup, or build it
     have = tracked(r, name)
+    if have == "":   # no answer is not "incomplete": dropping would lose a build that can take hours
+        raise r.Setup(f"the source didn't answer how many tables of {name} are tracked; nothing was changed")
     if have == "-1" and can(r, f"SET NOCOUNT ON; RESTORE HEADERONLY FROM DISK = '{bak}';\n"):
         r.log(f"restoring {name} from {bak}")
         try:
@@ -89,6 +93,8 @@ def run(r) -> None:
             raise r.Setup(f"restore failed: {grep1(output_of(e), 'Msg', 300)}")
         quiet(r, "EXEC sys.sp_cdc_add_job @job_type = 'capture'; EXEC sys.sp_cdc_add_job @job_type = 'cleanup';\n")
         have = tracked(r, name)
+        if have == "":
+            raise r.Setup(f"the source didn't answer after restoring {name}; nothing was dropped")
     # the tracked count covers every tracked table (the utility objects track their DDL audit table too)
     reused = num(have) >= total
     if reused:

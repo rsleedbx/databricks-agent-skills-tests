@@ -131,7 +131,7 @@ class Run:
     @property
     def src_owned(self) -> bool:
         """This run made the source database (its name ends in the run's epoch)."""
-        return self.db.name.endswith(f"_{self.epoch}")
+        return getattr(self, "owns_source", False) or self.db.name.endswith(f"_{self.epoch}")
 
     # ---- SQL
     def q(self, sql: str) -> str:
