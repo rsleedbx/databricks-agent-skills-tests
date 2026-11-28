@@ -10,16 +10,16 @@ Each section below is one task with its script; use the ones you need, in any or
 
 | Task | Script |
 |---|---|
-| [Try custom report definitions](#try-custom-report-definitions) | [probe.sh](scripts/probe.sh) |
-| [Create a pipeline](#create-a-pipeline) | [pipeline.sh](scripts/pipeline.sh) |
-| [Run, schedule](#run-and-schedule) | [run.sh](scripts/run.sh), [schedule.sh](scripts/schedule.sh) |
-| [List updates: timing, tables, errors](#list-updates-timing-tables-errors) | [report.sh](scripts/report.sh) |
-| [Map to the Fivetran schema](#map-to-the-fivetran-schema) | [schema.sh](scripts/schema.sh), [schema-diff.py](scripts/schema-diff.py), [fivetran-doc-schema.py](scripts/fivetran-doc-schema.py) |
-| [Count rows and metrics on two landings](#count-rows-and-metrics-on-two-landings) | [row-parity.sh](scripts/row-parity.sh) |
-| [Cost](#cost) | [cost.sh](scripts/cost.sh) |
-| [Clean up](#clean-up) | [cleanup.sh](scripts/cleanup.sh) |
+| [Try custom report definitions](#try-custom-report-definitions) | [probe.py](scripts/probe.py) |
+| [Create a pipeline](#create-a-pipeline) | [pipeline.py](scripts/pipeline.py) |
+| [Run, schedule](#run-and-schedule) | [run.py](scripts/run.py), [schedule.py](scripts/schedule.py) |
+| [List updates: timing, tables, errors](#list-updates-timing-tables-errors) | [report.py](scripts/report.py) |
+| [Map to the Fivetran schema](#map-to-the-fivetran-schema) | [schema.py](scripts/schema.py), [schema-diff.py](scripts/schema-diff.py), [fivetran-doc-schema.py](scripts/fivetran-doc-schema.py) |
+| [Count rows and metrics on two landings](#count-rows-and-metrics-on-two-landings) | [row_parity.py](scripts/row_parity.py) |
+| [Cost](#cost) | [cost.py](scripts/cost.py) |
+| [Clean up](#clean-up) | [cleanup.py](scripts/cleanup.py) |
 
-Every script takes the CLI profile first, prints its usage when run without arguments, and prints the workspace link of every pipeline, job and schema it creates. They need the Databricks CLI, `jq`, and `python3` for the two Python scripts. The SQL ones use a SQL warehouse (`--warehouse <id>`; otherwise the first running serverless one).
+Every script is Python 3 with the `databricks-sdk` (the workspace's REST API through [lfc-rest](../lfc-rest/SKILL.md)): no Databricks CLI, no `jq`. On a laptop `--profile <name>` picks the workspace (or `PROFILE`); in a workspace leave it out, and the script signs in as the workspace's own identity. Each script also has `main([...])`, so a notebook can call it. Run one with no arguments for its usage. Each prints the workspace link of every pipeline, job and schema it creates. The SQL ones use a SQL warehouse (`--warehouse <id>`; otherwise the first running serverless one).
 
 ## What Lakeflow Connect does, and what you specify
 
@@ -48,24 +48,24 @@ P=<profile>; CONN=<connection>; ACCT=act_<id>; CAT=<catalog>; SCH=<schema>
 
 ## Try custom report definitions
 
-Meta accepts only some breakdown combinations together. A custom report that asks for another one fails its table with `[META_ADS_SOURCE_API_ERROR] An error occurred in the Meta Ads API call. Facebook trace id ...`, which doesn't name the breakdowns, and the update is FAILED. `probe.sh` runs one or more `custom_report_options` files (examples in [references](references/)) in a throwaway pipeline over the last 7 days, each in its own table, then deletes it:
+Meta accepts only some breakdown combinations together. A custom report that asks for another one fails its table with `[META_ADS_SOURCE_API_ERROR] An error occurred in the Meta Ads API call. Facebook trace id ...`, which doesn't name the breakdowns, and the update is FAILED. `probe.py` runs one or more `custom_report_options` files (examples in [references](references/)) in a throwaway pipeline over the last 7 days, each in its own table, then deletes it:
 
 ```bash
-$S/probe.sh $P --connection $CONN --account $ACCT --catalog $CAT --schema ${SCH}_probe report1.json report2.json ...
+python3 $S/probe.py --profile $P --connection $CONN --account $ACCT --catalog $CAT --schema ${SCH}_probe report1.json report2.json ...
 #   cr_report1  COMPLETED  rows=-
 #   cr_report2  FAILED  META_ADS_SOURCE_API_ERROR  Meta trace id <trace-id>
 ```
 
-[references/meta-breakdowns.tsv](references/meta-breakdowns.tsv) lists the combinations Meta publishes and those the prebuilt reports use; `pipeline.sh` warns about any other. `country` with `publisher_platform` is not in Meta's list, and it failed; each of them alone completed. Sets marked `tested` there completed, including the hourly breakdown `hourly_stats_aggregated_by_advertiser_time_zone` (`time_increment` has no hourly value).
+[references/meta-breakdowns.tsv](references/meta-breakdowns.tsv) lists the combinations Meta publishes and those the prebuilt reports use; `pipeline.py` warns about any other. `country` with `publisher_platform` is not in Meta's list, and it failed; each of them alone completed. Sets marked `tested` there completed, including the hourly breakdown `hourly_stats_aggregated_by_advertiser_time_zone` (`time_increment` has no hourly value).
 
 A custom report's columns are fixed: `impressions`, `clicks`, `spend`, `reach`, `actions`, `action_values`, plus the ids, the dates, `insight_id`, `breakdown_hash` and the breakdown columns. `custom_report_options` has no field list; other metrics (video, ROAS, `cpm`) are in the prebuilt reports (the reference lists each one's metric set) or `ad_insights`.
 
 ## Create a pipeline
 
 ```bash
-$S/pipeline.sh $P --connection $CONN --account $ACCT --catalog $CAT --schema $SCH --name <name> \
+python3 $S/pipeline.py --profile $P --connection $CONN --account $ACCT --catalog $CAT --schema $SCH --name <name> \
   --scd2 ads,ad_sets,campaigns                       # default tables: the 8 documented objects
-$S/pipeline.sh $P --connection $CONN --account $ACCT --catalog $CAT --schema $SCH --name <name> \
+python3 $S/pipeline.py --profile $P --connection $CONN --account $ACCT --catalog $CAT --schema $SCH --name <name> \
   --tables ad_insights,basic_campaign_report,delivery_platform_report \
   --custom-report custom_report_country=$S/../references/custom-report-country.json \
   --start-date <YYYY-MM-DD> --lookback <days>
@@ -80,28 +80,28 @@ $S/pipeline.sh $P --connection $CONN --account $ACCT --catalog $CAT --schema $SC
 ## Run and schedule
 
 ```bash
-$S/run.sh $P <pipeline-id>                      # one update, waits, then report.sh for it; exit 1 unless COMPLETED
-$S/run.sh $P <pipeline-id> --full-refresh ads   # full refresh of some tables (or all, without a list)
-$S/schedule.sh $P <pipeline-id> --cron "0 0 6 * * ?" --tz <zone> --email <address>   # --paused to create it paused
+python3 $S/run.py <pipeline-id> --profile $P    # one update, waits, then report.py for it; exit 1 unless COMPLETED
+python3 $S/run.py <pipeline-id> --profile $P --full-refresh ads   # full refresh of some tables (or all, without a list)
+python3 $S/schedule.py <pipeline-id> --profile $P --cron "0 0 6 * * ?" --tz <zone> --email <address>   # --paused to create it paused
 ```
 
-After a failed update the pipeline starts a retry of its own (cause `RETRY_ON_FAILURE`); `run.sh` says so. A table that fails on every update fails the retry and every scheduled run too.
+After a failed update the pipeline starts a retry of its own (cause `RETRY_ON_FAILURE`); `run.py` says so. A table that fails on every update fails the retry and every scheduled run too.
 
 ## List updates: timing, tables, errors
 
 ```bash
-$S/report.sh $P <pipeline-id> --days 7 --tz <zone> --tables [--counts] [--by HH:MM]
+python3 $S/report.py <pipeline-id> --profile $P --days 7 --tz <zone> --tables [--counts] [--by HH:MM]
 ```
 
-- **One line per update:** start, end, minutes, state, cause (`API_CALL` from `run.sh`, `JOB_TASK` from a job, `RETRY_ON_FAILURE` from the pipeline), and error classes with counts. The error classes are the bracketed codes in the update's WARN and ERROR events (`META_ADS_RATE_LIMIT_EXCEEDED`, `META_ADS_REQUESTED_DATA_LIMIT_EXCEEDED`, ...). An error event without a bracketed code isn't counted (the update's state still shows FAILED). A rate limit the connector's retries absorbed leaves no error event.
+- **One line per update:** start, end, minutes, state, cause (`API_CALL` from `run.py`, `JOB_TASK` from a job, `RETRY_ON_FAILURE` from the pipeline), and error classes with counts. The error classes are the bracketed codes in the update's WARN and ERROR events (`META_ADS_RATE_LIMIT_EXCEEDED`, `META_ADS_REQUESTED_DATA_LIMIT_EXCEEDED`, ...). An error event without a bracketed code isn't counted (the update's state still shows FAILED). A rate limit the connector's retries absorbed leaves no error event.
 - **`--tables`:** each table's last status and rows written. `-` means the event has no row metric, which is common in the API's events; `--counts` adds each table's current row count from SQL.
 - **`--by HH:MM`:** one line per day: yes if any update completed by that time of day, even when a later one failed.
 
 ## Map to the Fivetran schema
 
 ```bash
-$S/schema.sh $P $CAT.$SCH > lfc.tsv                           # the Lakeflow Connect landing
-$S/schema.sh $P <fivetran_catalog>.<fivetran_schema> > ft.tsv  # a Fivetran landing in the same metastore
+python3 $S/schema.py --profile $P $CAT.$SCH > lfc.tsv                           # the Lakeflow Connect landing
+python3 $S/schema.py --profile $P <fivetran_catalog>.<fivetran_schema> > ft.tsv  # a Fivetran landing in the same metastore
 python3 $S/fivetran-doc-schema.py > ft-doc.tsv                 # or Fivetran's documented schema
 python3 $S/schema-diff.py --lfc lfc.tsv --fivetran ft.tsv --mapping <column-mapping.yaml> --out diff.tsv
 python3 $S/schema-diff.py --lfc lfc.tsv --fivetran ft.tsv --tables-map $S/../references/fivetran-tables.tsv --out diff.tsv
@@ -116,7 +116,7 @@ With a column mapping (rows `{fivetran: table.column, lfc: table.column or null,
 ## Count rows and metrics on two landings
 
 ```bash
-$S/row-parity.sh $P --fivetran <ft_cat>.<ft_schema> --lfc $CAT.$SCH --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
+python3 $S/row_parity.py --profile $P --fivetran <ft_cat>.<ft_schema> --lfc $CAT.$SCH --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
   --report <fivetran_report>=<lfc_report> --object ad_history=ads --object campaign_history=campaigns [--target <pct>]
 ```
 
@@ -125,7 +125,7 @@ For each day in the range: rows, `spend` and `impressions` (`--metrics`) on both
 ## Cost
 
 ```bash
-$S/cost.sh $P <pipeline-id>[,<pipeline-id>...] --since <YYYY-MM-DD>
+python3 $S/cost.py <pipeline-id>[,<pipeline-id>...] --profile $P --since <YYYY-MM-DD>
 ```
 
 - **DBUs per day and SKU.** The totals are split into the free-tier SKU (`LAKEFLOW_CONNECT_FREE_USAGE`) and billed DBUs at list price, with the daily average and 30 times it.
@@ -135,5 +135,5 @@ $S/cost.sh $P <pipeline-id>[,<pipeline-id>...] --since <YYYY-MM-DD>
 ## Clean up
 
 ```bash
-$S/cleanup.sh $P --job <job-id> --pipeline <id> --pipeline <id> --drop-schema $CAT.$SCH   # asks first; --yes to skip
+python3 $S/cleanup.py --profile $P --job <job-id> --pipeline <id> --pipeline <id> --drop-schema $CAT.$SCH   # asks first; --yes to skip
 ```

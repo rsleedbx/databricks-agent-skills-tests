@@ -89,7 +89,7 @@ defaults:
     value: "CURRENT, except the Kafka connector (Beta), which runs on PREVIEW"
     why: "A Beta connector is only on the PREVIEW channel"
     in:
-      - {file: skills/lfc-kafka-freshness-test/scripts/pipeline.sh, has: 'channel: "PREVIEW"'}
+      - {file: skills/lfc-kafka-freshness-test/scripts/pipeline.py, has: '"channel": "PREVIEW"'}
   - id: data
     area: Test data
     value: "Generated inside the database: 1,000,000 rows a table on PostgreSQL, 100,000 on MySQL (ROWS), TPC models at scale factor 1"

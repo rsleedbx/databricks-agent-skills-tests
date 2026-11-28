@@ -1,5 +1,5 @@
 # Breakdown sets Meta's Insights API accepts together (breakdowns only; action breakdowns such as action_type go in
-# action_breakdowns). One set per line, names sorted and comma-joined; "-" is no breakdown. pipeline.sh warns when a
+# action_breakdowns). One set per line, names sorted and comma-joined; "-" is no breakdown. pipeline.py warns when a
 # custom report asks for a set not listed here, because Meta rejects such a request and the pipeline only reports
 # META_ADS_SOURCE_API_ERROR with a Facebook trace id.
 # Sources:
