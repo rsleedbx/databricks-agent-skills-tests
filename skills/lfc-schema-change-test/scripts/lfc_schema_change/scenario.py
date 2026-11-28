@@ -12,7 +12,8 @@ Settings (environment, as the shell scripts took them): PROFILE (the laptop's wo
 workspace: the notebook's own login), CATALOG, and the source: SOURCE_JSON (a contract,
 lfc-source-contract) or SRC_SQL + CONN_USER + CONNECTION. MODE (standard | integrated), GATEWAY_WAIT (90 s after a source
 change), GATEWAY_COMPUTE (serverless | classic), PIPELINE_CONF (JSON), PIPELINE_CONTINUOUS, EARLY_STOP (1), PREFIX,
-WAREHOUSE, LFC_DEADLINE / LFC_DEADLINE_MIN, KEEP (1: leave everything), KEEP_DAYS (14; 0 deletes at the end),
+WAREHOUSE, LFC_DEADLINE / LFC_DEADLINE_MIN, FOLLOW_RETRIES (1: how many of the pipeline's own retries after a failure
+are followed), KEEP (1: leave everything), KEEP_DAYS (14; 0 deletes at the end),
 KEEP_SOURCE, OUT, DIAGRAM (1), RECORD (1), SRC_ENV (a command printing the source's environment, one fact a line).
 Only SQL Server sources so far (ENGINE=sqlserver); the PostgreSQL scenarios still run on lib.sh.
 """
@@ -269,6 +270,10 @@ class Run:
         """Wait for update u and the updates the pipeline starts after it (see update)."""
         ids, chain, self.early = [], [], False
         early_stop = self.mode == "integrated" and self.e.get("EARLY_STOP", "1") == "1"
+        # the updates the pipeline starts itself: SCHEMA_CHANGE (integrated CDC's recovery) is always followed; a
+        # RETRY_ON_FAILURE after a failure only FOLLOW_RETRIES times (1): an error that is the step's answer (a denied
+        # permission) is retried with growing waits, and waiting out every retry adds an hour a step for nothing
+        max_retries, retries = int(self.e.get("FOLLOW_RETRIES") or 1), 0
         while True:
             ids.append(u)
             t0, prev, stable, note, state = self.clock(), None, 0, "", ""
@@ -301,6 +306,13 @@ class Run:
             nxt = pipeline.newest_update(self.api, self.ap)
             if not nxt or nxt == u:
                 break
+            if pipeline.get_update(self.api, self.ap, nxt).get("cause") == "RETRY_ON_FAILURE":
+                retries += 1
+                if retries > max_retries:   # the same failure again: stop the retries, the step's answer is in
+                    pipeline.stop(self.api, self.ap)
+                    self.stopped(nxt, every)
+                    chain.append(f"RETRY_ON_FAILURE stopped (more than {max_retries} retries followed)")
+                    break
             u = nxt
         self.state, self.chain = state, " -> ".join(chain)
         evs = watch.events(self.api, self.ap, max_events=1000)

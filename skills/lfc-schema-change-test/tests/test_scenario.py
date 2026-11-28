@@ -239,6 +239,17 @@ class Updates(unittest.TestCase):
         self.assertEqual(r.expect("2", "SELECT x"), "2")
         self.assertEqual((r.last_events, r.errs, r.state, r.early), (["kept"], ["X.PRIMARY_KEY_CHANGE"], "RUNNING", True))
 
+    def test_a_failure_retried_again_and_again_is_followed_once_then_stopped(self):
+        api = Api(updates={"u1": ["FAILED"], "u2": ["FAILED"], "u3": ["FAILED"], "u4": ["FAILED"]},
+                  follow={"u1": "u2", "u2": "u3", "u3": "u4"})
+        r = run_of(api)
+        r.ap = "ap1"
+        with mock.patch.object(r, "stopped", return_value="CANCELED"):
+            r.update()
+        self.assertEqual(r.chain, "API_CALL FAILED -> RETRY_ON_FAILURE FAILED -> RETRY_ON_FAILURE stopped (more than 1 "
+                         "retries followed)")
+        self.assertTrue(any(p.endswith("/stop") for _, p, _, _ in api.calls))
+
     def test_refused_start_with_nothing_running_is_the_result(self):
         api = Api(updates={"u1": ["COMPLETED"]}, refuse_start=True)
         api.current = "u1"                       # the newest is finished: not this step's update
