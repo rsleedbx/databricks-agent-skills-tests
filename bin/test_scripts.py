@@ -610,6 +610,9 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "zerobus-sdk-freshness-test/tests/test_scripts.py"])
     s.check("zerobus-debezium-test canonical_sql: the column SQL the scripts share, against the copies it replaced",
             ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_canonical_sql.py"])
+    s.check("zerobus-debezium-test short(): an empty log and an unreadable manifest are short, a full log is not (the "
+            "script's own function, faked counts)",
+            ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_expect.py"])
     s.check("pipeline-diagram.py on saved pipeline JSON (gateway on an AG, integrated, Kafka)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-pipeline-diagram/tests/test_pipeline_diagram.py"])
     s.check("lfc_medallion merge_route: one route per table across sources, last run's routes, the plan written, released and merged; merged_tables; the entry point (stubs)",
