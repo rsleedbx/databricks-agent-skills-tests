@@ -66,7 +66,6 @@ def run(r) -> None:
     if not r.e.get("WORKLOAD_JSON"):
         raise r.Setup("set WORKLOAD_JSON to a workload file (the workload.sh of lfc-source-datagen writes one)")
     r.keep_source = r.e.get("KEEP_SOURCE", "1") == "1"   # the shell's default: kept for the next run
-    r.owns_source = not r.keep_source   # its name has no epoch: KEEP_SOURCE=0 still makes it this run's to drop
     wl = workload(r)
     model, sf = wl["WL_MODEL"], wl["WL_SCALE"]
     copies = int(r.e.get("COPIES") or 10)
@@ -95,6 +94,8 @@ def run(r) -> None:
         have = tracked(r, name)
         if not re.fullmatch(r"-?\d+", have):
             raise r.Setup(f"the source didn't answer after restoring {name}; nothing was dropped")
+    # the count is clear from here: KEEP_SOURCE=0 makes the database this run's to drop (its name has no epoch)
+    r.owns_source = not r.keep_source
     # the tracked count covers every tracked table (the utility objects track their DDL audit table too)
     reused = num(have) >= total
     if reused:

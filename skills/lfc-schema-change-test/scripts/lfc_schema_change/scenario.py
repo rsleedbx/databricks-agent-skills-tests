@@ -306,7 +306,9 @@ class Run:
             nxt = pipeline.newest_update(self.api, self.ap)
             if not nxt or nxt == u:
                 break
-            if pipeline.get_update(self.api, self.ap, nxt).get("cause") == "RETRY_ON_FAILURE":
+            if pipeline.get_update(self.api, self.ap, nxt).get("cause") != "RETRY_ON_FAILURE":
+                retries = 0         # a new start (SCHEMA_CHANGE): its failure gets its own retry
+            else:
                 retries += 1
                 if retries > max_retries:   # the same failure again: stop the retries, the step's answer is in
                     pipeline.stop(self.api, self.ap)
