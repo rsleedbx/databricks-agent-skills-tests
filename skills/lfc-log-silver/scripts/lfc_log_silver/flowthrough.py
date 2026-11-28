@@ -251,7 +251,8 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     from lfc_change_source import land
     from lfc_routing import routing
     prev = load(session, schema)
-    names = [n for n in sources if n in prev and sources[n].keys]
+    # pinned only: a table observe() still holds may have no snapshot yet, and its view is recreated without a position
+    names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"]
     due: dict = {"compact": {}, "checkpoint": {}}
     skipped = {}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():

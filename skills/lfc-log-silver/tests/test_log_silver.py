@@ -269,11 +269,12 @@ class Checkpoint(unittest.TestCase):
         state = {n: ({"silver": m, "snapshot_table": f"`c`.`snap`.`{n}`", "checkpoint": {
             **pos, "snapshot_table": f"`c`.`snap`.`{n}`"}}, 10, 1000.0) for n, m in
                  (("hot", "view"), ("churn", "merge_changed"), ("quiet", "view"), ("piped", "auto_cdc"),
-                  ("staged", "view"), ("moved", "view"))}
+                  ("staged", "view"), ("moved", "view"), ("held", "view"))}
         # (rows, events, distinct keys) after the snapshot: hot repeats keys, churn changed most of its rows
         numbers = {"hot": (1_000_000, 500_000, 1_000), "churn": (200_000, 150_000, 150_000),
                    "quiet": (1_000_000, 10, 10), "piped": (1_000_000, 600_000, 600_000), "staged": (1_000_000, 0, 0),
-                   "moved": (1_000_000, 500_000, 1_000)}
+                   "moved": (1_000_000, 500_000, 1_000), "held": (0, 500_000, 500_000)}
+        state["held"][0]["why"] = "observing"                                        # observe() still holds it
         seen = []
 
         def sql(q):

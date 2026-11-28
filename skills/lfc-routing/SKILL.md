@@ -40,8 +40,8 @@ decision on a group, a mapping override too, applies to every member.
 
 **Upkeep: compact or checkpoint.** `routing.upkeep(rows, events, keys, policy)` from a table's snapshot rows and
 its log's events and distinct changed keys since that snapshot: a checkpoint once the changed keys pass
-`checkpoint_share` of the rows, else a compaction once each changed key has `compact_repeats` events (not for a history
-table), nothing under `upkeep_min_events`; neither for an AUTO CDC table (its pipeline streams the log). lfc-log-silver `flowthrough.upkeep` measures and
+`checkpoint_share` of the rows, else a compaction once each changed key has `compact_repeats` events, nothing under
+`upkeep_min_events`; neither for an AUTO CDC table (its pipeline streams the log) or a history table. lfc-log-silver `flowthrough.upkeep` measures and
 runs it ([docs/design.md](../../docs/design.md#where-flowthrough-fits-poorly): where neither saves a whole copy).
 
 **Rounds from the tables.** [rounds.py](scripts/lfc_routing/rounds.py) runs a round (step 4) when a row is added to
