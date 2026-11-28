@@ -69,7 +69,7 @@ def counts(session, sources: dict) -> dict:
 def route_dict(r) -> dict:
     return {"class": r.cls, "log": r.log, "shards": r.shards, "silver": r.silver,
             "group": r.group, "why": r.why,
-            "snapshot_by": r.snapshot_by}
+            "snapshot_by": r.snapshot_by, "history": bool(getattr(r, "history", False))}
 
 
 def _drop(session, schema: str, names: list, kind: str) -> None:
@@ -250,16 +250,21 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     "checkpointed": checkpoint()'s}."""
     from lfc_change_source import land
     from lfc_routing import routing
+
+    from .history import SUFFIX
     prev = load(session, schema)
     # pinned only: a table observe() still holds may have no snapshot yet, and its view is recreated without a position
     names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"]
     due: dict = {"compact": {}, "checkpoint": {}}
     skipped = {}
+    # a table with a history table counts as history, whichever runner made it (planned's too)
+    kept = {r[1] for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():
         if keys is None:
             skipped[n] = "its source counts no changed keys"
             continue
-        history = policy.history == "all" or n in policy.history
+        history = (policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
+                   or f"{n}{SUFFIX}" in kept)
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
         if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
             skipped[n] = f"compaction due ({why}), but it reads several logs"

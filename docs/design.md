@@ -102,16 +102,23 @@ they change in. That's primary-key order when the table is written in key order 
 whose changes follow time (new orders, recent rows). Deletion vectors don't change it: a file whose deletion vector
 changed is copied again.
 
+What a whole copy costs is the table's bytes, its rows times its width, so width decides as much as the change
+pattern:
+
 | Table | Upkeep | Fit |
 |---|---|---|
 | Changes follow its layout (appends, recent rows, key ranges) | the clone copies the few files touched | good |
-| A few keys changed over and over (counters, status rows) | compaction cuts the log to a row a key; checkpoints are rare | good |
-| Big, and many distinct keys changed at random all the time (balances, inventory, session state over a large key space) | every checkpoint copies the whole table; between them the log is large, so silver must be a MERGE or AUTO CDC | poor |
+| A few keys changed over and over (counters, status rows), any width | compaction cuts the log to a row a key; the changed keys stay few, so a checkpoint is rare | good |
+| Narrow (a normalized table), random keys changed all the time | every checkpoint copies the whole table, but the table is small | fine |
+| Wide (a denormalized table, hundreds to 1,000 columns) with many rows, and changes reaching new random keys all the time | every checkpoint copies the whole wide table; between them the log is large (each event a whole wide row), so silver must be a MERGE or AUTO CDC | poor |
 
-For the poor case FlowThrough costs about what Lakeflow Connect's applier does: a materialized table kept every round,
-plus a whole copy each time the changed keys pass the share (with a 50% share, about two bytes written for each byte
-of rows changed). What it still keeps is the log, so it needs no source re-read and downstream history survives. A
-higher `checkpoint_share` writes less often, and the log grows instead.
+The poor case needs both: the bytes (wide and many rows) and distinct changed keys that keep growing across the files.
+If the same random keys keep changing, the changed keys stay few: compaction handles it and the checkpoint stays rare.
+There FlowThrough costs about what Lakeflow Connect's applier does: a materialized table kept every round, plus a whole
+copy each time the changed keys pass the share (with a 50% share, about two bytes written for each byte of rows
+changed). What it still keeps is the log, so it needs no source re-read and downstream history survives. A higher
+`checkpoint_share` writes less often, and the log grows instead. Such a table is usually better ingested normalized
+(the source's narrow tables) and denormalized in gold, where only the rows it joins change.
 
 ## Layers
 
