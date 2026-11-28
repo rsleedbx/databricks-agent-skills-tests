@@ -120,6 +120,8 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(up(0, 200_000, 200_000), "checkpoint")              # built from the log alone
         self.assertEqual(up(1_000_000, 900_000, 1_000, history=True), "")    # every version read: not compacted
         self.assertEqual(up(1_000_000, 900_000, 1_000, silver="auto_cdc"), "")   # a pipeline streams its log
+        self.assertEqual(up(1_000_000, 600_000, 600_000, silver="auto_cdc"), "")   # nor checkpointed and trimmed
+        self.assertEqual(up(1_000_000, 600_000, 600_000, history=True), "checkpoint")   # its history table keeps it
         self.assertEqual(up(1_000_000, 2_000_000, 600_000), "checkpoint")    # past the share wins over repeats
         _, why = routing.upkeep(1_000_000, 900_000, 1_000, p)
         self.assertIn("900.0 a key", why)

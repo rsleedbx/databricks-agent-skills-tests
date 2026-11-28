@@ -223,33 +223,40 @@ def _by_log(sources: dict, names) -> dict:
     return out
 
 
-def since(session, sources: dict, prev: dict, names: list, threads: int = 16) -> dict:
+def since(session, sources: dict, prev: dict, names: list, threads: int = 16, extra: dict | None = None) -> dict:
     """{name: (rows, events, keys)}: its snapshot table's rows (0: none, built from the log alone) and its log's change
-    events and distinct changed keys after that snapshot's position (the source's stats), `threads` at once."""
+    events and distinct changed keys after that snapshot's position (snapshot_of, extra as step()'s), from the source's
+    stats (keys None: a source that doesn't count them), `threads` at once."""
     from concurrent.futures import ThreadPoolExecutor
 
     def one(n):
-        snap = snapshot_of(prev, n)
+        snap = snapshot_of(prev, n, extra)
         rows = int(session.sql(f"SELECT count(*) FROM {snap['snapshot_table']}").collect()[0][0]) \
             if snap.get("snapshot_table") else 0
         st = sources[n].stats(session, snap.get("position"))
-        return n, (rows, st.change_rows or 0, st.changed_keys or 0)
+        return n, (rows, st.change_rows or 0, st.changed_keys)
     with ThreadPoolExecutor(threads) as pool:
         return dict(pool.map(one, names))
 
 
-def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: int = 16) -> dict:
+def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: int = 16,
+           extra: dict | None = None) -> dict:
     """Each pinned keyed table's upkeep at `to` (a position every table's silver has reached: run after step() with
     the same `to`), by lfc-routing routing.upkeep on since()'s numbers: the logs of the tables due a compaction
     compacted (lfc_change_source land.compact, one statement a log), then the tables due a checkpoint checkpointed
-    (checkpoint(), the log trimmed). No source read (docs/design-no-full-refresh.md, what a checkpoint costs).
-    {"compact": {name: why}, "checkpoint": {name: why}, "compacted": rows deleted, "checkpointed": checkpoint()'s}."""
+    (checkpoint(), the log trimmed). No source read (docs/design-no-full-refresh.md, what a checkpoint costs). extra:
+    step()'s. {"compact": {name: why}, "checkpoint": {name: why}, "unmeasured": [names whose source doesn't count
+    changed keys], "compacted": rows deleted, "checkpointed": checkpoint()'s}."""
     from lfc_change_source import land
     from lfc_routing import routing
     prev = load(session, schema)
     names = [n for n in sources if n in prev and sources[n].keys]
     due: dict = {"compact": {}, "checkpoint": {}}
-    for n, (rows, events, keys) in since(session, sources, prev, names, threads).items():
+    unmeasured = []
+    for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():
+        if keys is None:
+            unmeasured.append(n)
+            continue
         history = policy.history == "all" or n in policy.history
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
         if what:
@@ -263,7 +270,7 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
                                                                                        due["compact"]}), state[names[0]][2])
     ck = checkpoint(session, schema, sources, to, into, list(due["checkpoint"]), threads=threads) \
         if due["checkpoint"] else {"tables": 0, "seconds": 0.0, "trimmed": 0}
-    return {**due, "compacted": compacted, "checkpointed": ck}
+    return {**due, "unmeasured": sorted(unmeasured), "compacted": compacted, "checkpointed": ck}
 
 def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int) -> None:
     """Keyless tables on their first round as append (after observe's view, or a route's object from before): the

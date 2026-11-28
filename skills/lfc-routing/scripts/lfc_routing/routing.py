@@ -171,7 +171,7 @@ def plan(tables: dict, policy: Policy, reads_per_day: dict | None = None) -> dic
     return routes
 
 
-NO_COMPACT = ("auto_cdc",)   # its pipeline streams the log and keeps its own state: its events aren't cut
+NO_UPKEEP = ("auto_cdc",)   # its pipeline streams the log: no event it may not have read is cut or trimmed
 
 
 def upkeep(rows: int, events: int, keys: int, policy: Policy, silver: str = "", history: bool = False) -> tuple:
@@ -179,15 +179,16 @@ def upkeep(rows: int, events: int, keys: int, policy: Policy, silver: str = "", 
     snapshot (docs/design-no-full-refresh.md, what a checkpoint costs): ("checkpoint" | "compact" | "", why).
     A checkpoint once the changed keys pass checkpoint_share of the rows (a whole copy, from silver); else a compaction
     once each changed key has compact_repeats events or more (costs the log, not the table); nothing below
-    upkeep_min_events. A table whose every version is read (history) or that a pipeline streams isn't compacted."""
-    if events < policy.upkeep_min_events or keys <= 0:
+    upkeep_min_events. A table that a pipeline streams gets neither (its progress isn't known here); one whose every
+    version is read (history) isn't compacted (its history table keeps what a checkpoint's trim removes)."""
+    if events < policy.upkeep_min_events or keys <= 0 or silver in NO_UPKEEP:
         return "", ""
     share = keys / rows if rows > 0 else math.inf
     if share >= policy.checkpoint_share:
         of = f"{share:.0%} of {rows:,} rows" if rows > 0 else "no snapshot rows"
         return "checkpoint", f"{keys:,} keys changed, {of} (at {policy.checkpoint_share:.0%})"
     repeats = events / keys
-    if repeats >= policy.compact_repeats and not history and silver not in NO_COMPACT:
+    if repeats >= policy.compact_repeats and not history:
         return "compact", f"{events:,} events for {keys:,} keys, {repeats:,.1f} a key (at {policy.compact_repeats:g})"
     return "", ""
 

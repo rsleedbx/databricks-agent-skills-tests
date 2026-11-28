@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-routing", "scripts"))
 from lfc_routing import routing  # noqa: E402
-from lfc_change_source.contract import Position  # noqa: E402
+from lfc_change_source.contract import Position, Stats  # noqa: E402
 from lfc_change_source.gateway_log import from_gateway  # noqa: E402
 from lfc_log_silver import silver  # noqa: E402
 
@@ -267,10 +267,11 @@ class Checkpoint(unittest.TestCase):
         pos = {"kind": "gateway_cursor", "position": "05"}
         state = {n: ({"silver": m, "snapshot_table": f"`c`.`snap`.`{n}`", "checkpoint": {
             **pos, "snapshot_table": f"`c`.`snap`.`{n}`"}}, 10, 1000.0) for n, m in
-                 (("hot", "view"), ("churn", "merge_changed"), ("quiet", "view"), ("piped", "auto_cdc"))}
+                 (("hot", "view"), ("churn", "merge_changed"), ("quiet", "view"), ("piped", "auto_cdc"),
+                  ("staged", "view"))}
         # (rows, events, distinct keys) after the snapshot: hot repeats keys, churn changed most of its rows
         numbers = {"hot": (1_000_000, 500_000, 1_000), "churn": (200_000, 150_000, 150_000),
-                   "quiet": (1_000_000, 10, 10), "piped": (1_000_000, 500_000, 1_000)}
+                   "quiet": (1_000_000, 10, 10), "piped": (1_000_000, 600_000, 600_000), "staged": (1_000_000, 0, 0)}
         seen = []
 
         def sql(q):
@@ -286,9 +287,12 @@ class Checkpoint(unittest.TestCase):
                 rows = []
             return types.SimpleNamespace(collect=lambda: rows)
         sources = {n: src(n) for n in state}
+        sources["staged"] = types.SimpleNamespace(keys=["id"], fq=LOG, destination="db.s.staged",   # counts no keys
+                                                  stats=lambda s, after: Stats(500_000, None, None))
         got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", sources, routing.Policy(shared_log=LOG),
                                  Position("gateway_cursor", "09"), "`c`.`ck`", threads=1)
         self.assertEqual((sorted(got["compact"]), sorted(got["checkpoint"])), (["hot"], ["churn"]))   # piped: streamed
+        self.assertEqual(got["unmeasured"], ["staged"])                             # said, not skipped silently
         compact = [q for q in seen if q.startswith("MERGE INTO `c`.`x`.`cdc_log` t")]
         self.assertEqual(len(compact), 1)
         self.assertIn("('db.s.hot')", compact[0])

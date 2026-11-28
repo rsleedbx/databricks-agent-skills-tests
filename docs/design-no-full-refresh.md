@@ -115,6 +115,6 @@ counts a table's distinct changed keys, not its events, against the share of row
 and a checkpoint is due only when the changed keys themselves pass the share; for a table whose changes spread over
 every file, that checkpoint is a whole copy whichever way it's taken ([where FlowThrough fits
 poorly](design.md#where-flowthrough-fits-poorly)). lfc-routing `routing.upkeep` decides (`checkpoint_share` 0.5,
-`compact_repeats` 4, `upkeep_min_events` 100,000; a history table or one a pipeline streams isn't compacted);
-lfc-log-silver `flowthrough.upkeep` measures each table (`since`) and runs the compaction (lfc-change-source
+`compact_repeats` 4, `upkeep_min_events` 100,000; an AUTO CDC table, whose pipeline streams the log, gets neither,
+and a history table isn't compacted); lfc-log-silver `flowthrough.upkeep` measures each table (`since`) and runs the compaction (lfc-change-source
 `land.compact`) and the checkpoint after a round, at its position (`tests/live_upkeep.py`).
