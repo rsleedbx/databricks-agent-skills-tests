@@ -307,6 +307,17 @@ class Kept(unittest.TestCase):
         self.assertEqual(rec["src_sql"], "fake")
         self.assertFalse(os.path.exists(self.path + ".lock"))
 
+    def test_a_fixed_name_source_with_keep_source_0_is_dropped_now_not_recorded(self):
+        src = Src(["", "", "0"])
+        r = run_of(Api(), src=src)
+        r.ap = "ap1"
+        r.db = scenario.sqlserver.Database(src, "me_scale_tpch_x10_sf1", "lfc_user", log=lambda *a: None,
+                                           sleep=lambda s: None)
+        r.owns_source, r.keep_source = True, False
+        rec = kept.keep(r, 14, self.path, log=lambda *a: None)
+        self.assertTrue(any("DROP DATABASE" in q for _, q in src.sql))
+        self.assertEqual(rec["db"], "")
+
     def test_a_failed_stop_is_recorded(self):
         api = Api()
         orig = api.call
