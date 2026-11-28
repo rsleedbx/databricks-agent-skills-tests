@@ -73,47 +73,49 @@ def _main(argv, api):
     pipe = lines[-1] if lines else ""
     uuid_arg(pipe)
 
-    # the update: run.py follows it to the end; its own report and messages are not shown (the update's id is its line)
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        run.main([pipe], api=api)
-    upd = ""
-    for line in out.getvalue().splitlines():
-        if line.startswith("update: ") and "/updates/" in line:
-            upd = line.rsplit("/updates/", 1)[1]
-    uuid_arg(upd)
+    try:   # the pipeline exists from here: it's stopped and deleted (unless --keep) however the run ends
+        # the update: run.py follows it to the end; its own report and messages are not shown (the update's id is its line)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            run.main([pipe], api=api)
+        upd = ""
+        for line in out.getvalue().splitlines():
+            if line.startswith("update: ") and "/updates/" in line:
+                upd = line.rsplit("/updates/", 1)[1]
+        uuid_arg(upd)
 
-    print(f"probe of {len(a.files)} custom reports, {start} to today, update {upd}:")
-    evs = api.get(f"/api/2.0/pipelines/{pipe}/events", max_results=250).get("events") or []
-    flows: dict = {}
-    for e in evs:
-        origin = e.get("origin") or {}
-        if origin.get("update_id") == upd and e.get("event_type") == "flow_progress":
-            flows.setdefault(origin.get("flow_name") or "", []).append(e)
-    for fl in sorted(flows):
-        last = max(flows[fl], key=lambda e: epoch(e.get("timestamp")))
-        table = fl.split(".")[-1]
-        prog = (last.get("details") or {}).get("flow_progress") or {}
-        if prog.get("status") == "FAILED":
-            msg = " ".join(x.get("message") or "" for x in (last.get("error") or {}).get("exceptions") or [])
-            classes = ERROR_CLASS.findall(msg)
-            cls = (next((c for c in classes if c.startswith("META_ADS")), None)
-                   or (classes[0] if classes else None) or msg[:200])
-            trace = re.findall(r"trace id[^:]*: *([A-Za-z0-9_-]+)", msg)
-            print(f"  {table}  FAILED  {cls}" + (f"  Meta trace id {trace[0]}" if trace else ""))
+        print(f"probe of {len(a.files)} custom reports, {start} to today, update {upd}:")
+        evs = api.get(f"/api/2.0/pipelines/{pipe}/events", max_results=250).get("events") or []
+        flows: dict = {}
+        for e in evs:
+            origin = e.get("origin") or {}
+            if origin.get("update_id") == upd and e.get("event_type") == "flow_progress":
+                flows.setdefault(origin.get("flow_name") or "", []).append(e)
+        for fl in sorted(flows):
+            last = max(flows[fl], key=lambda e: epoch(e.get("timestamp")))
+            table = fl.split(".")[-1]
+            prog = (last.get("details") or {}).get("flow_progress") or {}
+            if prog.get("status") == "FAILED":
+                msg = " ".join(x.get("message") or "" for x in (last.get("error") or {}).get("exceptions") or [])
+                classes = ERROR_CLASS.findall(msg)
+                cls = (next((c for c in classes if c.startswith("META_ADS")), None)
+                       or (classes[0] if classes else None) or msg[:200])
+                trace = re.findall(r"trace id[^:]*: *([A-Za-z0-9_-]+)", msg)
+                print(f"  {table}  FAILED  {cls}" + (f"  Meta trace id {trace[0]}" if trace else ""))
+            else:
+                rows = (prog.get("metrics") or {}).get("num_output_rows")
+                status = "null" if prog.get("status") is None else prog["status"]
+                print(f"  {table}  {status}  rows={'-' if rows is None else rows}")
+
+    finally:
+        # a failed update is followed by one the pipeline starts itself (cause RETRY_ON_FAILURE): stop it, it would fail again
+        with contextlib.suppress(Exception):
+            api.post(f"/api/2.0/pipelines/{pipe}/stop")
+        if a.keep:
+            link(api, "kept probe pipeline", f"/pipelines/{pipe}")
         else:
-            rows = (prog.get("metrics") or {}).get("num_output_rows")
-            status = "null" if prog.get("status") is None else prog["status"]
-            print(f"  {table}  {status}  rows={'-' if rows is None else rows}")
-
-    # a failed update is followed by one the pipeline starts itself (cause RETRY_ON_FAILURE): stop it, it would fail again
-    with contextlib.suppress(Exception):
-        api.post(f"/api/2.0/pipelines/{pipe}/stop")
-    if a.keep:
-        link(api, "kept probe pipeline", f"/pipelines/{pipe}")
-    else:
-        api.delete(f"/api/2.0/pipelines/{pipe}")
-        print(f"deleted probe pipeline {name}", file=sys.stderr)
+            api.delete(f"/api/2.0/pipelines/{pipe}")
+            print(f"deleted probe pipeline {name}", file=sys.stderr)
     return 0
 
 

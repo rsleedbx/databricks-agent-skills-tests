@@ -54,10 +54,11 @@ def main(argv=None, api=None) -> int:
     if os.path.isfile(a.secret_file) and os.path.getsize(a.secret_file) > 0:
         print(f"secret file {a.secret_file} exists: kept (delete it to make a new secret)")
     elif a.apply:
-        try:
-            secret = api.post(f"/api/2.0/service-principals/{sid}/credentials/secrets").get("secret") or ""
-        except Exception:  # noqa: BLE001
-            secret = ""
+        try:   # the workspace's proxy to the account's secrets API (the SDK's service_principal_secrets_proxy)
+            secret = api.post(f"/api/2.0/accounts/servicePrincipals/{sid}/credentials/secrets").get("secret") or ""
+        except Exception as e:  # noqa: BLE001  the API's own error, shown
+            print(f"secret create failed: {str(e)[:300]}")
+            return 1
         if not secret:
             print("secret create failed")
             return 1

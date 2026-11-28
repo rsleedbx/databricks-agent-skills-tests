@@ -12,9 +12,9 @@ from __future__ import annotations
 import argparse
 import sys
 
-from lfc_rest import Rest
 from zerobus_setup import (
     INTERFACES,
+    Rest,
     connect,
     profile_flag,
     turn_on,
@@ -32,7 +32,7 @@ def main(argv=None, api=None) -> int:
     want = [INTERFACES.get(n, n) for n in a.names]
     pf = profile_flag(a.profile)
     if not want:
-        for s in Rest.of(api).pages("/api/2.1/settings-metadata", "settings"):
+        for s in Rest.of(api).pages("/api/2.1/settings-metadata", "settings_metadata"):
             name, display = s.get("name") or "", s.get("display_name") or ""
             if "zerobus" in f"{name} {display}".lower():
                 print(f"{name:<34} {display:<38} {value_text(api, name)}")
