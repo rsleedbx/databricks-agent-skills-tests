@@ -74,9 +74,14 @@ def get_update(api, pid: str, update_id: str) -> dict:
     return api.get(f"/api/2.0/pipelines/{pid}/updates/{update_id}").get("update") or {}
 
 
+def list_updates(api, pid: str, max_results: int = 5) -> list:
+    """The pipeline's latest updates, newest first ([] when it has none)."""
+    return api.get(f"/api/2.0/pipelines/{pid}/updates", max_results=max_results).get("updates") or []
+
+
 def newest_update(api, pid: str) -> str:
     """The id of the pipeline's latest update ("" when it has none)."""
-    ups = api.get(f"/api/2.0/pipelines/{pid}/updates", max_results=1).get("updates") or []
+    ups = list_updates(api, pid, 1)
     return ups[0].get("update_id", "") if ups else ""
 
 

@@ -54,6 +54,19 @@ class Retry(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
 
+class Ssh(unittest.TestCase):
+    def test_argv_and_retry_alone(self):   # scripts that reach a VM without a slot call these
+        argv = slot.ssh_argv("h", "~/k", "u", "uptime")
+        self.assertEqual(argv[-2:], ["u@h", "uptime"])
+        self.assertIn("IdentitiesOnly=yes", argv)
+        runs = [done(255, err="reset"), done(255, err="reset"), done(0, "up\n")]
+        waits = []
+        got = slot.run_retrying(lambda a, **k: runs.pop(0), argv, waits=(1, 2, 3), sleep=waits.append)
+        self.assertEqual((got.stdout, waits), ("up\n", [1, 2]))
+        self.assertEqual(slot.run_retrying(lambda a, **k: done(255, err="x"), argv, waits=(), sleep=waits.append)
+                         .returncode, 255)   # no waits left: the failure is the answer
+
+
 class SqlArgs(unittest.TestCase):
     def test_database_first_client_flags_ignored(self):
         env = {"SLOT_HOST": "h", "SLOT_NAME": "pg1"}
