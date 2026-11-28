@@ -100,3 +100,17 @@ snapshot, each step in the layer that already does that job:
 
 The log then holds only what's after the last checkpoint. A rebuild after a schema change is different: silver
 recomputing from its own inputs, the snapshot table and the log, with no new snapshot.
+
+**What a checkpoint costs.** A whole-table checkpoint writes the table once, whatever its size: the same bytes as a
+full refresh's reload, without the source read. Two cheaper steps cover most of it, each costing what changed rather
+than the table (lfc-log-silver `tests/live_checkpoint_cost.py`):
+
+| Step | Costs | Pays off when | Measured |
+|---|---|---|---|
+| compact the log: each key's last change, a delete kept as one | the log's size | events far outnumber the distinct keys they change (hot keys) | [log-compaction-follows-changed-keys](findings.md#log-compaction-follows-changed-keys) |
+| a MERGE table's checkpoint as a repeated `DEEP CLONE` into one kept target | the files the changes touched | changes cluster in few files (appends, time-ordered or clustered keys) | [deep-clone-copies-touched-files](findings.md#deep-clone-copies-touched-files) |
+
+Deletion vectors don't make the clone cheaper: a file whose deletion vector changed is copied again. So the trigger
+counts a table's distinct changed keys, not its events, against the share of rows: compaction handles the repeats,
+and a checkpoint is due only when the changed keys themselves pass the share; for a table whose changes spread over
+every file, that checkpoint is a whole copy whichever way it's taken. (The trigger is routing's, not coded yet.)
