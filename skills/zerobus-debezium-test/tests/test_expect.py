@@ -26,13 +26,14 @@ def short_function() -> str:
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class Short(unittest.TestCase):
-    def run_short(self, have: str, manifest) -> str:
+    def run_short(self, have: str, *manifests) -> str:
         with tempfile.TemporaryDirectory() as w:
-            path = os.path.join(w, "m1before-1.json")
-            with open(path, "w") as f:
-                f.write(manifest if isinstance(manifest, str) else json.dumps(manifest))
-            body = (f"W={w}; NSRC=1; DESTP=(x shop1)\nhave() {{ printf '%b' '{have}'; }}\n{short_function()}\n"
-                    "short 1before")
+            for i, manifest in enumerate(manifests, 1):
+                with open(os.path.join(w, f"m1before-{i}.json"), "w") as f:
+                    f.write(manifest if isinstance(manifest, str) else json.dumps(manifest))
+            dest = " ".join(f"shop{i}" for i in range(1, len(manifests) + 1))
+            body = (f"W={w}; NSRC={len(manifests)}; DESTP=(x {dest})\nhave() {{ printf '%b' '{have}'; }}\n"
+                    f"{short_function()}\nshort 1before")
             return subprocess.run(["bash", "-c", body], capture_output=True, text=True, check=True).stdout
 
     MANIFEST = {"expect": {"public.orders": {"create": 3, "update": 1, "delete": 1}}}
@@ -46,7 +47,12 @@ class Short(unittest.TestCase):
         self.assertEqual(self.run_short(have, self.MANIFEST), "")
 
     def test_an_unreadable_manifest_is_short(self):
-        self.assertIn("no expected events", self.run_short("", "not json"))
+        self.assertIn("manifests not read: m1before-1.json", self.run_short("", "not json"))
+
+    def test_one_unreadable_manifest_of_two_is_short_though_the_other_arrived(self):
+        have = ("shop1.public.orders\\tcreate\\t3\\nshop1.public.orders\\tupdate\\t1\\n"
+                "shop1.public.orders\\tdelete\\t1\\n")
+        self.assertIn("manifests not read: m1before-2.json", self.run_short(have, self.MANIFEST, "not json"))
 
 
 if __name__ == "__main__":
