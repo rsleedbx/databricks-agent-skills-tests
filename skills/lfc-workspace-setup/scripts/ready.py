@@ -14,8 +14,8 @@ The one change it makes: a connector preview that's off is turned on (as a works
 --no-enable makes it read-only. Turn one off again with the same patch and "value": false.
 Without <profile> or --catalog, the saved test settings give them (lfc-test-settings: DATABRICKS_PROFILE, LFC_CATALOG).
 Needs databricks-sdk (REST through lfc-rest's Rest, no CLI), so it runs on a laptop (a profile) and in a notebook (no profile: the
-notebook's own login): `from ready import main; main(["--catalog", "c"])`, or %run it. The egress list is a shell script: in a
-notebook that step says it was skipped.
+notebook's own login): `from ready import main; main(["--catalog", "c"])`, or %run it. The egress list is
+serverless-egress.py (lfc-source-firewall), run in a subprocess here and in a notebook alike.
 """
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check import Report, check
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS = os.path.join(HERE, "..", "..", "lfc-test-settings", "scripts", "settings.sh")
-EGRESS = os.path.join(HERE, "..", "..", "lfc-source-firewall", "scripts", "serverless-egress.sh")
+SETTINGS = os.path.join(HERE, "..", "..", "lfc-test-settings", "scripts", "settings.py")
+EGRESS = os.path.join(HERE, "..", "..", "lfc-source-firewall", "scripts", "serverless-egress.py")
 
 # the connector previews: integrated CDC per engine, direct_cdc_connector (the gateway route for MySQL, PostgreSQL and
 # Oracle: off, a gateway is refused with "Ingestion source '<ENGINE>' is not supported"), column selection
@@ -265,11 +265,8 @@ def access(r: Ready, who: list, cat: str) -> None:
 
 
 def egress(r: Ready, cloud: str, region: str, state: str) -> None:
-    """Step 7: the serverless egress ranges (lfc-source-firewall's serverless-egress.sh)."""
-    if not shutil.which("bash") or not shutil.which("curl"):
-        r.row("INFO", "7 serverless egress ranges", "serverless-egress.sh needs bash and curl: skipped here")
-        return
-    p = subprocess.run(["bash", EGRESS, cloud, region] + (["--state", state] if state else []),
+    """Step 7: the serverless egress ranges (lfc-source-firewall's serverless-egress.py)."""
+    p = subprocess.run([sys.executable, EGRESS, cloud, region] + (["--state", state] if state else []),
                        capture_output=True, text=True, check=False)
     lines = p.stdout.splitlines()
     n = sum(1 for x in lines if x and x[0] not in "#+-")
@@ -299,9 +296,9 @@ def in_workspace() -> bool:
 
 
 def saved(key: str) -> str:
-    if not os.path.exists(SETTINGS) or not shutil.which("bash"):
+    if not os.path.exists(SETTINGS):
         return ""
-    p = subprocess.run(["bash", SETTINGS, "get", key], capture_output=True, text=True, check=False)
+    p = subprocess.run([sys.executable, SETTINGS, "get", key], capture_output=True, text=True, check=False)
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
@@ -316,7 +313,7 @@ def main(argv=None, api=None) -> int:
     a = ap.parse_args(argv)
     prof = a.profile or saved("DATABRICKS_PROFILE")
     if not prof and not in_workspace() and api is None:
-        print(f"ready.py: no <profile>, and no DATABRICKS_PROFILE saved: bash {SETTINGS} setup")
+        print(f"ready.py: no <profile>, and no DATABRICKS_PROFILE saved: python3 {SETTINGS} setup")
         return 2
     cat = a.catalog   # else this workspace's default catalog (target()), then the saved LFC_CATALOG
     api = api or Rest.connect(prof or None, retry_s=20)   # read-only probes: a refusal is an answer, not worth 5 min

@@ -4,12 +4,12 @@
 """bin/test_scripts.py: regression tests for the skills' scripts.
   Offline (always): shell syntax (also under bash 3.2 when /bin/bash is 3.2, or BASH32=<path>), every markdown link, the
   script rules (bin/lint_scripts.py), SCRIPTS.md, the layers (bin/check_layers.py: layers.yaml and layers-baseline.txt),
-  the six TPC schemas through shape.py and ddl.py for seven dialects, every TPC workload from tpc-schema.sh through
+  the six TPC schemas through shape.py and ddl.py for seven dialects, every TPC workload from tpc-schema.py through
   ddl-to-schema.py and ddl.py for seven dialects, a DDL import round trip, the Python fill planner compiles, the shared
-  DuckDB runners, and the workload contract (model format 1 on every schema, workload-env.sh on its fixtures, one
-  workload.sh run).
+  DuckDB runners, and the workload contract (model format 1 on every schema, workload_env.py on its fixtures, one
+  workload.py run).
   With databases (PSQL and/or MYSQL set, e.g. PSQL="podman exec -i dg-pg psql -U postgres",
-  MYSQL="podman exec -i dg-my mysql -uroot"): fill each of the six workloads from tpc-schema.sh at a small scale (TPC-C 1
+  MYSQL="podman exec -i dg-my mysql -uroot"): fill each of the six workloads from tpc-schema.py at a small scale (TPC-C 1
   warehouse, TPC-H SF 0.1, TPC-B SF 1 (its smallest), TPC-DS, TPC-E, TPC-DI SF 0.01) on each, and check every table is at
   its target, TPC-H's spec rules, and the audit (0 bad rows). Schemas test_* are dropped first.
   The planner files must be readable by the client: with podman exec, copy them in and set DIR_PG / DIR_MY to that path.
@@ -191,9 +191,9 @@ class Suite:
                        stderr=subprocess.DEVNULL)
 
     def tpc_sql(self, w: str, sf: str) -> Path:
-        """The workload's DDL for the dialect checks: tpc-schema.sh, read back as a schema (mysql syntax)."""
+        """The workload's DDL for the dialect checks: tpc-schema.py, read back as a schema (mysql syntax)."""
         y = self.T / f"{w}.live.yaml"
-        sh_out = subprocess.run(["bash", str(DG / "tpc/tpc-schema.sh"), w, sf], stdout=subprocess.PIPE,
+        sh_out = subprocess.run(["python3", str(DG / "tpc/tpc-schema.py"), w, sf], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True).stdout
         conv = subprocess.run(["uv", "run", "-q", str(SS / "ddl-to-schema.py"), "--dialect", "mysql"], input=sh_out,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
@@ -227,11 +227,11 @@ class Suite:
                 subprocess.run(cli + ["-q", "-v", "ON_ERROR_STOP=1"],
                                input=f"DROP SCHEMA IF EXISTS {db} CASCADE; CREATE SCHEMA {db}; SET search_path = {db};\n"
                                      + sqltext, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                out = self._fill_sh({"PSQL": " ".join(cli), "DIR": dir_}, ["bash", str(DG / "fill.sh"), "pg", db])
+                out = self._fill_sh({"PSQL": " ".join(cli), "DIR": dir_}, ["python3", str(DG / "python/fill.py"), "pg", db])
             elif kind == "my":
                 subprocess.run(cli, input=f"DROP DATABASE IF EXISTS {db}; CREATE DATABASE {db}; USE {db};\n" + sqltext,
                                text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                out = self._fill_sh({"MYSQL": " ".join(cli), "DIR": dir_}, ["bash", str(DG / "fill.sh"), "my", db])
+                out = self._fill_sh({"MYSQL": " ".join(cli), "DIR": dir_}, ["python3", str(DG / "python/fill.py"), "my", db])
             else:
                 out = self._py_fill(cli_text.strip(), db, S, py, live_py, sqltext)
             rows = [ln for ln in out.split("\n") if ln.count("|") == 4]
@@ -343,9 +343,9 @@ def _awk_sum(lines: list[str], sep: str) -> str:
 
 
 def tpc_dialects(s: Suite, w: str) -> bool:
-    """tpc-schema.sh's DDL for one workload, read back, then written for seven dialects, then validated."""
+    """tpc-schema.py's DDL for one workload, read back, then written for seven dialects, then validated."""
     t = s.T
-    sh_out = subprocess.run(["bash", str(DG / "tpc/tpc-schema.sh"), w, "1"], stdout=subprocess.PIPE,
+    sh_out = subprocess.run(["python3", str(DG / "tpc/tpc-schema.py"), w, "1"], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True)
     conv = subprocess.run(["uv", "run", "-q", str(SS / "ddl-to-schema.py"), "--dialect", "mysql"], input=sh_out.stdout,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -365,18 +365,18 @@ def tpc_dialects(s: Suite, w: str) -> bool:
 
 
 def wl_offline(s: Suite) -> bool:
-    """workload.sh writes a tpcb workload that workload-env.sh accepts (4 tables); a postgres spec tpch one with its
+    """workload.py writes a tpcb workload that workload_env.py accepts (4 tables); a postgres spec tpch one with its
     verify file (8 tables); a dialect without a fill command (oracle) is refused."""
     t = s.T
 
     def workload(args: list[str]) -> int:
-        return subprocess.run(["bash", str(DG / "workload.sh"), *args], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL).returncode
+        return subprocess.run(["uv", "run", "-q", "--with", "pyyaml", "--with", "sqlglot", str(DG / "workload.py"), *args],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
     def env_of(json_path: Path) -> dict:
-        """The WL_ variables workload-env.sh exports for the file (eval'd by a shell, as the consumers do)."""
-        p = subprocess.run(["bash", "-c", 'eval "$(bash "$0" "$1")" && env', str(WC / "workload-env.sh"), str(json_path)],
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        """The WL_ variables workload_env.py exports for the file (eval'd by a shell, as the consumers do)."""
+        p = subprocess.run(["bash", "-c", 'eval "$(python3 -I "$0" "$1")" && env', str(WC / "workload_env.py"),
+                            str(json_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         if p.returncode != 0:
             return {}
         return dict(ln.split("=", 1) for ln in p.stdout.splitlines() if ln.startswith("WL_") and "=" in ln)
@@ -470,13 +470,13 @@ def main(argv: list[str]) -> int:
         # the spec's DDL for tpcb and tpch; the others are statschema's schemas, so their count is the schema file's
         n = {"tpcb": "4", "tpch": "8"}.get(w) or subprocess.run(
             ["python3", str(R / "bin/check_model_counts.py"), "--count", w], stdout=subprocess.PIPE, text=True).stdout.strip()
-        s.check(f"tpc-schema.sh {w} (SF 1): {n} tables, through ddl-to-schema and ddl.py to seven dialects",
+        s.check(f"tpc-schema.py {w} (SF 1): {n} tables, through ddl-to-schema and ddl.py to seven dialects",
                 lambda w=w: tpc_dialects(s, w))
         count = _count_names(s.T / f"t-{w}.yaml")
-        s.check(f"tpc-schema.sh {w} (SF 1): {n} tables in the schema",
+        s.check(f"tpc-schema.py {w} (SF 1): {n} tables in the schema",
                 ["sh", "-c", f"test {count} -eq {n}"])
     s.check("ddl-to-schema.py round trip (TPC-H spec)", s.sh(
-        "bash '@DG@/tpc/tpc-schema.sh' tpch 0.1 | uv run -q '@SS@/ddl-to-schema.py' --dialect mysql > '@T@/spec.yaml' "
+        "python3 '@DG@/tpc/tpc-schema.py' tpch 0.1 | uv run -q '@SS@/ddl-to-schema.py' --dialect mysql > '@T@/spec.yaml' "
         "&& uv run -q '@SS@/ddl.py' '@T@/spec.yaml' --dialect mysql | uv run -q '@SS@/ddl-to-schema.py' --dialect mysql > "
         "'@T@/spec2.yaml' && python3 -c \"import sys, yaml; f = lambda p: [{k: ([{c: v for c, v in x.items() if c != "
         "'native_type'} for x in v] if k == 'columns' else v) for k, v in t.items()} for t in yaml.safe_load(open(p))"
@@ -492,11 +492,14 @@ def main(argv: list[str]) -> int:
     s.check("coverage_page.py cell rules", ["python3", "-m", "unittest", "-q", R / "bin/test_coverage_page.py"])
     s.check("docs/lakeflow-connect-database.md table matches results/runs",
             ["python3", SK / "lfc-test-results/scripts/coverage_page.py", "--check", R / "docs/lakeflow-connect-database.md"])
-    s.check("secret-handling scripts on a fake secret", s.sh(f"'{SK}/secret-handling/scripts/test-secret-scripts.sh' > /dev/null"))
+    s.check("secret-handling: secret_run, secret_find, secret_perms and the hook on a fake secret",
+            ["python3", "-m", "unittest", "-q", SK / "secret-handling/tests/test_secret_scripts.py"])
     s.check("keep_catalogs.py: connection + its foreign catalogs, never earlier, month out, failures go on (fake REST)",
             ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_keep_catalogs.py"])
     s.check("postgres-tpch-cdc.sh verify(): rule counts, a failed or empty verify query is an error (stub client)",
             s.sh(f"'{SK}/lfc-schema-change-test/scripts/test-tpch-verify.sh' > /dev/null"))
+    s.check("lfc_schema_change: pre-flight, pipeline specs, the update chain (retry, refused start, deadline, early stop), errors per table, the kept record, deletion; SQL Server set-up retries (fake workspace and source)",
+            ["python3", "-I", SK / "lfc-schema-change-test/tests/test_scenario.py"])
     s.check("lib.sh keep at exit and kept-sweep.sh on a fake CLI", s.sh(f"'{SK}/lfc-schema-change-test/scripts/test-kept.sh' > /dev/null"))
     s.check("lfc-slot (lfc_vm zipapp) limits and --park on a fake podman",
             s.sh(f"'{SK}/lfc-source-cloud-vm/scripts/test-slot-limits.sh' > /dev/null"))
@@ -504,8 +507,14 @@ def main(argv: list[str]) -> int:
             ["python3", "-I", SK / "lfc-source-cloud-vm/scripts/tests/test_masters.py"])
     s.check("lfc_vm: limits and env files, usage hours, the lock's bound (not inherited), the engine table, an env file that can't be replaced",
             ["python3", "-I", SK / "lfc-source-cloud-vm/scripts/tests/test_slots.py"])
-    s.check("source contract: source-env.sh on the fixtures and the default clients",
-            s.sh(f"'{SK}/lfc-source-contract/scripts/test-source-env.sh' > /dev/null"))
+    s.check("source contract: source_env.py on the fixtures and the default clients (sql_client.py)",
+            ["python3", "-I", SK / "lfc-source-contract/scripts/test_source_env.py"])
+    s.check("lfc-source-podman: host helpers, AG names and env, ag-down refusals, ag-sql calls (fake podman), ag-up checks, Lima and ssh config parsing",
+            ["python3", "-I", SK / "lfc-source-podman/scripts/test_podman.py"])
+    s.check("lfc-sqlserver-secondary secondary.py: capture-instance waits, switch keeps options, refresh refusals, log delivery, events (fake workspace)",
+            ["python3", "-I", SK / "lfc-sqlserver-secondary/scripts/test_secondary.py"])
+    s.check("lfc-source-log-state sqlserver-log-state.py: compact JSON, PER_TABLE, no-JSON and failing batch (fake sqlcmd)",
+            ["python3", "-I", SK / "lfc-source-log-state/scripts/test_sqlserver_log_state.py"])
     s.check("statschema.tools: ddl(), ddl_to_schema() and shape() give the wrappers' text (path, YAML text, dict; stats, scale, keep-small); the wheel ships the models and model() finds them; state restored; canon.py; the rows a spec fixes as rules (TPC-DS calendar, time of day, products in SQLite); composite keys: every column varies, unique, read back; lookups take the parent row's value",
             s.sh(f"cd '{SK}/lfc-source-statschema/scripts' && uv run -q --no-project --with pyyaml --with sqlglot python -m unittest -q test_tools.py 2>&1"))
     s.check("lfc_source_contract.jdbc: Maven driver and allow-list, TLS URLs, guarded() DO block, JdbcSql, dbapi reads through remote_query and writes through JDBC (fake spark)",
@@ -521,35 +530,44 @@ def main(argv: list[str]) -> int:
     s.check("lakebase-source.py on a mocked workspace: new and existing login and connection, password logins, a missing or new project, no password printed",
             s.sh(f"cd '{SK}/lfc-source-contract/scripts' && uv run -q --no-project --with databricks-sdk --with 'psycopg[binary]' "
                  "python -m unittest -q test_lakebase_source.py 2>&1"))
-    s.check("size_query.py: the sizing statement size.sh and a notebook run (each engine's arguments, MariaDB on the MySQL query, missing --database / --service)",
+    s.check("lfc-source-sizing size.py: arguments, tables.csv, MySQL PROCESS fallback, the DuckDB call (fake warehouse)",
+            ["python3", "-I", SK / "lfc-source-sizing/scripts/test_size.py"])
+    s.check("size_query.py: the sizing statement size.py and a notebook run (each engine's arguments, MariaDB on the MySQL query, missing --database / --service)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-sizing/scripts/test_size_query.py"])
     s.check("workload contract: every statschema schema is model format 1 (validate-model.py)",
             ["python3", WC / "validate-model.py", *sorted(glob.glob(str(SK / "lfc-source-statschema/schemas/*.yaml")))])
-    s.check("workload contract: workload-env.sh and validate-model.py on their fixtures",
-            s.sh(f"'{WC}/test-workload-env.sh' > /dev/null"))
-    s.check("copies.sh pg on a fake psql: table names, the DDL order, an existing copy, a failed DDL",
-            s.sh(f"'{DG}/test-copies.sh' > /dev/null"))
+    s.check("workload contract: workload_env.py and validate-model.py on their fixtures",
+            ["python3", "-I", WC / "test_workload_env.py"])
+    s.check("copies.py pg on a fake psql: table names, the DDL order, an existing copy, a failed DDL",
+            ["python3", "-I", DG / "test_copies.py"])
     s.check("lfc_source_datagen.sources and tpch_sources: parsing, the SQL files, each model's DDL, a new source's steps in order, resume, kept, broken rules (fake connection)",
             s.sh(f"cd '{DG}' && uv run -q --no-project --with 'psycopg[binary]' --with pyyaml --with sqlglot python -m unittest -q test_sources.py 2>&1"))
-    s.check("tpc_schema.py: TPC-B and TPC-H text as the shell version wrote it (sha-256), tpc-schema.sh runs it, the scale floor",
+    s.check("tpc_schema.py: TPC-B and TPC-H text as the shell version wrote it (sha-256), tpc/tpc-schema.py runs it, the scale floor",
             ["python3", "-m", "unittest", "-q", DG / "test_tpc_schema.py"])
-    s.check("workload.sh: a tpcb workload at SF 0.01 and a postgres spec tpch one (with verify) that workload-env.sh accepts; oracle refused",
+    s.check("workload.py: a tpcb workload at SF 0.01 and a postgres spec tpch one (with verify) that workload_env.py accepts; oracle refused",
             lambda: wl_offline(s))
     s.check("slot.py source (slot-source.sh): a slot's contract, and its SRC_SQL through slot.py sql and a fake ssh",
             s.sh(f"'{SK}/lfc-source-cloud-vm/scripts/test-slot-source.sh' > /dev/null"))
     s.check("lfc-vm masters export, slot-vm-setup masters (lfc-vm masters import), and the clone admin password change (fake podman, local Blob server)",
             s.sh(f"'{SK}/lfc-source-cloud-vm/scripts/test-slot-masters.sh' > /dev/null"))
-    s.check("moved-lines.py on a throwaway repo", s.sh(f"'{R}/.claude/skills/public-skill-conventions/scripts/test-moved-lines.sh' > /dev/null"))
-    s.check("conventions-check.py on a throwaway repo",
-            s.sh(f"'{R}/.claude/skills/public-skill-conventions/scripts/test-conventions-check.sh' > /dev/null"))
-    s.check("eventhubs.sh: never creates, re-tags or deletes the group; only its own namespace; a valid Kafka contract (fake az)",
-            s.sh(f"'{SK}/lfc-source-eventhubs/scripts/test-eventhubs.sh' > /dev/null"))
-    s.check("lfc-kafka-freshness-test connection.sh, pipeline.sh: from a Kafka source contract (fake databricks)",
-            s.sh(f"'{SK}/lfc-kafka-freshness-test/scripts/test-scripts.sh' > /dev/null"))
-    s.check("sqldb.sh, mi.sh: delete only what lfc-source-azure-sql tagged; not found 3, failed lookup 1 (fake az)",
-            s.sh(f"bash '{SK}/lfc-source-azure-sql/scripts/test-delete.sh' > /dev/null"))
-    s.check("flex.sh: delete only what lfc-source-azure-flexserver tagged; not found 3, failed lookup 1 (fake az)",
-            s.sh(f"bash '{SK}/lfc-source-azure-flexserver/scripts/test-delete.sh' > /dev/null"))
+    s.check("moved-lines.py on a throwaway repo", s.sh(f"cd '{R}/.claude/skills/public-skill-conventions/tests' && python3 -m unittest -q test_moved_lines.py"))
+    s.check("conventions-check.py on a throwaway repo", s.sh(f"cd '{R}/.claude/skills/public-skill-conventions/tests' && python3 -m unittest -q test_conventions_check.py"))
+    s.check("eventhubs.py: never creates, re-tags or deletes the group; only its own namespace; a valid Kafka contract (fake az)",
+            ["python3", "-I", SK / "lfc-source-eventhubs/scripts/test_eventhubs.py"])
+    s.check("lfc-kafka-freshness-test connection.py, pipeline.py: from a Kafka source contract (fake REST)",
+            ["python3", "-I", SK / "lfc-kafka-freshness-test/tests/test_scripts.py"])
+    s.check("lfc-meta-ads: the pipeline, schedule, report and row-parity scripts (fakes)",
+            ["python3", "-I", SK / "lfc-meta-ads/tests/test_meta_ads.py"])
+    s.check("mautic-source: setup and traffic (fakes)",
+            ["python3", "-I", SK / "mautic-source/tests/test_mautic.py"])
+    s.check("zerobus-workspace-setup: check, enable, grant, sp (fake REST)",
+            ["python3", "-I", SK / "zerobus-workspace-setup/tests/test_scripts.py"])
+    s.check("lfc-pipeline-diagram vm_facts.py on a fixture",
+            ["python3", "-I", SK / "lfc-pipeline-diagram/tests/test_vm_facts.py"])
+    s.check("sqldb.py, mi.py: delete only what lfc-source-azure-sql tagged; not found 3, failed lookup 1 (fake az)",
+            ["python3", "-I", SK / "lfc-source-azure-sql/scripts/test_delete.py"])
+    s.check("flex.py: delete only what lfc-source-azure-flexserver tagged; not found 3, failed lookup 1 (fake az)",
+            ["python3", "-I", SK / "lfc-source-azure-flexserver/scripts/test_delete.py"])
     s.check("lfc_rest: paging, Files API path, poll_until, the API's own error after retries (fake REST)",
             ["python3", "-m", "pytest", "-q", SK / "lfc-rest/tests/test_rest.py"])
     s.check("lfc_watch: flow names, ready/waiting/failed, fail fast, stall, staging (fake REST)",
@@ -568,10 +586,18 @@ def main(argv: list[str]) -> int:
         "T=$(mktemp -d); printf 'defaults:\\n  - {id: x, area: a, value: v, why: w, forbid: [{in: [skills], pattern: "
         "\"set -uo pipefail\"}]}\\n' > $T/d.yaml; python3 '@R@/bin/check_defaults.py' --file $T/d.yaml > $T/out; rc=$?; "
         "grep -q 'which the default rules out' $T/out; g=$?; rm -rf $T; [ $rc = 1 ] && [ $g = 0 ]"))
-    s.check("settings.sh: set/get quoting, modes, require without CLI calls, workspaces and azure listings (fake CLIs)",
-            s.sh(f"bash '{SK}/lfc-test-settings/scripts/test-settings.sh' > /dev/null"))
-    s.check("ws-token.sh: TO (perl alarm timeout)", s.sh(f"'{SK}/account-token-fallback/scripts/test-ws-token.sh' > /dev/null"))
-    s.check("options-first: ranking, pick, check, index", s.sh(f"'{SK}/options-first/scripts/test-options.sh' > /dev/null"))
+    s.check("settings.py: set/get quoting, modes, require without CLI calls, workspaces and azure listings (fake CLIs)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-test-settings/tests/test_settings.py"])
+    s.check("lfc-connection-sync: sync.py rows, TLS options, created / updated / failures; inventory (fake Rest)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-connection-sync/tests/test_sync.py"])
+    s.check("podman-desktop-remove: report-only run, refusals of unsafe paths",
+            ["python3", "-m", "unittest", "-q", SK / "podman-desktop-remove/tests/test_remove_podman_desktop.py"])
+    s.check("lfc-saas-answer: connector_index parsing on sample pages (no network)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-saas-answer/tests/test_connector_index.py"])
+    s.check("account-token-fallback: ws_token (exit codes 0, 1, 3, 4 on fake databricks and az), the laptop timeout, profiles_check",
+            ["python3", "-m", "unittest", "-q", SK / "account-token-fallback/tests/test_ws_token.py"])
+    s.check("options-first: ranking, pick, check, index",
+            ["python3", "-m", "unittest", "-q", SK / "options-first/tests/test_options.py"])
     s.check("options-first: every options.yaml in the skills is valid", s.sh(
         f"files=$(find '{SK}' -name options.yaml); [ -z \"$files\" ] || uv run -q '{SK}/options-first/scripts/options.py' check $files"))
     os.environ["WANT"] = "10.0.0.0/24 10.9.0.0/24"

@@ -1,5 +1,5 @@
 # lib.sh: shared steps of the SQL Server Lakeflow Connect scenario tests. Source it from a test script after setting
-# PROFILE, CONNECTION, CATALOG, SRC_SQL, CONN_USER (see sqlserver-add-column.sh for what each is), or SOURCE_JSON=<contract
+# PROFILE, CONNECTION, CATALOG, SRC_SQL, CONN_USER (what each is: lfc_schema_change/scenario.py, the same settings), or SOURCE_JSON=<contract
 # file> for the source (lfc-source-contract), then:
 # (ENGINE=postgres for a PostgreSQL source: SRC_SQL is then scripts/vm-psql.sh or alike, src_util and track are not
 # used, and each pipeline gets its own publication and slot, both named $SLOT)
@@ -189,7 +189,7 @@ pipelines_create() {
   return 0
 }
 pipeline_diagram() {
-  DIAGRAM_MD="$W/diagram.md" bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lfc-pipeline-diagram/scripts" && pwd)/show-diagram.sh" "$AP"
+  DIAGRAM_MD="$W/diagram.md" python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lfc-pipeline-diagram/scripts" && pwd)/show_diagram.py" "$AP"
 }
 # set_objects <objs>: replace the ingestion pipeline's table list (pipelines update needs the whole spec)
 set_objects() {

@@ -69,6 +69,10 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
 - `flowthrough.checkpoint(session, schema, sources, to, into)`: an internal resnapshot of each table at `to`, from silver
   (`silver.checkpoint`), recorded so later rounds start there, then the log's changes up to `to` trimmed (lfc-change-
   source `land.trim`): a rebuild or a view no longer replays every change since the first snapshot.
+- `flowthrough.upkeep(session, schema, sources, policy, to, into)` after a round: each table's rows, events and distinct
+  changed keys since its snapshot (`since`), lfc-routing `routing.upkeep` on them, then the hot tables' logs
+  compacted (lfc-change-source `land.compact`: each key's last change) and the much-changed ones checkpointed. A
+  MERGE table's checkpoint is a `DEEP CLONE` into one kept `<name>__ck`, so a later one copies only changed files.
 - The dashboard [dashboard/flowthrough.lvdash.json](dashboard/flowthrough.lvdash.json) shows that schema: change events a
   minute by table and the newest one's age (its `cdc_log`, a view over the log), snapshots waiting and ready, each
   table's route now and proposed, and the stored tables' positions (`_log_silver`). Each table's row starts with
@@ -86,3 +90,8 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
 `python3 -m unittest skills/lfc-log-silver/tests/test_log_silver.py` checks, offline (fake session): each of the six
 cells reads the snapshot and the changes, the MERGE SQL (deletes first, a null-safe key match), each table merged from
 its own kept position, `only_changed`, a round by method (views on the first round only) and the AUTO CDC lists.
+
+`tests/live_upkeep.py` (PROFILE, WAREHOUSE, CATALOG): `flowthrough.upkeep` after a round compacts a hot view's log (rows
+unchanged, one event a key) and checkpoints a much-changed MERGE table by `DEEP CLONE` (rows unchanged, log trimmed,
+a second clone into the same table). `tests/live_checkpoint_cost.py`: what a clone and a compaction copy, by table
+size, key layout and deletion vectors (findings.md).

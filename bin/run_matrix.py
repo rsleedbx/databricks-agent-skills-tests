@@ -65,7 +65,7 @@ def readback(start: str) -> None:
     prefix = os.environ["LFC_NAME_PREFIX"]
     print(f"### compute readback  {stamp()}  (serverless asked: {os.environ.get('LFC_SERVERLESS', '?')})")
     # the login may have expired by now: an account-token config for the workspace, when there is one
-    ws = subprocess.run(["bash", str(ROOT / "skills/account-token-fallback/scripts/ws-token.sh"), pws],
+    ws = subprocess.run([sys.executable, str(ROOT / "skills/account-token-fallback/scripts/ws_token.py"), pws],
                         stdout=subprocess.PIPE, text=True).stdout.strip()
     saved = os.environ.get("DATABRICKS_CONFIG_FILE")
     if ws:

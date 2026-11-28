@@ -1,5 +1,5 @@
 # defaults.yaml: the defaults the test skills use unless the user says otherwise (with layers.yaml, repo policy). State them before the first test
-# (settings.sh defaults prints them; setup shows them first). bin/check_defaults.py keeps the code in step:
+# (settings.py defaults prints them; setup shows them first). bin/check_defaults.py keeps the code in step:
 #   in:     each file must still contain the phrase (the place the default is set or stated)
 #   forbid: the pattern must appear in no file under the given folders (a default the rules exclude)
 # A change to a default changes this file and the files it names, in the same pull request.
@@ -26,7 +26,7 @@ defaults:
     in:
       - {file: skills/lfc-source-firewall/SKILL.md, has: "Never open `0.0.0.0/0`"}
       - {file: skills/lfc-source-firewall/references/azure.md, has: "PORTS=30000-30063"}
-      - {file: skills/lfc-source-firewall/scripts/serverless-egress.sh, has: "refresh at least monthly"}
+      - {file: skills/lfc-source-firewall/scripts/serverless-egress.py, has: "refresh at least monthly"}
     forbid:
       - {in: [skills], pattern: "all 0.0.0.0/0 md5"}
   - id: workspace
@@ -41,7 +41,7 @@ defaults:
     value: "An expired workspace login is covered by your Azure CLI or account login; a login is asked for only when those fail, the account's first"
     why: "One account login covers every workspace in the account"
     in:
-      - {file: skills/account-token-fallback/scripts/ws-token.sh, has: "the account login first"}
+      - {file: skills/account-token-fallback/scripts/ws_token.py, has: "the account login first"}
   - id: compute
     area: Compute
     value: "Tests set serverless: true on every pipeline and gateway (LFC_SERVERLESS); the public skills leave it unset and switch on failure"
@@ -54,7 +54,7 @@ defaults:
     why: "A subscription allows only so many groups; az group create on an existing one replaces its tags"
     in:
       - {file: skills/lfc-source-setup/SKILL.md, has: "Never create, re-tag or delete a group"}
-      - {file: skills/lfc-source-eventhubs/scripts/eventhubs.sh, has: "never creates one"}
+      - {file: skills/lfc-source-eventhubs/scripts/eventhubs.py, has: "never creates one"}
   - id: credentials
     area: Passwords and TLS
     value: "Passwords are generated (Lfc1 and 24 hex digits) into 0600 files or the OS keyring, never printed; connections use TLS with the server's certificate trusted, never TLS off"
@@ -71,11 +71,10 @@ defaults:
     value: "Everything created is tagged owner (OWNER), purpose=lfc-test, created, CreatedBy=<skill>, RemoveAfter=today + REMOVE_AFTER_DAYS (7; GCP labels: remove_after); cleanup deletes only what carries its own CreatedBy tag"
     why: "Shared subscriptions and workspaces: never delete someone else's resource"
     in:
-      - {file: skills/lfc-test-settings/scripts/settings.sh, has: "remove-after)"}
-      - {file: skills/lfc-source-azure-sql/scripts/sqldb.sh, has: 'RemoveAfter="$(bash "$ST" remove-after)"'}
-      - {file: skills/lfc-source-azure-sql/scripts/mi.sh, has: 'RemoveAfter="$(bash "$ST" remove-after)"'}
-      - {file: skills/lfc-source-azure-flexserver/scripts/flex.sh, has: 'RemoveAfter="$(bash "$ST" remove-after)"'}
-      - {file: skills/lfc-source-eventhubs/scripts/eventhubs.sh, has: "CreatedBy=$MINE"}
+      - {file: skills/lfc-test-settings/scripts/settings.py, has: "def remove_after"}
+      - {file: skills/lfc-source-azure-sql/scripts/lfc_azure.py, has: "RemoveAfter={remove_after()}"}
+      - {file: skills/lfc-source-azure-sql/scripts/lfc_azure.py, has: 'SETTINGS, "remove-after"'}
+      - {file: skills/lfc-source-eventhubs/scripts/eventhubs.py, has: "CreatedBy={MINE}"}
     forbid:
       - {in: [skills], pattern: "removal_date"}
   - id: approval
@@ -90,14 +89,14 @@ defaults:
     value: "CURRENT, except the Kafka connector (Beta), which runs on PREVIEW"
     why: "A Beta connector is only on the PREVIEW channel"
     in:
-      - {file: skills/lfc-kafka-freshness-test/scripts/pipeline.sh, has: 'channel: "PREVIEW"'}
+      - {file: skills/lfc-kafka-freshness-test/scripts/pipeline.py, has: '"channel": "PREVIEW"'}
   - id: data
     area: Test data
     value: "Generated inside the database: 1,000,000 rows a table on PostgreSQL, 100,000 on MySQL (ROWS), TPC models at scale factor 1"
     why: "Only SQL travels; MySQL's inserts are slower, so its default is smaller"
     in:
-      - {file: skills/lfc-source-datagen/scripts/fill.sh, has: "ROWS=${ROWS:-1000000}"}
-      - {file: skills/lfc-source-datagen/scripts/fill.sh, has: "ROWS=${ROWS:-100000}"}
+      - {file: skills/lfc-source-datagen/scripts/python/fill.py, has: '"postgres", 1000000'}
+      - {file: skills/lfc-source-datagen/scripts/python/fill.py, has: '"mysql", 100000'}
 exceptions:   # stated, not defaults: where a script differs on purpose, until it changes
-  - "SQL Server Always On (lfc-source-podman ag-up.sh) publishes 1533/1534 by default; on a VM pass PORT_P and PORT_S from 30000-30063, the range its NSG opens"
+  - "SQL Server Always On (lfc-source-podman ag-up.py) publishes 1533/1534 by default; on a VM pass PORT_P and PORT_S from 30000-30063, the range its NSG opens"
   - "The Zerobus harness (zerobus-debezium-test) runs its CockroachDB container --insecure (no TLS, no password); its PostgreSQL, YugabyteDB and SQL Server containers use TLS and generated passwords (changed without a run: the next run on a VM shows whether they connect)"

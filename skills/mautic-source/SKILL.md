@@ -12,8 +12,8 @@ serialized PHP in text columns, JSON, binary keys) and its own ways of changing 
 
 | Step | Script | What it does |
 |---|---|---|
-| Install | [`scripts/setup.sh`](scripts/setup.sh) `<database> <web port>` | `CREATE DATABASE`, `mautic:install` (Mautic builds its tables from its Doctrine entities), `doctrine:fixtures:load` (its sample data, about 1,500 rows in 34 tables), then a web container on `127.0.0.1:<port>` with the REST API on |
-| Traffic | [`scripts/traffic.sh`](scripts/traffic.sh) | one round: tracking-pixel hits, form posts, contacts created, edited, added to and removed from a segment, and deleted through the API, an e-mail sent to and opened by the newest contacts, and the cron jobs (`mautic:segments:update`, `mautic:campaigns:update`, `mautic:campaigns:trigger`, `mautic:messages:send`, `mautic:webhooks:process`) |
+| Install | [`scripts/setup.py`](scripts/setup.py) `<database> <web port>` | `CREATE DATABASE`, `mautic:install` (Mautic builds its tables from its Doctrine entities), `doctrine:fixtures:load` (its sample data, about 1,500 rows in 34 tables), then a web container on `127.0.0.1:<port>` with the REST API on |
+| Traffic | [`scripts/traffic.py`](scripts/traffic.py) | one round: tracking-pixel hits, form posts, contacts created, edited, added to and removed from a segment, and deleted through the API, an e-mail sent to and opened by the newest contacts, and the cron jobs (`mautic:segments:update`, `mautic:campaigns:update`, `mautic:campaigns:trigger`, `mautic:messages:send`, `mautic:webhooks:process`) |
 
 Both run on the host with the containers (the cloud VM of **lfc-source-cloud-vm**), from `zerobus-debezium-test`'s
 harness: `SOURCE=mysql APP=mautic NSRC=<copies>`. Each copy is its own database (`mautic1` ... `mautic<N>`) on one
@@ -23,7 +23,7 @@ MySQL server, with its own web container; silver merges them, keyed by `_source`
 
 - **`page_hits` is updated after each insert** (40 inserts, 40 updates in two rounds). The code reads as append-only,
   so a plan that appended it would have dropped those updates: see **cdc-table-plan**.
-- **Requests from curl's own user agent aren't tracked**: Mautic skips what it takes for a bot. `traffic.sh` sends a
+- **Requests from curl's own user agent aren't tracked**: Mautic skips what it takes for a bot. `traffic.py` sends a
   browser's.
 - **`mautic:install` doesn't create the database**, and the web image won't start without `MAUTIC_DB_*` in its
   environment as well as `config/local.php`.

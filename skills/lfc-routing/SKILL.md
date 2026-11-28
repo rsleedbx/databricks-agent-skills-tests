@@ -38,6 +38,12 @@ repeat across databases or schemas by their name and columns (a deviating member
 classifies once a group (`classify_many`): 5,000 tenants of 2 tables are 2 plan rows with 5,000 members each. A
 decision on a group, a mapping override too, applies to every member.
 
+**Upkeep: compact or checkpoint.** `routing.upkeep(rows, events, keys, policy)` from a table's snapshot rows and
+its log's events and distinct changed keys since that snapshot: a checkpoint once the changed keys pass
+`checkpoint_share` of the rows, else a compaction once each changed key has `compact_repeats` events, nothing under
+`upkeep_min_events`; neither for an AUTO CDC table (its pipeline streams the log) or a history table. lfc-log-silver `flowthrough.upkeep` measures and
+runs it ([docs/design.md](../../docs/design.md#where-flowthrough-fits-poorly): where neither saves a whole copy).
+
 **Rounds from the tables.** [rounds.py](scripts/lfc_routing/rounds.py) runs a round (step 4) when a row is added to
 `routing_iteration`: each source's latest introspection, what its log showed since the last round (`routing_observed`),
 the overrides in `routing_decisions`, classify with the repeating tables grouped, appended to `routing_plan` with the
@@ -62,6 +68,6 @@ Plain Python, no Spark: it imports lfc-change-source's position kinds (`cdc_log.
 ## Checks
 
 `python3 -m unittest skills/lfc-routing/tests/test_routing.py` (offline): the four classes, groups and the rules out,
-the suggestion from statistics, cut-overs across logs, what a route change takes, the snapshot method by size.
+the suggestion from statistics, cut-overs across logs, what a route change takes, the snapshot method by size, upkeep.
 `python3 -m unittest skills/lfc-routing/tests/test_classify.py` (offline): keys, the observed rate over the activity,
 decisions, the round, the schema's role lines never read.

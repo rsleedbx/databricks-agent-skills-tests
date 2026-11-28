@@ -4,7 +4,7 @@ from any folder when this repo is installed as a Claude Code plugin rather than 
 this copy and puts its bin/ on PATH for every Bash command (through $CLAUDE_ENV_FILE), and tells the session (stdout
 becomes context) that the skills' repo-relative paths (skills/<skill>/..., bin/..., results/...) are under $LFC_TESTS.
 Also names the local-test tools that are missing (no more than a PATH lookup; installs nothing), so the session can
-point to check-tools.sh first, and whether the user's test settings (lfc-test-settings) are saved: which keys, and
+point to check_tools.py first, and whether the user's test settings (lfc-test-settings) are saved: which keys, and
 when they were last checked (the file only, no CLI call), so a test reads them instead of asking again.
 """
 from __future__ import annotations
@@ -40,27 +40,27 @@ def main(argv: list[str]) -> int:
     tools = "databricks uv jq yq duckdb podman" + (" limactl" if platform.system() == "Darwin" else "")
     gone = " ".join(t for t in tools.split() if shutil.which(t) is None)
     if gone:
-        print(f'lfc-tests plugin: missing for local tests: {gone}. Before the first test, run bash '
-              '"$LFC_TESTS/skills/cli-setup/scripts/check-tools.sh" local and give the user its install commands; '
+        print(f'lfc-tests plugin: missing for local tests: {gone}. Before the first test, run python3 '
+              '"$LFC_TESTS/skills/cli-setup/scripts/check_tools.py" local and give the user its install commands; '
               "install nothing without asking.")
     if sdk_missing():   # lfc_rest signs in through it, in every converted tool
         print("lfc-tests plugin: missing for the workspace calls: the Python package databricks-sdk (pip install "
               "databricks-sdk). The CLI alone doesn't serve the scripts (they call REST through lfc_rest).")
-    settings_script = here / "skills/lfc-test-settings/scripts/settings.sh"
+    settings = here / "skills/lfc-test-settings/scripts/settings.py"
     sf = Path(os.environ.get("LFC_TESTS_SETTINGS") or Path.home() / ".lfc/tests/settings.env")
     if sf.is_file() and sf.stat().st_size > 0:
         keys = " ".join(k for k in re.findall(r"^[A-Z][A-Z0-9_]*", sf.read_text(), re.M) if k != "SETTINGS_CHECKED")
-        got = subprocess.run(["bash", str(settings_script), "get", "SETTINGS_CHECKED"], stdout=subprocess.PIPE,
+        got = subprocess.run(["python3", str(settings), "get", "SETTINGS_CHECKED"], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True)
         checked = got.stdout.rstrip("\n") if got.returncode == 0 else "never"
         print(f"lfc-tests plugin: test settings saved in {sf} ({keys}; checked {checked}). Before asking the user "
-              'which subscription, region, resource group, workspace or source host, read them: eval "$(bash '
-              '"$LFC_TESTS/skills/lfc-test-settings/scripts/settings.sh" env)"; ask only for keys "settings.sh '
+              'which subscription, region, resource group, workspace or source host, read them: eval "$(python3 '
+              '"$LFC_TESTS/skills/lfc-test-settings/scripts/settings.py" env)"; ask only for keys "settings.py '
               'require <keys>" lists.')
     else:
         print("lfc-tests plugin: no test settings saved yet. The first test that needs a cloud account, region, "
-              'resource group or workspace runs bash "$LFC_TESTS/skills/lfc-test-settings/scripts/settings.sh" setup, '
-              "which shows the defaults the skills use (tell the user, and ask what to change), then asks every "
+              'resource group or workspace runs python3 "$LFC_TESTS/skills/lfc-test-settings/scripts/settings.py" '
+              "setup, which shows the defaults the skills use (tell the user, and ask what to change), then asks every "
               "question once with a recommendation, and saves the answers (lfc-test-settings).")
     return 0
 

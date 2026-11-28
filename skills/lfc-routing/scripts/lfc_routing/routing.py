@@ -91,6 +91,10 @@ class Policy:
     history: object = ()                              # the tables whose every version is kept: "all", or names
     engine: str = ""                                  # the source's engine: one with no query-based connector gets
     #                                                   jdbc where qbc would be chosen (lfc_change_source.qbc.ENGINES)
+    checkpoint_share: float = 0.5                     # distinct keys changed since its snapshot, of its rows: a
+    #                                                   checkpoint (upkeep)
+    compact_repeats: float = 4.0                      # change events a changed key since its snapshot: its log compacted
+    upkeep_min_events: int = 100_000                  # fewer events since its snapshot: no upkeep (not worth a statement)
 
     def log_name(self, table: str) -> str:
         shared = self.shared_log.rstrip("`")
@@ -165,6 +169,28 @@ def plan(tables: dict, policy: Policy, reads_per_day: dict | None = None) -> dic
         for i, t in enumerate(kept):
             routes[t] = replace(routes[t], group=f"{tag}{i // policy.shared_group_size}")
     return routes
+
+
+NO_UPKEEP = ("auto_cdc",)   # its pipeline streams the log: no event it may not have read is cut or trimmed
+
+
+def upkeep(rows: int, events: int, keys: int, policy: Policy, silver: str = "", history: bool = False) -> tuple:
+    """A table's upkeep from its snapshot's rows and its log's change events and distinct changed keys since that
+    snapshot (docs/design-no-full-refresh.md, what a checkpoint costs): ("checkpoint" | "compact" | "", why).
+    A checkpoint once the changed keys pass checkpoint_share of the rows (a whole copy, from silver); else a compaction
+    once each changed key has compact_repeats events or more (costs the log, not the table); nothing below
+    upkeep_min_events. Neither for a table that a pipeline streams (its progress isn't known here) or one whose
+    every version is kept (history: its history table isn't brought up to the position before a trim)."""
+    if events < policy.upkeep_min_events or keys <= 0 or silver in NO_UPKEEP or history:
+        return "", ""
+    share = keys / rows if rows > 0 else math.inf
+    if share >= policy.checkpoint_share:
+        of = f"{share:.0%} of {rows:,} rows" if rows > 0 else "no snapshot rows"
+        return "checkpoint", f"{keys:,} keys changed, {of} (at {policy.checkpoint_share:.0%})"
+    repeats = events / keys
+    if repeats >= policy.compact_repeats:
+        return "compact", f"{events:,} events for {keys:,} keys, {repeats:,.1f} a key (at {policy.compact_repeats:g})"
+    return "", ""
 
 
 def suggest(tables: dict, policy: Policy) -> dict:

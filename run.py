@@ -147,7 +147,7 @@ def main(argv: list[str]) -> int:
     print(f"Work dir:    {work}")
     # An expired workspace login: mint a token from the account login for the same account (account-token-fallback),
     # so the sessions' profile keeps working. Nothing changes while the profile's own login works.
-    ws = subprocess.run(["bash", str(HERE / "skills/account-token-fallback/scripts/ws-token.sh"), pipeline_ws],
+    ws = subprocess.run([sys.executable, str(HERE / "skills/account-token-fallback/scripts/ws_token.py"), pipeline_ws],
                         stdout=subprocess.PIPE, text=True)
     if ws.returncode != 0:
         print(f"ERROR: {pipeline_ws} can't log in (see above): databricks auth login --profile {pipeline_ws}")

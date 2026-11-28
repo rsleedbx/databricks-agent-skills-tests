@@ -209,9 +209,9 @@ class CdcLog:
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)
         cut = f" AND {SEQUENCES[self.seq]} > {lo}" if lo is not None else ""
-        rows = session.sql(f"SELECT count(*) FROM {self.fq} WHERE destination = '{self.destination}' AND {EVENT}{cut}"
-                           ).collect()
-        return Stats(int(rows[0][0]), None, None)
+        rows = session.sql(f"SELECT count(*), count(DISTINCT to_json(key)) FROM {self.fq} "
+                           f"WHERE destination = '{self.destination}' AND {EVENT}{cut}").collect()
+        return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)
 
 
 def build(session, schema: str, snapshot: list, steps: list, columns: list[str], keys: list[str]):
