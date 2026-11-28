@@ -1267,10 +1267,10 @@ short() { # short <round><part>: the destinations and operations with fewer even
   local i bad=""   # each source's manifest is checked: one unreadable one would drop that source's expectations
   for i in $(seq 1 "$NSRC"); do DP=${DESTP[$i]} jq -r '.expect | to_entries[] | .key as $t | .value | to_entries[]
     | select(.value > 0) | [$ENV.DP + "." + $t, .key, .value] | @tsv' "$W/m$1-$i.json" || bad="$bad m$1-$i.json"
-  done > "$W/want.tsv" 2>/dev/null
+  done > "$W/expect-want.tsv" 2>/dev/null
   [ -z "$bad" ] || { echo "manifests not read:$bad; "; return; }
-  [ -s "$W/want.tsv" ] || { echo "no expected events read from the manifests $W/m$1-*.json; "; return; }
-  awk -F'\t' 'FILENAME == ARGV[1] {h[$1 FS $2] = $3; next} (h[$1 FS $2] + 0) < $3 {printf "%s %s %d of %d; ", $1, $2, h[$1 FS $2], $3}' "$W/have.tsv" "$W/want.tsv"; }
+  [ -s "$W/expect-want.tsv" ] || { echo "no expected events read from the manifests $W/m$1-*.json; "; return; }
+  awk -F'\t' 'FILENAME == ARGV[1] {h[$1 FS $2] = $3; next} (h[$1 FS $2] + 0) < $3 {printf "%s %s %d of %d; ", $1, $2, h[$1 FS $2], $3}' "$W/have.tsv" "$W/expect-want.tsv"; }
 # (FILENAME, not NR == FNR: with no events yet, have.tsv is empty, and NR == FNR held for every expected line, so a
 # log with nothing in it passed. An empty want.tsv is a shortfall: when jq failed on the manifests, nothing was
 # expected, and an empty log passed)
