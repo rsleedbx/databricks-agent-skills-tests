@@ -8,6 +8,7 @@ import io
 import os
 import re
 import tarfile
+import tempfile
 import sys
 import unittest
 
@@ -142,6 +143,32 @@ class Start(unittest.TestCase):
         with self.assertRaisesRegex(source.Failed, "postgres setup of shop1 failed"):
             source.start(boom, s, names.of("rlee", "postgres", "shop", E), "CREATE TABLE customers (id INT);\n",
                          MODEL, log=lambda m: None, sleep=lambda s: None)
+
+
+class Review(unittest.TestCase):
+    def test_client_status_not_trs(self):
+        _, vm = run("postgres", answers=[(r"confirmed_flush_lsn", "lsn\n0/1 1\n")])
+        self.assertTrue(vm.calls[vm.index(r"CREATE TABLE customers")][0].startswith("set -o pipefail; "))
+
+    def test_oracle_fails_without_the_all_columns_log_group(self):
+        _, vm = run("oracle", answers=[(r"^cat .*/src.pw", "Pw\n"), (r"user_tables", "TABLE_NAME\nCUSTOMERS\n"),
+                                       (r"current_scn", "CURRENT_SCN\n1\n")])
+        self.assertTrue(vm.has(r"table_name = 'CUSTOMERS' AND log_group_type = 'ALL COLUMN LOGGING'"))
+
+    def test_main_takes_model_and_prefix_whole(self):
+        seen = {}
+        def fake_start(go, s, n, ddl_run, model_yaml, **kw):
+            seen.update(model=s.model, prefix=s.prefix, source=n.source)
+            raise source.Failed("stop here")
+        old = source.start, source.model_ddl
+        source.start, source.model_ddl = fake_start, lambda *a, **k: ("", {}, "", "")
+        try:
+            with tempfile.TemporaryDirectory() as w:
+                rc = source.main(["--catalog", "c", "--engine", "postgres", "--vm-ip", "x", "--model", "tpch",
+                                  "--prefix", "rlee", "--epoch", "1", "--model-yaml", MODEL, "--work", w])
+        finally:
+            source.start, source.model_ddl = old
+        self.assertEqual((rc, seen), (2, {"model": "tpch", "prefix": "rlee", "source": "rlee-pg-1"}))
 
 
 class ModelDdl(unittest.TestCase):

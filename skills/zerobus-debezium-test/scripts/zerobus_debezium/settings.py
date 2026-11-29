@@ -99,7 +99,7 @@ def _flag(f: dataclasses.Field) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="zerobus-debezium-vm", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="zerobus-debezium-vm", description=__doc__.split("\n\n")[0], allow_abbrev=False)
     for f in dataclasses.fields(Settings):
         if f.name == "catalog":
             ap.add_argument(_flag(f), required=True)

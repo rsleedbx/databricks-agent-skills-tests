@@ -242,7 +242,13 @@ def _oracle_capture(conn, schema, tables, restart):
             "GRANT EXECUTE ON DBMS_LOGMNR_D TO c##dbzuser CONTAINER = ALL;\n")
     cols = (f"WHENEVER SQLERROR CONTINUE\nALTER SESSION SET CONTAINER = {pdb};\n"
             + "".join(f"ALTER TABLE {schema}.{t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;\n" for t in tables)
-            + "WHENEVER SQLERROR EXIT FAILURE\nSELECT log_mode, supplemental_log_data_min FROM v$database;\n")
+            + "WHENEVER SQLERROR EXIT FAILURE\nSELECT log_mode, supplemental_log_data_min FROM v$database;\n"
+            # an ALTER above that failed (CONTINUE, for a log group made already) would leave updates without the
+            # whole row: each table must have its ALL-columns log group now
+            + "".join("BEGIN FOR r IN (SELECT 1 FROM dual WHERE NOT EXISTS (SELECT 1 FROM dba_log_groups WHERE "
+                      f"owner = '{schema.upper()}' AND table_name = '{t.upper()}' AND log_group_type = "
+                      "'ALL COLUMN LOGGING')) LOOP RAISE_APPLICATION_ERROR(-20002, 'no ALL-columns supplemental log "
+                      f"group on {schema}.{t}'); END LOOP; END;\n/\n" for t in tables))
     return [("sql", archive), ("sql", user), ("sql", cols)]
 
 

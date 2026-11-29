@@ -216,7 +216,7 @@ class Run:
     def sql(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
         if how == "srcq" and self.e in ("postgres", "yugabytedb"):
             text = f"SET search_path TO {db};\n" + text
-        return self.vm(self.client(db, schema, how), text)
+        return self.vm("set -o pipefail; " + self.client(db, schema, how), text)   # psql's status, not tr's
 
     def last(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
         lines = [x for x in self.sql(text, db, schema, how).splitlines() if x.strip()]
@@ -496,10 +496,9 @@ def vm_run(s: settings.Settings):
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m zerobus_debezium.source", description=__doc__.split("\n\n")[0],
-                                 add_help=False)
+                                 add_help=False, allow_abbrev=False)   # --model and --prefix pass through whole
     for f in ("--epoch", "--model-yaml", "--work"):
         ap.add_argument(f, required=True)
-    ap.add_argument("--prefix-of", dest="user", help="the run's user name, when there's no --prefix")
     a, rest = ap.parse_known_args(argv)
     s = settings.parse(rest)
     why = settings.check(s)
@@ -509,7 +508,10 @@ def main(argv: list[str] | None = None) -> int:
     if s.app:
         print("source: APP installs its own tables (the shell's APP step)", file=sys.stderr)
         return 2
-    n = names.of(s.prefix or names.prefix_of(a.user or ""), s.engine, s.model, int(a.epoch))
+    if not s.prefix:
+        print("source: --prefix (the run's names start with it)", file=sys.stderr)
+        return 2
+    n = names.of(s.prefix, s.engine, s.model, int(a.epoch))
     shaped, expected, ddl_text, ddl_run = model_ddl(a.model_yaml, s.sf, s.engine, s.empty)
     for name, text in (("shaped.yaml", shaped), ("expected.json", json.dumps(expected)), ("ddl.sql", ddl_text),
                        ("ddl.run", ddl_run)):

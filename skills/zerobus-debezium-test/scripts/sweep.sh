@@ -37,7 +37,7 @@ for c in $(host "$PODMAN ps -a --format '{{.Names}}'" 2>/dev/null | grep -E "^$P
   old "$(epoch "$c")" && act "container $c" host "$PODMAN rm -f --ignore $c"; done
 for x in $(host "$PODMAN network ls --format '{{.Name}}'" 2>/dev/null | grep -E "^$PREFIX-$SRC-dbz-[0-9]{10}\$"); do
   old "$(epoch "$x")" && act "network $x" host "$PODMAN network rm $x"; done
-for d in $(host "ls -d /tmp/dbz-$PREFIX-$SRC-* 2>/dev/null"); do e=$(epoch "$d"); [ -n "$e" ] && old "$e" && act "host dir $d" host "$(rmc $d)"; done
+for d in $(host "ls -d /tmp/dbz-$PREFIX-* 2>/dev/null" | grep -E "^/tmp/dbz-$PREFIX-$SRC-[0-9]{10}\$"); do e=$(epoch "$d"); [ -n "$e" ] && old "$e" && act "host dir $d" host "$(rmc $d)"; done
 
 for p in $(dbx pipelines list-pipelines -o json | yq -r ".[] | select(.name | test(\"^$PREFIX-$SRC(-[a-z0-9]+)?-dbz-silver-[0-9]{10}\$\")) | .name + \"|\" + .pipeline_id"); do
   old "$(epoch "${p%%|*}")" && act "pipeline ${p%%|*}" dbx pipelines delete "${p##*|}"; done
