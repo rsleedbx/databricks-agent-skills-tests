@@ -3,7 +3,10 @@ position) and __END_AT (its key's next point: the next version or a delete; at o
 current), as AUTO CDC's SCD type 2 and zerobus-debezium-test's merge-silver.py keep them. Built from the snapshot's rows
 (starting at the snapshot's position) and every change after; then each round one MERGE: the new versions inserted,
 and the key's open version and each new one ended at the next point. Only open rows change, so history kept before a
-checkpoint's trim stays. A change replayed at one position (same key, position and operation) counts once.
+checkpoint's trim stays. A change replayed at one position (same key, position and operation) counts once. A source
+whose positions are when its producer sent each event (replays_ns, CockroachDB's ts_ns) gets a restart's replays under
+new positions: unreplayed() drops them from the versions (a delete within that window after one of its key's, then a
+version the same as its key's point before it).
 
     from lfc_log_silver import history
     history.build_sql(table, "`<catalog>`.`silver`.`orders_history`", to)
@@ -28,6 +31,31 @@ def _points(t, events: str) -> str:
             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {keys}, {SEQ}.v, {OP} = '{DELETE}' ORDER BY {SEQ}.o DESC) = 1")
 
 
+def unreplayed(t, events: str, prior: str = "") -> str:
+    """events (columns, _op, _seq) without a producer's replays, for a source whose positions are when it sent each
+    event (src.replays_ns > 0: a restart re-sends the events after its offset, in order, under new positions within
+    that many): a delete whose key had a delete in the window before it (in events or prior, the key's deletes before
+    them, for context only), then a version the same row as its key's point before it with no delete between (a
+    restart's copy, or an update that changed nothing: one version). A second real delete of a key within the window
+    is taken for a replay too. events as they are when replays_ns is 0."""
+    from lfc_change_source.contract import DELETE, OP, SEQ
+    w = int(getattr(t.src, "replays_ns", 0) or 0)
+    if not w:
+        return events
+    keys = ", ".join(_q(k) for k in t.src.keys)
+    cols = ", ".join(_q(c) for c in t.src.columns)
+    order = f"PARTITION BY {keys} ORDER BY {SEQ}.v, {SEQ}.o"
+    both = f"SELECT {cols}, {OP}, {SEQ}, 0 AS _ctx FROM ({events})" + (
+        f" UNION ALL SELECT {cols}, {OP}, {SEQ}, 1 AS _ctx FROM ({prior})" if prior else "")
+    dels = (f"SELECT * FROM (SELECT *, max(CASE WHEN {OP} = '{DELETE}' THEN {SEQ}.v END) OVER ({order} ROWS BETWEEN "
+            f"UNBOUNDED PRECEDING AND 1 PRECEDING) AS _pd FROM ({both})) WHERE _ctx = 0 AND NOT ({OP} = '{DELETE}' "
+            f"AND _pd IS NOT NULL AND _pd >= {SEQ}.v - {w})")
+    img = f"to_json(struct({cols}))"
+    return (f"SELECT {cols}, {OP}, {SEQ} FROM (SELECT *, LAG({OP}) OVER ({order}) AS _lo, LAG({img}) OVER ({order}) "
+            f"AS _li FROM ({dels})) WHERE NOT ({OP} <> '{DELETE}' AND _lo IS NOT NULL AND _lo <> '{DELETE}' "
+            f"AND _li = {img})")
+
+
 def _ended(t, points: str) -> str:
     """Each version with __END_AT: the next point of its key."""
     keys = ", ".join(_q(k) for k in t.src.keys)
@@ -48,12 +76,13 @@ def build_sql(t, target: str, to) -> str:
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
                   f"{t.snapshot_table} UNION ALL {changes}")
     return (f"CREATE OR REPLACE TABLE {target} AS SELECT {cols}, p AS __START_AT, e AS __END_AT "
-            f"FROM ({_ended(t, _points(t, events))})")
+            f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
 
 
 def merge_sql(t, target: str, after, to) -> str:
-    """A round: the changes after `after` up to `to`, with each touched key's open version, into the history."""
-    from lfc_change_source.contract import OP, SEQ, UPSERT
+    """A round: the changes after `after` up to `to`, with each touched key's open version, into the history (with
+    replays_ns, the touched keys' deletes in that window before `after` too, to tell a replayed delete)."""
+    from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT, Position
     keys = [_q(k) for k in t.src.keys]
     cols = ", ".join(_q(c) for c in t.src.columns)
     new = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(after, to)})"
@@ -62,7 +91,13 @@ def merge_sql(t, target: str, after, to) -> str:
     opened = (f"SELECT {', '.join('h.' + _q(c) for c in t.src.columns)}, '{UPSERT}' AS {OP}, "
               f"named_struct('v', h.__START_AT, 'o', 0) AS {SEQ} FROM {target} h LEFT SEMI JOIN ({touched}) k ON "
               f"{' AND '.join(f'h.{k} <=> k.{k}' for k in keys)} WHERE h.__END_AT IS NULL")
-    s = _ended(t, _points(t, f"{opened} UNION ALL {new}"))
+    w = int(getattr(t.src, "replays_ns", 0) or 0)
+    prior = ""
+    if w and after is not None:
+        lo = Position(after.kind, str(int(after.value) - w))
+        prior = (f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(lo, after)}) c LEFT SEMI JOIN ({touched}) k ON "
+                 f"{' AND '.join(f'c.{k} <=> k.{k}' for k in keys)} WHERE {OP} = '{DELETE}'")
+    s = _ended(t, _points(t, unreplayed(t, f"{opened} UNION ALL {new}", prior)))
     on = " AND ".join(f"h.{k} <=> s.{k}" for k in keys)
     return (f"MERGE INTO {target} h USING ({s}) s ON {on} AND h.__START_AT = s.p "
             "WHEN MATCHED AND NOT (h.__END_AT <=> s.e) THEN UPDATE SET h.__END_AT = s.e "

@@ -1,20 +1,25 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
-log through Zerobus, silver by merge-silver.py jobs, gold a materialized view, and the shell's claims, round by round.
-CockroachDB with SILVER=merge so far; the other engines and modes still run through the shell.
+log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
+the shell's claims, round by round. CockroachDB with SILVER=merge so far; the other engines and modes still run through
+the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--out result.md]
+    python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
 Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
 of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME); bronze (cdc_log), a service principal and its grants
 (zerobus_debezium.destination); a Debezium Server per source from T (lfc_change_source.producer.DebeziumServer, the
 OAuth secret written on the VM from a 0600 file there); round 1; the snapshot in a Volume, the schema through a UC
-connection, the snapshot contract (snapshot-intake.py); silver by merge-silver.py as a serverless job, gold by SQL;
-rounds 2 and 3 (a producer killed and started again), the history check (scd2-history-check.py against the
-source's changefeed); a table moved to its own bronze (fanout.py); rounds 4 and 5 (schema drift on one source, then
-evolved). The rounds' SQL and the checks' queries are model-sql.py's, so nothing here names a table. Every claim is
-printed as it is made ("PASS <claim>: ..."), the table of them at the end; exit 0 when all passed, 1 when one failed,
-2 when a prerequisite is missing. Everything the run made is removed at the end unless --keep.
+connection, the snapshot contract (snapshot-intake.py); silver a schema a source (flowthrough.step: MERGE and
+history, drift recorded; views with _source in the run's schema), gold by SQL; rounds 2 and 3 (a producer killed and
+started again: its replays left out of the history), the history check (scd2-history-check.py against the source's
+changefeed); a table moved to its own bronze (one statement, then its new events each round); rounds 4 and 5 (schema
+drift on one source, then evolved); round 5 ends with a checkpoint of every table and a trim of the log, one more
+change, and every table built again from its checkpoint. The rounds' SQL and the checks' queries are model-sql.py's,
+so nothing here names a table. Every claim is printed as it is made ("PASS <claim>: ..."), the table of them at the
+end; exit 0 when all passed, 1 when one failed, 2 when a prerequisite is missing. Everything the run made is removed
+at the end unless --keep, also on SIGINT, SIGTERM or SIGHUP.
 """
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -34,20 +40,24 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..")
 SKILLS = os.path.join(SCRIPTS, "..", "..")
-for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema"):
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema",
+            "lfc-routing", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import jobs  # noqa: E402
+from lfc_change_source import debezium  # noqa: E402
+from lfc_change_source.cdc_log import CdcLog  # noqa: E402
+from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
+from lfc_log_silver import flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
+from lfc_routing.routing import Policy  # noqa: E402
 
 from zerobus_debezium import destination, engines, names, settings, source  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
 SQLD = {"cockroachdb": "crdb"}   # model-sql.py's dialect
-DONE = ("SUCCESS", "FAILED", "TIMEDOUT", "CANCELED", "INTERNAL_ERROR")
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
          "timetz": "TIMETZ"}
@@ -120,14 +130,15 @@ def tsv_of(schema_yaml: str) -> str:
     """table, ordinal, column, Databricks type, 1 for a key: the checks' schema.tsv from a canonical schema.yaml."""
     with open(schema_yaml) as f:
         tables = yaml.safe_load(f)["tables"]
-    out = []
-    for t in tables:
-        for k, c in enumerate(t["columns"], 1):
-            ty = c.get("type")
-            db = TYPES.get(ty) or (f"DECIMAL({c.get('precision') or 38},{c.get('scale') or 0})" if ty == "decimal"
-                                   else "STRING")
-            out.append(f"{t['name']}\t{k}\t{c['name']}\t{db}\t{1 if c.get('primary_key') else 0}\n")
-    return "".join(out)
+    return "".join(f"{t['name']}\t{k}\t{c['name']}\t{db_type(c)}\t{1 if c.get('primary_key') else 0}\n"
+                   for t in tables for k, c in enumerate(t["columns"], 1))
+
+
+def db_type(c: dict) -> str:
+    """A canonical column's Databricks type (as silver and the checks type it)."""
+    ty = c.get("type")
+    return TYPES.get(ty) or (f"DECIMAL({c.get('precision') or 38},{c.get('scale') or 0})" if ty == "decimal"
+                             else "STRING")
 
 
 class Vm:
@@ -142,7 +153,6 @@ class Vm:
         self.log_table = f"{self.T}.cdc_log"
         self.LOGQ = f"(SELECT *, value:ts_ns::BIGINT AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
-        self.wsdir = n.folder(me)
         self.model_yaml = self._model()
         gf = os.path.join(MODELS, f"{s.model}-gold.sql")
         self.gold_file = gf if os.path.exists(gf) else ""
@@ -152,9 +162,9 @@ class Vm:
                              if any(c.get("primary_key") for c in t["columns"])), "")
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
         self.destp = {i: f"{names.SHORT[s.engine]}{i}.public" for i in range(1, s.nsrc + 1)}
-        self.sp_id = self.conn = self.fanout_job = None
-        self.merge_jobs, self.merge_params, self.merge_extra, self.producers = [], [], [], []
-        self.snap_schemas, self.gold, self.gold_q = [], "", ""
+        self.sp_id = self.conn = self.view_cols = None
+        self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
+        self.moved, self.extra, self.last_to = {}, {}, {}   # {table: (its own log, copied up to)}; per source
 
     # --- the record ----------------------------------------------------------------------------------------------
     def _stamp(self) -> str:
@@ -447,14 +457,14 @@ def changes_claim(v: Vm, n: int, r: str, part: str, what: str) -> None:
 
 
 def round1(v: Vm) -> None:
-    time.sleep(30)   # the change feed's start
+    """Round 1 at once (the feed starts at T: a change made before it polls still comes), then no read events."""
+    round_(v, 1)
+    changes_claim(v, 1, expect(v, "1before"), "1before",
+                  "every table's changes arrive as create/update/delete events (within {s}s): {e}")
     reads = v.one(f"SELECT COUNT(*) FROM {v.LOGQ} WHERE operation = 'read'")
     v.claim("no-snapshot-events", str(reads) == "0",
             f"no read events: the snapshot stays out of the log (feed starts at T={v.dbs[0].t_hlc})"
             if str(reads) == "0" else f"read events in the log: {reads}")
-    round_(v, 1)
-    changes_claim(v, 1, expect(v, "1before"), "1before",
-                  "every table's changes arrive as create/update/delete events (within {s}s): {e}")
     nd = v.nodedup
     v.observe("delete-event", f"{nd} delete (key, after is null, ts_ns): " + " ".join(
         " ".join(map(str, r)) for r in v.q(
@@ -580,24 +590,21 @@ def snapshot_phase(v: Vm) -> None:
                                        f"reads tables only")
 
 
-# --- silver by merge-silver.py jobs, gold by SQL ---------------------------------------------------------------------
-FILES = ("silver-from-schema.py", "canonical_sql.py", "fanout.py", "merge-silver.py")
+# --- silver by lfc_log_silver on the warehouse, gold by SQL ---------------------------------------------------------
+# merge-silver.py's replay window: a producer's restart re-sends events within minutes, under new ts_ns
+REPLAY_NS = 10 * 60 * 10**9
+CODE = [os.path.join(SKILLS, "lfc-log-silver", "scripts", "lfc_log_silver", f) for f in
+        ("flowthrough.py", "silver.py", "history.py", "combine.py")] + \
+       [os.path.join(SKILLS, "lfc-change-source", "scripts", "lfc_change_source", "cdc_log.py")]
 
 
-def upload_code(v: Vm) -> None:
-    """merge-silver.py and what it imports (canonical_sql.py, lfc_medallion, lfc_change_source) into the run's
-    workspace folder; gold.sql made from the model's gold file."""
-    for f in FILES:
-        jobs.upload_file(v.api, f"{v.wsdir}/{f}", open(os.path.join(SCRIPTS, f), "rb").read())
-    for pkg, skill in (("lfc_medallion", "lfc-medallion"), ("lfc_change_source", "lfc-change-source")):
-        d = os.path.join(SKILLS, skill, "scripts", pkg)
-        for f in sorted(os.listdir(d)):
-            if f.endswith(".py"):
-                jobs.upload_file(v.api, f"{v.wsdir}/{pkg}/{f}", open(os.path.join(d, f), "rb").read())
-    v.link(f"job source folder {v.wsdir}", f"{v.api.host}/#workspace{v.wsdir}")
+def prepare_gold(v: Vm) -> None:
+    """gold_sql from the model's gold file (the -multi one for several sources): a materialized view over the run's
+    schema, whose tables are each source's silver merged (union_views)."""
     gm = v.gold_file if v.s.nsrc == 1 else v.gold_file.replace(".sql", "-multi.sql")
     if v.gold_file and os.path.exists(gm):
         head = {k: val for k, val in re.findall(r"^-- (\w+): *(.*)$", open(gm).read(), re.M)}
+
         def body(f):
             return "\n".join(x for x in open(f).read().splitlines() if not x.startswith("--")).strip().rstrip(";")
         v.gold, v.gold_q = head["name"], body(v.gold_file)
@@ -610,7 +617,7 @@ def upload_code(v: Vm) -> None:
 
 def trace(v: Vm, step: str) -> None:
     """The volume keeps, beside the snapshot, the canonical schema silver was built from (statschema's model loads
-    it), each source's, the evolved tables' and the job's files: _schema/..., _pipeline/<step>/."""
+    it), each source's, the evolved tables' and silver's code: _schema/..., _pipeline/<step>/."""
     from statschema.core.schema_io import load_canonical
     ok, what = True, ""
     try:
@@ -628,74 +635,113 @@ def trace(v: Vm, step: str) -> None:
         put += [(f"_schema/sources/{v.destp[db.i]}/schema.yaml", f"schema-{db.i}.yaml") for db in v.dbs]
         for to, frm in put:
             v.upload(f"{v.vol}/{to}", open(v.file(frm), "rb").read())
-        for f in FILES:
-            v.upload(f"{v.vol}/_pipeline/{step}/{f}", open(os.path.join(SCRIPTS, f), "rb").read())
+        for f in CODE:
+            v.upload(f"{v.vol}/_pipeline/{step}/{os.path.basename(os.path.dirname(f))}/{os.path.basename(f)}",
+                     open(f, "rb").read())
         nch = len(os.listdir(ch)) if os.path.isdir(ch) else 0
     except Exception as x:  # noqa: BLE001 -- the claim says what failed
         ok, what, nch = False, str(x)[:200], 0
     v.claim(f"trace-{step}", ok,
             f"in {v.vol}: the canonical schema ({what}, statschema's model), each source's, {nch} evolved table(s), "
-            f"and the pipeline files ({' '.join(FILES)}) at step {step}" if ok else
+            f"and silver's code ({' '.join(os.path.basename(f) for f in CODE)}) at step {step}" if ok else
             f"schema or pipeline files not written to the volume: {what}")
 
 
-def make_merge_job(v: Vm) -> None:
-    s, n = v.s, v.n
-    params = ["--volume", v.vol, "--source", f"{v.T}.cdc_log", "--target", v.T, "--checkpoint", f"{v.vol}/_merge/p0",
-              "--bronze", "zerobus", "--history-suffix", v.hs, "--on-drift", s.on_drift, "--once"]
-    job = {"name": n.merge_job(), "environments": [{"environment_key": "default", "spec": {
-        "environment_version": "4", "dependencies": ["pyyaml"]}}],
-        "tasks": [{"task_key": "silver", "environment_key": "default", "spark_python_task": {
-            "python_file": f"{v.wsdir}/merge-silver.py", "parameters": params}}]}
-    jid, _ = jobs.upsert_job(v.api, job)
-    v.merge_jobs.append(jid)
-    v.merge_params.append(params)
-    v.link(f"silver job {n.merge_job()} (merge-silver.py)", f"{v.api.host}/jobs/{jid}")
+def schema_tables(v: Vm) -> list:
+    with open(v.file("schema.yaml")) as f:
+        return yaml.safe_load(f)["tables"]
 
 
-def make_fanout(v: Vm, target: str, checkpoint: str, tables: str) -> None:
-    """fanout.py as a serverless job: one read of cdc_log into each table's own (only those given), run before each
-    silver run."""
-    params = ["--source", f"{v.T}.cdc_log", "--target", target, "--shards", "1", "--checkpoint", checkpoint, "--once"] \
-        + (["--tables", tables] if tables else [])
-    job = {"name": v.n.fanout_job,
-           "environments": [{"environment_key": "default", "spec": {"environment_version": "4"}}],
-           "tasks": [{"task_key": "fanout", "environment_key": "default", "spark_python_task": {
-               "python_file": f"{v.wsdir}/fanout.py", "parameters": params}}]}
-    v.fanout_job, _ = jobs.upsert_job(v.api, job)
-    v.link(f"fan-out job {v.n.fanout_job} (tables {tables} to {target})", f"{v.api.host}/jobs/{v.fanout_job}")
+def silver_of(v: Vm, i: int) -> str:
+    return destination.q(v.s.catalog, v.n.silver_schema(i))
 
 
-def run_job(v: Vm, job_id: int, params: list | None = None) -> tuple[str, int]:
-    rid = jobs.run_now(v.api, job_id, params)
-    t0 = time.time()
-    while time.time() - t0 < v.s.silver_wait:
-        try:
-            st = jobs.get_run(v.api, rid)["state"]
-        except (TimeoutError, ConnectionError, OSError) as x:   # the workspace unreachable a while: the run goes on
-            v.log(f"job run {rid}: status not read ({str(x)[:120]}); trying again")
-            time.sleep(30)
-            continue
-        r = st.get("result_state") or st.get("life_cycle_state")
-        if r in DONE:
-            return r, rid
-        time.sleep(15)
-    return "TIMEDOUT", rid
+def sources(v: Vm, i: int) -> dict:
+    """{table: its change source} for source i: a CdcLog over the shared log (or the table's own after a move), typed
+    by the union schema (a column source i lacks gets its default), drift recorded (TRY_CAST) unless ON_DRIFT=fail,
+    and CockroachDB's replays (ts_ns is when Debezium sent the event) left out of the history."""
+    out = {}
+    for t in schema_tables(v):
+        cols = {c["name"]: db_type(c) for c in t["columns"]}
+        out[t["name"]] = CdcLog(
+            v.destp[i], v.moved.get(t["name"], (v.log_table,))[0], t["name"], f"{v.destp[i]}.{t['name']}",
+            keys=[c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq="ts_ns",
+            kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
+            cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
+            defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
+            replays_ns=REPLAY_NS)
+    return out
+
+
+def snapshots(v: Vm, i: int) -> dict:
+    """{table: {snapshot_table, position}}: intake's Delta table of source i's rows as of T (_snapshot.tsv: those with
+    rows), at T; a table without one is built from the log alone."""
+    have = {r.split("\t")[0] for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]}
+    sch = destination.q(v.s.catalog, v.n.snapshot_schema(i))
+    return {t["name"]: {"snapshot_table": f"{sch}.`{t['name']}`" if t["name"] in have else None,
+                        "position": Position("ts_ns", str(v.dbs[i - 1].t_ns))} for t in schema_tables(v)}
+
+
+def policy(v: Vm, srcs: dict) -> Policy:
+    """Every table by MERGE, every keyed one's history kept: the shell's silver, through routing."""
+    return Policy(shared_log=v.log_table, engine=v.s.engine, history="all",
+                  silver_chosen={t: "merge_round" for t in srcs})
+
+
+def upto(v: Vm, i: int) -> Position:
+    """The round's position for source i: its newest event (Debezium sends each key's changes in order, one producer
+    a source), or T before any."""
+    got = v.one(f"SELECT max(value:ts_ns::BIGINT) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
+    return Position("ts_ns", str(got if got is not None else v.dbs[i - 1].t_ns))
+
+
+def feed_moved(v: Vm) -> None:
+    """A moved table's own log gets the shared log's events for it since the last copy (one statement a table, only
+    when a table has moved)."""
+    for t, (fq, hw) in list(v.moved.items()):
+        v.wh.sql(f"INSERT INTO {fq} SELECT * FROM {v.log_table} WHERE substring_index(destination, '.', -1) = '{t}' "
+                 f"AND value:ts_ns::BIGINT > {hw}")
+        top = v.one(f"SELECT max(value:ts_ns::BIGINT) FROM {fq}")
+        v.moved[t] = (fq, int(top) if top is not None else hw)
+
+
+def union_views(v: Vm) -> None:
+    """The run's schema reads like the shell's: <t> and <t><hs> as views of every source's silver, with _source (the
+    checks and gold read them); made again only when the columns changed."""
+    cols = {t["name"]: [c["name"] for c in t["columns"]] for t in schema_tables(v)}
+    if cols == v.view_cols:
+        return
+    keyed = {t["name"] for t in schema_tables(v) if any(c.get("primary_key") for c in t["columns"])}
+    for t, cs in cols.items():
+        names = ", ".join(f"`{c}`" for c in cs)
+        for name, frm, more in [(t, t, "")] + ([(f"{t}{v.hs}", f"{t}_history", ", __START_AT, __END_AT")]
+                                              if t in keyed else []):
+            parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i)}.`{frm}`"
+                     for db in v.dbs]
+            v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
+    v.view_cols = cols
 
 
 def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
-    """Every merge job once (after the fan-out when there is one), then gold made or refreshed: (COMPLETED or what
-    failed, the error)."""
-    if v.fanout_job:
-        st, rid = run_job(v, v.fanout_job)
-        if st != "SUCCESS":
-            return f"FANOUT_{st}", job_error(v, rid)
+    """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
+    event); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
+    then the run's views and gold: (COMPLETED or FAILED, the error)."""
     t0 = time.time()
-    for k, jid in enumerate(v.merge_jobs):
-        extra = v.merge_extra + (["--refresh", ",".join(refresh)] if refresh else [])
-        st, rid = run_job(v, jid, v.merge_params[k] + extra)
-        if st != "SUCCESS":
-            return st, job_error(v, rid)
+    try:
+        feed_moved(v)
+        for db in v.dbs:
+            sch, srcs, to = silver_of(v, db.i), sources(v, db.i), upto(v, db.i)
+            v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
+                     f"zerobus_debezium.vm run {v.n.epoch})'")
+            v.ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
+            v.last_to[db.i] = to
+            if refresh:
+                prev = flowthrough.load(v.wh, sch)
+                silver.build(v.wh, {t: silver.Table(srcs[t], "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
+                                    for t in refresh if srcs[t].keys}, sch, to)
+        union_views(v)
+    except (RuntimeError, OSError, ValueError) as x:
+        return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
     if v.gold:
         try:
@@ -703,14 +749,6 @@ def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
         except (RuntimeError, OSError) as x:
             return "GOLD_FAILED", str(x)[:300]
     return "COMPLETED", ""
-
-
-def job_error(v: Vm, rid: int) -> str:
-    try:
-        o = jobs.output(v.api, jobs.get_run(v.api, rid)["tasks"][0]["run_id"])
-        return " ".join(((o.get("error") or "") + " " + (o.get("logs") or "")[-300:]).split())[:600]
-    except Exception as x:  # noqa: BLE001 -- the error's own reading failed: say so
-        return f"(no run output: {x})"
 
 
 # --- the checks ------------------------------------------------------------------------------------------------------
@@ -792,13 +830,6 @@ def refresh_observed(v: Vm, rnd) -> None:
         v.observe(f"gold-refresh-{rnd}", f"update {rnd}: {r}")
 
 
-def refresh_tables(v: Vm, tables) -> list:
-    out = []
-    for t in (x.lower() for x in tables):
-        out += [t, f"{t}{v.hs}"] + ([f"{t}{v.hs}_nodedup"] if t == v.nodedup.lower() else [])
-    return out
-
-
 def feeds(v: Vm) -> None:
     """Each source's own history: its changefeed from T with each row's commit time (`updated`), for FEED_SECONDS."""
     for db in v.dbs:
@@ -825,22 +856,23 @@ def history(v: Vm, t: str) -> None:
                                        "differ)", cmp_hist, t, f"{t}{v.hs}")
 
 
-def drift_rows(v: Vm, t: str, prefix: str) -> list[str]:
+def drift_rows(v: Vm, t: str, i: int) -> list[str]:
     try:
-        return [r[0] for r in v.q(f"SELECT CONCAT(kind, ':', col) FROM {v.T}.schema_drift WHERE tbl = '{t}' AND "
-                                  f"_source = '{prefix}' ORDER BY 1")]
+        return [r[0] for r in v.q(f"SELECT CONCAT(kind, ':', col) FROM {silver_of(v, i)}.schema_drift WHERE tbl = '{t}' "
+                                  f"AND _source = '{v.destp[i]}' ORDER BY 1")]
     except (RuntimeError, OSError):
         return []
 
 
 def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
     """Schema evolution: silver flows on with the old schema and records the drift; every source's schema again and
-    their union (the changed tables get _schema/tables/<table>.yaml); a full refresh of only those, then a plain run."""
+    their union (the changed tables get _schema/tables/<table>.yaml); the next round rebuilds only the tables whose
+    columns changed (lfc_log_silver's schema change: from the snapshot and the log, their history too)."""
     st, err = run_silver(v)
     v.claim(f"drift-flows-on-{n}", st == "COMPLETED", f"silver keeps flowing on the old schema after the source's "
-                                                      f"change: update {st}" if st == "COMPLETED" else
-            f"update with the old schema: {st} {err[:200]}")
-    d = drift_rows(v, tbl, v.destp[i])
+                                                      f"change: round {st}" if st == "COMPLETED" else
+            f"round with the old schema: {st} {err[:200]}")
+    d = drift_rows(v, tbl, i)
     miss = [k for k in kinds if k not in d]
     v.claim(f"drift-recorded-{n}", not miss, f"schema_drift has, for {tbl} from {v.destp[i]}: {' '.join(d)}"
             if not miss else f"missing from schema_drift for {tbl} from {v.destp[i]}: {' '.join(miss)} (has: "
@@ -857,13 +889,10 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
                                            f"changed, written to _schema/tables/; {tbl} now: {now}" if tbl in changed
             else f"the union didn't change {tbl} (changed: {' '.join(changed) or 'none'})")
     trace(v, f"{n - 2}-round-{n}")
-    if changed:
-        st, err = run_silver(v, refresh_tables(v, changed))
-        if st != "COMPLETED":
-            v.claim(f"silver-full-refresh-{n}", False, f"full refresh of {' '.join(changed)}: {st} {err[:300]}")
     st, err = run_silver(v)
     if st != "COMPLETED":
-        v.claim(f"silver-update-{n}", False, f"plain update after the full refresh: {st}")
+        v.claim(f"silver-full-refresh-{n}", False, f"rebuild of {' '.join(changed)} on the new schema: {st} "
+                                                   f"{err[:300]}")
 
 
 def silver_rounds(v: Vm) -> None:
@@ -899,11 +928,9 @@ def silver_rounds(v: Vm) -> None:
         v.go(f"{v.P} kill {prod} >/dev/null && {v.P} start {prod} >/dev/null")
     except (RuntimeError, OSError) as x:
         v.claim("retry-restart", False, f"producer restart failed: {str(x)[:200]}")
-    time.sleep(40)
-    round_(v, 3, "after")
+    round_(v, 3, "after")   # at once: the feed resumes from its offset, so the change comes once it polls
     n3 = sum(manifest(v, p, i)["events"] for i in range(1, s.nsrc + 1) for p in ("3before", "3after"))
-    ok = probes(v, "3after")
-    time.sleep(10)
+    ok = probes(v, "3after")   # the replay comes before it, in order
     rb = v.q(f"SELECT COUNT(*) - {n0}, COUNT(*) - COUNT(DISTINCT idempotency_key), (SELECT COUNT(*) FROM "
              f"(SELECT 1 FROM "
              f"{v.LOGQ} GROUP BY destination, TO_JSON(key), TO_JSON(value:after), operation HAVING COUNT(*) > 1)) "
@@ -933,33 +960,75 @@ def silver_rounds(v: Vm) -> None:
 
 
 def move(v: Vm) -> None:
-    """A table moved out of the shared log while the others stay: the fan-out for it only, from the log's beginning,
-    into cdc_log_<table>; merge-silver.py's --bronze-table reads it; a full refresh of that table rebuilds it."""
+    """A table moved out of the shared log while the others stay: its events, from the log's beginning, into
+    cdc_log_<table> (one statement), which its change source reads from then on (the next events copied there each
+    round, feed_moved); its silver rebuilt from it, that table only."""
     mv = v.s.move_table or v.nodedup
+    fq = f"{v.T}.cdc_log_{mv}"
     try:
-        make_fanout(v, f"{v.T}.cdc_log_{{table}}", f"{v.vol}/_fanout_move", mv)
+        v.wh.sql(f"CREATE TABLE {fq} AS SELECT * FROM {v.log_table} WHERE substring_index(destination, '.', -1) = "
+                 f"'{mv}'")
+        top = v.one(f"SELECT max(value:ts_ns::BIGINT) FROM {fq}")
+        v.moved[mv] = (fq, int(top or 0))
     except (RuntimeError, OSError) as x:
-        v.claim(f"move-{mv}", False, f"fan-out job create failed: {str(x)[:200]}")
+        v.claim(f"move-{mv}", False, f"the table's own log not made: {str(x)[:200]}")
         return
-    v.merge_extra += ["--bronze-table", f"{mv}=cdc_log_{mv}"]
-    st, err = run_silver(v, refresh_tables(v, [mv]))
+    st, err = run_silver(v, [mv])
     a = v.one(f"SELECT COUNT(*) FROM {v.LOGQ} WHERE substring_index(destination, '.', -1) = '{mv}'")
     try:
-        b = v.one(f"SELECT COUNT(*) FROM {v.T}.cdc_log_{mv}")
+        b = v.one(f"SELECT COUNT(*) FROM {fq}")
     except (RuntimeError, OSError) as x:
         b = str(x)[:100]
     v.claim(f"move-{mv}", st == "COMPLETED" and a == b,
-            f"{mv} moved to its own bronze, cdc_log_{mv} (fan-out --tables {mv}, from the log's beginning: {b} of {a} "
-            f"events), and silver rebuilt from it by a full refresh of that table only" if st == "COMPLETED" and a == b
-            else f"update {st}; events in cdc_log {a}, in cdc_log_{mv} {b}; {err[:200]}")
+            f"{mv} moved to its own bronze, cdc_log_{mv} (from the log's beginning: {b} of {a} events), and silver "
+            f"rebuilt from it, that table only" if st == "COMPLETED" and a == b
+            else f"round {st}; events in cdc_log {a}, in cdc_log_{mv} {b}; {err[:200]}")
     v.link(f"moved table's bronze cdc_log_{mv}", f"{v.api.host}/explore/data/{v.s.catalog}/{v.n.schema}/cdc_log_{mv}")
-    st, _ = run_silver(v)
-    if st != "COMPLETED":
-        v.claim("silver-update-move", False, f"plain update after the move: {st}")
     for t in v.tables:
         same(v, t, "move")
     same_hist(v, mv, "move")
     gold(v, "move")
+
+
+def checkpoint(v: Vm) -> None:
+    """Round 5's end: every keyed table checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
+    a DEEP CLONE of each silver table, from silver, never the source) and the log trimmed up to it; one more change
+    (round 6); the checks; then every table built again from its checkpoint and the log after it."""
+    keyed = [t for t in v.tables if t in v.keyed]
+    left, made, trimmed = 0, 0, 0
+    try:
+        for db in v.dbs:
+            sch, srcs, to = silver_of(v, db.i), sources(v, db.i), v.last_to[db.i]
+            got = flowthrough.checkpoint(v.wh, sch, srcs, to, sch, keyed, trim=True, extra=v.extra[db.i])
+            made, trimmed = made + got["tables"], trimmed + got["trimmed"]
+            for t in keyed:
+                left += int(v.one(f"SELECT COUNT(*) FROM {srcs[t].fq} WHERE destination = '{srcs[t].destination}' AND "
+                                  f"operation <> 'resolved' AND value:ts_ns::BIGINT <= {to.value}") or 0)
+    except (RuntimeError, OSError, ValueError) as x:
+        v.claim("checkpoint-5", False, f"the checkpoint failed: {str(x)[:300]}")
+        return
+    want = len(keyed) * v.s.nsrc
+    v.claim("checkpoint-5", made == want and left == 0 and trimmed > 0,
+            f"{made} table(s) checkpointed from silver (DEEP CLONE into <table>__ck, no source read), the log trimmed "
+            f"up to each checkpoint: {trimmed} events deleted, {left} left at or before it")
+    round_(v, 6)
+    ok = probes(v, "6before")
+    v.claim("changes-6", ok, "the change after the checkpoint reached bronze from every source" if ok else
+            "no event for the change after the checkpoint from some source")
+    st, err = run_silver(v)
+    if st != "COMPLETED":
+        v.claim("silver-update-6", False, f"round after the checkpoint: {st} {err[:300]}")
+    for t in v.tables:
+        same(v, t, 6)
+        same_hist(v, t, 6)
+    gold(v, 6)
+    st, err = run_silver(v, keyed)
+    v.claim("silver-full-refresh-checkpoint", st == "COMPLETED",
+            f"{' '.join(keyed)} built again from the checkpoint and the log after it (the log before it is gone)"
+            if st == "COMPLETED" else f"{st} {err[:300]}")
+    for t in v.tables:
+        same(v, t, "refresh")
+    gold(v, "refresh")
 
 
 def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
@@ -980,7 +1049,6 @@ def round4(v: Vm) -> None:
         a4 = json.load(f)
     t, c, d = a4["table"], a4["column"], a4["default"]
     pre = v.destp[1]
-    time.sleep(15)
     try:
         v.src(alter(v, 4, "after"))
     except (RuntimeError, OSError) as x:
@@ -1020,7 +1088,6 @@ def round5(v: Vm) -> None:
         a5 = json.load(f)
     t, x5, p5 = a5["table"], a5.get("drop") or "", a5["probe"]
     c5 = (a5.get("retype") or {}).get("column") or ""
-    time.sleep(15)
     try:
         v.src(alter(v, 5, "after"))
     except (RuntimeError, OSError) as x:
@@ -1047,6 +1114,7 @@ def round5(v: Vm) -> None:
         same(v, x, 5)
         same_hist(v, x, 5)
     gold(v, 5)
+    checkpoint(v)
 
 
 # --- the run ---------------------------------------------------------------------------------------------------------
@@ -1080,16 +1148,15 @@ def cleanup(v: Vm) -> None:
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
-                     ("jobs", lambda: [jobs.delete_job(v.api, j) for j in [*v.merge_jobs, v.fanout_job] if j]),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
-                     ("folder", lambda: jobs.delete_folder(v.api, v.wsdir)),
                      ("schemas", lambda: [uc.delete_schema(v.api, f"{v.s.catalog}.{x}") for x in
-                                          [n.schema, *v.snap_schemas]])):
+                                          [n.schema, *v.snap_schemas, *(n.silver_schema(i)
+                                                                        for i in range(1, v.s.nsrc + 1))]])):
         try:
             fn()
         except Exception as x:  # noqa: BLE001 -- the rest are still removed
             v.log(f"cleanup {what}: {str(x)[:200]}")
-    v.log(f"cleanup: containers left {left}; principal deleted; jobs, connection, folder and schema(s) dropped")
+    v.log(f"cleanup: containers left {left}; principal deleted; connection and schema(s) dropped")
 
 
 def report(v: Vm) -> str:
@@ -1100,7 +1167,9 @@ def report(v: Vm) -> str:
              f"- Sources: {s.nsrc} database(s) on the one host, merged by silver; bronze shared; schema drift: "
              f"{s.on_drift}",
              f"- Model: {s.model} at SF {s.sf}, filled by lfc-source-datagen's fill.py; gold: {v.gold or 'none'}",
-             f"- Debezium: {s.dbz_image}, CockroachDB connector, sinkless changefeed; silver: merge-silver.py job",
+             f"- Debezium: {s.dbz_image}, CockroachDB connector, sinkless changefeed",
+             "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source, views "
+             "with _source in the run's schema); round 5 ends with a checkpoint and a trim of the log",
              "", f"Created in Databricks ({'kept, --keep' if s.keep else 'removed at the end of the run'}):",
              *v.links, "", "| Claim | Result | Observation |", "|---|---|---|", *v.results]
     return "\n".join(lines) + "\n"
@@ -1115,14 +1184,37 @@ def run(v: Vm) -> None:
     start_producers(v, client)
     round1(v)
     snapshot_phase(v)
-    upload_code(v)
+    v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
+    prepare_gold(v)
     trace(v, "1-at-T")
-    make_merge_job(v)
     silver_rounds(v)
 
 
+def stopped(signum, frame):
+    """SIGTERM or SIGHUP as Ctrl-C: the run's report and cleanup still run (main's finally)."""
+    raise KeyboardInterrupt(signal.Signals(signum).name)
+
+
+def leftovers(v: Vm) -> None:
+    """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection
+    and its schemas (cleanup drops what isn't there quietly)."""
+    n = v.n
+    got = v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E '^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' "
+               f"|| true")
+    v.producers = got.split()
+    v.sp_id = destination.find_principal(v.api, n.principal)
+    v.conn = n.connection
+    v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
+
+
 def main(argv: list[str] | None = None) -> int:
-    s = settings.parse(list(sys.argv[1:] if argv is None else argv))
+    argv = list(sys.argv[1:] if argv is None else argv)
+    epoch = None
+    if "--cleanup" in argv:   # --cleanup <epoch>: remove what that run left (a run stopped without its cleanup)
+        k = argv.index("--cleanup")
+        epoch = int(argv[k + 1])
+        del argv[k:k + 2]
+    s = settings.parse(argv)
     why = refuse(s)
     if why:
         print(why, file=sys.stderr)
@@ -1133,22 +1225,30 @@ def main(argv: list[str] | None = None) -> int:
     api = Rest.connect(s.profile)
     me = api.me()["userName"]
     import dataclasses
-    s = dataclasses.replace(s, prefix=s.prefix or names.prefix_of(me))
+    s = dataclasses.replace(s, prefix=s.prefix or names.prefix_of(me), keep=s.keep and epoch is None)
     wh = Warehouse(s.warehouse, api) if s.warehouse else Warehouse.pick(api)
-    n = names.of(s.prefix, s.engine, s.model, int(time.time()))
+    n = names.of(s.prefix, s.engine, s.model, epoch or int(time.time()))
     work = tempfile.mkdtemp(prefix="dbz-vm-")
     os.chmod(work, 0o700)
     v = Vm(s, n, source.vm_run(s), api, wh, work, me)
+    if epoch:
+        leftovers(v)
+        cleanup(v)
+        return 0
     v.check = os.path.join(SCRIPTS, "scd2-history-check.py")
     v.log(f"run {n.epoch}: schema {s.catalog}.{n.schema}, VM containers {n.source} and {n.producer(1)}; "
-          f"{s.nsrc} source database(s), bronze shared, silver merge, drift {s.on_drift}")
+          f"{s.nsrc} source database(s), bronze shared, silver lfc_log_silver, drift {s.on_drift} "
+          f"(stopped early: --cleanup {n.epoch} removes what it left)")
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stopped)
     rc = 0
     try:
         run(v)
     except Stop as x:
         print(f"stopped: {x}", file=sys.stderr)
         rc = x.rc
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as x:
+        v.claim("run", False, f"stopped by {x or 'SIGINT'}")
         rc = 130
     except Exception as x:  # noqa: BLE001 -- an unexpected end: said, the report and cleanup still run
         import traceback
@@ -1156,6 +1256,8 @@ def main(argv: list[str] | None = None) -> int:
         v.claim("run", False, f"stopped by {type(x).__name__}: {str(x)[:300]}")
         rc = 1
     finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # cleanup isn't cut short
+            signal.signal(sig, signal.SIG_IGN)
         out = report(v)
         print(out)
         if s.out:

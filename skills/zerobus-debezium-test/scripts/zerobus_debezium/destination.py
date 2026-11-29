@@ -62,6 +62,13 @@ def new_principal(api, name: str) -> tuple[dict, str]:
     return {"id": sp["id"], "application_id": sp["applicationId"], "name": name}, sec["secret"]
 
 
+def find_principal(api, name: str) -> str | None:
+    """The id of the service principal named `name` (a run's own, to remove it by name), or None."""
+    got = api.get("/api/2.0/preview/scim/v2/ServicePrincipals", filter=f'displayName eq "{name}"')
+    rows = got.get("Resources") or []
+    return rows[0]["id"] if rows else None
+
+
 def delete_principal(api, sp_id: str) -> None:
     api.delete(f"/api/2.0/preview/scim/v2/ServicePrincipals/{sp_id}")
 

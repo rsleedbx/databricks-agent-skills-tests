@@ -69,6 +69,10 @@ class Names:
     def snapshot_schema(self, i: int) -> str:
         return f"{self.schema}_snap{i}"
 
+    def silver_schema(self, i: int) -> str:
+        """Source i's silver (lfc_log_silver): its tables, their history, schema_drift and the round state."""
+        return f"{self.schema}_silver{i}"
+
     def split_schema(self, k: int) -> str:
         """SPLIT: merge job k's silver schema."""
         return f"{self.schema}_s{k}"

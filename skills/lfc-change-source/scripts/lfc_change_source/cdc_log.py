@@ -85,6 +85,9 @@ class CdcLog:
     kinds: dict = field(default_factory=dict)       # {column: temporal kind} its SQL type doesn't say (a time: STRING)
     cast: str = "CAST"                              # TRY_CAST: drift recorded, a misfit NULL (drift_sql)
     defaults: dict = field(default_factory=dict)    # {column: its default}, for a row that lacks it
+    # its positions are when the producer sent each event, not the commit (CockroachDB's ts_ns): a restart re-sends
+    # events under new positions within this many; history drops them (lfc_log_silver history.unreplayed). 0: none
+    replays_ns: int = 0
 
     def __post_init__(self):
         if self.seq not in SEQUENCES:
