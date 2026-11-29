@@ -670,7 +670,12 @@ def run_job(v: Vm, job_id: int, params: list | None = None) -> tuple[str, int]:
     rid = jobs.run_now(v.api, job_id, params)
     t0 = time.time()
     while time.time() - t0 < v.s.silver_wait:
-        st = jobs.get_run(v.api, rid)["state"]
+        try:
+            st = jobs.get_run(v.api, rid)["state"]
+        except (TimeoutError, ConnectionError, OSError) as x:   # the workspace unreachable a while: the run goes on
+            v.log(f"job run {rid}: status not read ({str(x)[:120]}); trying again")
+            time.sleep(30)
+            continue
         r = st.get("result_state") or st.get("life_cycle_state")
         if r in DONE:
             return r, rid
