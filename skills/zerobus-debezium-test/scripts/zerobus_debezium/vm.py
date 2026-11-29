@@ -727,11 +727,14 @@ def differ(a: list, b: list) -> str:
 
 
 def each(v: Vm, name: str, what: str, fn, *args) -> None:
-    """The comparison on every source; one claim: PASS when every source's rows equal."""
+    """The comparison on every source; one claim: PASS when every source's rows equal (a query that fails: FAIL)."""
     got = []
     for db in v.dbs:
         v.use(db.i)
-        ok, r = fn(v, *args)
+        try:
+            ok, r = fn(v, *args)
+        except RuntimeError as x:
+            ok, r = False, f"the check's query failed: {str(x)[:300]}"
         if not ok:
             v.use(1)
             v.claim(name, False, f"{db.database}: {r}")
@@ -765,7 +768,12 @@ def gold(v: Vm, rnd) -> None:
         lines = v.src(v.gold_q + ";", srcq=True).splitlines()[1:]
         a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in lines]
     v.use(1)
-    a, b = sorted_lines("\n".join(a)), sorted_lines(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}"))
+    try:
+        got = v.qtsv(f"SELECT * FROM {v.T}.{v.gold}")
+    except RuntimeError as x:
+        v.claim(f"gold-{rnd}", False, f"{v.gold} not read: {str(x)[:300]}")
+        return
+    a, b = sorted_lines("\n".join(a)), sorted_lines(got)
     v.claim(f"gold-{rnd}", a == b, f"{v.gold} equals the query on the source(s): {len(a)} rows" if a == b else
             f"source vs gold: {differ(a, b)}")
 
