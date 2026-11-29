@@ -5,7 +5,7 @@ description: Draw a Lakeflow Connect pipeline as a text diagram and a Mermaid fl
 
 # Pipeline diagram
 
-`scripts/pipeline-diagram.py` (prints its usage with no arguments) reads the ingestion pipeline, its gateway and its UC connection through the REST API and prints both diagrams. Python 3: the Databricks Python SDK when installed (`scripts/workspace_api.py`), else the Databricks CLI.
+`scripts/pipeline-diagram.py` (prints its usage with no arguments) reads the ingestion pipeline, its gateway and its UC connection through the REST API and prints both diagrams. Python 3 with the Databricks Python SDK (`scripts/workspace_api.py`, through lfc_rest).
 
 ```bash
 scripts/pipeline-diagram.py --pipeline <ingestion pipeline id> [--profile <profile>]

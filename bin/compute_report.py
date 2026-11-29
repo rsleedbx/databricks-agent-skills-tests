@@ -13,7 +13,7 @@ for the records' "compute" field (lfc-test-results). Read-only.
     update_state, error (the first ERROR event's error code, if any)
 
   bin/compute_report.py <profile> janedoe-mssql-azvm
-REST through lfc_rest (bin/pipeline_api.py, the events through lfc_watch): no CLI.
+REST through lfc_rest (lfc_change_source.pipeline, the events through lfc_watch): no CLI.
 """
 from __future__ import annotations
 
@@ -24,11 +24,12 @@ from pathlib import Path
 
 R = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(R / "skills" / "lfc-rest" / "scripts"))
+sys.path.insert(0, str(R / "skills" / "lfc-change-source" / "scripts"))
 sys.path.insert(0, str(R / "skills" / "lfc-pipeline-watch" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lfc_rest import Rest  # noqa: E402
 from lfc_watch.core import events as pipeline_events, ms as epoch_ms  # noqa: E402
-import pipeline_api  # noqa: E402
+from lfc_change_source import pipeline as pl  # noqa: E402
 
 HEADER = ["name", "kind", "serverless", "ran_on", "started", "reached_source", "update_state", "error"]
 STARTED = re.compile(r"is INITIALIZING|Extractor STARTED|is RUNNING|is COMPLETED")
@@ -67,7 +68,7 @@ def update_facts(api: Rest, pipe: str, upd: str, st: str, created_ms: float) -> 
     own events come after its creation, and the newest 1,000 of the pipeline are read at most)."""
     ran, started, reached, err = "not-started", "unknown", "unknown", ""
     try:
-        v = tostring((pipeline_api.get_update(api, pipe, upd).get("update") or {}).get("config", {}).get("serverless"))
+        v = tostring(pl.get_update(api, pipe, upd).get("config", {}).get("serverless"))
     except Exception:  # noqa: BLE001  an unreadable update: what ran is unknown
         v = ""
     ran = {"true": "serverless", "false": "classic"}.get(v, ran)
@@ -95,9 +96,9 @@ def update_facts(api: Rest, pipe: str, upd: str, st: str, created_ms: float) -> 
 
 def rows(api: Rest, prefix: str, since: str) -> list[list[str]]:
     out = []
-    for pid in pipeline_api.list_named(api, prefix):
+    for pid in (s["pipeline_id"] for s in pl.listed(api, prefix + "%") if s.get("pipeline_id")):
         try:
-            p = pipeline_api.get(api, pid)
+            p = pl.get(api, pid)
         except Exception:  # noqa: BLE001  a pipeline that can't be read is left out, as before
             continue
         spec = p.get("spec") or {}

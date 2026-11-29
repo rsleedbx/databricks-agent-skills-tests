@@ -26,8 +26,10 @@ from lfc_meta_ads import (
     Fail,
     connect,
     epoch,
+    events,
     link,
     parser,
+    pl,
     run_main,
     uuid_arg,
 )
@@ -85,7 +87,7 @@ def _main(argv, api):
         uuid_arg(upd)
 
         print(f"probe of {len(a.files)} custom reports, {start} to today, update {upd}:")
-        evs = api.get(f"/api/2.0/pipelines/{pipe}/events", max_results=250).get("events") or []
+        evs = events(api, pipe, max_events=250)
         flows: dict = {}
         for e in evs:
             origin = e.get("origin") or {}
@@ -110,11 +112,11 @@ def _main(argv, api):
     finally:
         # a failed update is followed by one the pipeline starts itself (cause RETRY_ON_FAILURE): stop it, it would fail again
         with contextlib.suppress(Exception):
-            api.post(f"/api/2.0/pipelines/{pipe}/stop")
+            pl.stop(api, pipe)
         if a.keep:
             link(api, "kept probe pipeline", f"/pipelines/{pipe}")
         else:
-            api.delete(f"/api/2.0/pipelines/{pipe}")
+            pl.delete(api, pipe)
             print(f"deleted probe pipeline {name}", file=sys.stderr)
     return 0
 

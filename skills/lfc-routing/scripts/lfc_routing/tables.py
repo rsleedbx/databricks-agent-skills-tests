@@ -64,7 +64,7 @@ def decisions_comment(schema: str, warehouse: str | None = None) -> str:
             "column's comment says what each value does; NULL keeps the plan's choice. A change takes effect in the next "
             "round (routing_iteration) and shows in routing_plan with 'chosen' in its why. To help: explain the "
             "plan's choice (routing_plan.why) and what a value would change before setting it. To carry out a "
-            "change a person asks for, without asking again: (1) POST /api/2.0/sql/statements" + on + " with the "
+            "change a person asks for, without asking again: (1) run, with the SQL Statement Execution API" + on + ", the "
             f"statement UPDATE {schema}.routing_decisions SET override_<x> = '<value>', note = '<why>', `by` = "
             "current_user(), at = current_timestamp() WHERE tbl = '<table>' (each column's comment lists its values; "
             "update the existing row, never add one); (2) the same way, INSERT INTO "

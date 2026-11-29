@@ -103,6 +103,15 @@ class Checks(unittest.TestCase):
                       self.problems({**files, "layers.yaml": missing}))
 
 
+    def test_prose_is_no_copy(self):
+        text = ('"""Calls /api/2.0/pipelines/<id>."""\n# GET /api/2.0/pipelines\n'
+                'def f(api):\n    """Its doc: /api/2.0/pipelines."""\n    return api.get("/api/2.0/x")  # not /api/2.0/pipelines\n')
+        self.assertNotIn("pipelines", ck.code_text(text))
+        self.assertIn('api.get("/api/2.0/x")', ck.code_text(text))
+        self.assertIn("/api/2.0/pipelines", ck.code_text('P = "/api/2.0/pipelines"  # a call\n'))   # code counts
+        self.assertEqual(ck.code_text("def (:\n"), "def (:\n")                                     # unparsed: as is
+
+
 CAT = {
     "x-rest": {"skill": "x-rest", "folder": "skills/x-rest/scripts", "imports": ["x_rest"], "uses": []},
     "x-source": {"skill": "x-source", "folder": "skills/x-source/scripts",

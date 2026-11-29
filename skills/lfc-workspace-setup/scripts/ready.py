@@ -320,8 +320,11 @@ def main(argv=None, api=None) -> int:
     name = prof or api.name
     r = Ready(api, prof, enable=not a.no_enable)
     print(f"== {name}")
-    ok, me_doc, err = r.call("GET", "/api/2.0/preview/scim/v2/Me")
-    if not ok:
+    try:
+        me_doc, err = api.me(), ""
+    except Exception as e:  # noqa: BLE001  any refusal is the check's answer
+        me_doc, err = None, str(e)
+    if err:
         r.row("FAIL", "1 profile logs in", err[:160].replace("\n", " "), f"databricks auth login --profile {prof}")
         print("\nstopped: nothing else can be checked")
         return 1

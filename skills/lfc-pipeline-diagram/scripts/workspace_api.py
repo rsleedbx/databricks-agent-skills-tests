@@ -1,13 +1,31 @@
 """workspace_api.py: read the Databricks REST API, the JSON back as the API returns it, for pipeline-diagram.py and
 medallion.py.
 
-Through the Databricks Python SDK when it is installed: in a notebook (and Genie Code) it uses the notebook's own
-login, where the Databricks CLI doesn't run; on a laptop, the CLI profile given. Without the SDK (a stock python3), the
-same paths through `databricks api get`.
+Through lfc_rest.Rest (the Python SDK): in a notebook (and Genie Code) the notebook's own login, on a laptop the CLI
+profile given. Every GET goes through get() below, so a refusal or a bad login is one ApiError; the pipeline and its
+events are read by their owners (lfc_change_source.pipeline, lfc_watch.core) on a Rest made of that get().
 """
-import json
-import subprocess
-from urllib.parse import urlencode
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _siblings():
+    """lfc_rest and the owners, imported at the first API call (a run from saved JSON needs none of them): installed,
+    else beside this skill in a checkout. Missing is an ImportError that stops the run (not an ApiError, which
+    the callers draw as an unreadable part)."""
+    for sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
+        p = os.path.join(_HERE, "..", "..", sib, "scripts")
+        if p not in sys.path:
+            sys.path.append(p)
+    try:
+        from lfc_change_source import pipeline
+        from lfc_rest import Rest
+        from lfc_watch import core
+    except ImportError as e:
+        raise ImportError(f"{e.name or e}: install the lfc-rest, lfc-change-source and lfc-pipeline-watch skills") from e
+    return Rest, pipeline, core
 
 
 class ApiError(Exception):
@@ -17,56 +35,58 @@ class ApiError(Exception):
 _clients = {}
 
 
-def _sdk(profile):
-    """The SDK's client for profile, None without the SDK; a bad profile or no login is an ApiError."""
-    try:
-        from databricks.sdk import WorkspaceClient
-    except ImportError:
-        return None
+def _first_line(e, default):
+    return (str(e).strip().splitlines() or [default])[0]
+
+
+def _rest(profile):
+    """The signed-in Rest for profile (cached); no SDK, a bad profile or no login is an ApiError."""
     if profile not in _clients:
+        Rest = _siblings()[0]
         try:
-            _clients[profile] = WorkspaceClient(profile=profile) if profile else WorkspaceClient()
+            _clients[profile] = Rest.connect(profile)
+        except ImportError as e:
+            raise ApiError("no databricks-sdk: pip install databricks-sdk") from e
         except Exception as e:                              # the SDK resolves the login here (ValueError)
-            raise ApiError((str(e).strip().splitlines() or ["no Databricks login"])[0]) from e
+            raise ApiError(_first_line(e, "no Databricks login")) from e
     return _clients[profile]
 
 
 def get(path, profile=None, query=None):
     """GET path (with query, a dict) and return the decoded JSON ({} for an empty body)."""
-    url = path + ("?" + urlencode(query) if query else "")
-    w = _sdk(profile)
-    if w is None:
-        cmd = ["databricks", "api", "get", url, "-o", "json"] + (["--profile", profile] if profile else [])
-        try:
-            r = subprocess.run(cmd, check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError as e:
-            raise ApiError(((e.stderr or "").strip().splitlines() or [f"databricks api get {path} failed"])[0]) from e
-        return json.loads(r.stdout or "null") or {}
+    api = _rest(profile)
     try:
-        return w.api_client.do("GET", url) or {}
+        return api.get(path, **(query or {})) or {}
     except Exception as e:                                  # the SDK's DatabricksError and its subclasses
-        raise ApiError((str(e).strip().splitlines() or [f"GET {path} failed"])[0]) from e
+        raise ApiError(_first_line(e, f"GET {path} failed")) from e
+
+
+def via(profile=None):
+    """A Rest whose GETs are get()'s (looked up at call time), for the owners' calls."""
+    return _siblings()[0](lambda method, path, query, body, **kw: get(path, profile, query), profile or "")
+
+
+def pipeline(pipeline_id, profile=None):
+    """The pipeline: name, spec, state, ..."""
+    return _siblings()[1].get(via(profile), pipeline_id)
+
+
+def events(pipeline_id, profile=None, max_events=250):
+    """The pipeline's newest events (with details), newest first."""
+    return _siblings()[2].events(via(profile), pipeline_id, max_events=max_events)
+
+
+def iter_events(pipeline_id, profile=None, limit=None):
+    """The pipeline's events, newest first, a page at a time as the caller goes."""
+    yield from _siblings()[2].iter_events(via(profile), pipeline_id, limit=limit)
 
 
 def host(profile=None):
     """The workspace URL."""
-    w = _sdk(profile)
-    if w is not None:
-        return w.config.host or ""
-    cmd = ["databricks", "auth", "describe", "-o", "json"] + (["--profile", profile] if profile else [])
-    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    return (json.loads(r.stdout or "{}").get("details") or {}).get("host", "") if r.returncode == 0 else ""
+    return _rest(profile).host
 
 
 def tables(catalog, schema, profile=None):
     """Every table in catalog.schema, all pages."""
-    out, token = [], None
-    while True:
-        q = {"catalog_name": catalog, "schema_name": schema, "max_results": 1000}
-        if token:
-            q["page_token"] = token
-        page = get("/api/2.1/unity-catalog/tables", profile, q)
-        out += page.get("tables") or []
-        token = page.get("next_page_token")
-        if not token:
-            return out
+    return list(via(profile).pages("/api/2.1/unity-catalog/tables", "tables", catalog_name=catalog,
+                                   schema_name=schema, max_results=1000))

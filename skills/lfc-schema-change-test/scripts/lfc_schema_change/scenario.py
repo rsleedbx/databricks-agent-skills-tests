@@ -91,7 +91,7 @@ class Run:
 
     # ---- set-up
     def preflight(self, short: str, warehouse) -> None:
-        me = self.api.get("/api/2.0/preview/scim/v2/Me").get("userName", "")
+        me = self.api.me().get("userName", "")
         self.prefix = self.e.get("PREFIX") or prefix_of(me)
         root = self.api.get(f"/api/2.1/unity-catalog/catalogs/{self.catalog}").get("storage_root") or ""
         try:
@@ -204,9 +204,9 @@ class Run:
 
     def set_objects(self, objects: list) -> None:
         """Replace the ingestion pipeline's table list (the whole spec goes back)."""
-        spec = self.api.get(f"/api/2.0/pipelines/{self.ap}")["spec"]
+        spec = pipeline.spec(self.api, self.ap)
         spec["ingestion_definition"]["objects"] = list(objects)
-        self.api.put(f"/api/2.0/pipelines/{self.ap}", spec)
+        pipeline.edit(self.api, self.ap, spec)
 
     # ---- updates
     def past_deadline(self) -> bool:

@@ -41,9 +41,9 @@ R = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(R / "skills" / "lfc-rest" / "scripts"))
 sys.path.insert(0, str(R / "skills" / "lfc-pipeline-watch" / "scripts"))
 sys.path.insert(0, str(R / "skills" / "lfc-change-source" / "scripts"))
-from lfc_rest import Rest  # noqa: E402
-from lfc_watch.core import events as pipeline_events, ms as epoch_ms  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
+from lfc_rest import Rest  # noqa: E402
+from lfc_watch.core import events as pipeline_events  # noqa: E402
 
 TABLE_DEFAULT = "system.lakeflow_pipeline_events_preview.pipeline_events"
 LEVELS_RE = re.compile(r"^(INFO|WARN|ERROR)(,(INFO|WARN|ERROR))*$")
@@ -116,12 +116,7 @@ class Source:
         level filter (so fewer pages are read); otherwise lfc_watch's events(), cut at max_n when that is safe."""
         if levels:
             flt = "level in (" + ", ".join(f"'{x}'" for x in levels.split(",")) + ")"
-            floor, raw = self.cutoff_ms(), []
-            path = f"/api/2.0/pipelines/{self.pipe}/events"
-            for e in self.api.pages(path, "events", API_CAP, max_results=250, filter=flt):
-                if floor and e.get("timestamp") and epoch_ms(e["timestamp"]) < floor:
-                    break   # newest first: past the window
-                raw.append(e)
+            raw = pipeline_events(self.api, self.pipe, since_ms=self.cutoff_ms(), max_events=API_CAP, filter=flt)
         else:
             cap = max_n if max_n and not update else API_CAP
             raw = pipeline_events(self.api, self.pipe, since_ms=self.cutoff_ms(), max_events=cap)

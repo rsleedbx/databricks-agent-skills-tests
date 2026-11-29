@@ -92,8 +92,10 @@ def main(argv: list[str] | None = None) -> int:
             print(timings.report([json.loads(ln) for ln in fh if ln.strip()]), end="")
         return 0
     if a.cmd == "timings":
+        from lfc_rest import Rest
+
         from . import timings
-        rows = timings.record(timings.Api(a.profile), plan_mod.read_plan(a.plan), a.module, a.run, a.source_run, a.deploy_seconds, a.note,
+        rows = timings.record(Rest.connect(a.profile), plan_mod.read_plan(a.plan), a.module, a.run, a.source_run, a.deploy_seconds, a.note,
                                 a.lobs, a.kind,
                                 dict(x.split("=", 1) for x in a.task_kind))
         with open(a.out, "a") as fh:

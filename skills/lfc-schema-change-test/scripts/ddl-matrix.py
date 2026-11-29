@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pyyaml"]
+# dependencies = ["pyyaml", "databricks-sdk"]
 # ///
 """ddl-matrix.py: the schema-change matrix. One case catalog (ddl-cases.yaml) for every engine and mechanism.
 
@@ -23,7 +23,6 @@ import datetime as dt
 import importlib.util
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +33,12 @@ REPO = HERE.parents[2]
 # the repo's results, plus the user's own when installed as a plugin (lfc-test-results results_dir.py)
 sys.path.insert(0, str(HERE.parents[1] / "lfc-test-results" / "scripts"))
 from results_dir import read_dirs
+
+for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):   # installed, else beside this skill
+    sys.path.append(str(HERE.parents[1] / _sib / "scripts"))
+from lfc_change_source.engine import Warehouse  # noqa: E402
+from lfc_rest import Rest  # noqa: E402
+from lfc_watch.core import events as pipeline_events  # noqa: E402
 
 CAT = yaml.safe_load((HERE / "ddl-cases.yaml").read_text())
 CASES = {c["id"]: c for c in CAT["cases"]}
@@ -212,25 +217,14 @@ def cmd_bundle(a: argparse.Namespace) -> int:
 
 # ---- collect ---------------------------------------------------------------------------------------------------------
 
-def cli_json(args: list[str]) -> object:
-    out = subprocess.run(["databricks", *args], capture_output=True, text=True)
-    if out.returncode != 0:
-        sys.exit(f"databricks {' '.join(args[:3])} failed: {out.stderr.strip()[:300]}")
-    return json.loads(out.stdout or "[]")
+def _api(profile: str):
+    """The workspace, signed in by profile (none: the environment's login)."""
+    return Rest.connect(profile or None)
 
 
 def fetch_events(pipeline: str, profile: str) -> list[dict]:
-    """All events of the pipeline, with their details (the runtime is in one). The REST call pages 250 at a time: the
-    CLI's list-pipeline-events drops the details."""
-    events, tok = [], None
-    for _ in range(40):
-        path = f"/api/2.0/pipelines/{pipeline}/events?max_results=250" + (f"&page_token={tok}" if tok else "")
-        page = cli_json(["api", "get", path, "--profile", profile, "-o", "json"])
-        events += page.get("events", []) if isinstance(page, dict) else (page or [])
-        tok = page.get("next_page_token") if isinstance(page, dict) else None
-        if not tok:
-            break
-    return events
+    """All events of the pipeline (up to 10,000), with their details (the runtime is in one)."""
+    return pipeline_events(_api(profile), pipeline, max_events=40 * 250)
 
 
 def runtime_from_events(events: list[dict]) -> dict | None:
@@ -251,13 +245,12 @@ def runtime_from_events(events: list[dict]) -> dict | None:
 
 
 def sql_rows(profile: str, warehouse: str, statement: str) -> tuple[list[str], list[list]]:
-    body = {"warehouse_id": warehouse, "statement": statement, "wait_timeout": "50s",
-            "disposition": "INLINE", "format": "JSON_ARRAY"}
-    resp = cli_json(["api", "post", "/api/2.0/sql/statements", "--profile", profile, "--json", json.dumps(body)])
-    if resp.get("status", {}).get("state") != "SUCCEEDED":
-        sys.exit(f"statement failed: {resp.get('status', {}).get('error', {}).get('message', '')[:300]}")
-    cols = [c["name"] for c in resp["manifest"]["schema"]["columns"]]
-    return cols, resp.get("result", {}).get("data_array", [])
+    """The statement's column names and rows, each value the API's text."""
+    try:
+        rows = Warehouse(warehouse, _api(profile)).sql(statement, raw=True, timeout_s=300).collect()
+    except RuntimeError as e:
+        sys.exit(f"statement failed: {str(e)[:300]}")
+    return (list(rows[0].asDict()) if rows else []), [list(r) for r in rows]
 
 
 def fetch_tables(profile: str, warehouse: str, dest: str, cases: list[dict]) -> dict:

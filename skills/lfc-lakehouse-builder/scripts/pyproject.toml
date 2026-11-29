@@ -7,8 +7,11 @@ requires-python = ">=3.10"
 dependencies = [
   "pyyaml>=6",
   "sqlglot>=25",
+  "lfc-change-source",
   "lfc-medallion",
   "lfc-packages",
+  "lfc-pipeline-watch",
+  "lfc-rest",
   "lfc-source-contract",
   "lfc-statschema",
 ]

@@ -135,7 +135,7 @@ def run(r) -> None:
     with (legacy_publishing() if case == "legacy" else contextlib.nullcontext()):
         created = r.pipelines_create(objs, soft=True)
     if case == "legacy":
-        spec = (r.api.get(f"/api/2.0/pipelines/{r.ap}").get("spec") or {}) if created else {}
+        spec = pipeline.spec(r.api, r.ap) if created else {}
         seen = json.dumps({"schema": spec.get("schema"), "target": spec.get("target")}, separators=(",", ":"))
         r.observe("legacy-mode", f"created with target: {seen if created else ''}")
     if not created:   # the create is refused: the answer, with the error
@@ -163,7 +163,7 @@ def run(r) -> None:
         r.sleep(60)
         with contextlib.suppress(Exception):
             pipeline.stop(r.api, r.ap)
-        ups = r.api.get(f"/api/2.0/pipelines/{r.ap}/updates").get("updates") or []
+        ups = pipeline.list_updates(r.api, r.ap, 25)
         retries = sum(1 for u in ups if u.get("cause") == "RETRY_ON_FAILURE")
         evs = watch.events(r.api, r.ap, max_events=100)
         m = first_error(evs).replace(r.schema, "<S>").replace(r.catalog, "<catalog>")[:300]

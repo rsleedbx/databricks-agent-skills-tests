@@ -34,6 +34,7 @@ from lfc_meta_ads import (
     events,
     ident,
     parser,
+    pl,
     run_main,
     uuid_arg,
 )
@@ -120,7 +121,7 @@ def _main(argv, api):
 
     # updates, newest first, back to the window (or to the one asked for)
     upds = []
-    for u in api.pages(f"/api/2.0/pipelines/{pipe}/updates", "updates", max_results=100):
+    for u in pl.all_updates(api, pipe):
         upds.append(u)
         if a.update:
             if u.get("update_id") == a.update:

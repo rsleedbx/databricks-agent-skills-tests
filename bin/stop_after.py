@@ -6,7 +6,7 @@ stop them by hand. Usage:
   source env.sh
   bin/stop_after.py <minutes> <pipeline-id>...
 The profile is PIPELINE_WS (default DEFAULT). Polls once a minute until every pipeline is done or stopped.
-REST through lfc_rest (bin/pipeline_api.py): no CLI.
+REST through lfc_rest (lfc_change_source.pipeline): no CLI.
 """
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ from pathlib import Path
 
 R = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(R / "skills" / "lfc-rest" / "scripts"))
+sys.path.insert(0, str(R / "skills" / "lfc-change-source" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lfc_rest import Rest  # noqa: E402
-import pipeline_api  # noqa: E402
+from lfc_change_source import pipeline as pl  # noqa: E402
 
 DONE = ("COMPLETED", "FAILED", "CANCELED")
 POLL_S = 60
@@ -27,7 +28,7 @@ POLL_S = 60
 
 def age_and_state(api: Rest, pipe: str) -> tuple[str, int]:
     """The latest update's state and its age in whole minutes ("", 0 when it has none)."""
-    latest = pipeline_api.latest_updates(api, pipe, 1)
+    latest = pl.list_updates(api, pipe, 1)
     if not latest:
         return "", 0
     u = latest[0]
@@ -48,7 +49,7 @@ def step(api: Rest, pipe: str, limit: int, hhmm: str) -> tuple[bool, str]:
         return False, f"{hhmm} {pipe} {st} after {age}m"
     if age >= limit:
         try:
-            pipeline_api.stop(api, pipe)
+            pl.stop(api, pipe)
         except Exception:  # noqa: BLE001  as before: a stop that failed prints nothing and is not kept
             return False, ""
         return False, f"{hhmm} {pipe} STOPPED at {age}m (was {st})"

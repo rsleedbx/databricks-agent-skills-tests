@@ -18,7 +18,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import report
-from lfc_meta_ads import TERMINAL, Fail, connect, link, parser, run_main, uuid_arg
+from lfc_meta_ads import TERMINAL, Fail, connect, link, parser, pl, run_main, uuid_arg
 
 
 def _main(argv, api):
@@ -39,35 +39,29 @@ def _main(argv, api):
         raise Fail("--by is HH:MM", 2, usage)
     link(api, "pipeline", f"/pipelines/{pipe}")
 
-    running = next((u.get("update_id", "") for u in api.get(f"/api/2.0/pipelines/{pipe}").get("latest_updates") or []
+    running = next((u.get("update_id", "") for u in pl.get(api, pipe).get("latest_updates") or []
                     if u.get("state") not in TERMINAL), "")
     if running:
         upd = running
         print(f"following the running update {upd}", file=sys.stderr)
     else:
-        if not fr:
-            body = {}
-        elif fr == "ALL":
-            body = {"full_refresh": True}
-        else:
-            body = {"full_refresh_selection": fr.split(",")}
-        upd = api.post(f"/api/2.0/pipelines/{pipe}/updates", body).get("update_id", "")
+        upd = pl.start_update(api, pipe, refresh=fr.split(",") if fr and fr != "ALL" else None,
+                              full_refresh=fr == "ALL")
         print(f"started update {upd}" + (f" (full refresh: {fr})" if fr else ""), file=sys.stderr)
     link(api, "update", f"/pipelines/{pipe}/updates/{upd}")
     if not a.wait:
         return 0
 
-    done = api.poll_until(lambda: api.get(f"/api/2.0/pipelines/{pipe}/updates/{upd}"),
-                          lambda r: (r.get("update") or {}).get("state") in TERMINAL,
+    done = api.poll_until(lambda: pl.get_update(api, pipe, upd), lambda u: u.get("state") in TERMINAL,
                           every=20, timeout=float("inf"), sleep=lambda s: time.sleep(s))
-    st = done["update"]["state"]
+    st = done["state"]
     rc = report.main([pipe, "--update", upd, "--tz", a.tz] + (["--by", a.by] if a.by else []), api=api)
     if rc:
         return rc
 
     if st == "FAILED":
         time.sleep(10)
-        ups = api.get(f"/api/2.0/pipelines/{pipe}/updates", max_results=5).get("updates") or []
+        ups = pl.list_updates(api, pipe, 5)
         retry = next((u for u in ups if u.get("update_id") != upd and u.get("cause") == "RETRY_ON_FAILURE"), None)
         if retry:
             print(f"the pipeline started a retry of its own (cause RETRY_ON_FAILURE): {retry['update_id']} "

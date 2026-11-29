@@ -55,11 +55,16 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-try:   # installed (pip install the lfc-rest skill's scripts), else beside this skill in a checkout
+try:   # installed (pip install the skills' scripts), else beside this skill in a checkout
+    from lfc_change_source import pipeline as pl
     from lfc_rest import Rest
+    from lfc_watch.core import events as pipeline_events
 except ImportError:
-    sys.path.insert(0, str(HERE.parents[1] / "lfc-rest" / "scripts"))
+    for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
+        sys.path.insert(0, str(HERE.parents[1] / _sib / "scripts"))
+    from lfc_change_source import pipeline as pl
     from lfc_rest import Rest
+    from lfc_watch.core import events as pipeline_events
 
 RUNNING_STATES = ("RUNNING", "INITIALIZING", "SETTING_UP_TABLES", "WAITING_FOR_RESOURCES", "QUEUED", "CREATED", "RESETTING")
 DONE_STATES = ("COMPLETED", "CANCELED", "FAILED", "NONE")
@@ -252,12 +257,12 @@ class Reader:
 
     # --- Databricks -------------------------------------------------------------------------------
     def gw_state(self) -> str:
-        ups = self.api.get(f"/api/2.0/pipelines/{self.v['RUN']}/updates", max_results=1).get("updates") or []
+        ups = pl.list_updates(self.api, self.v['RUN'], 1)
         return (ups[0].get("state") if ups else None) or "NONE"
 
     def gw_stop(self) -> None:
         self.log(f"stopping {self.kind} {self.v['RUN']}")
-        self.api.post(f"/api/2.0/pipelines/{self.v['RUN']}/stop")
+        pl.stop(self.api, self.v['RUN'])
         end = self.deadline()
         while self.clock() < end:
             if self.gw_state() in DONE_STATES:
@@ -268,7 +273,7 @@ class Reader:
     def gw_start(self) -> None:
         if self.gw_state() not in RUNNING_STATES:
             self.log(f"starting {self.kind} {self.v['RUN']}")
-            self.api.post(f"/api/2.0/pipelines/{self.v['RUN']}/updates", {})
+            pl.start_update(self.api, self.v['RUN'])
         last, end = "", self.deadline()
         while self.clock() < end:
             s = self.gw_state()
@@ -308,14 +313,13 @@ class Reader:
     def full_refresh(self, *tables: str) -> None:
         if self.kind == "pipeline":
             # a continuous pipeline refuses a refresh selection ("Refresh selection is not supported for the continuous mode")
-            spec = self.api.get(f"/api/2.0/pipelines/{self.v['RUN']}").get("spec") or {}
+            spec = pl.spec(self.api, self.v['RUN'])
             if spec.get("continuous"):
                 die(f"pipeline {self.v['RUN']} is continuous: set continuous=false for the refresh, or refresh the whole pipeline", 2)
             # the reader is this pipeline; a running update must stop before the refresh update starts
             if self.gw_state() not in DONE_STATES:
                 self.gw_stop()
-        upd = self.api.post(f"/api/2.0/pipelines/{self.v['PIPELINE_ID']}/updates",
-                            {"full_refresh_selection": list(tables)}).get("update_id")
+        upd = pl.start_update(self.api, self.v['PIPELINE_ID'], refresh=list(tables))
         self.log(f"ingestion update {jqs(upd)}: full refresh of {' '.join(tables)}")
 
     def log_delivery(self) -> None:
@@ -323,7 +327,7 @@ class Reader:
         if self.kind != "gateway":
             die("integrated CDC runs on serverless, which takes no cluster settings: use wait-ci", 2)
         gw = self.v["GATEWAY_ID"]
-        spec = dict(self.api.get(f"/api/2.0/pipelines/{gw}").get("spec") or {})
+        spec = dict(pl.spec(self.api, gw))
         clusters = spec.get("clusters")
         if clusters is None:
             clusters = [{"label": "default"}]
@@ -331,7 +335,7 @@ class Reader:
         spec["clusters"] = [
             {**c, "cluster_log_conf": dest} if (c.get("label") if c.get("label") is not None else "default") == "default"
             else c for c in clusters]
-        self.api.put(f"/api/2.0/pipelines/{gw}", spec)
+        pl.edit(self.api, gw, spec)
         self.log(f"gateway {gw}: cluster logs -> {self.v['LOG_VOLUME']}/<cluster id>/driver (copied every few minutes)")
 
     def download_or_none(self, path: str) -> bytes | None:
@@ -356,7 +360,7 @@ class Reader:
         vol = self.v["LOG_VOLUME"]
         end = self.deadline()
         while self.clock() < end:
-            c = self.api.get(f"/api/2.0/pipelines/{self.v['GATEWAY_ID']}").get("cluster_id") or ""
+            c = pl.get(self.api, self.v['GATEWAY_ID']).get("cluster_id") or ""
             if not c:
                 names = self.driver_logs_name(vol)
                 c = names[-1] if names else ""
@@ -379,7 +383,7 @@ class Reader:
         """A pipeline event whose message matches regex, after `since` (ISO UTC). False when the wait gives up."""
         end = self.deadline()
         while self.clock() < end:
-            evs = self.api.get(f"/api/2.0/pipelines/{self.v['PIPELINE_ID']}/events", max_results=100).get("events") or []
+            evs = pipeline_events(self.api, self.v['PIPELINE_ID'], max_events=100)
             m = next((e for e in evs if (e.get("timestamp") or "") > since
                       and re.search(regex, e.get("message") or "")), None)
             if m:

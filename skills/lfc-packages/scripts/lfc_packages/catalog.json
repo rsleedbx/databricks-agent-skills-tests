@@ -48,8 +48,11 @@
     "lfc_lakehouse_builder"
    ],
    "uses": [
+    "lfc-change-source",
     "lfc-medallion",
     "lfc-packages",
+    "lfc-pipeline-watch",
+    "lfc-rest",
     "lfc-source-contract",
     "lfc-statschema"
    ],

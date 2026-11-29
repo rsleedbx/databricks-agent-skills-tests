@@ -19,10 +19,48 @@ def submit(api, name: str, notebook: str, params: dict) -> int:
     return api.post("/api/2.1/jobs/runs/submit", body)["run_id"]
 
 
+def submit_run(api, body: dict) -> int:
+    """A one-time run of any runs/submit body (a cluster, several tasks, ...); its run id."""
+    return api.post("/api/2.1/jobs/runs/submit", body)["run_id"]
+
+
+def get_run(api, run_id: int) -> dict:
+    """The run as the API gives it: state, tasks, start_time, end_time, run_page_url, ..."""
+    return api.get("/api/2.2/jobs/runs/get", run_id=run_id)
+
+
+def cancel(api, run_id: int) -> None:
+    api.post("/api/2.1/jobs/runs/cancel", {"run_id": run_id})
+
+
 def state(api, run_id: int) -> dict:
-    r = api.get("/api/2.1/jobs/runs/get", run_id=run_id)
+    r = get_run(api, run_id)
     return {"life_cycle": r["state"].get("life_cycle_state"), "result": r["state"].get("result_state"),
             "url": r.get("run_page_url"), "task_run_id": (r.get("tasks") or [{}])[0].get("run_id")}
+
+
+# a job (kept, with its settings and schedule), as REST calls
+def get_job(api, job_id: int) -> dict:
+    """The job: job_id, settings (name, schedule, tasks, ...)."""
+    return api.get("/api/2.1/jobs/get", job_id=job_id)
+
+
+def find_job(api, name: str) -> int | None:
+    """The id of the first job named exactly name (None: none)."""
+    return next((j["job_id"] for j in api.pages("/api/2.1/jobs/list", "jobs", name=name)), None)
+
+
+def upsert_job(api, settings: dict) -> tuple:
+    """(id, created): the job named settings["name"], its settings reset when one has that name, else created."""
+    jid = find_job(api, settings["name"])
+    if jid:
+        api.post("/api/2.1/jobs/reset", {"job_id": jid, "new_settings": settings})
+        return jid, False
+    return api.post("/api/2.1/jobs/create", settings)["job_id"], True
+
+
+def delete_job(api, job_id: int) -> None:
+    api.post("/api/2.1/jobs/delete", {"job_id": int(job_id)})
 
 
 def wait(api, run_id: int, timeout_s: int = 3600, sleep=time.sleep) -> dict:

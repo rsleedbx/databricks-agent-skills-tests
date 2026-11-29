@@ -1,25 +1,28 @@
 """pipeline_times.py <profile> <pipeline name>: each completed update of a pipeline, in order: its total seconds
 (created to completed) and the seconds its flows ran (RUNNING to completed), from the pipeline's event log, as JSON."""
 import json
+import os
 import sys
 from datetime import datetime
 
-from databricks.sdk import WorkspaceClient
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):   # installed, else beside this skill
+    _p = os.path.join(_HERE, "..", "..", _sib, "scripts")
+    if _p not in sys.path:
+        sys.path.append(_p)
+
+from lfc_change_source import pipeline as pl  # noqa: E402
+from lfc_rest import Rest  # noqa: E402
+from lfc_watch.core import events  # noqa: E402
 
 
 def times(w, name: str) -> list:
-    flt = "name LIKE '" + name.replace("'", "''") + "'"
-    ps = [p for p in w.pipelines.list_pipelines(filter=flt) if p.name == name]
-    if not ps:
+    """w: a WorkspaceClient or an lfc_rest.Rest."""
+    api = Rest.of(w)
+    ids = pl.find(api, name)
+    if not ids:
         return []
-    ev, tok = [], None
-    while True:
-        r = w.api_client.do("GET", f"/api/2.0/pipelines/{ps[0].pipeline_id}/events",
-                            query={"max_results": 250, **({"page_token": tok} if tok else {})})
-        ev += r.get("events", [])
-        tok = r.get("next_page_token")
-        if not tok or len(ev) > 5000:
-            break
+    ev = events(api, ids[0], max_events=5250)
     by: dict = {}
     for e in ev:
         u = (e.get("origin") or {}).get("update_id")
@@ -37,4 +40,4 @@ def times(w, name: str) -> list:
 
 
 if __name__ == "__main__":
-    print(json.dumps(times(WorkspaceClient(profile=sys.argv[1]), sys.argv[2])))
+    print(json.dumps(times(Rest.connect(sys.argv[1]), sys.argv[2])))
