@@ -63,10 +63,10 @@
 # Exit 0 when every claim passed, 1 when one failed, 2 when a prerequisite is missing.
 set -uo pipefail
 export PATH=/opt/homebrew/bin:$PATH
-# PY: the one Python every step on this machine runs (they import yaml and sqlglot): PYTHON, else the activated venv's
-# (VIRTUAL_ENV), else python3 on PATH. Checked here, so a run without them stops before it creates anything
-PY=${PYTHON:-${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python3}}; PY=${PY:-python3}
-"$PY" -c 'import yaml, sqlglot' 2>/dev/null || { echo "python ($PY) can't import yaml and sqlglot: set PYTHON to one that can, or activate a venv with them"; exit 2; }
+# PY: the one Python every step on this machine runs (they import yaml and sqlglot): PYTHON, else the lfc venv
+# (~/.venvs/lfc), never a plain python3, which lacks them. Checked here, so a run without it stops before it creates anything
+PY=${PYTHON:-$HOME/.venvs/lfc/bin/python3}
+"$PY" -c 'import yaml, sqlglot' 2>/dev/null || { echo "python $PY can't import yaml and sqlglot: make the venv (python3 -m venv ~/.venvs/lfc && ~/.venvs/lfc/bin/pip install pyyaml sqlglot) or set PYTHON to one with them"; exit 2; }
 : "${PROFILE:?}" "${CATALOG:?}"
 [ -n "${LIMA:-}" ] || : "${VM_IP:?set VM_IP (a cloud VM) or LIMA (a local Lima instance with Podman)}"
 SOURCE=${SOURCE:-crdb}

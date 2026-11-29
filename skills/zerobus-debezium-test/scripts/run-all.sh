@@ -22,9 +22,9 @@
 #    docs/lakeflow-connect-zerobus.md, "Successful runs": commit that change with the run. Exit 0 only when all passed.
 set -uo pipefail
 export PATH=/opt/homebrew/bin:$PATH
-# PYTHON: the one Python every step and every run below uses (debezium-zerobus.sh's PY): checked once here
-PYTHON=${PYTHON:-${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python3}}; export PYTHON=${PYTHON:-python3}
-"$PYTHON" -c 'import yaml, sqlglot' 2>/dev/null || { echo "python ($PYTHON) can't import yaml and sqlglot: set PYTHON to one that can, or activate a venv with them"; exit 2; }
+# PYTHON: the one Python every step and every run below uses (debezium-zerobus.sh's PY): the lfc venv unless set
+export PYTHON=${PYTHON:-$HOME/.venvs/lfc/bin/python3}
+"$PYTHON" -c 'import yaml, sqlglot' 2>/dev/null || { echo "python $PYTHON can't import yaml and sqlglot: make the venv (python3 -m venv ~/.venvs/lfc && ~/.venvs/lfc/bin/pip install pyyaml sqlglot) or set PYTHON to one with them"; exit 2; }
 : "${PROFILE:?}" "${CATALOG:?}"
 [ -n "${VM_IP:-}" ] || [ -n "${LIMA:-}" ] || { echo "set VM_IP (a cloud VM) or LIMA (a local Lima instance)"; exit 2; }
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/lfc_test_rsa}; VM_USER=${VM_USER:-azureuser}
