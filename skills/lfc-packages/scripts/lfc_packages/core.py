@@ -24,6 +24,12 @@ def catalog() -> dict:
     return json.loads(CATALOG.read_text())["packages"]
 
 
+def owners() -> dict:
+    """{concern: {"match": regex, "owners": [module or repo path], "why"}}: layers.yaml's owners: as of this install,
+    so a repo that installs the packages can check its own copies against them."""
+    return json.loads(CATALOG.read_text()).get("owners") or {}
+
+
 def resolve(name: str, cat: dict | None = None) -> str:
     """A pip name from a pip name, a skill folder name or an import name (an extra, [name], dropped)."""
     cat = catalog() if cat is None else cat

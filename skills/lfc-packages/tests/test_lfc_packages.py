@@ -171,5 +171,13 @@ class Plan(unittest.TestCase):
             self.assertTrue(set(p["uses"]) <= set(cat), pip)
 
 
+
+class OwnersTable(unittest.TestCase):
+    def test_the_installed_catalog_carries_layers_owners(self):
+        """owners() is layers.yaml's owners: as written into catalog.json, for a repo with no checkout."""
+        root = Path(__file__).resolve().parents[3]
+        self.assertEqual(core.owners(), repo.owners_map(root))
+        self.assertIn("statements-api", core.owners())
+
 if __name__ == "__main__":
     unittest.main()
