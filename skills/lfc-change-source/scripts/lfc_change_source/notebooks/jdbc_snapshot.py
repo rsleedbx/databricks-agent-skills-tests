@@ -18,8 +18,7 @@
 # COMMAND ----------
 
 # ruff: noqa: F821  (a notebook: dbutils and spark are its built-ins)
-for k, v in {"package": "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip"
-                        "#subdirectory=skills/lfc-change-source/scripts",
+for k, v in {"package": "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip",
              "jdbc_connection": "", "tables": "", "target_schema": "", "position_kind": ""}.items():
     dbutils.widgets.text(k, v)
 arg = {k: dbutils.widgets.get(k) for k in ("package", "jdbc_connection", "tables", "target_schema", "position_kind")}
@@ -28,7 +27,13 @@ import json
 import subprocess
 import sys
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", arg["package"]], check=True)
+PIP = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+if arg["package"].endswith(".zip"):   # the repo's archive: lfc-change-source with the siblings it uses, all from it
+    subprocess.run(PIP + [f"lfc-packages @ {arg['package']}#subdirectory=skills/lfc-packages/scripts"], check=True)
+    import lfc_packages  # noqa: E402
+    lfc_packages.install(["lfc-change-source"], ref=arg["package"])
+else:                                 # a wheel or requirement the caller built
+    subprocess.run(PIP + [arg["package"]], check=True)
 from lfc_change_source import intake  # noqa: E402
 
 q = lambda n: ".".join("`" + p.replace("`", "``") + "`" for p in n.split("."))  # noqa: E731

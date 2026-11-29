@@ -1,7 +1,7 @@
 [project]
 name = "lfc-source-datagen"
 version = "0.3.0"
-description = "The datagen skill's Python side: TPC spec DDL and TPC business sources, for a notebook, job or pipeline"
+description = "Creates and fills source tables with generated data inside the database."
 requires-python = ">=3.10"
 dependencies = [
   "psycopg[binary]>=3.2",

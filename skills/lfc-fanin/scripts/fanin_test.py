@@ -32,7 +32,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-ARCHIVE = "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip"
+sys.path.insert(0, str(HERE.parent.parent / "lfc-packages" / "scripts"))   # a checkout: the installer
+from lfc_packages import archive  # noqa: E402
+
+ARCHIVE = archive("refs/heads/main")
 TERMINAL = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
 
 

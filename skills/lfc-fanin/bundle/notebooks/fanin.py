@@ -21,8 +21,9 @@ import subprocess
 import sys
 
 archive = dbutils.widgets.get("tests_repo_archive")
-for skill in ("lfc-change-source", "lfc-routing", "lfc-medallion", "lfc-log-silver", "lfc-fanin"):
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"{archive}#subdirectory=skills/{skill}/scripts"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"lfc-packages @ {archive}#subdirectory=skills/lfc-packages/scripts"])
+import lfc_packages  # noqa: E402
+lfc_packages.install(["lfc-fanin"], ref=archive)   # with the siblings it uses, from the same archive
 
 # COMMAND ----------
 

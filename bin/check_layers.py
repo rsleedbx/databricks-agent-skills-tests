@@ -23,54 +23,17 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills/lfc-packages/scripts"))
+from lfc_packages.yamlish import parse_yaml  # noqa: E402  (the one reader of layers.yaml's YAML subset)
+
 R = Path(__file__).resolve().parent.parent
 SCAN_DIRS = ("skills", ".claude/skills", "bin")
+# generated indexes of every skill (data that names them all, not a reference from one layer to another), and their
+# copies in a build/ folder that an install from the checkout leaves
+INDEXES = ("lfc_packages/catalog.json",)
 BASELINE = "layers-baseline.txt"
 TOKEN_CHARS = re.compile(r"[\w.\-/$]")
 BASELINE_LINE = re.compile(r"^(\S+) -> (\S+): ([^:\s]+):(.+?)\s*$")
-
-
-# --- layers.yaml: the subset this file uses (nested mappings, block lists "- x", flow lists "[a, b]") ----------------
-
-def _scalar(text: str):
-    text = text.strip()
-    if text.startswith("[") and text.endswith("]"):
-        inner = text[1:-1].strip()
-        return [] if not inner else [x.strip() for x in inner.split(",")]
-    return text
-
-
-def parse_yaml(text: str) -> dict:
-    lines = []
-    for raw in text.splitlines():
-        s = re.sub(r"(^|\s)#.*$", "", raw).rstrip()
-        if s.strip():
-            lines.append((len(s) - len(s.lstrip(" ")), s.strip()))
-
-    def block(i: int, indent: int):
-        if lines[i][1].startswith("- "):
-            out = []
-            while i < len(lines) and lines[i][0] == indent and lines[i][1].startswith("- "):
-                out.append(_scalar(lines[i][1][2:]))
-                i += 1
-            return out, i
-        out = {}
-        while i < len(lines) and lines[i][0] == indent:
-            key, _, rest = lines[i][1].partition(":")
-            rest = rest.strip()
-            i += 1
-            if rest:
-                out[key.strip()] = _scalar(rest)
-            elif i < len(lines) and lines[i][0] > indent:
-                out[key.strip()], i = block(i, lines[i][0])
-            else:
-                out[key.strip()] = {}
-        return out, i
-
-    if not lines:
-        return {}
-    value, _ = block(0, lines[0][0])
-    return value
 
 
 # --- the model -------------------------------------------------------------------------------------------------------
@@ -155,7 +118,7 @@ def scan_files(root: Path):
         if not base.is_dir():
             continue
         for p in sorted(base.rglob("*")):
-            if not p.is_file() or "__pycache__" in p.parts:
+            if not p.is_file() or "__pycache__" in p.parts or p.as_posix().endswith(INDEXES):
                 continue
             try:
                 text = p.read_text()

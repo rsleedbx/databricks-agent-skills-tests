@@ -30,8 +30,7 @@
 
 dbutils.widgets.text("name", "dbz")   # the producer: its folder in the Volume, its topic prefix (- as _)
 dbutils.widgets.dropdown("engine", "postgres", ["postgres", "sqlserver", "mysql", "oracle", "db2"])
-dbutils.widgets.text("package", "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip"
-                                "#subdirectory=skills/zerobus-debezium-test/scripts")
+dbutils.widgets.text("package", "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip")
 dbutils.widgets.text("catalog", "")   # empty: the workspace default catalog
 dbutils.widgets.text("schema", "cdc")
 dbutils.widgets.text("volume", "debezium")
@@ -71,7 +70,13 @@ if not W["catalog"]:
 import subprocess
 import sys
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", W["package"]], check=True)
+PIP = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+if W["package"].endswith(".zip"):   # the repo's archive: zerobus-debezium with the siblings it uses, all from it
+    subprocess.run(PIP + [f"lfc-packages @ {W['package']}#subdirectory=skills/lfc-packages/scripts"], check=True)
+    import lfc_packages  # noqa: E402
+    lfc_packages.install(["zerobus-debezium"], ref=W["package"])
+else:                               # a wheel or requirement the caller built
+    subprocess.run(PIP + [W["package"]], check=True)
 from zerobus_debezium import destination, engines  # noqa: E402
 
 ENGINE = engines.get(W["engine"])

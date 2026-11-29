@@ -21,7 +21,7 @@ is read often. A small table costs per statement (a MERGE has a fixed floor of s
 per byte; transport and how many sources feed a table don't change the cell.
 
 Code: [scripts/lfc_log_silver/silver.py](scripts/lfc_log_silver/silver.py), installed as the package `lfc-log-silver`
-(`pip install <archive>#subdirectory=skills/lfc-log-silver/scripts`), with lfc-change-source beside it. The AUTO CDC
+(`lfc_packages.install(["lfc-log-silver"])`, with the siblings it uses: [lfc-packages](../lfc-packages/SKILL.md)). The AUTO CDC
 pipeline source: [scripts/pipelines/auto_cdc_from_log.py](scripts/pipelines/auto_cdc_from_log.py).
 
 FlowThrough, the four layers (transport, a table's silver, many sources into one, gold), each in one table: [docs/design.md](../../docs/design.md).

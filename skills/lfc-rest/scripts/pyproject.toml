@@ -1,7 +1,7 @@
 [project]
 name = "lfc-rest"
 version = "0.1.0"
-description = "The one way the tests repo calls a Databricks workspace: REST paths and their JSON, the SDK only signing in"
+description = "The one way Python calls a Databricks workspace: REST paths through lfc_rest.Rest, with the SDK only signing in."
 requires-python = ">=3.10"
 dependencies = ["databricks-sdk"]
 

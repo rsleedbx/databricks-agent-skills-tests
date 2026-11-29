@@ -1,7 +1,7 @@
 [project]
 name = "lfc-routing"
 version = "0.1.0"
-description = "FlowThrough routing: each table's class, change log, shards, snapshot method and silver cell from its size and change rate"
+description = "FlowThrough's per-table decisions: class, change log, snapshot method and silver method, plus when to compact or checkpoint."
 requires-python = ">=3.10"
 dependencies = [
   "lfc-change-source",

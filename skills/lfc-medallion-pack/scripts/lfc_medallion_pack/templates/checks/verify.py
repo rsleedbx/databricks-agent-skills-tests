@@ -14,14 +14,10 @@ for name in ("module", "catalog", "prefix", "archive", "connection", "database",
 
 ARCHIVE = dbutils.widgets.get("archive")
 import subprocess, sys
-PKGS = {"lfc-statschema": "lfc-source-statschema", "lfc-source-contract": "lfc-source-contract/scripts",
-        "lfc-source-datagen": "lfc-source-datagen/scripts", "lfc-change-source": "lfc-change-source/scripts",
-        "lfc-medallion": "lfc-medallion/scripts",
-        "lfc-medallion-pack": "lfc-medallion-pack/scripts"}
-# every tests-repo package from the one archive (--no-deps: their own pins point at main), then what they need
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "--no-deps"] +
-                      [f"{n} @ {ARCHIVE}#subdirectory=skills/{d}" for n, d in PKGS.items()])
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "psycopg[binary]>=3.2", "pyyaml>=6", "sqlglot>=25"])
+# the pack with the siblings it uses, all from the one archive (lfc-packages knows which)
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"lfc-packages @ {ARCHIVE}#subdirectory=skills/lfc-packages/scripts"])
+import lfc_packages
+lfc_packages.install(["lfc-medallion-pack"], ref=ARCHIVE)
 dbutils.library.restartPython()
 
 # COMMAND ----------

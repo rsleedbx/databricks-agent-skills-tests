@@ -1,7 +1,7 @@
 [project]
 name = "lfc-fanin"
 version = "0.1.0"
-description = "A fan-in ingestion set up like an integrated CDC pipeline: Debezium through Zerobus, or CockroachDB changefeed files, into one change log and silver"
+description = "Deploys a fan-in ingestion as a bundle, set up like an integrated CDC pipeline."
 requires-python = ">=3.10"
 dependencies = [
   "pyyaml",

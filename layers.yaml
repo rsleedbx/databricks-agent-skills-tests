@@ -9,6 +9,11 @@
 # skills: skill folders in skills/ (contributor skills: .claude/skills/) in this layer.
 # pending: names that an open branch adds; classified here whether or not they're on main yet.
 # bin: scripts in bin/ in this layer. A new skill or bin script fails the check until it is listed.
+#
+# owners: one module (or a few) per concern. A tracked .py, .yml or .json under skills/, bin/ or .claude/skills/
+# (tests left out) that matches a concern's match (a regex) and isn't one of its owners' files fails
+# skills/lfc-packages' check, unless owners-baseline.txt lists it (copies not moved yet; the file only shrinks). seams
+# reads this map to name the owner. A concern whose owner doesn't exist yet isn't listed until it does.
 
 layers:
   common:
@@ -26,6 +31,7 @@ layers:
       - skill-token-budget
       - git-topic-branches
       - lfc-rest
+      - lfc-packages
 
   shape:
     may_use: [contract, common]
@@ -103,7 +109,6 @@ layers:
       - check_links.py
       - check_defaults.py
       - check_layers.py
-      - check_packages.py
       - check_model_counts.py
       - lint_scripts.py
       - plugin_session.py
@@ -111,7 +116,6 @@ layers:
       - run_matrix.py
       - scripts_index.py
       - test_check_layers.py
-      - test_check_packages.py
       - test_gate.py
       - test_test_gate.py
       - test_lint_bash32.py
@@ -125,4 +129,27 @@ layers:
       - test_workspace_tools.py
       - test_runner_tools.py
       - genie_skills_sync.py
+      - smoke_packages_workspace.py
       - workspace_files.py
+
+owners:
+  pipelines-api:
+    match: /api/2\.0/pipelines
+    owners: [lfc_change_source.pipeline, lfc_change_source.cdc_pipeline, lfc_watch.core]
+    why: a pipeline's spec, updates and events through lfc_rest
+  statements-api:
+    match: /api/2\.0/sql/statements
+    owners: [lfc_change_source.engine]
+    why: SQL on a warehouse by Warehouse.sql, with its timeout and cancel
+  jobs-api:
+    match: /api/2\.[12]/jobs
+    owners: [lfc_change_source.jobs]
+    why: a job or one-time run and its wait
+  settings-api:
+    match: /api/2\.0/settings
+    owners: [lfc_rest]
+    why: workspace settings through lfc_rest
+  identity-api:
+    match: /api/2\.0/preview/scim/v2/Me
+    owners: [lfc_rest]
+    why: the signed-in user or service principal by Rest.me()

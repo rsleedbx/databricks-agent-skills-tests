@@ -1,0 +1,36 @@
+# owners-baseline.txt: files that still do an owned concern themselves (layers.yaml owners:), one '<concern>: <file>' a line.
+# lfc-packages' check fails on a copy not listed here and on a line no file matches, so this only shrinks.
+# Regenerate: python3 skills/lfc-packages/scripts/packages.py baseline
+identity-api: skills/lfc-schema-change-test/scripts/lfc_schema_change/scenario.py
+identity-api: skills/lfc-source-firewall/scripts/classic-egress.py
+identity-api: skills/lfc-workspace-setup/scripts/check.py
+identity-api: skills/lfc-workspace-setup/scripts/ready.py
+jobs-api: skills/lfc-change-source/scripts/lfc_change_source/producer.py
+jobs-api: skills/lfc-medallion-pack/scripts/lfc_medallion_pack/timings.py
+jobs-api: skills/lfc-meta-ads/scripts/cleanup.py
+jobs-api: skills/lfc-meta-ads/scripts/schedule.py
+jobs-api: skills/lfc-source-firewall/scripts/classic-egress.py
+pipelines-api: bin/lfc_events.py
+pipelines-api: bin/pipeline_api.py
+pipelines-api: skills/lfc-fanin/scripts/pipeline_times.py
+pipelines-api: skills/lfc-kafka-freshness-test/scripts/pipeline.py
+pipelines-api: skills/lfc-medallion-pack/scripts/lfc_medallion_pack/timings.py
+pipelines-api: skills/lfc-meta-ads/scripts/cleanup.py
+pipelines-api: skills/lfc-meta-ads/scripts/pipeline.py
+pipelines-api: skills/lfc-meta-ads/scripts/probe.py
+pipelines-api: skills/lfc-meta-ads/scripts/report.py
+pipelines-api: skills/lfc-meta-ads/scripts/run.py
+pipelines-api: skills/lfc-meta-ads/scripts/schedule.py
+pipelines-api: skills/lfc-pipeline-diagram/scripts/medallion.py
+pipelines-api: skills/lfc-pipeline-diagram/scripts/pipeline-diagram.py
+pipelines-api: skills/lfc-rest/scripts/lfc_rest/__init__.py
+pipelines-api: skills/lfc-saas-pipeline/scripts/lfc_saas_pipeline/__init__.py
+pipelines-api: skills/lfc-schema-change-test/scripts/ddl-matrix.py
+pipelines-api: skills/lfc-schema-change-test/scripts/lfc_schema_change/scenario.py
+pipelines-api: skills/lfc-schema-change-test/scripts/lfc_schema_change/scenarios/external_reads.py
+pipelines-api: skills/lfc-schema-change-test/scripts/lfc_schema_change/scenarios/sqlserver_same_name.py
+pipelines-api: skills/lfc-sqlserver-secondary/scripts/secondary.py
+statements-api: bin/repo_reuse_hook/scripts/reuse_index.py
+statements-api: skills/lfc-routing/scripts/lfc_routing/tables.py
+statements-api: skills/lfc-schema-change-test/scripts/ddl-matrix.py
+statements-api: skills/lfc-source-firewall/scripts/classic-egress.py

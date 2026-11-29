@@ -21,9 +21,11 @@ gold. This skill is the runner and the examples; the customer's repo is theirs a
 ## Steps
 
 ```bash
-A=https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip   # or a branch or tag
-alias lmp='uvx --from "lfc-medallion-pack @ $A#subdirectory=skills/lfc-medallion-pack/scripts" \
-  --with "lfc-source-datagen @ $A#subdirectory=skills/lfc-source-datagen/scripts" lfc-medallion-pack'
+REF=main   # or a branch or tag
+A=https://github.com/rsleedbx/databricks-agent-skills-tests/archive/$REF.zip
+python3 -m venv ~/.venvs/lmp && ~/.venvs/lmp/bin/pip install -q "lfc-packages @ $A#subdirectory=skills/lfc-packages/scripts"
+~/.venvs/lmp/bin/lfc-packages install lfc-medallion-pack --ref "$REF"   # with the siblings it uses, all from $A
+alias lmp=~/.venvs/lmp/bin/lfc-medallion-pack
 lmp init my-lakehouse --name acme --archive "$A"     # both bundles, the notebooks, acme.yaml
 # edit acme.yaml: the modules (pack, LOBs, seed, data), then
 lmp render my-lakehouse/acme.yaml    # resources/<module>.yml, marts/<pack>/, source/plan.json
@@ -31,8 +33,8 @@ lmp render my-lakehouse/acme.yaml    # resources/<module>.yml, marts/<pack>/, so
 (cd my-lakehouse && databricks bundle deploy && databricks bundle run <module>_refresh)   # ingest, transform, verify
 ```
 
-Each package by name (`name @ URL#subdirectory=...`): two requirements from one archive URL by subdirectory alone
-confuse uv ("Package metadata name ... does not match"). `BUNDLE_VAR_prefix` (and the other variables) give each person their own names. `<module>_refresh` runs every
+[lfc-packages](../lfc-packages/SKILL.md) knows which siblings the pack uses; the jobs and pipelines it renders
+install theirs the same way, from the project's `archive`. `BUNDLE_VAR_prefix` (and the other variables) give each person their own names. `<module>_refresh` runs every
 ingestion pipeline of the module, then the transform, then `checks/verify.py`, which fails the job when a check does.
 When done: `databricks bundle run setup_source --params step=drop_slots` (a slot keeps WAL), then `bundle destroy`.
 

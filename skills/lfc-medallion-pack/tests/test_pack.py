@@ -18,6 +18,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-medallion", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-packages", "scripts"))
 from lfc_medallion_pack import check, cli, dashboard, lobs, pack, plan, timings, verify  # noqa: E402
 
 COLS = {"branch": ["b_id", "b_balance", "b_filler"], "teller": ["t_id", "t_b_id", "t_balance", "t_filler"],

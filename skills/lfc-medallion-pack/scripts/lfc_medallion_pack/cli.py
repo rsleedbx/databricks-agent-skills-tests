@@ -15,13 +15,15 @@ import json
 import os
 import sys
 
+import lfc_packages
+
 from . import check as check_mod
 from . import lobs as lobs_mod
 from . import pack as pack_mod
 from . import plan as plan_mod
 
 TEMPLATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-ARCHIVE = "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip"
+ARCHIVE = lfc_packages.archive("refs/heads/main")
 
 
 CODE = {"checks/verify.py", "source/setup_source.py", "transform/n1.py", "transform/refresh.py"}   # the pack's own

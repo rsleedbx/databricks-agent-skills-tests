@@ -1,7 +1,7 @@
 [project]
 name = "lfc-pipeline-watch"
 version = "0.1.0"
-description = "A pipeline's flows and staging read from its events and volume: ready, failed or stalled"
+description = "Where a gateway or ingestion pipeline stands (state, each table's flows, errors), once or until ready, failed or stalled."
 requires-python = ">=3.10"
 dependencies = [
   "lfc-rest",

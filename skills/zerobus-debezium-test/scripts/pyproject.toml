@@ -1,7 +1,7 @@
 [project]
 name = "zerobus-debezium"
 version = "0.1.0"
-description = "Debezium Server -> Zerobus tests: each engine's capture settings, the source, the destination, the rounds"
+description = "Tests CDC through Debezium Server's Zerobus sink into one append-only log."
 requires-python = ">=3.10"
 dependencies = [
   "lfc-change-source",

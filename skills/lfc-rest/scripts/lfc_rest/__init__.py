@@ -106,6 +106,11 @@ class Rest:
         """A Files API directory's entries (one level): {"path", "is_directory", "file_size", "last_modified", "name"}."""
         return self.pages(f"/api/2.0/fs/directories{quote(directory)}", "contents", limit)
 
+    def me(self) -> dict:
+        """The signed-in identity (SCIM Me): its "userName" (a user's email, a service principal's application id),
+        "id", "displayName"."""
+        return self.get("/api/2.0/preview/scim/v2/Me")
+
     @staticmethod
     def poll_until(fetch, done, every: float = 15, timeout: float = 600, sleep=time.sleep, clock=time.time):
         """fetch() until done(answer): the answer; TimeoutError with the last answer after timeout."""

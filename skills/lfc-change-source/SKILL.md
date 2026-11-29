@@ -23,7 +23,7 @@ consumer keeps them as text. `last_change_sql(changes, keys)` is the consumer's 
 the same for every source.
 
 Code: [scripts/lfc_change_source/](scripts/lfc_change_source/) (`contract.py`, one module per adapter), installed as
-the package `lfc-change-source` (`pip install <archive>#subdirectory=skills/lfc-change-source/scripts`).
+the package `lfc-change-source` (`lfc_packages.install(["lfc-change-source"])`, with the siblings it uses: [lfc-packages](../lfc-packages/SKILL.md)).
 
 ## Adapters
 

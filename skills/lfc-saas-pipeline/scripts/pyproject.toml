@@ -1,7 +1,7 @@
 [project]
 name = "lfc-saas-pipeline"
 version = "0.1.0"
-description = "The helper cells of the Lakeflow Connect SaaS pipeline notebooks (create, edit, start, wait), as a package"
+description = "Creates a SaaS ingestion pipeline as a bundle or a small notebook."
 requires-python = ">=3.10"
 dependencies = ["databricks-sdk"]
 

@@ -15,8 +15,9 @@ import subprocess
 import sys
 
 archive = dbutils.widgets.get("tests_repo_archive")
-for skill in ("lfc-source-statschema", "lfc-introspection"):   # statschema first: introspection needs it
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"{archive}#subdirectory=skills/{skill}/scripts"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"lfc-packages @ {archive}#subdirectory=skills/lfc-packages/scripts"])
+import lfc_packages  # noqa: E402
+lfc_packages.install(["lfc-introspection"], ref=archive)   # with lfc-statschema, from the same archive
 
 # COMMAND ----------
 
