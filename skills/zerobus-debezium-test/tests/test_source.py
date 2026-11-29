@@ -155,6 +155,13 @@ class Review(unittest.TestCase):
                                        (r"current_scn", "CURRENT_SCN\n1\n")])
         self.assertTrue(vm.has(r"table_name = 'CUSTOMERS' AND log_group_type = 'ALL COLUMN LOGGING'"))
 
+    def test_slot_oracle_setup_checks_log_groups_after_its_table(self):
+        from zerobus_debezium import engines
+        st = [t for _, t, *r in engines.get("oracle").setup({"password": "p", "user": "u"})]
+        table = next(k for k, t in enumerate(st) if "CREATE TABLE LFC_USER" in t)
+        self.assertTrue(all("ALL COLUMN LOGGING" not in t for t in st[:table]))
+        self.assertIn("ALL COLUMN LOGGING", st[-1])
+
     def test_main_takes_model_and_prefix_whole(self):
         seen = {}
         def fake_start(go, s, n, ddl_run, model_yaml, **kw):

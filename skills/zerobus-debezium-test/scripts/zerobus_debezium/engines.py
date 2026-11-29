@@ -210,7 +210,7 @@ def _oracle_setup(conn):
     table = ("WHENEVER SQLERROR CONTINUE\n"
              f"ALTER SESSION SET CONTAINER = {pdb};\n"
              f"{_ddl(owner, dec='NUMBER(12,2)', text='VARCHAR2(100)').replace('INT NOT', 'NUMBER(10) NOT')};\n")
-    return _oracle_capture(conn, owner, [TABLE.upper()], True) + [("sql", table)] + \
+    return _oracle_capture(conn, owner, [TABLE.upper()], True)[:2] + [("sql", table)] + \
         _oracle_capture(conn, owner, [TABLE.upper()], False)[-1:]
 
 
