@@ -54,7 +54,7 @@ class LakebaseSource(unittest.TestCase):
     def run_main(self, w, pg, *args):
         out = io.StringIO()
         with mock.patch.object(ls, "WorkspaceClient", return_value=w), \
-             mock.patch.object(ls.psycopg, "connect", return_value=pg) as connect, \
+             mock.patch("psycopg.connect", return_value=pg) as connect, \
              mock.patch.object(ls.secrets, "token_urlsafe", return_value="SECRET-PW"), \
              mock.patch.object(sys, "argv", ["lakebase-source.py", *args]), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -144,7 +144,7 @@ class LakebaseSource(unittest.TestCase):
         w, pg = workspace(), database(role_exists=False)
         out = io.StringIO()
         with mock.patch.object(ls, "WorkspaceClient", return_value=w), \
-             mock.patch.object(ls.psycopg, "connect", return_value=pg), \
+             mock.patch("psycopg.connect", return_value=pg), \
              mock.patch.object(sys, "argv", ["notebook"]), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = ls.main(["--project", "p", "--role", "r", "--connection", "c"])   # sys.argv is not read
@@ -170,7 +170,7 @@ class LakebaseSource(unittest.TestCase):
         w, pg = workspace(), database(role_exists=False)
         logs = []
         with mock.patch.object(ls, "WorkspaceClient", return_value=w) as wc, \
-             mock.patch.object(ls.psycopg, "connect", return_value=pg), \
+             mock.patch("psycopg.connect", return_value=pg), \
              mock.patch.object(ls.secrets, "token_urlsafe", return_value="SECRET-PW"):
             r = ls.setup("p", "lfc_cdc", "c1", log=logs.append)
         wc.assert_called_once_with()                                   # no profile: the workspace's own login
@@ -183,7 +183,7 @@ class LakebaseSource(unittest.TestCase):
         w.postgres.list_endpoints.return_value[1].status.hosts.host = "ep-1.example.com"
         pws = iter(["READER-PW", "WRITER-PW"])
         logs = []
-        with mock.patch.object(ls, "WorkspaceClient", return_value=w), mock.patch.object(ls.psycopg, "connect", return_value=pg), \
+        with mock.patch.object(ls, "WorkspaceClient", return_value=w), mock.patch("psycopg.connect", return_value=pg), \
              mock.patch.object(ls.secrets, "token_urlsafe", side_effect=lambda n: next(pws)):
             r = ls.setup("p", "lfc_cdc", "c1", log=logs.append, database="orders", writer="lfc_writer", jdbc_connection="c1_jdbc")
         q = self.statements(pg)
@@ -204,7 +204,7 @@ class LakebaseSource(unittest.TestCase):
 
     def jdbc_setup(self, w, pg):
         pws = iter(["READER-PW", "WRITER-PW"])
-        with mock.patch.object(ls, "WorkspaceClient", return_value=w), mock.patch.object(ls.psycopg, "connect", return_value=pg), \
+        with mock.patch.object(ls, "WorkspaceClient", return_value=w), mock.patch("psycopg.connect", return_value=pg), \
              mock.patch.object(ls.secrets, "token_urlsafe", side_effect=lambda n: next(pws)):
             return ls.setup("p", "lfc_cdc", "c1", log=lambda m: None, database="orders", writer="lfc_writer",
                             jdbc_connection="c1_jdbc")
@@ -263,7 +263,7 @@ class LakebaseSource(unittest.TestCase):
         self.assertEqual(e.exception.code, 2)
         w, pg = workspace(connection=True), database(role_exists=True)
         w.connections.update.side_effect = RuntimeError("network")
-        with mock.patch.object(ls, "WorkspaceClient", return_value=w), mock.patch.object(ls.psycopg, "connect", return_value=pg), \
+        with mock.patch.object(ls, "WorkspaceClient", return_value=w), mock.patch("psycopg.connect", return_value=pg), \
              mock.patch.object(ls.secrets, "token_urlsafe", return_value="SECRET-PW"), self.assertRaises(ls.SetupError) as e:
             ls.setup("p", "r", "c", log=lambda m: None)
         self.assertEqual(e.exception.code, 1); self.assertNotIn("SECRET-PW", str(e.exception))

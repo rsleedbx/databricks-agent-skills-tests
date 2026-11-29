@@ -56,7 +56,7 @@ def connector(database: str, host: str | None = None, password: str | None = Non
               branch: str | None = None, profile: str | None = None):
     """The laptop's connect(): psycopg in autocommit to `database` (created when missing), as an administrator: a
     login given here, or for a Lakebase project you, its owner (lfc_source_contract.lakebase.owner_login)."""
-    import psycopg
+    from lfc_source_contract import dbapi
     from psycopg import sql
     check_name(database, "database")
     if lakebase:
@@ -67,7 +67,7 @@ def connector(database: str, host: str | None = None, password: str | None = Non
         raise ValueError("connector: host and password, or lakebase")
 
     def connect(db=database):
-        return psycopg.connect(host=host, port=port, user=user, password=password, dbname=db, autocommit=True)
+        return dbapi.connect("postgres", host, port, user, password, db)
     with connect(admin_database) as c:
         if not c.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database,)).fetchone():
             c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
