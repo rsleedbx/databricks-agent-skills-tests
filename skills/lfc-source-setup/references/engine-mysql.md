@@ -294,7 +294,7 @@ Cloud SQL and Azure Flexible Server set retention through their own flags / serv
 
 ### Server max_execution_time Doesn't Bound the Snapshot
 
-**Symptom:** With a global `max_execution_time` of 180 s, the gateway's snapshot `SELECT` on a 10,000,000-row keyless table ran for a long time and wasn't ended. The gateway's pool sessions run with `max_execution_time` 0 (`performance_schema.variables_by_thread`). A separate session with a 2 s limit was ended with `ERROR 3024` (tested 2026-10-25, MySQL 8.4.13).
+**Symptom:** With a global `max_execution_time` of 180 s, the gateway's snapshot `SELECT` on a 10,000,000-row keyless table ran in the gateway's pool sessions and wasn't ended. Those sessions run with `max_execution_time` 0 (`performance_schema.variables_by_thread`). A separate session with a 2 s limit was ended with `ERROR 3024` (tested 2026-10-25, MySQL 8.4.13).
 
 **Fix:** Don't use the server limit to bound a snapshot. Count rows after `SNAPSHOT_COMPLETED`, as above.
 

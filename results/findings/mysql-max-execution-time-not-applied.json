@@ -21,7 +21,7 @@
     "date": "2026-10-25",
     "by": "expected-entry test round 2026-10-25: MySQL 8.4.13, keyless 10M-row table, one run"
   },
-  "symptom": "With a global 180 s limit, the snapshot SELECT ran past the limit and wasn't ended. The gateway's pool sessions run with max_execution_time 0. A probe session with a 2 s limit was ended with ERROR 3024 while the gateway's query ran well past that.",
+  "symptom": "With a global 180 s limit, the snapshot SELECT ran in the gateway's pool sessions, which set max_execution_time to 0, and wasn't ended. A probe session with a 2 s limit was ended with ERROR 3024 while the gateway's query ran well past 2 s.",
   "cause": "The gateway's sessions set max_execution_time to 0.",
   "effect": "The server limit doesn't bound a snapshot.",
   "fix": "Don't rely on it; count rows after SNAPSHOT_COMPLETED.",
