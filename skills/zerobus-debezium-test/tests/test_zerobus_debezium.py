@@ -65,10 +65,11 @@ class SnapshotRouteTest(unittest.TestCase):
     """Which snapshot method each engine's test table gets, and how each method names it."""
 
     def test_routing_picks_qbc_else_jdbc(self):
+        from lfc_change_source.qbc import ENGINES as QBC
         from lfc_routing.routing import Policy, snapshot_method
-        for name in engines.ENGINES:
+        for name in engines.ENGINES:   # QBC where the query-based connector reads the engine, else Spark's jdbc
             got = snapshot_method("t", 0, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
-            self.assertEqual(got, "jdbc" if name in ("db2", "informix") else "qbc", name)
+            self.assertEqual(got, "qbc" if name in QBC else "jdbc", name)
 
     def test_names_per_method(self):
         from lfc_change_source import SNAPSHOTS
@@ -96,6 +97,65 @@ class PropertiesTest(unittest.TestCase):
                                     "app", "sec", "`c`.`s`.`cdc_log`")
         self.assertEqual(s["debezium.sink.zerobus.table"], "c.s.cdc_log")
         self.assertEqual(s["debezium.sink.type"], "zerobus")
+
+
+class RunEngineTest(unittest.TestCase):
+    """What the VM run needs of each engine: T read and parsed as the shell did, and the shell's properties."""
+
+    def test_positions_parse_as_the_shell_did(self):
+        cases = {
+            "postgres": ("0/1A2B3C8 27439048", 27439048, "LSN 0/1A2B3C8"),
+            "yugabytedb": (str(1764400000123456 << 12), 1764400000123456000, "us)"),
+            "sqlserver": ("0000002a:00000150:0001", 0x2a * 281474976710656 + 0x150 * 65536 + 1, "log LSN"),
+            "oracle": ("3141592\n", 3141592, "SCN 3141592"),
+            "db2": ("0000000000000000000000000001F4A0", 0x1F4A0, "ASN synch point"),
+            "cockroachdb": ("1764400000123456789.0000000001", 1764400000123456789, "cluster time"),
+            "informix": ("", 0, "Debezium's start"),
+        }
+        for name, (value, ns, label) in cases.items():
+            got = engines.get(name).position_of(value)
+            self.assertEqual(got[0], ns, name)
+            self.assertIn(label, got[1], name)
+        self.assertTrue(engines.get("db2").position_moves)
+        self.assertTrue(engines.get("sqlserver").position_sql({"database": "tpch1"}).startswith("USE [tpch1];"))
+        self.assertIsNone(engines.get("mysql").position_sql)   # MySQL's T is the snapshot's binlog position
+        self.assertIn("dbz_slot_2", engines.get("yugabytedb").position_sql({"slot": "dbz_slot_2"}))
+
+    def test_postgres_slot_made_with_the_publication(self):
+        conn = {**CONN, "slot": "dbz_slot_1", "publication": "dbz_pub", "make_slot": True}
+        sql = engines.get("postgres").capture(conn, "tpch1", ["orders"])[0][1]
+        self.assertLess(sql.index("CREATE PUBLICATION dbz_pub"),
+                        sql.index("pg_create_logical_replication_slot('dbz_slot_1'"))
+        self.assertNotIn("pg_create_logical", engines.get("postgres").capture(CONN, "tpch1", ["orders"])[0][1])
+
+    def test_the_shells_properties(self):
+        pg = engines.get("postgres").source_properties(
+            {**CONN, "database": "tpch1", "slot": "dbz_slot_1", "publication": "dbz_pub", "sslmode": "require"},
+            "/debezium/data", "pg1-zerobus", heartbeat_ms=None, topic_prefix="pg1", tables="tpch1.orders")
+        want = {"connector.class": "io.debezium.connector.postgresql.PostgresConnector", "topic.prefix": "pg1",
+                "database.dbname": "tpch1", "database.sslmode": "require", "slot.name": "dbz_slot_1",
+                "publication.name": "dbz_pub", "publication.autocreate.mode": "disabled",
+                "table.include.list": "tpch1.orders", "snapshot.mode": "no_data",
+                "offset.storage.file.filename": "/debezium/data/offsets.dat"}
+        for k, v in want.items():
+            self.assertEqual(pg[f"debezium.source.{k}"], v, k)
+        self.assertNotIn("debezium.source.heartbeat.interval.ms", pg)
+        crdb = engines.get("cockroachdb").source_properties(
+            {**CONN, "password": "", "database": "shop1", "cursor": "1764400000123456789.0000000001",
+             "server_name": "crdb1"}, "/debezium/data", "crdb1-zerobus-s0", topic_prefix="crdb1")
+        for k, v in {"connector.class": "io.debezium.connector.cockroachdb.CockroachDBConnector",
+                     "database.sslmode": "disable", "database.server.name": "crdb1", "database.password": "",
+                     "cockroachdb.changefeed.cursor": "1764400000123456789.0000000001",
+                     "cockroachdb.changefeed.sink.type": "sinkless",
+                     "cockroachdb.changefeed.include.updated": "true"}.items():
+            self.assertEqual(crdb[f"debezium.source.{k}"], v, k)
+        self.assertNotIn("debezium.source.schema.history.internal", crdb)
+        yb = engines.get("yugabytedb").source_properties({**CONN, "connector": "x.YbConnector"}, "/d", "yb1-zerobus")
+        self.assertEqual(yb["debezium.source.connector.class"], "x.YbConnector")   # YB_CONNECTOR_CLASS
+        self.assertEqual(engines.get("yugabytedb").seq, "ts_ns")
+        sink = engines.sink_properties("https://zb", "https://ws", "app", "s", "c.s.cdc_log", max_record_bytes=10000000)
+        self.assertEqual(sink["debezium.sink.zerobus.max.record.bytes"], "10000000")
+        self.assertNotIn("debezium.sink.zerobus.max.record.bytes", engines.sink_properties("z", "w", "a", "s", "t"))
 
 
 if __name__ == "__main__":

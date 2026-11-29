@@ -51,6 +51,23 @@ def run_retrying(run, argv: list[str], input: str | None = None, waits=WAITS, sl
     return p
 
 
+def ssh_run(addr: str, key: str, user: str = "azureuser", sudo: bool = True, waits=WAITS, run=subprocess.run,
+            sleep=None):
+    """A run(command, input=None) for the adapters: a shell command on addr over ssh (as root with sudo), retried
+    while ssh itself fails (run_retrying); its output, or RuntimeError with its stderr. Without input the command goes
+    on stdin (no quoting through ssh); with input, the command is bash -c's argument and input its stdin."""
+    shell = ("sudo ",) if sudo else ("",)
+
+    def go(cmd: str, input: str | None = None) -> str:
+        remote = f"{shell[0]}bash -s" if input is None else f"{shell[0]}bash -c {shlex.quote(cmd)}"
+        p = run_retrying(run, ssh_argv(addr, key, user, remote, timeout_s=20), input=cmd if input is None else input,
+                         waits=waits, sleep=sleep, text=True, capture_output=True)
+        if p.returncode:
+            raise RuntimeError(f"ssh_run: {cmd[:80]}: {(p.stderr or '').strip()[:300]}")
+        return p.stdout
+    return go
+
+
 class Fail(Exception):
     """The command's end: the message on stderr, then exit rc (2: a usage or setting refused before ssh)."""
 

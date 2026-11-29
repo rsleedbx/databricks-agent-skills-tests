@@ -132,7 +132,9 @@ def main(argv=None) -> int:
     ap.add_argument("--schema", required=True)
     ap.add_argument("--volume", default="debezium")
     # Informix has no test table of its own (its setup is capture only): it runs through stream.py on existing tables
-    ap.add_argument("--engine", required=True, choices=sorted(e for e in engines.ENGINES if e != "informix"))
+    # (CockroachDB and YugabyteDB: run on the VM route only so far)
+    ap.add_argument("--engine", required=True,
+                    choices=sorted(set(engines.ENGINES) - {"informix", "cockroachdb", "yugabytedb"}))
     ap.add_argument("--slot-host", required=True)
     ap.add_argument("--slot-name", required=True)
     ap.add_argument("--slot-key", default="~/.ssh/lfc_slot_ed25519")

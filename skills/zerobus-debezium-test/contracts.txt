@@ -1,0 +1,9 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+zerobus_debezium.settings.parse: a run's settings from its command line, each default filled in from the engine | argv -> settings
+zerobus_debezium.settings.check: why a run's settings can't run (a dropped mode, a combination not tested), or nothing | settings -> reason
+zerobus_debezium.names.of: every name a run creates on the VM and in the workspace, from its prefix, engine, model and epoch | prefix, engine, model, epoch -> names
+zerobus_debezium.names.patterns: the patterns that match every name a run with this prefix creates, for sweep | prefix -> patterns
+zerobus_debezium.settings.main: checks a run's settings and prints them, or the reason they can't run | argv -> settings, exit code
+zerobus_debezium.names.prefix_of: a user's prefix for a run's names | user name -> prefix
+zerobus_debezium.audit.triggers: the history check's truth in a source: an audit table and a trigger per table writing every row change, in commit order, as JSON | engine, tables, schema -> SQL
+zerobus_debezium.audit.main: prints the audit triggers for an engine's source | argv -> SQL

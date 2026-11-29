@@ -1,0 +1,194 @@
+"""settings: one end-to-end run's settings (source on a VM -> Debezium -> Zerobus -> bronze, silver, gold, rounds), as
+command-line flags, and the combinations a run refuses before it creates anything.
+
+    s = settings.parse(["--profile", "p", "--catalog", "c", "--vm-ip", "10.0.0.4", "--engine", "postgres"])
+    why = settings.check(s)   # "" or the reason (the caller prints it and exits 2)
+
+Every mode here has a recorded run. The modes without one are refused by name: BRONZE=per-table, BRONZE=fanout
+outside a placement, SNAP=qbc (the workspace route has it), ON_DRIFT=fail, FKS=0, PHASE=1.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import os
+import re
+import sys
+from dataclasses import dataclass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "lfc-source-cloud-vm", "scripts"))   # a checkout
+from lfc_vm import engines as vm_engines  # noqa: E402
+
+ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
+# rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
+NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
+PIPELINE_ONLY = ("sqlserver", "oracle", "db2", "informix", "mysql")   # silver by a pipeline only, so far
+# where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
+SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
+DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
+DBZ_IMAGE = "quay.io/debezium/server:3.7.0.Final"
+IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
+DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
+
+
+@dataclass(frozen=True)
+class Settings:
+    catalog: str
+    profile: str | None = None
+    engine: str = "cockroachdb"
+    model: str = "shop"
+    mix: int | None = None
+    sf: float = 0.001
+    empty: bool = False
+    nsrc: int = 1
+    rounds: str = "5"
+    app: str | None = None
+    app_rounds: int = 2
+    plan: str = "none"
+    plan_change: bool = True
+    pipes: int = 1
+    silver: str = "pipeline"
+    split: bool = False
+    placement: str | None = None
+    dbz_shards: int = 1
+    move: bool = True
+    move_table: str | None = None
+    schema_via: str = "connection"
+    sink: str = "zerobus"
+    phase: int = 3
+    keep: bool = False
+    round_hook: str | None = None
+    wait: int = 180
+    silver_wait: int = 3600
+    producer_wait: int = 900
+    feed_seconds: int = 30
+    src_image: str = ""
+    src_port: int = 30026
+    dbz_image: str = DBZ_IMAGE
+    drop_fields: str = DROP_FIELDS
+    enriched_properties: str | None = None
+    dbz_extra: str = ""
+    dbz_start_timeout_ms: int = 1800000
+    dbz_start_wait: int = 300
+    yb_connector_class: str = "io.debezium.connector.postgresql.PostgresConnector"
+    fk_actions: str | None = None
+    fk_in_pipeline: bool = False
+    diagram: bool = True
+    prefix: str | None = None
+    warehouse: str | None = None
+    sp_client_id: str | None = None
+    sp_secret_file: str | None = None
+    vm_ip: str | None = None
+    lima: str | None = None
+    vm_user: str = "azureuser"
+    ssh_key: str = "~/.ssh/lfc_test_rsa"
+    vm_retry_min: int = 120
+    podman: str = "podman --remote --url unix:///run/podman/podman.sock"
+    out: str | None = None
+    record_out: str | None = None
+    record_run: str | None = None
+    bronze: str = "shared"
+    snap: str = "files"
+    on_drift: str = "record"
+    fks: str = "1"
+
+
+def _flag(f: dataclasses.Field) -> str:
+    return "--" + f.name.replace("_", "-")
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="zerobus-debezium-vm", description=__doc__.split("\n\n")[0])
+    for f in dataclasses.fields(Settings):
+        if f.name == "catalog":
+            ap.add_argument(_flag(f), required=True)
+        elif f.type == "bool":
+            ap.add_argument(_flag(f), action=argparse.BooleanOptionalAction, default=None)
+        elif f.name == "engine":
+            ap.add_argument(_flag(f), choices=ENGINES, default=None)
+        else:
+            kind = {"int": int, "float": float, "int | None": int}.get(f.type, str)
+            ap.add_argument(_flag(f), type=kind, default=None)
+    return ap
+
+
+def parse(argv: list[str]) -> Settings:
+    """The settings of argv; what isn't given is the engine's default (the shell's same defaults)."""
+    given = {k: v for k, v in vars(_parser().parse_args(argv)).items() if v is not None}
+    e = given.get("engine", Settings.engine)
+    d: dict = {"src_image": vm_engines.get(e).image,
+               "rounds": "3" if e in NO_SCHEMA_CHANGE else "5",
+               "sink": "kafka" if e == "yugabytedb" else "zerobus",
+               "schema_via": "volume" if e in SCHEMA_VOLUME or given.get("lima") else "connection"}
+    if e == "cockroachdb":
+        d["drop_fields"] = DROP_FIELDS + ",source"   # CockroachDB's events: silver sequences them by ts_ns
+    if e == "informix":   # Debezium Server has the Informix connector, not its driver and client: an image with them
+        d["dbz_image"] = f"localhost/debezium-server-ifx:3.7.0-{IFX_JDBC}-{IFX_CS}"
+    if given.get("app"):
+        d.update(rounds="app", model=given["app"], plan="auto")
+    if given.get("mix"):
+        d["model"] = f"mix{given['mix']}"
+    s = Settings(**{**d, **given})
+    if s.rounds == "0" and s.phase > 2:
+        s = dataclasses.replace(s, phase=2)   # no rounds: nothing for gold to follow
+    if s.placement:
+        s = dataclasses.replace(s, silver="composite", move=False)   # the placement says each group's silver
+    return s
+
+
+def check(s: Settings) -> str:
+    """The reason these settings can't run, or ''."""
+    for k, values in DROPPED.items():
+        v = str(getattr(s, k))
+        if v in values:   # (a placement's own bronze is its fan-out, with BRONZE=shared)
+            return f"{k.upper()}={v}: dropped (no recorded run)"
+    if not (s.vm_ip or s.lima):
+        return "set --vm-ip (a cloud VM) or --lima (a local Lima instance with Podman)"
+    if not re.fullmatch(r"[a-z0-9]+", s.model):
+        return "MODEL: lowercase letters and digits"
+    if s.nsrc < 1:
+        return "NSRC: 1 or more"
+    if s.app and (s.app != "mautic" or s.engine != "mysql"):
+        return "APP: mautic on mysql only so far"
+    if s.rounds not in ("0", "3", "5", "app"):
+        return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
+    if s.pipes > 1 and s.rounds != "0":
+        return "PIPES>1: ROUNDS=0 only so far"
+    if s.silver not in ("pipeline", "merge", "composite"):
+        return "SILVER: pipeline or merge"
+    if s.split and not (s.silver == "merge" and s.pipes > 1):
+        return "SPLIT: SILVER=merge and PIPES>1 only so far"
+    if s.placement:
+        if not os.path.isfile(s.placement):
+            return f"PLACEMENT: no file {s.placement}"
+        if s.pipes != 1 or s.split or s.rounds != "5" or s.dbz_shards > 1:
+            return "PLACEMENT: with PIPES=1, SPLIT=0, ROUNDS=5 and no DBZ_SHARDS (the placement says the rest)"
+    if s.engine in PIPELINE_ONLY and (s.silver != "pipeline" or s.placement):
+        return f"{s.engine}: SILVER=pipeline only so far"
+    if s.engine in NO_SCHEMA_CHANGE and s.rounds == "5":
+        return f"{s.engine}: ROUNDS=3 so far (its capture needs more than an ALTER to follow a schema change)"
+    if s.dbz_shards > 1 and not (s.engine == "cockroachdb" and s.sink == "zerobus"):
+        return "DBZ_SHARDS: CockroachDB with Debezium Server only (YugabyteDB would need a slot per shard)"
+    if s.sink not in ("zerobus", "kafka"):
+        return "SINK: zerobus or kafka"
+    if s.schema_via == "volume" and s.engine in ("postgres", "yugabytedb"):   # (Lima's default: Databricks can't
+        return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
+                + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
+    if s.sp_client_id and not (s.sp_secret_file and os.access(os.path.expanduser(s.sp_secret_file), os.R_OK)):
+        return "SP_CLIENT_ID needs SP_SECRET_FILE, a readable file with the OAuth secret"
+    return ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    s = parse(sys.argv[1:] if argv is None else argv)
+    why = check(s)
+    if why:
+        print(why, file=sys.stderr)
+        return 2
+    print(dataclasses.asdict(s))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
