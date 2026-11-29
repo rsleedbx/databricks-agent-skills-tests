@@ -165,6 +165,8 @@ class Vm:
         self.sp_id = self.conn = self.view_cols = None
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
+        from concurrent.futures import ThreadPoolExecutor
+        self.bg, self.bg2, self.pending = ThreadPoolExecutor(1), ThreadPoolExecutor(1), None   # gold; the feeds
 
     # --- the record ----------------------------------------------------------------------------------------------
     def _stamp(self) -> str:
@@ -728,10 +730,12 @@ def union_views(v: Vm) -> None:
     v.view_cols = cols
 
 
-def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
+def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tuple[str, str]:
     """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
     event); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
-    then the run's views and gold: (COMPLETED or FAILED, the error)."""
+    then the run's views, and gold's refresh started in the background (with_gold; gold() checks it later):
+    (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
+    settle(v)
     t0 = time.time()
     try:
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
@@ -750,11 +754,12 @@ def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
-    if v.gold:
-        try:
+    if v.gold and with_gold:
+        def refresh_gold():
+            t = time.time()
             v.wh.sql(v.gold_sql, catalog=v.s.catalog, schema=v.n.schema)
-        except (RuntimeError, OSError) as x:
-            return "GOLD_FAILED", str(x)[:300]
+            return time.time() - t
+        v.pending = {"future": v.bg.submit(refresh_gold), "silver_s": v.update_s}
     return "COMPLETED", ""
 
 
@@ -809,7 +814,10 @@ def same_hist(v: Vm, t: str, rnd) -> None:
              f"{t}{v.hs}", "__END_AT IS NULL")
 
 
-def gold(v: Vm, rnd) -> None:
+def gold(v: Vm, rnd, observe: bool = False) -> None:
+    """Gold's check for round rnd: the gold query on each source now; the MV is compared once its refresh (started by
+    run_silver) ends, at the next settle(), so the refresh runs while the checks and the next round's changes do.
+    observe: its refresh's incrementalization recorded too."""
     if not v.gold:
         return
     a = []
@@ -818,23 +826,47 @@ def gold(v: Vm, rnd) -> None:
         lines = v.src(v.gold_q + ";", srcq=True).splitlines()[1:]
         a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in lines]
     v.use(1)
+    v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines("\n".join(a)), "observe": observe}
+    if "future" not in v.pending:   # no refresh running (silver failed): the MV as it is
+        settle(v)
+
+
+def settle(v: Vm) -> None:
+    """The pending gold check: its refresh waited for, then the MV against the source's rows read by gold(); the
+    round's times recorded (timing-<rnd>: silver, the refresh, and how long the run waited for it)."""
+    p, v.pending = v.pending, None
+    if not p:
+        return
+    t0, refresh_s, err = time.time(), None, ""
+    if "future" in p:
+        try:
+            refresh_s = p["future"].result()
+        except Exception as x:  # noqa: BLE001 -- the gold claim says what failed
+            err = str(x)[:300]
+    waited = time.time() - t0
+    if "rnd" not in p:   # a refresh no check reads (a round cut short): waited for, so silver isn't changed under it
+        return
+    rnd = p["rnd"]
+    if err:
+        v.claim(f"gold-{rnd}", False, f"{v.gold} refresh failed: {err}")
+        return
     try:
-        got = v.qtsv(f"SELECT * FROM {v.T}.{v.gold}")
+        b = sorted_lines(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}"))
     except (RuntimeError, OSError) as x:
         v.claim(f"gold-{rnd}", False, f"{v.gold} not read: {str(x)[:300]}")
         return
-    a, b = sorted_lines("\n".join(a)), sorted_lines(got)
+    a = p["want"]
     v.claim(f"gold-{rnd}", a == b, f"{v.gold} equals the query on the source(s): {len(a)} rows" if a == b else
             f"source vs gold: {differ(a, b)}")
-
-
-def refresh_observed(v: Vm, rnd) -> None:
-    if v.gold:
+    if p.get("observe"):
         try:
             r = " ".join(map(str, v.q(REFRESH_SQL.format(gold=f"{v.T}.{v.gold}"))[0]))
         except (RuntimeError, OSError, IndexError) as x:
             r = str(x)[:200]
         v.observe(f"gold-refresh-{rnd}", f"update {rnd}: {r}")
+    if refresh_s is not None:
+        v.observe(f"timing-{rnd}", f"silver {p.get('silver_s', '?')}s, gold refresh {refresh_s:.0f}s in the "
+                                   f"background, waited {waited:.0f}s for it")
 
 
 def feeds(v: Vm) -> None:
@@ -875,7 +907,7 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
     """Schema evolution: silver flows on with the old schema and records the drift; every source's schema again and
     their union (the changed tables get _schema/tables/<table>.yaml); the next round rebuilds only the tables whose
     columns changed (lfc_log_silver's schema change: from the snapshot and the log, their history too)."""
-    st, err = run_silver(v)
+    st, err = run_silver(v, with_gold=False)   # rebuilt below: gold is refreshed and checked after that
     v.claim(f"drift-flows-on-{n}", st == "COMPLETED", f"silver keeps flowing on the old schema after the source's "
                                                       f"change: round {st}" if st == "COMPLETED" else
             f"round with the old schema: {st} {err[:200]}")
@@ -912,8 +944,7 @@ def silver_rounds(v: Vm) -> None:
         v.claim("silver-update-1", False, f"merge job: {st} {err[:300]}")
     for t in v.tables:
         same(v, t, 1)
-    gold(v, 1)
-    refresh_observed(v, 1)
+    gold(v, 1, observe=True)
     # round 2: two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1
     round_(v, 2)
     changes_claim(v, 2, expect(v, "2before"), "2before", "round 2's changes in the log (within {s}s): {e}")
@@ -922,8 +953,7 @@ def silver_rounds(v: Vm) -> None:
         v.claim("silver-update-2", False, f"merge job: {st}")
     for t in v.tables:
         same(v, t, 2)
-    gold(v, 2)
-    refresh_observed(v, 2)
+    gold(v, 2, observe=True)
     # round 3, retries: changes, every producer killed (SIGKILL, no offset flush) and started again, one more change
     n0 = int(v.one(f"SELECT COUNT(*) FROM {v.LOGQ}") or 0)
     round_(v, 3)
@@ -949,13 +979,14 @@ def silver_rounds(v: Vm) -> None:
             "no event for the change after the restart from some source")
     changes_claim(v, 3, expect(v, "3after"), "3after",
                   "round 3's changes, before and after the restart, in the log: {e}")
+    fed = v.bg2.submit(feeds, v)   # the sources' changefeeds (FEED_SECONDS on the VM) while silver runs
     st, _ = run_silver(v)
     if st != "COMPLETED":
         v.claim("silver-update-3", False, f"merge job: {st}")
     for t in v.tables:
         same(v, t, 3)
     gold(v, 3)
-    feeds(v)
+    fed.result()
     for t in v.tables:
         history(v, t)
         same_hist(v, t, 3)
@@ -1194,6 +1225,7 @@ def run(v: Vm) -> None:
     prepare_gold(v)
     trace(v, "1-at-T")
     silver_rounds(v)
+    settle(v)   # the last gold check
 
 
 def stopped(signum, frame):
