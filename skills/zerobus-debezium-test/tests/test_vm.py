@@ -63,3 +63,71 @@ class Secrets(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def fake_vm(work, nsrc=1):
+    """What the silver steps read of a run: its files, names, sources and a warehouse that records its SQL."""
+    from types import SimpleNamespace
+    from zerobus_debezium import names
+    with open(os.path.join(work, "schema.yaml"), "w") as f:
+        f.write("tables:\n- name: customers\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
+                "  - {name: tier, type: string}\n  - {name: lfc_r4, type: string, default: \"'none'\"}\n"
+                "- name: notes\n  columns:\n  - {name: text, type: string}\n")
+    with open(os.path.join(work, "_snapshot.tsv"), "w") as f:
+        f.write("customers\tcrdb1.public\ttable\t5\n")
+    seen = []
+    wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
+    v = SimpleNamespace(
+        s=parse("--engine", "cockroachdb", "--silver", "merge"), n=names.of("rlee", "cockroachdb", "shop", 1764400000),
+        destp={i: f"crdb{i}.public" for i in range(1, nsrc + 1)}, moved={}, view_cols=None, hs="_history",
+        log_table="`c`.rlee_crdb_shop_dbz_1764400000.cdc_log", T="`c`.rlee_crdb_shop_dbz_1764400000", wh=wh,
+        dbs=[SimpleNamespace(i=i, t_ns=1764400000123456789) for i in range(1, nsrc + 1)],
+        file=lambda n: os.path.join(work, n), read=lambda n: open(os.path.join(work, n)).read())
+    return v, seen
+
+
+class Silver(unittest.TestCase):
+    def test_sources_typed_by_the_union_with_defaults_drift_and_replays(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w)
+            c = vm.sources(v, 1)["customers"]
+            self.assertEqual((c.destination, c.keys, c.columns), ("crdb1.public.customers", ["id"],
+                             {"id": "BIGINT", "tier": "STRING", "lfc_r4": "STRING"}))
+            self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, vm.REPLAY_NS))
+            v.moved["customers"] = ("`c`.s.cdc_log_customers", 0)
+            self.assertEqual(vm.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
+            snap = vm.snapshots(v, 1)
+            self.assertEqual(snap["customers"]["snapshot_table"], "`c`.`rlee_crdb_shop_dbz_1764400000_snap1`.`customers`")
+            self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
+            self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
+
+    def test_views_with_source_made_once_for_the_same_columns(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2)
+            vm.union_views(v)
+            hist = next(q for q in seen if "`customers_history`" in q.split(" AS ")[0])
+            self.assertIn("__START_AT, __END_AT, 'crdb2.public' AS _source FROM "
+                          "`c`.`rlee_crdb_shop_dbz_1764400000_silver2`.`customers_history`", hist)
+            self.assertEqual(len(seen), 3)   # customers, its history, notes (keyless: no history)
+            vm.union_views(v)
+            self.assertEqual(len(seen), 3)
+
+
+class Cleanup(unittest.TestCase):
+    def test_cleanup_epoch_finds_the_runs_names(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import destination, names
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        cmds = []
+        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb"), api=None,
+                            go=lambda c, i=None: cmds.append(c) or "rlee-debezium-1764400000\n")
+        old = destination.find_principal
+        destination.find_principal = lambda api, name: f"id-of-{name}"
+        try:
+            vm.leftovers(v)
+        finally:
+            destination.find_principal = old
+        self.assertIn("^rlee-debezium[0-9]*-1764400000(-s[0-9]+)?$", cmds[0])
+        self.assertEqual((v.producers, v.sp_id, v.conn, v.snap_schemas),
+                         (["rlee-debezium-1764400000"], f"id-of-{n.principal}", n.connection,
+                          ["rlee_crdb_shop_dbz_1764400000_snap1"]))

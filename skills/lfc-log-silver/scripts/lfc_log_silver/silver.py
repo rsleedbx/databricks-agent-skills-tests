@@ -53,6 +53,9 @@ class Table:
     position: object = None              # that snapshot's position (a Position; None: before every change)
     group: str = ""                      # shared: its group (routing.Route.group)
     history: bool = False                # every version kept too, in <name>_history (history.py)
+    # the snapshot table's columns, lower case (aligned()): a column it lacks (added since) reads as the column's
+    # default, else NULL. (): read as it is
+    snapshot_columns: tuple = ()
 
     def current_sql(self, to=None) -> str:
         # silver's one rule: the snapshot table and the log's changes after it (up to `to`)
@@ -61,7 +64,34 @@ class Table:
 
     @property
     def snapshot_sql(self) -> str | None:
-        return f"SELECT * FROM {self.snapshot_table}" if self.snapshot_table else None
+        if not self.snapshot_table:
+            return None
+        have = set(self.snapshot_columns)
+        if not have or all(c.lower() in have for c in self.src.columns):
+            return f"SELECT * FROM {self.snapshot_table}"
+        defaults = getattr(self.src, "defaults", {}) or {}
+        cols = ", ".join(_q(c) if c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
+                         for c, ty in self.src.columns.items())
+        return f"SELECT {cols} FROM {self.snapshot_table}"
+
+    @property
+    def snapshot_from(self) -> str | None:
+        """What a FROM reads the snapshot as: its table, or snapshot_sql's projection when it lacks a column."""
+        sql = self.snapshot_sql
+        return None if sql is None else self.snapshot_table if sql.startswith("SELECT * ") else f"({sql})"
+
+
+def aligned(session, tables: dict) -> dict:
+    """The tables with their snapshot table's columns read (one DESCRIBE a snapshot table), for a build from the
+    snapshot after the source's columns changed: a column the snapshot lacks is its default (snapshot_sql)."""
+    seen: dict = {}
+    out = {}
+    for n, t in tables.items():
+        if t.snapshot_table and t.snapshot_table not in seen:
+            seen[t.snapshot_table] = tuple(str(r[0]).lower() for r in session.sql(f"DESCRIBE TABLE {t.snapshot_table}")
+                                           .collect() if r[0] and not str(r[0]).startswith("#"))
+        out[n] = replace(t, snapshot_columns=seen[t.snapshot_table]) if t.snapshot_table else t
+    return out
 
 
 def method_of(src, silver_name: str) -> tuple:
@@ -157,7 +187,7 @@ def append_build_sql(t: Table, target: str, to) -> str:
     delete can't name a row). An event replayed counts once; two events of the same row at one position count twice."""
     cols = ", ".join(_q(c) for c in t.src.columns)
     ins = f"SELECT DISTINCT {cols}, _seq, _event FROM ({t.src.inserts_sql(t.position, to)})"
-    snap = f"SELECT {_typed_snapshot(t)} FROM {t.snapshot_table} UNION ALL " if t.snapshot_table else ""
+    snap = f"SELECT {_typed_snapshot(t)} FROM {t.snapshot_from} UNION ALL " if t.snapshot_table else ""
     return f"CREATE OR REPLACE TABLE {target} AS {snap}SELECT {cols} FROM ({ins})"
 
 
@@ -230,6 +260,7 @@ def build(session, tables: dict, schema: str, to, threads: int = 16) -> dict:
     """Each table built from its current rows, kept at `to` (read before the builds: a change after it is applied
     again by the next apply, the same result for SCD type 1). {name: (None, seconds)}."""
     ensure_state(session, schema)
+    tables = aligned(session, tables)
     done = _each(session, {n: build_sql(t, _target(schema, n), to) for n, t in tables.items()}, threads)
     _save(session, schema, [(n, to.kind, to.value, 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
     return done
@@ -309,7 +340,8 @@ def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_sch
     def after(n):
         kind, pos = kept.get(n, (to.kind, None))
         return Position(kind, pos) if pos is not None else None
-    stmts = {n: build_sql(tables[n], _target(schema, n), to) for n in redo}
+    rebuilt = aligned(session, {n: tables[n] for n in redo})
+    stmts = {n: build_sql(rebuilt[n], _target(schema, n), to) for n in redo}
     stmts.update({n: merge_sql(t.src, _target(schema, n), after(n), to) for n, t in todo.items() if n not in redo})
     done = _each(session, stmts, threads)
     _save(session, schema, [(n, to.kind, to.value, r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])

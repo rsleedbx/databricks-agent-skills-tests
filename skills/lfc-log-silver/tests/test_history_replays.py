@@ -16,11 +16,14 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_log_silver import history  # noqa: E402
 
-# (position, op, id, v): key 8 as measured; key 1 updated, its update replayed, then a real change after the restart
+# (position, op, id, v): key 8 as measured; key 1 updated, its update replayed, then a real change after the restart;
+# key 2's two updates re-sent as a block (the live run's key 7)
 EVENTS = [(100, "c", 8, "A"), (101, "d", 8, None), (200, "c", 8, "A"),
           (100, "c", 1, "X"), (150, "u", 1, "Y"),
+          (100, "c", 2, "X"), (110, "u", 2, "Y"), (120, "u", 2, "Z"), (304, "u", 2, "Y"), (305, "u", 2, "Z"),
           (300, "c", 8, "A"), (301, "d", 8, None), (302, "c", 8, "A"), (303, "u", 1, "Y"), (400, "u", 1, "Z")]
-WANT = {(8, "A", 100, 101), (8, "A", 200, None), (1, "X", 100, 150), (1, "Y", 150, 400), (1, "Z", 400, None)}
+WANT = {(8, "A", 100, 101), (8, "A", 200, None), (1, "X", 100, 150), (1, "Y", 150, 400), (1, "Z", 400, None),
+        (2, "X", 100, 110), (2, "Y", 110, 120), (2, "Z", 120, None)}   # key 2: a block of updates re-sent (live)
 
 
 @dataclass
@@ -93,8 +96,21 @@ class Replays(unittest.TestCase):
     def test_off_keeps_every_event(self):
         self.s.sql(history.build_sql(T(Src(replays_ns=0)), "h_raw", Position("ts_ns", "500")).replace(
             "CREATE OR REPLACE TABLE", "CREATE OR REPLACE TEMP VIEW"))
-        self.assertEqual(len(self.got("h_raw")), 8)   # each copy a version: what the window is for
+        self.assertEqual(len(self.got("h_raw")), 13)   # each copy a version: what the window is for
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotLacksAColumn(unittest.TestCase):
+    def test_a_column_added_since_reads_as_its_default(self):   # the live run's round 4: lfc_r4 added after T
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import silver
+        src = CdcLog("crdb1.public", "`c`.s.cdc_log", "t", "crdb1.public.t", ["id"],
+                     {"id": "BIGINT", "tier": "STRING", "lfc_r4": "STRING"}, defaults={"lfc_r4": "'none'"})
+        t = silver.Table(src, snapshot_table="`c`.`snap`.`t`", snapshot_columns=("id", "tier"))
+        self.assertEqual(t.snapshot_sql, "SELECT `id`, `tier`, CAST('none' AS STRING) AS `lfc_r4` FROM `c`.`snap`.`t`")
+        self.assertEqual(t.snapshot_from, f"({t.snapshot_sql})")
+        whole = silver.Table(src, snapshot_table="`c`.`snap`.`t`", snapshot_columns=("id", "tier", "lfc_r4"))
+        self.assertEqual(whole.snapshot_from, "`c`.`snap`.`t`")
