@@ -77,16 +77,6 @@ def cycles(edges: dict) -> list:
     return [list(c) for c in sorted(found)]
 
 
-def owners_map(root: Path) -> dict:
-    """{concern: {"match": regex, "owners": [module], "why": text}} from layers.yaml's owners:."""
-    out = {}
-    for name, spec in (repo.layers_doc(root).get("owners") or {}).items():
-        own = spec.get("owners") or []
-        out[name] = {"match": spec.get("match", ""), "owners": own if isinstance(own, list) else [own],
-                     "why": spec.get("why", "")}
-    return out
-
-
 def module_files(root: Path, module: str, owner: dict) -> list:
     """The files of a dotted module (a package's every file, or one module's .py), from the import package's skill; or
     a repo path (a script of the owner's skill outside its package, run by path), as is when it exists."""
@@ -139,7 +129,7 @@ def owner_copies(root: Path, owners: dict, owner: dict) -> list:
     out = []
     for f in repo.files(root, "skills/*.py", "skills/*.yml", "skills/*.json", "bin/*.py", ".claude/skills/*.py"):
         rel = f.relative_to(root).as_posix()
-        if "/tests/" in rel or f.name.startswith("test_"):
+        if "/tests/" in rel or f.name.startswith("test_") or rel == repo.CATALOG:   # the catalog carries the table
             continue
         try:
             text = f.read_text()
@@ -182,7 +172,7 @@ def check(root: Path) -> tuple:
         problems.append(f"inside: {rel}:{n} reads outside its package through __file__ and a parent folder: move "
                         "the file into the package (package-data)")
     cat = repo.build_catalog(root)
-    for rel, text in ((repo.CATALOG, repo.catalog_text(cat)), (repo.DOCS, repo.docs_text(cat, owner, root))):
+    for rel, text in ((repo.CATALOG, repo.catalog_text(cat, repo.owners_map(root))), (repo.DOCS, repo.docs_text(cat, owner, root))):
         p = root / rel
         if (root / "skills/lfc-packages").is_dir() and (not p.is_file() or p.read_text() != text):
             problems.append(f"current: {rel} is stale: python3 skills/lfc-packages/scripts/packages.py write")
@@ -216,7 +206,7 @@ def check_closed(root: Path, cat: dict) -> list:
 
 
 def check_owners(root: Path, owner: dict) -> list:
-    owners = owners_map(root)
+    owners = repo.owners_map(root)
     problems = []
     for c, spec in owners.items():
         for m in spec["owners"]:
@@ -241,4 +231,4 @@ def check_owners(root: Path, owner: dict) -> list:
 def baseline(root: Path) -> str:
     """owners-baseline.txt's lines for today's copies."""
     owner = repo.packages(root)
-    return "".join(f"{c}: {f}\n" for c, f in owner_copies(root, owners_map(root), owner))
+    return "".join(f"{c}: {f}\n" for c, f in owner_copies(root, repo.owners_map(root), owner))

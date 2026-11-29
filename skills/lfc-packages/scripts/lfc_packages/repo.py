@@ -132,9 +132,19 @@ def build_catalog(root: Path) -> dict:
     return dict(sorted(out.items()))
 
 
-def catalog_text(cat: dict) -> str:
-    return json.dumps({"generated_by": "python3 skills/lfc-packages/scripts/packages.py write", "packages": cat},
-                      indent=1) + "\n"
+def catalog_text(cat: dict, owners: dict) -> str:
+    return json.dumps({"generated_by": "python3 skills/lfc-packages/scripts/packages.py write", "packages": cat,
+                       "owners": owners}, indent=1) + "\n"
+
+
+def owners_map(root: Path) -> dict:
+    """{concern: {"match": regex, "owners": [module], "why": text}} from layers.yaml's owners:."""
+    out = {}
+    for name, spec in (layers_doc(root).get("owners") or {}).items():
+        own = spec.get("owners") or []
+        out[name] = {"match": spec.get("match", ""), "owners": own if isinstance(own, list) else [own],
+                     "why": spec.get("why", "")}
+    return out
 
 
 LAYER_ORDER = ["common", "contract", "shape", "sources", "lakeflow", "builders"]
@@ -179,7 +189,7 @@ def write(root: Path) -> list:
     """Regenerate catalog.json and docs/packages.md; the paths that changed."""
     cat = build_catalog(root)
     changed = []
-    for rel, text in ((CATALOG, catalog_text(cat)), (DOCS, docs_text(cat, packages(root), root))):
+    for rel, text in ((CATALOG, catalog_text(cat, owners_map(root))), (DOCS, docs_text(cat, packages(root), root))):
         p = root / rel
         if not p.is_file() or p.read_text() != text:
             p.parent.mkdir(parents=True, exist_ok=True)

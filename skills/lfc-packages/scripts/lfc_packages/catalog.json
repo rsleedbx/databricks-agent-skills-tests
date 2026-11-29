@@ -356,5 +356,95 @@
    "extras": {},
    "extra_requires": {}
   }
+ },
+ "owners": {
+  "pipelines-api": {
+   "match": "/api/2\\.0/pipelines",
+   "owners": [
+    "lfc_change_source.pipeline",
+    "lfc_change_source.cdc_pipeline",
+    "lfc_watch.core",
+    "lfc_saas_pipeline"
+   ],
+   "why": "a pipeline's spec, updates and events through lfc_rest (lfc_saas_pipeline - the docs' SaaS cells, installed alone)"
+  },
+  "statements-api": {
+   "match": "/api/2\\.0/sql/statements",
+   "owners": [
+    "lfc_change_source.engine"
+   ],
+   "why": "SQL on a warehouse by Warehouse.sql, with its timeout and cancel"
+  },
+  "jobs-api": {
+   "match": "/api/2\\.[12]/jobs",
+   "owners": [
+    "lfc_change_source.jobs"
+   ],
+   "why": "a job or one-time run and its wait"
+  },
+  "settings-api": {
+   "match": "/api/2\\.0/settings",
+   "owners": [
+    "lfc_rest"
+   ],
+   "why": "workspace settings through lfc_rest"
+  },
+  "uc-api": {
+   "match": "/api/2\\.1/unity-catalog",
+   "owners": [
+    "lfc_rest.uc"
+   ],
+   "why": "Unity Catalog's metastore, catalogs, schemas, tables, connections, permissions and tags through lfc_rest"
+  },
+  "egress-ips": {
+   "match": "networking/v1/ip-ranges",
+   "owners": [
+    "lfc_source_firewall.egress"
+   ],
+   "why": "Databricks' published serverless egress ranges, downloaded and read for one cloud and region"
+  },
+  "row-checksum": {
+   "match": "substr\\(md5\\(",
+   "owners": [
+    "lfc_medallion.checksum"
+   ],
+   "why": "a table's rows as one count and digest, the same on any engine, so a copy compares with its source"
+  },
+  "source-connect": {
+   "match": "(psycopg|pymysql|mssql_python|oracledb|ibm_db_dbi|informix_db)\\.connect\\(",
+   "owners": [
+    "lfc_source_contract.dbapi"
+   ],
+   "why": "one DB-API connection to a source database per engine, in autocommit, retried while the server starts"
+  },
+  "sqlserver-utility": {
+   "match": "lakeflowSetup(ChangeTracking|ChangeDataCapture)|lakeflowFixPermissions|_extras/documents/utility_script",
+   "owners": [
+    "lfc_source_contract.sqlserver"
+   ],
+   "why": "Microsoft's SQL Server utility objects script and the setup statements that use it"
+  },
+  "sql-parse": {
+   "match": "(import|from) sqlglot\\b",
+   "owners": [
+    "statschema",
+    "skills/lfc-source-statschema/scripts/replay.py"
+   ],
+   "why": "SQL parsed and transpiled by sqlglot (statschema.query.refs for what a statement reads)"
+  },
+  "cli-rest": {
+   "match": "\\\"databricks\\\", \\\"(api|pipelines|jobs|workspace|connections|metastores|clusters|warehouses|catalogs|schemas|tables|fs|secrets)\\\"",
+   "owners": [
+    "lfc_rest"
+   ],
+   "why": "a workspace REST call through lfc_rest, not the CLI (which a notebook or job doesn't have); auth, bundle and current-user stay CLI"
+  },
+  "identity-api": {
+   "match": "/api/2\\.0/preview/scim/v2/Me",
+   "owners": [
+    "lfc_rest"
+   ],
+   "why": "the signed-in user or service principal by Rest.me()"
+  }
  }
 }
