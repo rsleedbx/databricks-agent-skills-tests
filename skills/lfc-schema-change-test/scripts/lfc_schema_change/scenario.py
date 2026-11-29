@@ -33,7 +33,7 @@ from pathlib import Path
 
 from lfc_change_source import cdc_pipeline, pipeline
 from lfc_change_source.engine import Warehouse
-from lfc_rest import Rest, not_found
+from lfc_rest import Rest, not_found, uc
 from lfc_source_contract import sqlserver
 from lfc_source_contract.srcsql import Runner
 from lfc_watch import core as watch
@@ -93,17 +93,16 @@ class Run:
     def preflight(self, short: str, warehouse) -> None:
         me = self.api.me().get("userName", "")
         self.prefix = self.e.get("PREFIX") or prefix_of(me)
-        root = self.api.get(f"/api/2.1/unity-catalog/catalogs/{self.catalog}").get("storage_root") or ""
+        root = uc.catalog(self.api, self.catalog).get("storage_root") or ""
         try:
-            default = self.api.get("/api/2.1/unity-catalog/external-locations/__databricks_managed_storage_location"
-                                   ).get("url") or ""
+            default = uc.managed_storage(self.api)
         except Exception:  # noqa: BLE001  most workspaces have none
             default = ""
         if not root:
             self.log(f"catalog {self.catalog} has no storage root of its own: using the metastore's")
         if default and root.startswith(default):
             raise Setup(f"catalog {self.catalog} is on Default Storage: CDC refuses it")
-        ct = self.api.get(f"/api/2.1/unity-catalog/connections/{self.connection}").get("connection_type")
+        ct = uc.connection(self.api, self.connection).get("connection_type")
         if ct != "SQLSERVER":
             raise Setup(f"{self.connection} is not SQLSERVER ({ct})")
         if warehouse is not None:
@@ -159,14 +158,14 @@ class Run:
 
     def create_schema(self, name: str, exists_ok: bool = False) -> None:
         try:
-            self.api.post("/api/2.1/unity-catalog/schemas", {"name": name, "catalog_name": self.catalog})
+            uc.create_schema(self.api, self.catalog, name)
         except Exception as e:  # noqa: BLE001
             if not (exists_ok and "ALREADY_EXISTS" in str(e)):
                 raise Setup(f"schema {self.catalog}.{name}: {str(e)[:200]}")
 
     def delete_schema(self, full: str) -> None:
         try:
-            self.api.delete(f"/api/2.1/unity-catalog/schemas/{full}", force="true")
+            uc.delete_schema(self.api, full)
         except Exception as e:  # noqa: BLE001
             if not not_found(e):
                 self.log(f"schema {full}: not deleted: {str(e)[:200]}")
@@ -468,7 +467,7 @@ class Run:
         combination tested and its outcome, no numbers: the repo is public). RECORD=0 skips it."""
         if self.e.get("RECORD", "1") != "1":
             return
-        ms = self.api.get("/api/2.1/unity-catalog/metastore_summary")
+        ms = uc.metastore_summary(self.api)
         today = str(dt.datetime.now(dt.timezone.utc).date())
         counts = {k: sum(f"| {k} |" in r for r in self.results) for k in ("PASS", "FAIL", "OBSERVED")}
         claims = " ".join(f"{m.group(1)}={m.group(2)}" for r in self.results

@@ -10,20 +10,12 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
-import urllib.request
 from datetime import datetime, timezone
 
-URL = "https://www.databricks.com/networking/v1/ip-ranges.json"
-
-
-def ranges(doc: dict, cloud: str, region: str) -> list[str]:
-    """The outbound IPv4 ranges of one cloud and region, unique, sorted."""
-    return sorted({c for x in doc.get("prefixes") or []
-                   if x.get("type") == "outbound" and x.get("platform") == cloud and x.get("region") == region
-                   for c in x.get("ipv4Prefixes") or []})
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # its package, beside it
+from lfc_source_firewall.egress import URL, fetch, ranges  # noqa: E402
 
 
 def saved(path: str) -> tuple[str, list[str]]:
@@ -51,8 +43,7 @@ def main(argv: list[str]) -> int:
             print(f"unknown {rest[0]}", file=sys.stderr)
             return 2
     try:
-        with urllib.request.urlopen(URL, timeout=60) as r:
-            doc = json.loads(r.read().decode())
+        doc = fetch()
     except (OSError, ValueError):
         print(f"can't download {URL}", file=sys.stderr)
         return 1

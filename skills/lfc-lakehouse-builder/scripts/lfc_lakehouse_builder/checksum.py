@@ -16,71 +16,9 @@ aren't in it. Nothing here names a model or a table.
 """
 from __future__ import annotations
 
-
-def _kind(c: dict) -> tuple[str, int]:
-    t = str(c.get("type", "")).lower()
-    if t in ("integer", "int", "bigint", "smallint", "tinyint"):
-        return "int", 0
-    if t in ("decimal", "numeric"):
-        return "dec", int(c.get("scale") or 0)
-    if t in ("double", "float", "real"):
-        return "dec", 6
-    if t in ("char", "nchar"):
-        return "char", 0
-    if t == "date":
-        return "date", 0
-    if t in ("timestamptz", "timestamp with time zone", "datetimeoffset"):
-        return "tstz", 0   # an instant: its own epoch, not through the session's time zone
-    if t in ("timestamp", "datetime", "timestamp without time zone"):
-        return "ts", 0
-    if t in ("boolean", "bool", "bit"):
-        return "bool", 0
-    return "text", 0
-
-
-# per engine: one column's canonical text ({c}: the quoted column, {s}: a scale), the row's digest of a text ({t})
-RENDER = {
-    "postgres": {
-        "int": "({c})::text", "dec": "CAST({c} AS numeric(38,{s}))::text", "char": "rtrim(({c})::text)",
-        "date": "(({c}) - DATE '1970-01-01')::text",
-        "ts": "(EXTRACT(EPOCH FROM ({c})::timestamp) * 1000000)::bigint::text",   # a wall time, taken as UTC
-        "tstz": "(EXTRACT(EPOCH FROM ({c})::timestamptz) * 1000000)::bigint::text",   # an instant
-        "bool": "CASE WHEN {c} THEN '1' ELSE '0' END", "text": "({c})::text",
-        "null": "COALESCE({x}, chr(1))", "join": " || '|' || ",
-        "digest": "('x' || substr(md5({t}), 1, 8))::bit(32)::bigint", "q": '"{n}"',
-        "sum": "COALESCE(SUM({d}), 0)::bigint"},   # SUM of bigint is numeric in PostgreSQL
-    "databricks": {
-        "int": "CAST({c} AS STRING)", "dec": "CAST(CAST({c} AS DECIMAL(38,{s})) AS STRING)",
-        "char": "rtrim(CAST({c} AS STRING))", "date": "CAST(unix_date(CAST({c} AS DATE)) AS STRING)",
-        "ts": "CAST(unix_micros(CAST({c} AS TIMESTAMP)) AS STRING)",
-        "tstz": "CAST(unix_micros(CAST({c} AS TIMESTAMP)) AS STRING)",
-        "bool": "CASE WHEN {c} THEN '1' ELSE '0' END", "text": "CAST({c} AS STRING)",
-        "null": "COALESCE({x}, chr(1))", "join": " || '|' || ",
-        "digest": "CAST(conv(substr(md5({t}), 1, 8), 16, 10) AS BIGINT)", "q": "`{n}`",
-        "sum": "COALESCE(SUM({d}), 0)"},
-}
-
-
-def row_text(columns: list[dict], engine: str) -> str:
-    r = RENDER[engine]
-    parts = []
-    for c in columns:
-        k, s = _kind(c)
-        x = r[k].format(c=r["q"].format(n=c["name"]), s=s)
-        parts.append(r["null"].format(x=x))
-    return r["join"].join(parts)
-
-
-def query(columns: list[dict], engine: str, relation: str, where: str = "", label: str | None = None,
-          by: str | None = None) -> str:
-    """SELECT rows, digest FROM relation [WHERE ...]: the table's count and digest sum on that engine. label: a
-    constant first column `g` (one part of a UNION ALL over many tables); by: a column to group by, as `g` (every
-    source of an n:1 table in one query)."""
-    r = RENDER[engine]
-    d = r["digest"].format(t=f"({row_text(columns, engine)})")
-    g = f"'{label}' AS g, " if label is not None else f"{by} AS g, " if by else ""
-    return (f"SELECT {g}COUNT(*) AS n_rows, {r['sum'].format(d=d)} AS digest FROM {relation}"
-            + (f" WHERE {where}" if where else "") + (" GROUP BY 1" if by else ""))
+# the canonical text, a row's digest and the per-engine queries: lfc_medallion.checksum (FlowThrough's check and
+# lfc-fanin's compare use them too)
+from lfc_medallion.checksum import RENDER, _kind, query, row_text  # noqa: F401
 
 
 def model_columns(m: dict) -> dict[str, list[dict]]:

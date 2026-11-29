@@ -31,7 +31,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest
+from lfc_rest import Rest, uc
 
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 from lfc_change_source import jobs
@@ -71,7 +71,7 @@ def finish(texts) -> int:
 
 
 def from_audit(api: Rest, warehouse: str, days: int) -> int:
-    ws = api.get("/api/2.1/unity-catalog/current-metastore-assignment").get("workspace_id")
+    ws = uc.workspace_id(api)
     sql = ("SELECT DISTINCT source_ip_address FROM system.access.audit WHERE event_date >= current_date() - "
            f"{days} AND workspace_id = {ws} AND user_agent LIKE '%Databricks-Service/driver%'")
     try:

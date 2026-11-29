@@ -38,8 +38,13 @@ REPO = SKILL.parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 sys.path.insert(0, str(REPO / "bin/test_skip/scripts"))
 sys.path.insert(0, str(SKILL.parent / "lfc-packages/scripts"))
+for _sib in ("lfc-rest", "lfc-change-source"):   # the REST calls: lfc_rest and the pipeline and jobs owners
+    sys.path.append(str(SKILL.parent / _sib / "scripts"))
 import test_skip
+from lfc_change_source import jobs
+from lfc_change_source import pipeline as pl
 from lfc_packages import archive
+from lfc_rest import Rest, default_catalog, uc
 
 RUNNER = "lfc-saas-pipeline"
 START_DAYS = 1   # start_datetime the tests pass, days back (Wiz: many audit entries a day), where the bundle has that variable
@@ -62,6 +67,24 @@ def connectors(only: str | None) -> list[str]:
             sys.exit(f"no connector {unknown}; connectors: {slugs}")
         slugs = want
     return [s for s in slugs if (SKILL / "bundles" / s).is_dir()]
+
+
+_apis: dict = {}
+
+
+def api_of(profile: str) -> Rest:
+    """The profile's workspace (signed in once)."""
+    if profile not in _apis:
+        _apis[profile] = Rest.connect(profile)
+    return _apis[profile]
+
+
+def stop(profile: str, pid: str) -> None:
+    """Stop the pipeline's update without waiting; a refusal is left (the test's result says what happened)."""
+    try:
+        pl.stop(api_of(profile), pid)
+    except Exception as e:  # noqa: BLE001
+        print(f"  pipeline {pid}: not stopped: {str(e)[:160]}")
 
 
 def cli(profile: str, *args: str, check: bool = True, cwd: Path | None = None) -> str:
@@ -163,47 +186,49 @@ def run_bundle(profile: str, slug: str, catalog: str, schema: str, epoch: int,
     created = next(iter(summary["resources"]["schemas"].values()))["name"]
     if out is None:   # stop the update, so a timed-out test doesn't keep running
         pid = next(iter(summary["resources"]["pipelines"].values()))["id"]
-        cli(profile, "pipelines", "stop", pid, "--no-wait", check=False)
+        stop(profile, pid)
         return created, "TIMEOUT"
     return created, "COMPLETED" if "is COMPLETED" in out else "FAILED"
 
 
 def run_notebook(profile: str, slug: str, catalog: str, schema: str, ref: str, extra: dict[str, str]) -> str:
     """Import the notebook (its %pip line at ref), run it as a one-time job, wait for its pipeline's update."""
-    me = json.loads(cli(profile, "current-user", "me", "-o", "json"))["userName"]
-    path = f"/Users/{me}/lfc-saas-pipeline/{slug}-pipeline"
+    api = api_of(profile)
+    path = f"/Users/{api.me()['userName']}/lfc-saas-pipeline/{slug}-pipeline"
     text = (SKILL / "notebooks" / f"{slug}-pipeline.py").read_text().replace(
         archive("refs/heads/main"), archive(f"refs/heads/{ref}"))
-    with tempfile.TemporaryDirectory() as d:
-        f = Path(d) / "nb.py"
-        f.write_text(text)
-        cli(profile, "workspace", "mkdirs", f"/Users/{me}/lfc-saas-pipeline")
-        cli(profile, "workspace", "import", path, "--file", str(f), "--format", "SOURCE", "--language", "PYTHON",
-            "--overwrite")
+    jobs.upload_notebook(api, path, text)
     run = {"run_name": f"lfc-saas-pipeline test {slug} {schema}",
            "tasks": [{"task_key": "notebook", "notebook_task": {"notebook_path": path,
                                                                 "base_parameters": {"schema": schema,
                                                                                     "catalog": catalog, **extra}}}]}
-    out = json.loads(cli(profile, "jobs", "submit", "--json", json.dumps(run), "-o", "json", check=False) or "{}")
-    if (out.get("state") or {}).get("result_state") != "SUCCESS":
+    try:
+        st = jobs.wait(api, jobs.submit_run(api, run))
+    except Exception as e:  # noqa: BLE001  the submit's or the wait's refusal is the notebook job's failure
+        print(f"  {slug}: notebook job: {str(e)[:200]}")
         return "FAILED (notebook job)"
-    pipes = json.loads(cli(profile, "pipelines", "list-pipelines", "--filter", f"name LIKE '{schema}'", "-o", "json"))
+    if st["result"] != "SUCCESS":
+        return "FAILED (notebook job)"
+    pipes = list(pl.listed(api, schema))
     if not pipes:
         return "FAILED (no pipeline)"
     pid = pipes[0]["pipeline_id"]
     for _ in range(UPDATE_TIMEOUT_S // 15):
-        st = (json.loads(cli(profile, "pipelines", "get", pid, "-o", "json")).get("latest_updates") or [{}])[0]
+        st = (pl.get(api, pid).get("latest_updates") or [{}])[0]
         if st.get("state") in ("COMPLETED", "FAILED", "CANCELED"):
             return st["state"]
         time.sleep(15)
-    cli(profile, "pipelines", "stop", pid, "--no-wait", check=False)
+    stop(profile, pid)
     return "TIMEOUT"
 
 
 def test_one(a: argparse.Namespace, slug: str, host: str) -> bool | None:
     """One connector: None when skipped, else whether it passed."""
     conn = connection_of(slug)
-    updated = json.loads(cli(a.profile, "connections", "get", conn, "-o", "json", check=False) or "{}").get("updated_at")
+    try:
+        updated = uc.connection(api_of(a.profile), conn).get("updated_at")
+    except Exception:  # noqa: BLE001  missing or not visible: said below
+        updated = None
     fp = test_skip.fingerprint([SKILL / "notebooks" / f"{slug}-pipeline.py", SKILL / "bundles" / slug,
                                 SKILL / "scripts/lfc_saas_pipeline", Path(__file__)],
                                [host, f"{conn}@{updated}", f"package {a.ref_sha}", a.catalog, a.prefix, *sorted(a.var)])
@@ -256,16 +281,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="a value for connectors whose bundle has that variable, e.g. org=<organization> for GitHub")
     a = ap.parse_args(argv)
     if not a.catalog:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lfc-rest" / "scripts"))
-        from lfc_rest import Rest, default_catalog
-        a.catalog = default_catalog(Rest.connect(a.profile))
+        a.catalog = default_catalog(api_of(a.profile))
         if not a.catalog:
             ap.error("this workspace has no default catalog: pass --catalog")
     sys.stdout.reconfigure(line_buffering=True)   # each result shows as it comes, also when redirected to a file
     a.ref = a.ref or current_ref()
     a.ref_sha, a.unpushed = pushed_state(a.ref)
-    host = json.loads(cli(a.profile, "auth", "describe", "-o", "json", check=False) or "{}").get("details", {}).get(
-        "host", a.profile)
+    host = api_of(a.profile).host or a.profile
     print(f"lfc-saas-pipeline tests on {host} (notebooks install the package from {a.ref}):")
     results = []
     for s in connectors(a.only):   # one at a time; an error is that connector's failure, the others still run

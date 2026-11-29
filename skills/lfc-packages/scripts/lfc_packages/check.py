@@ -88,7 +88,10 @@ def owners_map(root: Path) -> dict:
 
 
 def module_files(root: Path, module: str, owner: dict) -> list:
-    """The files of a dotted module (a package's every file, or one module's .py), from the import package's skill."""
+    """The files of a dotted module (a package's every file, or one module's .py), from the import package's skill; or
+    a repo path (a script of the owner's skill outside its package, run by path), as is when it exists."""
+    if "/" in module:
+        return [module] if (root / module).is_file() else []
     top, *rest = module.split(".")
     skill = owner.get(top)
     if skill is None:

@@ -34,7 +34,6 @@ import os
 import secrets
 import sys
 
-import psycopg
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.common.types.fieldmask import FieldMask
 from databricks.sdk.errors import NotFound
@@ -92,9 +91,10 @@ def owner_login(project: str, branch: str | None = None, profile: str | None = N
 
 def _owner(w, ep: str, host: str):
     """A psycopg connection to databricks_postgres as you, the owner (autocommit: CREATE DATABASE needs it)."""
-    return psycopg.connect(host=host, port=5432, dbname="databricks_postgres", user=w.current_user.me().user_name,
-                           password=w.postgres.generate_database_credential(endpoint=ep).token, sslmode="require",
-                           autocommit=True)
+    from . import dbapi
+    return dbapi.connect("postgres", host, 5432, w.current_user.me().user_name,
+                         w.postgres.generate_database_credential(endpoint=ep).token, "databricks_postgres",
+                         sslmode="require")
 
 
 def _login(pg, name: str, pw: str) -> bool:

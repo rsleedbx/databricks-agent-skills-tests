@@ -27,7 +27,7 @@ from lfc_change_source.cdc_log import SEQUENCES, CdcLog
 from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
 from lfc_log_silver import flowthrough
-from lfc_rest import Rest
+from lfc_rest import Rest, uc
 from lfc_routing.routing import Policy, snapshot_method
 from lfc_source_contract import federation, jdbc
 from lfc_source_contract.slot import Slot
@@ -67,7 +67,7 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
     how = snapshot_method(src["table"], 0, Policy(shared_log=log, engine=e.name))
     name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}"
     if how == "qbc":
-        federation.upsert(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
+        uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
                                                service=src.get("service"), comment="zerobus-debezium-test snapshot"))
         n = SNAPSHOTS["qbc"].source_names(e.name, src["database"], src["schema"], src["table"])
         wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(a.catalog, snap_schema)}")
@@ -79,7 +79,7 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
         if not a.change_source_package:
             raise ValueError(f"{e.name}: the jdbc snapshot needs --change-source-package")
         url = jdbc.url(e.name, conn["host"], conn["port"], src["database"], tls=src.get("tls", True))
-        federation.upsert(api, jdbc.connection_body(name, e.name, url, src["login"], conn["password"],
+        uc.upsert_connection(api, jdbc.connection_body(name, e.name, url, src["login"], conn["password"],
                                                     comment="zerobus-debezium-test snapshot"))
         t = jdbc.table_name(e.name, src["schema"], src["table"])
         got = SNAPSHOTS["jdbc"].snapshot(api, name, [t], a.catalog, snap_schema,

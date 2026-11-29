@@ -26,10 +26,9 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import quote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest, default_catalog
+from lfc_rest import Rest, default_catalog, uc
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check import Report, check
@@ -45,7 +44,6 @@ PREVIEWS = ("integrated_cdc_sql_server_connector", "integrated_cdc_mysql_connect
 PHASED = ("integrated_cdc_postgres_connector",)   # rolled out in phases: no setting on some workspaces
 
 
-UC = "/api/2.1/unity-catalog"
 
 
 class Ready(Report):
@@ -62,6 +60,14 @@ class Ready(Report):
             return True, self.api.call(method, path, body), ""
         except Exception as e:  # noqa: BLE001  any API refusal is a check's answer
             return False, None, str(e)
+
+    def u(self, call, *args):
+        """A uc call's answer (a list for a generator's), or None when it fails."""
+        try:
+            v = call(self.api, *args)
+            return list(v) if hasattr(v, "__next__") else v
+        except Exception:  # noqa: BLE001  any API refusal is a check's answer
+            return None
 
     def j(self, path: str, key: str = ""):
         """GET path: the answer (its `key` list when given), or None when the call fails."""
@@ -177,20 +183,20 @@ def previews(r: Ready, admin: bool) -> None:
 def target(r: Ready, cat: str, me: str, my_groups: set, admin: bool) -> str:
     """Step 5: the target catalog (--catalog, else the workspace default), schema default; the catalog for step 6, empty
     when the user must be asked."""
-    ds = (r.j(f"{UC}/external-locations/__databricks_managed_storage_location") or {}).get("url") or ""
+    ds = (r.u(uc.external_location, uc.MANAGED) or {}).get("url") or ""
     dflt = default_catalog(r.api)
     keep = saved("LFC_CATALOG")   # the saved one when this workspace has it (saved settings can come from another)
-    if keep and not r.j(f"/api/2.1/unity-catalog/catalogs/{quote(keep)}"):
+    if keep and not r.u(uc.catalog, keep):
         keep = ""
     cat, sch = cat or keep or dflt, "default"   # then this workspace's own default: never an assumed main
-    wsid = str((r.j(f"{UC}/current-metastore-assignment") or {}).get("workspace_id") or "")
+    wsid = str((r.u(uc.assignment) or {}).get("workspace_id") or "")
 
     def mine(owner: str) -> bool:   # owning gives every privilege, which the effective-privileges API doesn't report
         return bool(owner) and (owner == me or owner in my_groups or owner == "account users"
                                 or (admin and owner.startswith("_workspace_admins_") and owner.endswith("_" + wsid)))
 
     def eff(kind: str, name: str) -> set:
-        v = r.j(f"{UC}/effective-permissions/{kind}/{quote(name)}?principal={quote(me)}") or {}
+        v = r.u(uc.effective_permissions, kind, name, me) or {}
         return {p.get("privilege") for a in v.get("privilege_assignments") or [] for p in a.get("privileges") or []}
 
     def has(privs: set, p: str) -> bool:
@@ -202,7 +208,7 @@ def target(r: Ready, cat: str, me: str, my_groups: set, admin: bool) -> str:
     def choices() -> None:
         print("      writable targets here (pick one, then rerun with --catalog <name>):", file=r.out)
         k = 0
-        for c in r.j(f"{UC}/catalogs", "catalogs") or []:
+        for c in r.u(uc.catalogs) or []:
             n = c.get("name")
             if c.get("catalog_type") != "MANAGED_CATALOG" or n in ("system", "hive_metastore"):
                 continue
@@ -217,7 +223,7 @@ def target(r: Ready, cat: str, me: str, my_groups: set, admin: bool) -> str:
             print("        none: ask for a catalog and grants (SKILL.md step 2)", file=r.out)
 
     ask = "ask the user which catalog and schema the target tables go to"
-    c = r.j(f"{UC}/catalogs/{quote(cat)}") if cat and cat not in ("system", "hive_metastore") else None
+    c = r.u(uc.catalog, cat) if cat and cat not in ("system", "hive_metastore") else None
     if not cat:
         r.row("ASK", "5 target catalog", "no default catalog set", ask)
     elif cat in ("system", "hive_metastore"):
@@ -228,7 +234,7 @@ def target(r: Ready, cat: str, me: str, my_groups: set, admin: bool) -> str:
     else:
         root = c.get("storage_root") or ""
         ck = eff("catalog", cat) | ({"ALL_PRIVILEGES"} if mine(c.get("owner") or "") else set())
-        s = r.j(f"{UC}/schemas/{quote(cat + '.' + sch)}")
+        s = r.u(uc.schema, cat + "." + sch)
         sk = (eff("schema", f"{cat}.{sch}") | ({"ALL_PRIVILEGES"} if mine(s.get("owner") or "") else set())) if s else set()
         where = f"{cat}.{sch}" + (" (the workspace default)" if cat == dflt else "")
         if has(ck, "USE_CATALOG") and ((has(sk, "USE_SCHEMA") and has(sk, "CREATE_TABLE")) or has(ck, "CREATE_SCHEMA")):
@@ -283,7 +289,7 @@ def egress(r: Ready, cloud: str, region: str, state: str) -> None:
 
 def connections(r: Ready) -> None:
     by: dict = {}
-    for c in r.j(f"{UC}/connections", "connections") or []:
+    for c in r.u(uc.connections) or []:
         t = c.get("connection_type")
         if t in ("MYSQL", "POSTGRESQL", "SQLSERVER", "ORACLE"):
             by[t] = by.get(t, 0) + 1
@@ -330,7 +336,7 @@ def main(argv=None, api=None) -> int:
         return 1
     me = (me_doc or {}).get("userName") or ""
     r.row("PASS", "1 profile logs in", f"as {me}")
-    ms = r.j(f"{UC}/metastore_summary") or {}
+    ms = r.u(uc.metastore_summary) or {}
     cloud = str(ms.get("global_metastore_id") or "").split(":")[0]
     region = ms.get("region") or ""
     if cloud:

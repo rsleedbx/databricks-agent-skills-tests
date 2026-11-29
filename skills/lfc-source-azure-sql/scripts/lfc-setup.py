@@ -16,12 +16,13 @@ import os
 import re
 import sys
 import tempfile
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from script_common import Fail, check_password, exits, need, read_password, tail, tool
 
-UTILITY = "https://learn.microsoft.com/en-us/azure/databricks/_extras/documents/utility_script.sql"
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-source-contract", "scripts"))
+from lfc_source_contract import sqlserver  # noqa: E402
+
 
 
 def batch_master(login: str, lpw: str, db: str) -> str:
@@ -56,9 +57,9 @@ GO
 
 
 def batch_setup(login: str, sc: str) -> str:
-    return (f"EXEC dbo.lakeflowSetupChangeTracking @Tables = '{sc}.intpk', @User = '{login}', @Retention = '2 DAYS', @CreateDdlSupportingObjects = 1;\n"
-            f"EXEC dbo.lakeflowSetupChangeDataCapture @Tables = '{sc}.dtix', @User = '{login}';\n"
-            f"EXEC dbo.lakeflowFixPermissions @User = '{login}', @Tables = '{sc}.intpk,{sc}.dtix';\n"
+    return (sqlserver.setup_sql("ct", [f"{sc}.intpk"], login, retention="2 DAYS") + "\n"
+            + sqlserver.setup_sql("cdc", [f"{sc}.dtix"], login) + "\n"
+            + sqlserver.fix_permissions_sql(login, f"{sc}.intpk,{sc}.dtix") + "\n"
             f"ALTER ROLE db_owner DROP MEMBER [{login}];\n")
 
 
@@ -98,10 +99,9 @@ def main(argv: list[str]) -> int:
             return 2
         print(f"seed tables {sc}.intpk, {sc}.dtix")
         try:
-            with urllib.request.urlopen(UTILITY, timeout=120) as r:
-                utility = r.read().decode("utf-8", "replace")
+            utility = sqlserver.utility_script(timeout=120)
         except OSError as e:
-            raise Fail(1, f"can't download {UTILITY}: {e}") from None
+            raise Fail(1, f"can't download {sqlserver.UTILITY_URL}: {e}") from None
         p = sq(db, "-i", batch("utility_script.sql", utility))
         if p.returncode:
             print(tail(p.stdout, 5))

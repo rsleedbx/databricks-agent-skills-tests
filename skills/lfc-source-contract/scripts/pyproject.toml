@@ -5,6 +5,13 @@ description = "One small JSON file saying where a test's source database is and 
 requires-python = ">=3.10"
 dependencies = ["databricks-sdk>=0.81", "psycopg[binary]>=3.2"]
 
+[project.optional-dependencies]
+mysql = ["pymysql"]
+sqlserver = ["mssql-python"]
+oracle = ["oracledb"]
+db2 = ["ibm-db"]
+informix = ["informix-driver"]
+
 [project.scripts]
 lfc-lakebase-source = "lfc_source_contract.lakebase:main"
 

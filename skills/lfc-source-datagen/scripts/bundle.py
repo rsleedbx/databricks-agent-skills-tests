@@ -15,12 +15,14 @@ import tarfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = ["copies.py"]
 TREES = ["python", "sqlserver", "postgres", "mysql", "oracle"]
+# the one DB-API connect (lfc-source-contract's), beside drivers.py in the bundle
+DBAPI = ("python/dbapi.py", os.path.join(HERE, "..", "..", "lfc-source-contract", "scripts", "lfc_source_contract", "dbapi.py"))
 USAGE = "usage: bundle.py <out.tgz>"
 
 
 def members():
     """(path in the bundle, file on disk) for every file the generator needs, without Python's caches."""
-    out = [(f, os.path.join(HERE, f)) for f in FILES]
+    out = [(f, os.path.join(HERE, f)) for f in FILES] + [DBAPI]
     for tree in TREES:
         for root, dirs, files in os.walk(os.path.join(HERE, tree)):
             dirs[:] = sorted(d for d in dirs if d != "__pycache__")

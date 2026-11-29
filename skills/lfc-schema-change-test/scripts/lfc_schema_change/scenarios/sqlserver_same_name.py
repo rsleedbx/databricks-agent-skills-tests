@@ -14,6 +14,7 @@ import contextlib
 import json
 
 from lfc_change_source import cdc_pipeline, pipeline
+from lfc_source_contract import sqlserver
 from lfc_watch import core as watch
 
 from ..scenario import DONE
@@ -87,12 +88,8 @@ def run(r) -> None:
     db = r.db
     db.create(SOURCE)
     db.utility_objects()
-    if track == "ct":   # change tracking: the DDL audit objects are opt-in in utility objects 1.7
-        proc, ddl = "lakeflowSetupChangeTracking", ", @CreateDdlSupportingObjects = 1"
-    else:
-        proc, ddl = "lakeflowSetupChangeDataCapture", ""
-    try:
-        out = db.sql(f"EXEC dbo.{proc} @Tables = 'lfcddemo.orders,lfcdb.orders', @User = '{r.conn_user}'{ddl};\n")
+    try:   # change tracking asks for the DDL audit objects (opt-in in utility objects 1.7)
+        out = db.sql(sqlserver.setup_sql(track, ["lfcddemo.orders", "lfcdb.orders"], r.conn_user) + "\n")
     except Exception as e:  # noqa: BLE001  the count below decides
         out = output_of(e)
     tv = ("(SELECT object_id FROM sys.change_tracking_tables)" if track == "ct"
@@ -102,7 +99,7 @@ def run(r) -> None:
         raise r.Setup(f"could not set up {track} on both tables (tracked: {n}): "
                       f"{grep1(out, '(?i)error|msg [0-9]')}")
     for s in ("lfcddemo", "lfcdb"):
-        quiet(r, f"EXEC dbo.lakeflowFixPermissions @User = '{r.conn_user}', @Tables = 'SCHEMAS:{s}';\n")
+        quiet(r, sqlserver.fix_permissions_sql(r.conn_user, f"SCHEMAS:{s}") + "\n")
     if case not in ("one-schema", "rename"):
         r.create_schema(s_b)
 

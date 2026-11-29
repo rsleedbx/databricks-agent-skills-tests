@@ -16,6 +16,7 @@ import urllib.request
 
 UTILITY_URL = "https://learn.microsoft.com/en-us/azure/databricks/_extras/documents/utility_script.sql"
 SCHEMA = "lfcddemo"
+PROCS = {"ct": "lakeflowSetupChangeTracking", "cdc": "lakeflowSetupChangeDataCapture"}
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
 
@@ -44,10 +45,7 @@ class Database:
 
     def utility_objects(self, script: str | None = None) -> str:
         """Microsoft's utility objects (lakeflowSetupChangeTracking, ...) in the database; their version."""
-        if script is None:
-            with urllib.request.urlopen(UTILITY_URL, timeout=60) as r:
-                script = r.read().decode("utf-8-sig")
-        self.sql(script)
+        self.sql(utility_script() if script is None else script)
         self.util = (_rows(self.sql("SET NOCOUNT ON; SELECT dbo.lakeflowUtilityVersion();\n")) or [""])[0]
         return self.util
 
@@ -68,13 +66,10 @@ class Database:
         the pipelines need them)."""
         if kind not in ("ct", "cdc"):
             raise ValueError("track: ct or cdc")
-        proc = "lakeflowSetupChangeTracking" if kind == "ct" else "lakeflowSetupChangeDataCapture"
-        ddl = ", @CreateDdlSupportingObjects = 1" if kind == "ct" else ""
         left = list(tables)
         for n in range(1, tries + 1):
             try:
-                out = self.sql(f"EXEC dbo.{proc} @Tables = '{','.join(f'{SCHEMA}.{_name(t)}' for t in left)}', "
-                               f"@User = '{self.user}'{ddl};\n")
+                out = self.sql(setup_sql(kind, [f"{SCHEMA}.{_name(t)}" for t in left], self.user) + "\n")
             except Exception as e:  # noqa: BLE001  the check below decides; the error is shown
                 out = str(e)
             left = self.untracked(kind, tables)
@@ -85,7 +80,7 @@ class Database:
             self.sleep(10)
         if left:
             raise RuntimeError(f"could not set up {kind} on {SCHEMA}: {' '.join(left)}")
-        self.sql(f"EXEC dbo.lakeflowFixPermissions @User = '{self.user}', @Tables = 'SCHEMAS:{SCHEMA}';\n")
+        self.sql(fix_permissions_sql(self.user, f"SCHEMAS:{SCHEMA}") + "\n")
 
     def fill(self, table: str, n: int, first: int = 1) -> None:
         """n rows (id, v='before') from id first (a cross join: sys.all_objects alone has about 2,000 rows)."""
@@ -131,3 +126,29 @@ def version(run) -> str:
 def product_version(run) -> str:
     out = run("SET NOCOUNT ON; SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(32));\n", "master")
     return (_rows(out) or [""])[0]
+
+
+# the utility objects' script and the statements that use it (the one place they're written)
+def utility_script(timeout: float = 60) -> str:
+    """Microsoft's utility objects script, downloaded from the docs. OSError when it can't be."""
+    with urllib.request.urlopen(UTILITY_URL, timeout=timeout) as r:
+        return r.read().decode("utf-8-sig")
+
+
+def setup_sql(kind: str, tables: list, user: str, retention: str | None = None) -> str:
+    """EXEC of the utility's change tracking ("ct", with the DDL objects the pipelines need: version 1.7 makes them
+    only on request) or CDC ("cdc") setup for the tables (schema-qualified) and the connection's user."""
+    if kind not in PROCS:
+        raise ValueError("setup_sql: ct or cdc")
+    extra = (f", @Retention = '{retention}'" if retention else "") + (", @CreateDdlSupportingObjects = 1" if kind == "ct" else "")
+    return f"EXEC dbo.{PROCS[kind]} @Tables = '{','.join(tables)}', @User = '{user}'{extra};"
+
+
+def fix_permissions_sql(user: str, tables: str) -> str:
+    """EXEC of the utility's grants for the user (tables: "SCHEMAS:<schema>" or a comma-separated table list)."""
+    return f"EXEC dbo.lakeflowFixPermissions @User = '{user}', @Tables = '{tables}';"
+
+
+def cleanup_cdc_sql() -> str:
+    """EXEC of the utility's CDC cleanup (change tracking tables in the database are affected too)."""
+    return f"EXEC dbo.{PROCS['cdc']} @Mode = 'CLEANUP';"

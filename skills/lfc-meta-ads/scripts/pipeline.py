@@ -25,12 +25,11 @@ import os
 import re
 import subprocess
 import sys
-from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from lfc_meta_ads import Fail, connect, link, not_found, parser, pl, run_main
+from lfc_meta_ads import Fail, connect, link, parser, pl, run_main, uc
 
 TABLES = "campaigns,ad_sets,ads,ad_images,ad_creatives,ad_videos,custom_audiences,custom_conversions"
 BREAKDOWNS = os.path.join(HERE, "..", "references", "meta-breakdowns.tsv")
@@ -65,13 +64,7 @@ def find_pipeline(api, name: str) -> str:
 
 
 def ensure_schema(api, catalog: str, schema: str) -> None:
-    full = f"{catalog}.{schema}"
-    try:
-        api.get(f"/api/2.1/unity-catalog/schemas/{quote(full)}")
-    except Exception as e:
-        if not not_found(e):
-            raise
-        api.post("/api/2.1/unity-catalog/schemas", {"name": schema, "catalog_name": catalog})
+    uc.ensure_schema(api, catalog, schema)
 
 
 def _main(argv, api):

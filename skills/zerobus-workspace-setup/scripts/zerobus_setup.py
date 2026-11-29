@@ -14,12 +14,10 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from urllib.parse import quote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest, not_found
+from lfc_rest import Rest, uc
 
-UC = "/api/2.1/unity-catalog"
 SERVICE_PRINCIPALS = "/api/2.0/preview/scim/v2/ServicePrincipals"
 HERE = os.path.dirname(os.path.abspath(__file__))
 INTERFACES = {"core": "zerobus_ingest_core", "kafka": "zerobus_kafka_endpoint", "mqtt": "zerobus_mqtt_endpoint",
@@ -93,7 +91,7 @@ def service_principal(api: Rest, scim_filter: str) -> dict:
 def grants(api: Rest, kind: str, name: str, principal: str) -> list:
     """The privileges granted directly to principal on the securable, sorted (grants get, no inherited ones)."""
     try:
-        v = api.get(f"{UC}/permissions/{kind}/{quote(name, safe='')}", principal=principal)
+        v = uc.permissions(api, kind, name, principal)
     except Exception:  # noqa: BLE001  not visible: no privileges shown
         return []
     return sorted({p for a in v.get("privilege_assignments") or [] for p in a.get("privileges") or []})
@@ -101,19 +99,18 @@ def grants(api: Rest, kind: str, name: str, principal: str) -> list:
 
 def add_grants(api: Rest, kind: str, name: str, principal: str, privileges: list):
     """Add privileges to principal on the securable (grants update, the change set Unity Catalog takes)."""
-    return api.patch(f"{UC}/permissions/{kind}/{quote(name, safe='')}",
-                     {"changes": [{"principal": principal, "add": privileges}]})
+    return uc.update_permissions(api, kind, name, [{"principal": principal, "add": privileges}])
 
 
 def metastore_summary(api: Rest) -> dict:
     """{metastore_id, workspace_id} of this workspace's assignment, and {cloud, region} of its metastore; {} parts when
     unreadable."""
     try:
-        cur = api.get(f"{UC}/current-metastore-assignment")
+        cur = uc.assignment(api)
     except Exception:  # noqa: BLE001
         cur = {}
     try:
-        summary = api.get(f"{UC}/metastore_summary")
+        summary = uc.metastore_summary(api)
     except Exception:  # noqa: BLE001
         summary = {}
     return {"metastore_id": cur.get("metastore_id") or "", "workspace_id": cur.get("workspace_id") or "",
@@ -123,17 +120,15 @@ def metastore_summary(api: Rest) -> dict:
 def managed_storage_url(api: Rest) -> str:
     """The metastore's Default Storage location URL ('' when not visible)."""
     try:
-        return api.get(f"{UC}/external-locations/__databricks_managed_storage_location").get("url") or ""
-    except Exception as e:  # noqa: BLE001  not visible or none: the table check says so
-        if not not_found(e):
-            return ""
+        return uc.managed_storage(api)
+    except Exception:  # noqa: BLE001  not visible or none: the table check says so
         return ""
 
 
 def table(api: Rest, full_name: str):
     """The table's answer, None when it isn't there or isn't visible."""
     try:
-        return api.get(f"{UC}/tables/{quote(full_name, safe='')}")
+        return uc.table(api, full_name)
     except Exception:  # noqa: BLE001
         return None
 

@@ -21,11 +21,11 @@ def _siblings():
             sys.path.append(p)
     try:
         from lfc_change_source import pipeline
-        from lfc_rest import Rest
+        from lfc_rest import Rest, uc
         from lfc_watch import core
     except ImportError as e:
         raise ImportError(f"{e.name or e}: install the lfc-rest, lfc-change-source and lfc-pipeline-watch skills") from e
-    return Rest, pipeline, core
+    return Rest, pipeline, core, uc
 
 
 class ApiError(Exception):
@@ -86,7 +86,11 @@ def host(profile=None):
     return _rest(profile).host
 
 
+def connection(name, profile=None):
+    """The UC connection (its options never hold the password)."""
+    return _siblings()[3].connection(via(profile), name)
+
+
 def tables(catalog, schema, profile=None):
     """Every table in catalog.schema, all pages."""
-    return list(via(profile).pages("/api/2.1/unity-catalog/tables", "tables", catalog_name=catalog,
-                                   schema_name=schema, max_results=1000))
+    return list(_siblings()[3].tables(via(profile), catalog, schema))

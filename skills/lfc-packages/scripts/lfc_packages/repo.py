@@ -124,7 +124,11 @@ def build_catalog(root: Path) -> dict:
             "uses": uses, "requires": sorted(x for n, x in proj["requires"].items() if n not in pip_of),
             "description": proj["description"], "package_data": proj["package_data"],
             "extras": {e: sorted(n for x in xs for m in [NAME.match(x)] if m for n in [m.group(1).lower()] if n in pip_of)
-                       for e, xs in sorted(proj["extras"].items())}}
+                       for e, xs in sorted(proj["extras"].items())},
+            # an extra's third-party requirements (a driver), which plan() adds when the extra is asked for
+            "extra_requires": {e: sorted(x for x in xs for m in [NAME.match(x)] if not (m and m.group(1).lower() in pip_of))
+                               for e, xs in sorted(proj["extras"].items()) if any(
+                                   not (m and m.group(1).lower() in pip_of) for x in xs for m in [NAME.match(x)])}}
     return dict(sorted(out.items()))
 
 

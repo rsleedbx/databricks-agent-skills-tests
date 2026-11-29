@@ -8,11 +8,10 @@ from __future__ import annotations
 import os
 import re
 import sys
-from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lfc_meta_ads import Fail, connect, jobs, parser, pl, run_main, uuid_arg
+from lfc_meta_ads import Fail, connect, jobs, parser, pl, run_main, uc, uuid_arg
 
 
 def _main(argv, api):
@@ -39,8 +38,7 @@ def _main(argv, api):
         cat, name = sch.split(".", 1)
         if name in ("default", "information_schema"):
             raise Fail(f"refusing to drop {sch}", 2)
-        tables = [t["name"] for t in api.pages("/api/2.1/unity-catalog/tables", "tables",
-                                               catalog_name=cat, schema_name=name)]
+        tables = [t["name"] for t in uc.tables(api, cat, name)]
         print(f"schema {sch}: {', '.join(tables)}")
 
     if not a.yes:
@@ -59,7 +57,7 @@ def _main(argv, api):
         pl.delete(api, pid)
         print(f"deleted pipeline {pid}")
     if sch:
-        api.delete(f"/api/2.1/unity-catalog/schemas/{quote(sch)}", force="true")
+        uc.delete_schema(api, sch)
         print(f"dropped schema {sch}")
     return 0
 

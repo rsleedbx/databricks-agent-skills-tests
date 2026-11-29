@@ -720,7 +720,7 @@ def main(argv=None):
         gw = api.pipeline(gid, a.profile) if gid else None
         cname = ((gw or {}).get("spec", {}).get("gateway_definition") or {}).get("connection_name") \
             or (ap.get("spec", {}).get("ingestion_definition") or {}).get("connection_name")
-        conn = api.get(f"/api/2.1/unity-catalog/connections/{cname}", a.profile) if cname else None
+        conn = api.connection(cname, a.profile) if cname else None
         if conn:  # never keep a secret, even in memory
             (conn.get("options") or {}).pop("password", None)
         host = api.host(a.profile)

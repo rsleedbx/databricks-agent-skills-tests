@@ -31,6 +31,9 @@ sys.path.insert(0, str(HERE))
 from ag import Ag, valid_name
 from podman_host import Fail
 
+sys.path.append(str(HERE.parent.parent / "lfc-source-contract" / "scripts"))
+from lfc_source_contract import sqlserver  # noqa: E402
+
 SQLCMD = "/opt/mssql-tools18/bin/sqlcmd"
 ALNUM = string.ascii_letters + string.digits
 USAGE = "usage: ag-up.py <utility_script.sql> (the Lakeflow Connect SQL Server utility objects script)"
@@ -177,8 +180,8 @@ class Setup:
         if p.returncode != 0:
             raise Fail(f"utility script failed on {n}-p", p.returncode)
         csv = ",".join(f"dbo.{t}" for t in self.tables)
-        out = self.sq("p", f"EXEC dbo.lakeflowSetupChangeDataCapture @Tables = '{csv}', @User = '{self.user}';\n"
-                           f"EXEC dbo.lakeflowFixPermissions @User = '{self.user}', @Tables = '{csv}';\n",
+        out = self.sq("p", sqlserver.setup_sql("cdc", csv.split(","), self.user) + "\n"
+                           + sqlserver.fix_permissions_sql(self.user, csv) + "\n",
                       db=self.db, check=False, echo_err=False)
         for line in out.stdout.splitlines():
             if re.search("✓|⚠|ERROR|RESULT", line):

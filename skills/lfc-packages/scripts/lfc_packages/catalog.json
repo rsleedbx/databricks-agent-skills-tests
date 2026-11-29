@@ -18,7 +18,8 @@
      "notebooks/*.py"
     ]
    },
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-fanin": {
    "skill": "lfc-fanin",
@@ -38,7 +39,8 @@
    ],
    "description": "Deploys a fan-in ingestion as a bundle, set up like an integrated CDC pipeline.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-lakehouse-builder": {
    "skill": "lfc-lakehouse-builder",
@@ -57,8 +59,7 @@
     "lfc-statschema"
    ],
    "requires": [
-    "pyyaml>=6",
-    "sqlglot>=25"
+    "pyyaml>=6"
    ],
    "description": "Builds a customer's own n:1 lakehouse from their schemas, one source or a module repeated across many LOBs.",
    "package_data": {
@@ -72,7 +73,8 @@
     "source": [
      "lfc-source-datagen"
     ]
-   }
+   },
+   "extra_requires": {}
   },
   "lfc-log-silver": {
    "skill": "lfc-log-silver",
@@ -93,7 +95,8 @@
      "lvdash/*.json"
     ]
    },
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-medallion": {
    "skill": "lfc-medallion",
@@ -108,7 +111,8 @@
    "requires": [],
    "description": "n:1 stacking of many sources' tables, fact or dimension plans, and the merge route.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-packages": {
    "skill": "lfc-packages",
@@ -125,7 +129,8 @@
      "catalog.json"
     ]
    },
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-pipeline-watch": {
    "skill": "lfc-pipeline-watch",
@@ -140,7 +145,8 @@
    "requires": [],
    "description": "Where a gateway or ingestion pipeline stands (state, each table's flows, errors), once or until ready, failed or stalled.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-rest": {
    "skill": "lfc-rest",
@@ -155,7 +161,8 @@
    ],
    "description": "The one way Python calls a Databricks workspace: REST paths through lfc_rest.Rest, with the SDK only signing in.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-routing": {
    "skill": "lfc-routing",
@@ -172,7 +179,8 @@
    "requires": [],
    "description": "FlowThrough's per-table decisions: class, change log, snapshot method and silver method, plus when to compact or checkpoint.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-saas-pipeline": {
    "skill": "lfc-saas-pipeline",
@@ -187,7 +195,8 @@
    ],
    "description": "Creates a SaaS ingestion pipeline as a bundle or a small notebook.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-source-catalog": {
    "skill": "lfc-source-catalog",
@@ -207,7 +216,8 @@
      "sql/size/*.sql"
     ]
    },
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-source-cloud-vm": {
    "skill": "lfc-source-cloud-vm",
@@ -220,7 +230,8 @@
    "requires": [],
    "description": "Databases on Azure, AWS or GCP VMs (packages or Podman), including the shared slot VM.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-source-contract": {
    "skill": "lfc-source-contract",
@@ -236,7 +247,30 @@
    ],
    "description": "One small JSON file saying where a test's source database is and how to log in, and the code that reads it.",
    "package_data": {},
-   "extras": {}
+   "extras": {
+    "db2": [],
+    "informix": [],
+    "mysql": [],
+    "oracle": [],
+    "sqlserver": []
+   },
+   "extra_requires": {
+    "db2": [
+     "ibm-db"
+    ],
+    "informix": [
+     "informix-driver"
+    ],
+    "mysql": [
+     "pymysql"
+    ],
+    "oracle": [
+     "oracledb"
+    ],
+    "sqlserver": [
+     "mssql-python"
+    ]
+   }
   },
   "lfc-source-datagen": {
    "skill": "lfc-source-datagen",
@@ -259,7 +293,22 @@
      "*.sql"
     ]
    },
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
+  },
+  "lfc-source-firewall": {
+   "skill": "lfc-source-firewall",
+   "layer": "sources",
+   "folder": "skills/lfc-source-firewall/scripts",
+   "imports": [
+    "lfc_source_firewall"
+   ],
+   "uses": [],
+   "requires": [],
+   "description": "What a source's firewall must let in from Databricks: the published serverless egress ranges for a cloud and region.",
+   "package_data": {},
+   "extras": {},
+   "extra_requires": {}
   },
   "lfc-statschema": {
    "skill": "lfc-source-statschema",
@@ -279,7 +328,8 @@
      "*.yaml"
     ]
    },
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   },
   "zerobus-debezium": {
    "skill": "zerobus-debezium-test",
@@ -298,7 +348,8 @@
    "requires": [],
    "description": "Tests CDC through Debezium Server's Zerobus sink into one append-only log.",
    "package_data": {},
-   "extras": {}
+   "extras": {},
+   "extra_requires": {}
   }
  }
 }

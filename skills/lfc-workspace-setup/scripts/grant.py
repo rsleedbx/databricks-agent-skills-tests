@@ -20,15 +20,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from urllib.parse import quote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest
+from lfc_rest import Rest, uc
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check import principal
 
-UC = "/api/2.1/unity-catalog"
 ENTITLEMENTS = ("workspace-access", "databricks-sql-access")
 
 
@@ -94,11 +92,11 @@ def grant(api, who: str, level: str, catalog: str = "", connection: str = "", fo
     ms = None
     for ty, name, privs in plan(level, catalog, connection, foreign, create_conn):
         if ty == "metastore":
-            ms = ms or api.get(f"{UC}/current-metastore-assignment").get("metastore_id")
+            ms = ms or uc.assignment(api).get("metastore_id")
             name = ms
-        body = {"changes": [{"principal": who, "add": privs}]}
+        changes = [{"principal": who, "add": privs}]
         step(f"GRANT {', '.join(p.replace('_', ' ') for p in privs)} ON {ty.upper()} {name} TO `{who}`",
-             lambda ty=ty, name=name, body=body: api.patch(f"{UC}/permissions/{ty}/{quote(name, safe='')}", body))
+             lambda ty=ty, name=name, changes=changes: uc.update_permissions(api, ty, name, changes))
     if apply:
         here = os.path.dirname(os.path.abspath(__file__))
         print(f"now check: python3 -I {os.path.join(here, 'check.py')} {api.name} \"{who}\""

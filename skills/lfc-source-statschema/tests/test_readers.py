@@ -12,6 +12,19 @@ from statschema import signals  # noqa: E402
 from statschema.tools import roles  # noqa: E402
 
 
+class Refs(unittest.TestCase):
+    def test_tables_columns_joins_and_a_repeated_alias(self):
+        from statschema.query.refs import refs
+        r = refs("SELECT a.id FROM all_accounts a JOIN all_txns t ON a.lob = t.lob")
+        self.assertEqual(r["tables"], {"a": "all_accounts", "t": "all_txns"})
+        self.assertIn(("a", "id"), r["columns"])
+        self.assertEqual(r["joins"], [{"right": "t", "on": True, "eq": [(("a", "lob"), ("t", "lob"))]}])
+        r = refs("WITH a AS (SELECT * FROM all_x t), b AS (SELECT * FROM all_y t) SELECT * FROM a JOIN b ON a.k = b.k")
+        self.assertTrue({"all_x", "all_y"} <= set(r["names"]))              # both kept, though both are `t`
+        with self.assertRaises(ValueError):
+            refs("SELECT FROM WHERE (")
+
+
 class Roles(unittest.TestCase):
     def test_build_order_and_roles(self):
         r = roles("tpch")

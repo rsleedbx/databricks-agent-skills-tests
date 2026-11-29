@@ -1,0 +1,13 @@
+[project]
+name = "lfc-source-firewall"
+version = "0.1.0"
+description = "What a source's firewall must let in from Databricks: the published serverless egress ranges for a cloud and region."
+requires-python = ">=3.10"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_source_firewall"]

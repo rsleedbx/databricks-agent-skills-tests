@@ -10,9 +10,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest
-
-CONNECTIONS = "/api/2.1/unity-catalog/connections"
+from lfc_rest import Rest, uc
 
 
 def text(value) -> str:
@@ -26,7 +24,7 @@ def main(argv: list[str]) -> int:
     for profile in argv:
         try:
             api = Rest.connect(profile)
-            conns = list(api.pages(CONNECTIONS, "connections"))
+            conns = list(uc.connections(api))
         except Exception:  # noqa: BLE001
             print(f"{profile}\t(failed to list: check the profile's login)")
             continue

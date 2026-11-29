@@ -34,9 +34,10 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(HERE.parents[1] / "lfc-test-results" / "scripts"))
 from results_dir import read_dirs
 
-for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):   # installed, else beside this skill
+for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch", "lfc-source-contract"):   # installed, else beside this skill
     sys.path.append(str(HERE.parents[1] / _sib / "scripts"))
 from lfc_change_source.engine import Warehouse  # noqa: E402
+from lfc_source_contract import sqlserver  # noqa: E402
 from lfc_rest import Rest  # noqa: E402
 from lfc_watch.core import events as pipeline_events  # noqa: E402
 
@@ -51,7 +52,6 @@ for _c in CAT["cases"]:
 ENGINE_ORDER = ["sqlserver", "postgres", "mysql", "oracle"]
 SETUP_ORDER = {"none": 0, "utility-1.7": 1, "utility-1.7-cleanup": 2}
 DEFAULT_SCHEMA = {"sqlserver": "dbo", "postgres": "public", "mysql": "", "oracle": ""}
-UTILITY_URL = "https://learn.microsoft.com/en-us/azure/databricks/_extras/documents/utility_script.sql"
 STOP_RE = re.compile(r"CDC_INCOMPATIBLE_SCHEMA_CHANGES|INGESTION_GATEWAY_(?:DDL_|MISSING_TABLE|TABLE_DROPPED|UNTRACEABLE|CDC_NOT)"
                      r"|DDL_OBJECTS_MISSING|PRIMARY_KEY_CHANGE|PIPELINE_NON_RETRYABLE|SNAPSHOT_FAILED")
 RESTART_RE = re.compile(r"FLOW_SCHEMA_CHANGED|CDC_APPLIER_SCHEMA_CHANGED_DURING_STREAMING|will be restarted")
@@ -113,7 +113,7 @@ def setup_lines(engine: str, mech: str, setup: str, tables: list[str], schema: s
     listed = ",".join(f"{schema}.{t}" for t in tables)
     if engine == "sqlserver":
         if setup != "none":
-            out.append(f"-- install utility script 1.7 first, as the admin login in the database: {UTILITY_URL}")
+            out.append(f"-- install utility script 1.7 first, as the admin login in the database: {sqlserver.UTILITY_URL}")
         if mech == "ct":
             out.append("ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON (CHANGE_RETENTION = 3 DAYS, AUTO_CLEANUP = ON);")
             if setup == "none":
@@ -122,8 +122,8 @@ def setup_lines(engine: str, mech: str, setup: str, tables: list[str], schema: s
                     out.append(f"GRANT SELECT, VIEW CHANGE TRACKING ON {schema}.{t} TO [{login}];")
                 out += [f"GRANT VIEW DEFINITION TO [{login}];", f"GRANT VIEW DATABASE STATE TO [{login}];"]
             else:
-                out.append(f"EXEC dbo.lakeflowSetupChangeTracking @Tables = '{listed}', @User = '{login}', @CreateDdlSupportingObjects = 1;")
-                out.append(f"EXEC dbo.lakeflowFixPermissions @User = '{login}', @Tables = 'SCHEMAS:{schema}';")
+                out.append(sqlserver.setup_sql("ct", listed.split(","), login))
+                out.append(sqlserver.fix_permissions_sql(login, f"SCHEMAS:{schema}"))
         if mech == "cdc":
             if setup == "none":
                 out.append("EXEC sys.sp_cdc_enable_db;")
@@ -131,11 +131,11 @@ def setup_lines(engine: str, mech: str, setup: str, tables: list[str], schema: s
                     out.append(f"EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'{t}', @role_name = NULL;")
                 out.append(f"GRANT SELECT ON SCHEMA::{schema} TO [{login}];")
             else:
-                out.append(f"EXEC dbo.lakeflowSetupChangeDataCapture @Tables = '{listed}', @User = '{login}';")
-                out.append(f"EXEC dbo.lakeflowFixPermissions @User = '{login}', @Tables = 'SCHEMAS:{schema}';")
+                out.append(sqlserver.setup_sql("cdc", listed.split(","), login))
+                out.append(sqlserver.fix_permissions_sql(login, f"SCHEMAS:{schema}"))
         if setup == "utility-1.7-cleanup":
             out.append("-- CLEANUP removes the utility's CDC objects; change tracking tables in the same database are affected too")
-            out.append("EXEC dbo.lakeflowSetupChangeDataCapture @Mode = 'CLEANUP';")
+            out.append(sqlserver.cleanup_cdc_sql())
     elif engine == "postgres":
         out.append("-- the publication and the slot are created by the table owner (the gateway didn't create them)")
         out.append(f"CREATE PUBLICATION {publication} FOR TABLE " + ", ".join(f"{schema}.{t}" for t in tables) + ";")
