@@ -2,7 +2,7 @@
 replication slot per ingestion pipeline. Runs in the source bundle's job (a notebook), through Unity Catalog
 connections, so no password is in the code:
 
-    from lfc_medallion_pack.source import run
+    from lfc_lakehouse_builder.source import run
     rows = run(spark, plan, project="febar", database="febar", role="febar_cdc", connection="febar_pg",
                writer="febar_writer", jdbc_connection="febar_jdbc")
 
@@ -34,12 +34,21 @@ def slot_budget(cur, need: int) -> dict:
     return out
 
 
+def _datagen():
+    """lfc_source_datagen.signals: what builds and changes the sources (an optional part of this package)."""
+    try:
+        from lfc_source_datagen import signals
+    except ImportError as e:
+        raise ImportError("the source step builds the sources with lfc-source-datagen: install "
+                          "lfc-lakehouse-builder[source]; a lakehouse over sources you have needs no source step") from e
+    return signals
+
+
 def run(spark, plan: dict, project: str, database: str, role: str, connection: str, writer: str,
         jdbc_connection: str, step: str = "source", modules=None, rows: int = 0, control: str = "",
         tables: str = "facts", log=print) -> list[dict]:
     from lfc_source_contract import cdc
     from lfc_source_contract.lakebase import setup
-    from lfc_source_datagen.signals import model_sources
     mods = [m for m in plan["modules"] if not modules or m["module"] in modules]
     connect = _connect(spark, jdbc_connection, connection, database)
     if step == "drop_slots":
@@ -48,7 +57,7 @@ def run(spark, plan: dict, project: str, database: str, role: str, connection: s
     if tables not in ("facts", "all"):
         raise ValueError(f"tables {tables}: facts or all")
     if step == "batch":   # one batch of changes per LOB of the modules with data (signals.batch: the YAML roles)
-        from lfc_source_datagen.signals import batch
+        batch = _datagen().batch
         out = []
         for m in mods:
             if m["data"]:
@@ -80,7 +89,7 @@ def run(spark, plan: dict, project: str, database: str, role: str, connection: s
     for m in mods:
         srcs = [(x["source_schema"], x["sf"], x["signals"]) for x in m["lobs"]]
         log(f"source: module {m['module']}: {len(srcs)} LOBs of {m['model']}, " + ("filled" if m["data"] else "empty"))
-        got = model_sources(connect, m["model"], srcs, login=role,
+        got = _datagen().model_sources(connect, m["model"], srcs, login=role,
                             publication=f"{plan['source']['slot_prefix']}_{m['module']}_all", log=log, fill=m["data"])
         tier = {x["source_schema"]: x["tier"] for x in m["lobs"]}
         rows += [{"module": m["module"], "tier": tier.get(r["source"])} | r for r in got]

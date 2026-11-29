@@ -24,8 +24,8 @@ Gold reads the n:1 tables (or one source's silver) and builds marts for the ques
 
 | Shape | Reads | Writes | How | Code |
 |---|---|---|---|---|
-| SQL marts | the n:1 tables | tables | a job's SQL a run | lfc-medallion-pack |
-| materialized views | the n:1 tables | materialized views | incremental refresh where the planner can, else a recompute | lfc-medallion-pack |
+| SQL marts | the n:1 tables | tables | a job's SQL a run | lfc-lakehouse-builder |
+| materialized views | the n:1 tables | materialized views | incremental refresh where the planner can, else a recompute | lfc-lakehouse-builder |
 
 What limits it: how much of the source a refresh reads (incremental or a full recompute, the materialized-view
 planner's choice), and how often it runs.

@@ -1,21 +1,23 @@
 ---
-name: lfc-medallion-pack
-description: "Build a customer's own n:1 lakehouse from their schemas: each schema (or a TPC model) is a module repeated across many lines of business (LOBs, tenants, divisions), ingested by Lakeflow Connect into a bronze schema per LOB, stacked n:1 and modelled into one silver and gold. A model pack holds what knows one model (silver and gold SQL, the signal per 20-70-10 tier, how gold reads it back); the runner plans the ingestion pipelines within Lakeflow Connect's limits, renders the bundle, builds the sources on Lakebase empty (the no-data test: do the objects work at this many LOBs) or filled (the data test: does the signal survive to gold), and verifies each layer. Use when a customer has the same schema in many databases or schemas and wants one silver and gold, when sizing how many LOBs a deployment takes, or to write the marts for a new schema from the TPC examples."
+name: lfc-lakehouse-builder
+description: "Build a customer's own lakehouse from their schemas: each schema (or a TPC model) is a module, one source or repeated across many lines of business (LOBs, tenants, divisions), ingested by Lakeflow Connect into a bronze schema per source, stacked n:1 (n = 1 too, the same path) and modelled into one silver and gold. A model pack holds what knows one model (silver and gold SQL, the signal per 20-70-10 tier, how gold reads it back); the runner plans the ingestion pipelines within Lakeflow Connect's limits, renders the bundle, builds TPC sources on Lakebase (optional: lfc-lakehouse-builder[source]) empty (the no-data test: do the objects work at this many LOBs) or filled (the data test: does the signal survive to gold), and verifies each layer. Use when a customer has the same schema in many databases or schemas and wants one silver and gold, when sizing how many LOBs a deployment takes, or to write the marts for a new schema from the TPC examples."
 parent: lfc-medallion
 ---
 
-# A customer's n:1 lakehouse, one module per schema
+# A customer's lakehouse, one module per schema
 
-A customer's repo holds their own modules: each is one of their schemas, repeated across LOBs (a database or schema
-per line of business, tenant or acquired company), built into one bronze per LOB, one n:1 layer and one silver and
-gold. This skill is the runner and the examples; the customer's repo is theirs and nothing goes back here.
+A customer's repo holds their own modules: each is one of their schemas, in one database or repeated across LOBs (a
+database or schema per line of business, tenant or acquired company), built into one bronze per source, one n:1 layer
+and one silver and gold. A module without LOBs is one source on the same path: its n:1 layer is views over one bronze,
+so the marts and checks are the same at 1 source or 250, and adding LOBs later changes no SQL. This skill is the runner and the examples; the customer's repo is theirs and nothing goes back here.
 
 | Piece | Where | Knows |
 |---|---|---|
-| Runner (`scripts/lfc_medallion_pack`): `lobs`, `plan`, `source`, `check`, `verify` | this skill | no model |
+| Runner (`scripts/lfc_lakehouse_builder`): `lobs`, `plan`, `source`, `check`, `verify` | this skill | no model |
 | Model pack: `pack.yaml`, `silver.sql`, `gold.sql` | TPC packs here (`packs/tpcb`); a customer's in their repo (`packs/<name>`) | one model |
 | n:1 (`stack_all`) and the merge route | **lfc-medallion** | no model |
-| The sources: DDL, fill, signals | **lfc-source-datagen**, **lfc-source-statschema** (the canonical schema) | the model's schema |
+| The sources' schema | a customer's: **lfc-source-catalog** reads it (`schema.yaml` in the pack); a TPC model's: **lfc-source-statschema** | the schema |
+| Building TPC sources: DDL, fill, signals (optional: `[source]`) | **lfc-source-datagen** | the model's schema |
 | Logins, connections, slots | **lfc-source-contract** | the engine |
 
 ## Steps
@@ -24,8 +26,8 @@ gold. This skill is the runner and the examples; the customer's repo is theirs a
 REF=main   # or a branch or tag
 A=https://github.com/rsleedbx/databricks-agent-skills-tests/archive/$REF.zip
 python3 -m venv ~/.venvs/lmp && ~/.venvs/lmp/bin/pip install -q "lfc-packages @ $A#subdirectory=skills/lfc-packages/scripts"
-~/.venvs/lmp/bin/lfc-packages install lfc-medallion-pack --ref "$REF"   # with the siblings it uses, all from $A
-alias lmp=~/.venvs/lmp/bin/lfc-medallion-pack
+~/.venvs/lmp/bin/lfc-packages install "lfc-lakehouse-builder[source]" --ref "$REF"   # [source]: TPC sources built too
+alias lmp=~/.venvs/lmp/bin/lfc-lakehouse-builder
 lmp init my-lakehouse --name acme --archive "$A"     # both bundles, the notebooks, acme.yaml
 # edit acme.yaml: the modules (pack, LOBs, seed, data), then
 lmp render my-lakehouse/acme.yaml    # resources/<module>.yml, marts/<pack>/, source/plan.json
@@ -46,6 +48,7 @@ source: {slot_prefix: acme}           # slots and publications <slot_prefix>_<mo
 limits: {tables_per_pipeline: 250}
 modules:
   sales:   {pack: packs/sales, lobs: [east, west, north], data: false}
+  ledger:  {pack: packs/ledger}            # no lobs: one source, the module's name
   bank:    {pack: tpcb, lobs: 10, seed: 7, data: true}
 ```
 
@@ -65,7 +68,7 @@ and stops when the pipelines need more replication slots than `max_slots`. The s
 
 1. **No data** (`data: false`): the tables empty, everything else real: one bronze schema per LOB, every ingestion
    pipeline, n:1 over every LOB, silver and gold. It answers whether this many LOBs and objects work before any data
-   moves. Needs only the canonical schema.
+   moves. Needs only the canonical schema; a pack with its own `schema.yaml` needs no lfc-source-datagen.
 2. **Data** (`data: true`): each LOB filled at its tier's scale with its tier's signal numbers (20-70-10: lobs.py),
    then `verify` reads the signal back from gold per LOB, against the rate its numbers give each row, and checks the
    tiers come out in order. A customer's schema gets this test once they give canonical statistics and the
@@ -77,8 +80,9 @@ and stops when the pipelines need more replication slots than `max_slots`. The s
 
 Start from `packs/tpcb` (and, in order of size, the other TPC packs as they're added). A pack is:
 
-- `pack.yaml`: `model` (statschema's `schemas/<model>.yaml`, or the customer's canonical schema: its tables and each
-  table's `role`, fact or dimension, come from there, not from the pack), `source_column`, `tiers` (per tier: `sf`
+- `pack.yaml`: `model` (statschema's `schemas/<model>.yaml`) or `schema: schema.yaml` (the customer's, beside it, as
+  lfc-source-catalog reads it): its tables and each table's `role`, fact or dimension, come from there, not from the
+  pack; the checks compare the lakehouse with its columns (`plan.json` carries them to the workspace), `source_column`, `tiers` (per tier: `sf`
   and the numbers of the model's signals, in its `signals:` order), `marts`, `configuration` (pipeline settings the
   marts read as `${name}`), `readout` (the signal, gold's table and label, and the signal rule's columns and formulas
   as gold names them: the expected rate comes from the rule itself) and `contract` (grain, keys, label, features).
@@ -90,7 +94,7 @@ The data is generated from the YAML alone: the schema's `generation:` rules and 
 and unmarked rows, and parent totals). No Python names a model, table or column, so a customer's schema and statistics
 drive the same code.
 
-Then `lfc-medallion-pack check <pack>`: every `all_<table>` is a table of the model, every column read is one of its
+Then `lfc-lakehouse-builder check <pack>`: every `all_<table>` is a table of the model, every column read is one of its
 columns, every join equates the source column on both sides. Keep the signal and its readout in the same pack: a
 change to one is a change to the other.
 

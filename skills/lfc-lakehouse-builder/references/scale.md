@@ -3,9 +3,9 @@
 Measured results depend on the configuration (source, workspace, compute, sizes), so the records are kept with that
 configuration, outside this repo. This page says how to make them and read them.
 
-Every record is one step of one run: `lfc-medallion-pack timings` after the run, from the Jobs and Pipelines APIs
-(SKILL.md, "After every run"). Render records as a table with `lfc-medallion-pack report <records.jsonl>`.
-`lfc-medallion-pack predict <records.jsonl> --tables N` fits each step to its tables, a line through two sizes or more.
+Every record is one step of one run: `lfc-lakehouse-builder timings` after the run, from the Jobs and Pipelines APIs
+(SKILL.md, "After every run"). Render records as a table with `lfc-lakehouse-builder report <records.jsonl>`.
+`lfc-lakehouse-builder predict <records.jsonl> --tables N` fits each step to its tables, a line through two sizes or more.
 
 - **Kinds:**
   - `first`: each pipeline's first snapshot;

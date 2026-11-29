@@ -1,5 +1,5 @@
 # The lakehouse bundle: every module of @@NAME@@.yaml from its LOBs' bronze to one silver and gold (n:1). Each
-# resources/<module>.yml is written by `lfc-medallion-pack render @@NAME@@.yaml`; deploy the source bundle first
+# resources/<module>.yml is written by `lfc-lakehouse-builder render @@NAME@@.yaml`; deploy the source bundle first
 # (source/databricks.yml: the database, logins, connections and slots the gateways use).
 bundle:
   name: @@NAME@@

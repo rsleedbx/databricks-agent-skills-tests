@@ -1,5 +1,5 @@
 # The source bundle: a Lakebase project whose one database holds every module's LOBs, a schema each, built by the
-# setup_source job from plan.json (lfc-medallion-pack render). Deploy and run it before the lakehouse bundle.
+# setup_source job from plan.json (lfc-lakehouse-builder render). Deploy and run it before the lakehouse bundle.
 #   databricks bundle deploy && databricks bundle run setup_source       (here, in source/)
 bundle:
   name: @@NAME@@_source

@@ -1,12 +1,12 @@
-"""lfc-medallion-pack: start a repo of n:1 modules, plan and render it, check a pack, list LOBs.
+"""lfc-lakehouse-builder: start a repo of n:1 modules, plan and render it, check a pack, list LOBs.
 
-    lfc-medallion-pack init <dir> --name febar --archive <tests repo archive URL>   # the bundles, notebooks, project
-    lfc-medallion-pack render <dir>/febar.yaml        # resources/<module>.yml, marts/<pack>/, source/plan.json
-    lfc-medallion-pack check <pack name or folder>    # the marts against the model, offline
-    lfc-medallion-pack lobs 10 --seed 7               # the LOBs and their 20-70-10 tiers
-    lfc-medallion-pack timings --plan source/plan.json --module m --run <id> --out runs.jsonl   # each step's seconds
-    lfc-medallion-pack predict runs.jsonl --tables 4000   # each step's seconds at that many tables
-    lfc-medallion-pack report runs.jsonl                 # the records as a markdown table
+    lfc-lakehouse-builder init <dir> --name febar --archive <tests repo archive URL>   # the bundles, notebooks, project
+    lfc-lakehouse-builder render <dir>/febar.yaml        # resources/<module>.yml, marts/<pack>/, source/plan.json
+    lfc-lakehouse-builder check <pack name or folder>    # the marts against the model, offline
+    lfc-lakehouse-builder lobs 10 --seed 7               # the LOBs and their 20-70-10 tiers
+    lfc-lakehouse-builder timings --plan source/plan.json --module m --run <id> --out runs.jsonl   # each step's seconds
+    lfc-lakehouse-builder predict runs.jsonl --tables 4000   # each step's seconds at that many tables
+    lfc-lakehouse-builder report runs.jsonl                 # the records as a markdown table
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def init(folder: str, name: str, archive: str, refresh: bool = False) -> list[st
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="lfc-medallion-pack", description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(prog="lfc-lakehouse-builder", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init")
     i.add_argument("dir")

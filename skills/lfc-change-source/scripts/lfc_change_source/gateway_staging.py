@@ -1,6 +1,6 @@
 """gateway_staging: a Lakeflow Connect gateway's staging volume as a change source, read-only: the files the gateway
 writes into the customer's own volume, read directly, with no ingestion pipeline in between. One folder for every table
-of the gateway (shared). The layout (lfc-medallion-pack's references/gateway-staging.md):
+of the gateway (shared). The layout (lfc-lakehouse-builder's references/gateway-staging.md):
 
   metadata/table_schemas/<table id>/target_schema.<n>.json   each table's columns: name, type, and the column id
   snapshot/<table id>/<snapshot time>/part_*.parquet         the snapshot, columns by id, with __sequence: its cursor

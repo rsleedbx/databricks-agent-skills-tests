@@ -1,5 +1,5 @@
 # @@NAME@@: the modules of this repo, each one of your schemas (or a TPC model) repeated across LOBs, built n:1 into one
-# bronze, silver and gold. After a change: lfc-medallion-pack render @@NAME@@.yaml, then deploy both bundles.
+# bronze, silver and gold. After a change: lfc-lakehouse-builder render @@NAME@@.yaml, then deploy both bundles.
 archive: @@ARCHIVE@@       # where the pipelines and notebooks install the tests repo's packages from
 
 source:

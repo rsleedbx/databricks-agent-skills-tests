@@ -1,8 +1,8 @@
-"""Offline checks of lfc_medallion_pack: the 20-70-10 tiers, a project planned into pipelines within the table limit,
+"""Offline checks of lfc_lakehouse_builder: the 20-70-10 tiers, a project planned into pipelines within the table limit,
 render's files, the TPC-B pack's marts against its model, and the mistakes check must catch.
 
-    PYTHONPATH=skills/lfc-medallion-pack/scripts:skills/lfc-source-datagen/scripts:skills/lfc-source-statschema/scripts:\
-skills/lfc-source-contract/scripts python3 -m unittest skills/lfc-medallion-pack/tests/test_pack.py
+    PYTHONPATH=skills/lfc-lakehouse-builder/scripts:skills/lfc-source-datagen/scripts:skills/lfc-source-statschema/scripts:\
+skills/lfc-source-contract/scripts python3 -m unittest skills/lfc-lakehouse-builder/tests/test_pack.py
 """
 import json
 import os
@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-medallion", "scripts"))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-packages", "scripts"))
-from lfc_medallion_pack import check, cli, dashboard, lobs, pack, plan, timings, verify  # noqa: E402
+from lfc_lakehouse_builder import check, cli, dashboard, lobs, pack, plan, timings, verify  # noqa: E402
 
 COLS = {"branch": ["b_id", "b_balance", "b_filler"], "teller": ["t_id", "t_b_id", "t_balance", "t_filler"],
         "account": ["a_id", "a_b_id", "a_balance", "a_filler"],
@@ -146,6 +146,34 @@ class Plan(unittest.TestCase):
         self.assertEqual(pl["archive"], "https://example.invalid/a.zip")   # setup_source installs from it
         self.assertEqual([m["module"] for m in pl["modules"]], ["bank", "scale"])
 
+    def test_no_lobs_is_one_source_on_the_same_path(self):   # n = 1: the n:1 layer over one bronze, no other route
+        pl = plan.plan(project(self.d, shop={"pack": "tpcb", "data": True}))
+        m = pl["modules"][0]
+        self.assertEqual([x["name"] for x in m["lobs"]], ["shop"])
+        self.assertEqual(m["lobs"][0]["source_schema"], "shop_shop")
+        self.assertEqual([len(g["lobs"]) for g in m["groups"]], [1])
+        self.assertEqual(m["source_column"], "lob")
+        self.assertEqual(m["columns"]["history"][0]["name"], "h_t_id")   # the sources' columns, for the checks
+        plan.render(project(self.d, shop={"pack": "tpcb"}), "https://example.invalid/a.zip")
+        r = yaml.safe_load(open(os.path.join(self.d, "resources", "shop.yml")))["resources"]
+        self.assertEqual([s for s in r["schemas"] if "_bronze_" in s], ["shop_bronze_shop"])
+        self.assertIn("../transform/n1.py", [x["file"]["path"] for x in r["pipelines"]["shop_transform"]["libraries"]])
+
+    def test_a_schema_file_needs_no_datagen(self):   # sources the customer has: lfc-source-catalog's schema.yaml
+        mine = os.path.join(self.d, "packs", "bank")
+        shutil.copytree(pack.load("tpcb")["dir"], mine)
+        shutil.copy(os.path.join(HERE, "..", "..", "lfc-source-statschema", "schemas", "tpcb.yaml"),
+                    os.path.join(mine, "schema.yaml"))
+        y = yaml.safe_load(open(os.path.join(mine, "pack.yaml")))
+        yaml.safe_dump(y | {"schema": "schema.yaml"}, open(os.path.join(mine, "pack.yaml"), "w"), sort_keys=False)
+        blocked = {"lfc_source_datagen": None, "lfc_source_datagen.sources": None, "lfc_source_datagen.signals": None}
+        with mock.patch.dict(sys.modules, blocked):
+            m = plan.plan(project(self.d, bank={"pack": "packs/bank", "lobs": 2}))["modules"][0]
+            self.assertEqual(sorted(m["columns"]), sorted(COLS))
+            self.assertEqual(check.check(pack.load("packs/bank", self.d)), [])
+            with self.assertRaisesRegex(ImportError, r"lfc-lakehouse-builder\[source\]"):
+                plan.plan(project(self.d, bank={"pack": "tpcb", "lobs": 2}))
+
     def test_init_fills_the_templates_once(self):
         got = cli.init(self.d, "acme", "https://example.invalid/a.zip")
         self.assertIn(os.path.join(self.d, "acme.yaml"), got)
@@ -202,7 +230,7 @@ class Verify(unittest.TestCase):
 
 class Checksum(unittest.TestCase):
     def test_an_instant_and_a_wall_time(self):   # timestamptz: its own epoch, not through the session's time zone
-        from lfc_medallion_pack import checksum
+        from lfc_lakehouse_builder import checksum
         pg = checksum.row_text([{"name": "a", "type": "timestamptz"}, {"name": "b", "type": "timestamp"}], "postgres")
         self.assertIn('EXTRACT(EPOCH FROM ("a")::timestamptz)', pg)
         self.assertIn('EXTRACT(EPOCH FROM ("b")::timestamp)', pg)
@@ -210,7 +238,7 @@ class Checksum(unittest.TestCase):
 
 class ChecksumQueries(unittest.TestCase):
     def test_one_source_and_one_n1_query_per_table_bronze_per_lob(self):   # not three per table and LOB
-        from lfc_medallion_pack import checksum
+        from lfc_lakehouse_builder import checksum
         d = tempfile.mkdtemp()
         try:
             pl = plan.plan(project(d, bank={"pack": "tpcb", "lobs": 5, "data": True}))
@@ -241,7 +269,7 @@ class ChecksumQueries(unittest.TestCase):
 
 class Capture(unittest.TestCase):
     def test_one_insert_each_per_gateway_from_its_staging_volume(self):   # telemetry and change files, new files only
-        from lfc_medallion_pack import cdc
+        from lfc_lakehouse_builder import cdc
         d = tempfile.mkdtemp()
         try:
             pl = plan.plan(project(d, bank={"pack": "tpcb", "lobs": 70}))

@@ -46,7 +46,7 @@ The sources and tables are found when each update starts, so a new source or tab
 
 The package is `scripts/lfc_medallion` (with `lfc-change-source` and `lfc-rest`). A serverless pipeline installs
 them through its environment (bundle `resources.pipelines.<name>`), one archive URL a line, as
-`lfc_packages.plan(["lfc-medallion"], ref="main", urls=True)` gives them (lfc-medallion-pack renders them so).
+`lfc_packages.plan(["lfc-medallion"], ref="main", urls=True)` gives them (lfc-lakehouse-builder renders them so).
 
 The URLs alone, not `lfc-medallion @ <url>`: the pipeline passes the line to `%pip install` unquoted, so the
 spaces split it and pip looks for `lfc-medallion` on PyPI (`ENVIRONMENT_PIP_INSTALL_ERROR`). A branch or tag name in

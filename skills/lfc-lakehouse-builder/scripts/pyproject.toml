@@ -1,0 +1,31 @@
+[project]
+name = "lfc-lakehouse-builder"
+version = "0.1.0"
+description = "Builds a customer's own n:1 lakehouse from their schemas, one source or a module repeated across many LOBs."
+requires-python = ">=3.10"
+# siblings by name: lfc-packages installs them from the same archive (a branch or tag) in the same pip command
+dependencies = [
+  "pyyaml>=6",
+  "sqlglot>=25",
+  "lfc-medallion",
+  "lfc-packages",
+  "lfc-source-contract",
+  "lfc-statschema",
+]
+
+[project.optional-dependencies]
+# the source step: build the sources with generated data (TPC models); a lakehouse over sources you have needs none
+source = ["lfc-source-datagen"]
+
+[project.scripts]
+lfc-lakehouse-builder = "lfc_lakehouse_builder.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_lakehouse_builder"]
+
+[tool.setuptools.package-data]
+lfc_lakehouse_builder = ["packs/*/*", "templates/*", "templates/*/*"]

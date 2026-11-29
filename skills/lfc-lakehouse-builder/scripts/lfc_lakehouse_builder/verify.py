@@ -1,6 +1,6 @@
 """verify: what a deployed module holds, against its plan (plan.py), from a notebook or job after the transform:
 
-    from lfc_medallion_pack.verify import run
+    from lfc_lakehouse_builder.verify import run
     rows = run(spark, plan, "bank", catalog="main", prefix="me_febar")     # one row per check: check, want, got, ok
 
 Every module (the no-data test too):

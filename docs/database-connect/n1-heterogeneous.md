@@ -20,7 +20,7 @@ its members' rows.
 | Land | the gateway's snapshots copied once, its change files landed into its own change log | | [lfc-change-source](../../skills/lfc-change-source/SKILL.md) |
 | Silver | as soon as its own tables are in, without waiting for the other sources | | [lfc-log-silver](../../skills/lfc-log-silver/SKILL.md) |
 | n:1 | | each group's members stacked with a `_source` column, types widened to one | [lfc-medallion](../../skills/lfc-medallion/SKILL.md) |
-| Gold | | marts on the n:1 tables | [lfc-medallion-pack](../../skills/lfc-medallion-pack/SKILL.md) |
+| Gold | | marts on the n:1 tables | [lfc-lakehouse-builder](../../skills/lfc-lakehouse-builder/SKILL.md) |
 
 Watch each gateway while it starts, and before reading what it captured:
 [lfc-pipeline-watch](../../skills/lfc-pipeline-watch/SKILL.md). Every workspace call goes through

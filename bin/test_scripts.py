@@ -677,10 +677,10 @@ def main(argv: list[str]) -> int:
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "python", "-m", "unittest", "-q", SK / "cdc-table-plan/tests/test_classify.py"])
     s.check("lfc_medallion: sources and tables found, one n:1 view per table, a table some sources lack (fake spark)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-medallion/tests/test_stack.py"])
-    s.check("lfc_medallion_pack: 20-70-10 tiers, pipelines within the table limit, render, the TPC-B marts against the model, timings and predict",
-            s.sh(f"PYTHONPATH='{SK}/lfc-medallion-pack/scripts:{SK}/lfc-medallion/scripts:{SK}/lfc-change-source/scripts:{DG}:{SS}:"
+    s.check("lfc_lakehouse_builder: 20-70-10 tiers, pipelines within the table limit, render, the TPC-B marts against the model, timings and predict",
+            s.sh(f"PYTHONPATH='{SK}/lfc-lakehouse-builder/scripts:{SK}/lfc-medallion/scripts:{SK}/lfc-change-source/scripts:{DG}:{SS}:"
                  f"{SK}/lfc-source-contract/scripts:{SK}/lfc-packages/scripts' uv run -q --no-project --with pyyaml --with sqlglot python -W ignore -m "
-                 f"unittest -q '{SK}/lfc-medallion-pack/tests/test_pack.py' 2>&1"))
+                 f"unittest -q '{SK}/lfc-lakehouse-builder/tests/test_pack.py' 2>&1"))
     s.check("history-snapshot-scd2.py: the guards (a reload not finished, an emptied table); with pyspark + Java 17/21 also their DataFrame form and versions",
             ["python3", "-m", "unittest", "-q", SK / "lfc-downstream-history/tests/test_history_snapshot_scd2.py"])
     s.check("medallion.py: layer counts, how each table is written; the medallion box and the Zerobus drawing",

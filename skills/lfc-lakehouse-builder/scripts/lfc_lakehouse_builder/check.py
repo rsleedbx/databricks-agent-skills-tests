@@ -1,6 +1,6 @@
 """check: a pack's marts against its model, offline (no workspace): what an n:1 silver and gold must get right.
 
-    from lfc_medallion_pack.check import check
+    from lfc_lakehouse_builder.check import check
     problems = check(pack.load("tpcb"))         # [] when the marts are right
 
   - each all_<table> read is a table of the model (n:1 defines one per table);
@@ -19,11 +19,10 @@ STMT = re.compile(r"CREATE\s+OR\s+REFRESH\s+(?:MATERIALIZED\s+VIEW|STREAMING\s+T
 BODY = re.compile(r"\bAS\s+(SELECT|WITH)\b", re.I)
 
 
-def columns(model: str) -> dict[str, list[str]]:
-    """The model's tables and their columns, as its sources have them (lfc_source_datagen builds them)."""
-    import yaml
-    from lfc_source_datagen.sources import model_schema
-    return {t["name"]: [c["name"] for c in t["columns"]] for t in yaml.safe_load(model_schema(model, 1))["tables"]}
+def columns(p: dict) -> dict[str, list[str]]:
+    """The pack's tables and their column names, as its sources have them (source_schema)."""
+    from .source_schema import columns as source_columns
+    return {t: [c["name"] for c in cs] for t, cs in source_columns(p).items()}
 
 
 def _split(sql: str) -> list[str]:
@@ -62,7 +61,7 @@ def written_to(p: dict) -> dict[str, str | None]:
     """Each marts view and the pipeline setting naming the schema it is written to (${catalog}.${gold_schema}.x ->
     gold_schema), or None for the pipeline's own schema."""
     out = {}
-    for sql in __import__("lfc_medallion_pack.pack", fromlist=["mart_sql"]).mart_sql(p).values():
+    for sql in __import__("lfc_lakehouse_builder.pack", fromlist=["mart_sql"]).mart_sql(p).values():
         for raw in STMT.findall(sql):
             parts = raw.split(".")
             m = re.fullmatch(r"\$\{(\w+)\}", parts[-2]) if len(parts) > 1 else None
@@ -100,7 +99,7 @@ def check(p: dict, cols: dict[str, list[str]] | None = None) -> list[str]:
     from sqlglot import exp
 
     from .pack import mart_sql
-    cols = cols if cols is not None else columns(p["model"])
+    cols = cols if cols is not None else columns(p)
     col = p["source_column"]
     problems = []
     if sorted(p["tables"]) != sorted(cols):

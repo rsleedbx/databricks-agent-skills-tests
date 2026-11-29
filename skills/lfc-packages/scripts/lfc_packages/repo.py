@@ -59,8 +59,14 @@ def read_project(text: str) -> dict:
         k = re.match(r'^\s*"?([\w.]+)"?\s*=\s*\[(.*)\]', line)
         if k:
             data[k.group(1)] = re.findall(r'"([^"]*)"', k.group(2))
+    extras = {}
+    m = re.search(r"^\[project\.optional-dependencies\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    for line in (m.group(1) if m else "").splitlines():
+        k = re.match(r'^\s*([\w-]+)\s*=\s*\[(.*)\]', line)
+        if k:
+            extras[k.group(1)] = re.findall(r'"([^"]*)"', k.group(2))
     return {"name": name.group(1) if name else "", "description": desc.group(1) if desc else "",
-            "dependencies": deps, "package_data": data}
+            "dependencies": deps, "package_data": data, "extras": extras}
 
 
 def packages(root: Path) -> dict:
@@ -81,6 +87,8 @@ def project(root: Path, skill: str) -> dict | None:
             proj = read_project(p.read_text())
             proj["folder"] = folder
             proj["requires"] = {m.group(1).lower(): x for x in proj["dependencies"] for m in [NAME.match(x)] if m}
+            proj["optional"] = {m.group(1).lower(): x for xs in proj["extras"].values() for x in xs
+                                for m in [NAME.match(x)] if m}
             return proj
     return None
 
@@ -114,7 +122,9 @@ def build_catalog(root: Path) -> dict:
         out[proj["name"]] = {
             "skill": skill, "layer": layer.get(skill, ""), "folder": proj["folder"], "imports": sorted(by_skill[skill]),
             "uses": uses, "requires": sorted(x for n, x in proj["requires"].items() if n not in pip_of),
-            "description": proj["description"], "package_data": proj["package_data"]}
+            "description": proj["description"], "package_data": proj["package_data"],
+            "extras": {e: sorted(n for x in xs for m in [NAME.match(x)] if m for n in [m.group(1).lower()] if n in pip_of)
+                       for e, xs in sorted(proj["extras"].items())}}
     return dict(sorted(out.items()))
 
 
@@ -123,7 +133,7 @@ def catalog_text(cat: dict) -> str:
                       indent=1) + "\n"
 
 
-LAYER_ORDER = ["common", "contract", "shape", "sources", "lakeflow", "packs"]
+LAYER_ORDER = ["common", "contract", "shape", "sources", "lakeflow", "builders"]
 
 
 def docs_text(cat: dict, owner: dict, root: Path) -> str:

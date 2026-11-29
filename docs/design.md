@@ -129,7 +129,7 @@ changed). What it still keeps is the log, so it needs no source re-read and down
 | 3. Snapshot | every table's rows once, by the method routing chose (a direct JDBC read, QBC, a gateway's own, the customer's files), into a Delta table of its own, after its CDC has started | [design-no-full-refresh.md](design-no-full-refresh.md) | lfc-change-source (`qbc`, `jdbc_job`, `intake`) |
 | 4. Silver | combines them: the snapshot table and the log's changes after it, kept by the cell routing chose (view, shared group, MERGE, AUTO CDC) | [design-scale.md](design-scale.md) | lfc-log-silver `silver` |
 | 5. n:1 | many sources' tables into one | [design-fanin.md](design-fanin.md) | lfc-medallion |
-| 6. Gold | marts on the n:1 tables | [design-fanin.md](design-fanin.md) | lfc-medallion-pack |
+| 6. Gold | marts on the n:1 tables | [design-fanin.md](design-fanin.md) | lfc-lakehouse-builder |
 
 So the cases add up instead of multiplying: a new CDC source is one row in layer 2, a new snapshot source one row in
 layer 3, a new kind of table one cell in silver.

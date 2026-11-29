@@ -73,9 +73,10 @@ def model(name: str) -> str:
 
 
 def roles(name: str) -> dict[str, str]:
-    """A model's tables in build order (each after the ones its load_after: names, else the file's order) and each
-    one's role (dimension, lookup, bridge, fact, log, queue) as the model declares it ('' where it doesn't)."""
-    with open(model(name)) as f:
+    """A model's tables (a model's name, or a schema.yaml's path) in build order (each after the ones its load_after:
+    names, else the file's order) and each one's role (dimension, lookup, bridge, fact, log, queue) as the file
+    declares it ('' where it doesn't)."""
+    with open(name if os.path.isfile(name) else model(name)) as f:
         tables = (yaml.safe_load(f) or {}).get("tables") or []
     after = {t["name"]: [x for x in (t.get("load_after") or []) if x != t["name"]] for t in tables}
     out: dict[str, str] = {}

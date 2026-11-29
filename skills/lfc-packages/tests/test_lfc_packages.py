@@ -132,6 +132,15 @@ class Plan(unittest.TestCase):
         local = core.plan(["x-rest"], local="/r", cat=CAT)
         self.assertEqual(local, ["x-rest @ file:///r/skills/x-rest/scripts"])
 
+    def test_an_extra_adds_its_siblings(self):
+        cat = {**CAT, "x-builder": {"skill": "x-builder", "folder": "skills/x-builder/scripts", "imports": ["x_builder"],
+                                    "uses": ["x-rest"], "extras": {"source": ["x-routing"]}}}
+        self.assertEqual(core.closure(["x-builder"], cat), ["x-rest", "x-builder"])
+        self.assertEqual(core.closure(["x-builder[source]"], cat),
+                         ["x-rest", "x-source", "x-model", "x-routing", "x-builder"])
+        with self.assertRaises(KeyError):
+            core.closure(["x-builder[nope]"], cat)
+
     def test_cycle_refused(self):
         cyc = {**CAT, "x-rest": {**CAT["x-rest"], "uses": ["x-source"]}}
         with self.assertRaises(ValueError):

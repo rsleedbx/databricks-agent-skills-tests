@@ -1,8 +1,8 @@
 """timings: how long each step of a module took, at its scale, recorded so a bigger deployment can be predicted.
 
-    lfc-medallion-pack timings --plan source/plan.json --module scale --run <refresh job run id> \\
+    lfc-lakehouse-builder timings --plan source/plan.json --module scale --run <refresh job run id> \\
         [--source-run <setup_source run id>] [--deploy-seconds 28] [--note "..."] --out runs.jsonl
-    lfc-medallion-pack predict runs.jsonl --tables 4000
+    lfc-lakehouse-builder predict runs.jsonl --tables 4000
 
 One JSON line per step: the module's scale (lobs, tables, pipelines), the step (source, deploy, ingest_<k>,
 transform, verify, gateway_explore), its seconds, and for a pipeline update its phases (seconds in each state:

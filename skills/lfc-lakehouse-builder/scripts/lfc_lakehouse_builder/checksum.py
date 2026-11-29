@@ -83,12 +83,14 @@ def query(columns: list[dict], engine: str, relation: str, where: str = "", labe
             + (f" WHERE {where}" if where else "") + (" GROUP BY 1" if by else ""))
 
 
-def model_columns(model: str) -> dict[str, list[dict]]:
-    """Each table's columns (name, type, scale) from the model's schema YAML, in its order."""
-    import yaml
-    from lfc_source_datagen.sources import model_schema
-    return {t["name"]: [{"name": c["name"], "type": c.get("type"), "scale": c.get("scale")} for c in t["columns"]]
-            for t in yaml.safe_load(model_schema(model, 1))["tables"]}
+def model_columns(m: dict) -> dict[str, list[dict]]:
+    """Each table's columns (name, type, scale), in the source's order: the plan's (render wrote them), else read from
+    the module's pack (source_schema)."""
+    if m.get("columns"):
+        return m["columns"]
+    from .pack import load
+    from .source_schema import columns
+    return columns(load(m["pack_dir"]))
 
 
 def _q(s: str) -> str:
@@ -115,7 +117,7 @@ def _run(spark, plan, module, catalog, prefix, connection, database, lobs, threa
     n:1 table, and each LOB's bronze table on a thread (16 at once): not three queries one after another per table
     and LOB, which grows with LOBs times tables."""
     m = next(x for x in plan["modules"] if x["module"] == module)
-    cols = model_columns(m["model"])
+    cols = model_columns(m)
     col, silver = m["source_column"], f"`{catalog}`.`{prefix}_{module}_silver`"
     route = {}   # each table's route, from the merge task's plan (lfc-medallion): merge or pipeline
     if spark.sql(f"SHOW TABLES IN {silver} LIKE '_lfc_medallion_plan'").collect():

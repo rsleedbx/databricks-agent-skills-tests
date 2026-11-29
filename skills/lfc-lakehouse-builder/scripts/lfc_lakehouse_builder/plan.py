@@ -11,7 +11,8 @@ model), repeated across LOBs, that becomes one n:1 bronze, silver and gold:
     modules:
       bank:                       # a module: its name is in every schema of its own
         pack: tpcb                # a builtin pack, or a folder of the repo's own (packs/<name>)
-        lobs: 10                  # how many LOBs (lob_001 ..), or names: [east, west]
+        lobs: 10                  # how many LOBs (lob_001 ..), or names: [east, west]; none: one source, the module's
+                                  # name (the same n:1 path with one member)
         seed: 7                   # the 20-70-10 draw (lobs.py)
         data: true                # fill the sources (false: the tables empty, for the no-data test)
         tables_per_pipeline: 999  # optional: this module's own limit (the project's otherwise)
@@ -41,6 +42,7 @@ import yaml
 
 from . import lobs as lobs_mod
 from . import pack as pack_mod
+from . import source_schema
 
 TABLES_PER_PIPELINE = 250      # recommended; a pipeline takes at most 999 source tables (1,000 with its staging table)
 HARD_TABLES = 999
@@ -70,8 +72,11 @@ def module_plan(name: str, m: dict, project: dict, base: str) -> dict:
     if not lobs_mod.NAME.match(name):
         raise ValueError(f"module {name}: lower-case letters, digits and _")
     p = pack_mod.load(m["pack"], base)
-    items = lobs_mod.lobs(m.get("lobs") if isinstance(m.get("lobs"), int) else None, m.get("seed", 1),
-                          m.get("lobs") if isinstance(m.get("lobs"), list) else m.get("names"))
+    if m.get("lobs") is None and m.get("names") is None:
+        items = lobs_mod.lobs(names=[name])   # no LOBs: one source, named after the module, on the same path
+    else:
+        items = lobs_mod.lobs(m.get("lobs") if isinstance(m.get("lobs"), int) else None, m.get("seed", 1),
+                              m.get("lobs") if isinstance(m.get("lobs"), list) else m.get("names"))
     sf = m.get("sf")   # every LOB at this scale factor (a scale test's small data); else each tier's own
     if sf is not None and not (isinstance(sf, (int, float)) and sf > 0):
         raise ValueError(f"module {name}: sf {sf!r}: a number above 0")
@@ -109,6 +114,7 @@ def module_plan(name: str, m: dict, project: dict, base: str) -> dict:
             "lobs": items, "groups": groups, "configuration": p.get("configuration", {}),
             "readout": p.get("readout"), "marts": p["marts"], "tables_per_pipeline": limit,
             "hints": m.get("hints") or {}, "dimension_tables": dims,
+            "columns": source_schema.columns(p),   # the sources' columns: the checks in the workspace read them here
             "fact_chain": _fact_chain(p, facts) if m.get("split_by_role") and dims and facts else []}
 
 
@@ -256,7 +262,7 @@ def render(project_path: str, archive: str, out: str | None = None) -> dict:
     for m in pl["modules"]:
         f = os.path.join(out, "resources", f"{m['module']}.yml")
         head = (f"# Module {m['module']}: pack {m['pack']} as {len(m['lobs'])} LOBs in {len(m['groups'])} ingestion "
-                f"pipeline(s), then n:1, silver and gold.\n# Written by lfc-medallion-pack render from "
+                f"pipeline(s), then n:1, silver and gold.\n# Written by lfc-lakehouse-builder render from "
                 f"{pl['project']}: change that and render again, not this file.\n")
         with open(f, "w") as fh:
             fh.write(head + yaml.safe_dump(resources(m, archive), sort_keys=False, width=120))
@@ -271,7 +277,7 @@ def render(project_path: str, archive: str, out: str | None = None) -> dict:
     f = os.path.join(out, "resources", "_control.yml")
     with open(f, "w") as fh:
         fh.write("# The control schema: every pipeline's event log, every gateway's staging volume, the checksums and the\n"
-                 "# merge watermarks, for the dashboard. Written by lfc-medallion-pack render.\n" + yaml.safe_dump(
+                 "# merge watermarks, for the dashboard. Written by lfc-lakehouse-builder render.\n" + yaml.safe_dump(
                      {"resources": {"schemas": {"control": _schema("control", "The lakehouse's control schema: event "
                                                                   "logs, gateway staging, checksums, watermarks")}}},
                      sort_keys=False, width=120))
@@ -285,7 +291,7 @@ def render(project_path: str, archive: str, out: str | None = None) -> dict:
     f = os.path.join(out, "resources", "_dashboard.yml")
     with open(f, "w") as fh:
         fh.write("# The lakehouse's dashboard: rows through each stage, pipeline updates, latency, checksums (the control\n"
-                 "# schema's views). Written by lfc-medallion-pack render.\n" + yaml.safe_dump({"resources": {
+                 "# schema's views). Written by lfc-lakehouse-builder render.\n" + yaml.safe_dump({"resources": {
                      "dashboards": {"lakehouse": {
                          "display_name": "${var.prefix} lakehouse: stages, pipelines, latency, checksums",
                          "file_path": "../dashboards/lakehouse.lvdash.json", "warehouse_id": "${var.warehouse_id}",

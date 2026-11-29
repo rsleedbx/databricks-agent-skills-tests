@@ -48,9 +48,13 @@ def load(ref: str, base: str | None = None) -> dict:
         raise ValueError(f"pack {ref}: pack.yaml lacks {', '.join(missing)}")
     p.setdefault("source_column", "lob")
     p["dir"] = path
+    if p.get("schema"):
+        p["schema_path"] = os.path.join(path, p["schema"])
+        if not os.path.isfile(p["schema_path"]):
+            raise ValueError(f"pack {ref}: schema file {p['schema']} isn't in {path}")
     if "tables" not in p:
         from statschema.tools import roles
-        p["roles"] = roles(p["model"])
+        p["roles"] = roles(p.get("schema_path") or p["model"])
         p["tables"] = list(p["roles"])
     for t in ("high", "core", "low"):
         if t not in p["tiers"]:

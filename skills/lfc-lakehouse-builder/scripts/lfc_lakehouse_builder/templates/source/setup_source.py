@@ -2,7 +2,7 @@
 # MAGIC %md
 # MAGIC # The source: every module's LOBs in one Lakebase database
 # MAGIC The logins and connections, each module's LOBs (a schema each, filled or empty as `plan.json` says), and one
-# MAGIC publication and replication slot per ingestion pipeline (lfc_medallion_pack.source). `step`: `source`, `batch`
+# MAGIC publication and replication slot per ingestion pipeline (lfc_lakehouse_builder.source). `step`: `source`, `batch`
 # MAGIC (`rows` changes per LOB of the modules with data), or `drop_slots` when the test is done (a slot keeps WAL until its gateway reads it). Safe to rerun.
 
 # COMMAND ----------
@@ -21,15 +21,15 @@ ARCHIVE = w['archive'] or json.load(open("plan.json"))["archive"]   # empty: the
 # the pack with the siblings it uses, all from the one archive (lfc-packages knows which)
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"lfc-packages @ {ARCHIVE}#subdirectory=skills/lfc-packages/scripts"])
 import lfc_packages
-lfc_packages.install(["lfc-medallion-pack"], ref=ARCHIVE)
+lfc_packages.install(["lfc-lakehouse-builder[source]"], ref=ARCHIVE)   # with lfc-source-datagen: it builds the sources
 dbutils.library.restartPython()
 
 # COMMAND ----------
 
 w = {k: dbutils.widgets.get(k) for k in ("project", "database", "role", "connection", "writer", "jdbc_connection",
                                          "modules", "step", "rows", "control", "tables")}
-from lfc_medallion_pack.plan import read_plan
-from lfc_medallion_pack.source import run
+from lfc_lakehouse_builder.plan import read_plan
+from lfc_lakehouse_builder.source import run
 rows = run(spark, read_plan("plan.json"), project=w["project"], database=w["database"], role=w["role"], connection=w["connection"],
            writer=w["writer"], jdbc_connection=w["jdbc_connection"], step=w["step"],
            modules=w["modules"].split(",") if w["modules"] else None, rows=int(w["rows"] or 0),

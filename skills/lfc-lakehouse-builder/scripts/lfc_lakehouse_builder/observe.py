@@ -1,7 +1,7 @@
 """observe: views in the control schema over every pipeline's event log, the merge log, the batches and the checksums,
 for a dashboard (and Genie). Nothing names a model: the modules, LOBs, tables and pipelines come from the plan.
 
-    from lfc_medallion_pack.observe import create_views
+    from lfc_lakehouse_builder.observe import create_views
     create_views(spark, plan, catalog="main", prefix="me_febar", control="me_febar_control")
 
   v_changes     rows through each stage, per module, pipeline, update, time, LOB, table and kind:

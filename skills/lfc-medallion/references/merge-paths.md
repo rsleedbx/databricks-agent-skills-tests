@@ -38,7 +38,7 @@ taken seconds, retries, and the other paths' predictions). Each run is fitted to
 is a measurement. An engine never measured is taken only when forced.
 
 `merge_route(..., warehouse=<id>, path="auto")`, or the task's `--warehouse` and `--path`: `auto` by cost, or a forced
-path to measure one (`spark`, `spark:1`, `warehouse`, `warehouse:8`). lfc-medallion-pack renders the bundle's
+path to measure one (`spark`, `spark:1`, `warehouse`, `warehouse:8`). lfc-lakehouse-builder renders the bundle's
 `warehouse_id` and the module's `merge_path` (default `auto`).
 
 ## What the fan-in planner copies from Enzyme

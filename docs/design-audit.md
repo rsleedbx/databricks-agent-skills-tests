@@ -60,4 +60,4 @@ log/direct snapshot path) is at the tag `snapshot-in-log-last`, if it's ever nee
 - **Silver:** every cell, offline (each reads its snapshot table and its changes) and live (each class's tables equal
   to the source after shaped rounds).
 - **n:1:** the n:1 routes on their own (lfc-medallion's tests and scale runs).
-- **Gold:** the marts against the model (lfc-medallion-pack's checks).
+- **Gold:** the marts against the model (lfc-lakehouse-builder's checks).
