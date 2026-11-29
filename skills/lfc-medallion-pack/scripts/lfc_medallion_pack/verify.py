@@ -37,8 +37,8 @@ def _row(check: str, want, got, ok: bool, detail: str = "") -> dict:
 
 
 def params(model: str, signals: str) -> dict:
-    """A LOB's signal numbers by their names, from the model's signals: block (lfc_source_datagen.signals)."""
-    from lfc_source_datagen.signals import spec
+    """A LOB's signal numbers by their names, from the model's signals: block (statschema.signals)."""
+    from statschema.signals import spec
     out = {}
     for sig, nums in zip(spec(model), signals.split("/")):
         if nums:
@@ -48,10 +48,10 @@ def params(model: str, signals: str) -> dict:
 
 def built_signals(spark, plan: dict, module: str, connection: str, database: str) -> dict[str, dict]:
     """Each LOB's signal parameters as it was built, from its signal tables' comments (lfc:signal=<JSON>, read with
-    lfc_source_datagen.signals.parameters), in one remote_query for every LOB. A LOB keeps the numbers it was built
+    statschema.signals.parameters), in one remote_query for every LOB. A LOB keeps the numbers it was built
     with when the module grows and re-ranks it into another tier; a LOB without the comment is left out (its plan's
     numbers are used)."""
-    from lfc_source_datagen.signals import parameters, spec
+    from statschema.signals import parameters, spec
     m = next(x for x in plan["modules"] if x["module"] == module)
     sigs = spec(m["model"])
     schemas = {x["source_schema"]: x["name"] for x in m["lobs"]}
@@ -70,9 +70,9 @@ def built_signals(spark, plan: dict, module: str, connection: str, database: str
 
 
 def readout_rate(model: str, ro: dict) -> str:
-    """The rate a gold row should be labelled at: the model's signal rule (lfc_source_datagen.signals.expected_rate)
+    """The rate a gold row should be labelled at: the model's signal rule (statschema.signals.expected_rate)
     with the rule's columns and formulas as the gold table has them (readout: columns, formulas)."""
-    from lfc_source_datagen.signals import expected_rate, spec
+    from statschema.signals import expected_rate, spec
     sig = next(s for s in spec(model) if s["name"] == ro["signal"])
     return expected_rate(sig, ro.get("columns"), ro.get("formulas"))
 

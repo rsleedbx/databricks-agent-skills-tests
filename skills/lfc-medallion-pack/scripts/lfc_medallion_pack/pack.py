@@ -49,8 +49,8 @@ def load(ref: str, base: str | None = None) -> dict:
     p.setdefault("source_column", "lob")
     p["dir"] = path
     if "tables" not in p:
-        from lfc_source_datagen.sources import model_roles
-        p["roles"] = model_roles(p["model"])
+        from statschema.tools import roles
+        p["roles"] = roles(p["model"])
         p["tables"] = list(p["roles"])
     for t in ("high", "core", "low"):
         if t not in p["tiers"]:

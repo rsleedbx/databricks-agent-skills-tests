@@ -29,6 +29,6 @@ lfc_packages.install(["lfc-log-silver"], ref="main")   # then dbutils.library.re
 | lakeflow | [lfc-routing](../skills/lfc-routing/SKILL.md) | `lfc_routing` | lfc-routing | lfc-change-source, lfc-medallion, lfc-source-catalog | FlowThrough's per-table decisions: class, change log, snapshot method and silver method, plus when to compact or checkpoint. |
 | lakeflow | [lfc-saas-pipeline](../skills/lfc-saas-pipeline/SKILL.md) | `lfc_saas_pipeline` | lfc-saas-pipeline | – | Creates a SaaS ingestion pipeline as a bundle or a small notebook. |
 | lakeflow | [zerobus-debezium-test](../skills/zerobus-debezium-test/SKILL.md) | `zerobus_debezium` | zerobus-debezium | lfc-change-source, lfc-log-silver, lfc-rest, lfc-routing, lfc-source-contract | Tests CDC through Debezium Server's Zerobus sink into one append-only log. |
-| packs | [lfc-medallion-pack](../skills/lfc-medallion-pack/SKILL.md) | `lfc_medallion_pack` | lfc-medallion-pack | lfc-medallion, lfc-packages, lfc-source-contract, lfc-source-datagen | Builds a customer's own n:1 lakehouse from their schemas, a module repeated across many LOBs. |
+| packs | [lfc-medallion-pack](../skills/lfc-medallion-pack/SKILL.md) | `lfc_medallion_pack` | lfc-medallion-pack | lfc-medallion, lfc-packages, lfc-source-contract, lfc-source-datagen, lfc-statschema | Builds a customer's own n:1 lakehouse from their schemas, a module repeated across many LOBs. |
 
 Run from a checkout only (no pyproject yet): [lfc-schema-change-test](../skills/lfc-schema-change-test/SKILL.md).

@@ -72,6 +72,26 @@ def model(name: str) -> str:
     return os.path.abspath(path)
 
 
+def roles(name: str) -> dict[str, str]:
+    """A model's tables in build order (each after the ones its load_after: names, else the file's order) and each
+    one's role (dimension, lookup, bridge, fact, log, queue) as the model declares it ('' where it doesn't)."""
+    with open(model(name)) as f:
+        tables = (yaml.safe_load(f) or {}).get("tables") or []
+    after = {t["name"]: [x for x in (t.get("load_after") or []) if x != t["name"]] for t in tables}
+    out: dict[str, str] = {}
+    def visit(n, path=()):
+        if n in out or n not in after:
+            return
+        if n in path:
+            raise ValueError(f"model {name}: load_after loops at {n}")
+        for x in after[n]:
+            visit(x, path + (n,))
+        out[n] = next(t.get("role", "") for t in tables if t["name"] == n)
+    for t in tables:
+        visit(t["name"])
+    return out
+
+
 def shape(schema, sf: float = 1.0, stats=None, scale: float = 1.0, keep_small: int = 1000) -> tuple[str, dict]:
     """A schema.yaml (a path, YAML text or a dict; a model from model()) at a scale factor -> (the shaped schema.yaml
     as text, the expected statistics shape.py writes to expected.json)."""

@@ -12,6 +12,7 @@ dependencies = [
   "lfc-packages",
   "lfc-source-contract",
   "lfc-source-datagen",
+  "lfc-statschema",
 ]
 
 [project.scripts]

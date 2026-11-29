@@ -647,6 +647,8 @@ def main(argv: list[str]) -> int:
              SK / "lfc-source-catalog/tests/test_introspect.py"])
     s.check("lfc_source_catalog history: on demand, kept by run (rows, changes between runs, pending requests, a failed run recorded; fake session)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-catalog/tests/test_history.py"])
+    s.check("statschema readers: a model's roles in build order, its signals, comments and parameters, the marked rate",
+            s.sh(f"uv run -q --no-project --with pyyaml --with sqlglot python -m unittest -q '{SK}/lfc-source-statschema/tests/test_readers.py' 2>&1"))
     s.check("lfc_source_catalog canonical.convert: a collector's raw document as to-canonical.py wrote it",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
              SK / "lfc-source-catalog/tests/test_canonical.py"])

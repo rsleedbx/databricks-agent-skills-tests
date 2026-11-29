@@ -83,7 +83,8 @@
     "lfc-medallion",
     "lfc-packages",
     "lfc-source-contract",
-    "lfc-source-datagen"
+    "lfc-source-datagen",
+    "lfc-statschema"
    ],
    "requires": [
     "pyyaml>=6",
