@@ -172,6 +172,10 @@ owners:
     match: (import|from) sqlglot\b
     owners: [statschema, skills/lfc-source-statschema/scripts/replay.py]
     why: SQL parsed and transpiled by sqlglot (statschema.query.refs for what a statement reads)
+  cli-rest:
+    match: \"databricks\", \"(api|pipelines|jobs|workspace|connections|metastores|clusters|warehouses|catalogs|schemas|tables|fs|secrets)\"
+    owners: [lfc_rest]
+    why: a workspace REST call through lfc_rest, not the CLI (which a notebook or job doesn't have); auth, bundle and current-user stay CLI
   identity-api:
     match: /api/2\.0/preview/scim/v2/Me
     owners: [lfc_rest]
