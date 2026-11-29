@@ -71,15 +71,13 @@ def written_to(p: dict) -> dict[str, str | None]:
 
 def reads(p: dict) -> dict[str, set[str]]:
     """Each marts view and the tables and views it reads (by their last name part: all_history, silver_accounts)."""
-    import sqlglot
-    from sqlglot import exp
+    from statschema.query.refs import refs
 
     from .pack import mart_sql
     out = {}
     for sql in mart_sql(p).values():
         for view, body in statements(sql):
-            tree = sqlglot.parse_one(body, read="databricks")
-            out[view] = {t.name for t in tree.find_all(exp.Table)}
+            out[view] = set(refs(body)["tables"].values())
     return out
 
 
@@ -95,8 +93,7 @@ def downstream(p: dict, start: set[str]) -> list[str]:
 
 
 def check(p: dict, cols: dict[str, list[str]] | None = None) -> list[str]:
-    import sqlglot
-    from sqlglot import exp
+    from statschema.query.refs import refs
 
     from .pack import mart_sql
     cols = cols if cols is not None else columns(p)
@@ -108,27 +105,21 @@ def check(p: dict, cols: dict[str, list[str]] | None = None) -> list[str]:
         for view, body in statements(sql):
             where = f"{f}: {view}"
             try:
-                tree = sqlglot.parse_one(body, read="databricks")
-            except sqlglot.errors.ParseError as e:
-                problems.append(f"{where}: doesn't parse ({str(e).splitlines()[0]})")
+                r = refs(body)
+            except ValueError as e:
+                problems.append(f"{where}: doesn't parse ({e})")
                 continue
-            alias = {}
-            for t in tree.find_all(exp.Table):
-                name = t.name
-                alias[t.alias_or_name] = name
+            alias = r["tables"]
+            for name in alias.values():
                 if name.startswith("all_") and name[4:] not in cols:
                     problems.append(f"{where}: {name}: no table {name[4:]} in the model")
-            for c in tree.find_all(exp.Column):
-                src = alias.get(c.table)
-                if src and src.startswith("all_") and src[4:] in cols and c.name not in cols[src[4:]] + [col]:
-                    problems.append(f"{where}: {c.table}.{c.name}: no column {c.name} in {src[4:]}")
-            for j in tree.find_all(exp.Join):
-                right = j.this.alias_or_name   # a table's alias, or a subquery's
-                on = j.args.get("on")
-                ok = on is not None and any(
-                    isinstance(e, exp.EQ) and {getattr(e.left, "name", None), getattr(e.right, "name", None)} == {col}
-                    and right in (getattr(e.left, "table", None), getattr(e.right, "table", None))
-                    for e in on.find_all(exp.EQ))
+            for table, name in r["columns"]:
+                src = alias.get(table)
+                if src and src.startswith("all_") and src[4:] in cols and name not in cols[src[4:]] + [col]:
+                    problems.append(f"{where}: {table}.{name}: no column {name} in {src[4:]}")
+            for j in r["joins"]:
+                right = j["right"]   # a table's alias, or a subquery's
+                ok = j["on"] and any({ln, rn} == {col} and right in (lt, rt) for (lt, ln), (rt, rn) in j["eq"])
                 if not ok:
                     problems.append(f"{where}: the join of {right} doesn't equate {col} on both sides")
     return problems

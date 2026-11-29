@@ -57,8 +57,7 @@
     "lfc-statschema"
    ],
    "requires": [
-    "pyyaml>=6",
-    "sqlglot>=25"
+    "pyyaml>=6"
    ],
    "description": "Builds a customer's own n:1 lakehouse from their schemas, one source or a module repeated across many LOBs.",
    "package_data": {

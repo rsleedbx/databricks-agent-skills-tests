@@ -168,6 +168,10 @@ owners:
     match: lakeflowSetup(ChangeTracking|ChangeDataCapture)|lakeflowFixPermissions|_extras/documents/utility_script
     owners: [lfc_source_contract.sqlserver]
     why: Microsoft's SQL Server utility objects script and the setup statements that use it
+  sql-parse:
+    match: (import|from) sqlglot\b
+    owners: [statschema, skills/lfc-source-statschema/scripts/replay.py]
+    why: SQL parsed and transpiled by sqlglot (statschema.query.refs for what a statement reads)
   identity-api:
     match: /api/2\.0/preview/scim/v2/Me
     owners: [lfc_rest]
