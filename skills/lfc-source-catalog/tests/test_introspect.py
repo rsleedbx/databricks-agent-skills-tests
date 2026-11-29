@@ -10,7 +10,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from lfc_source_catalog.introspect import introspect, native  # noqa: E402
+from lfc_source_catalog import introspect as intro  # noqa: E402
+from lfc_source_catalog.introspect import activity, flavor, introspect, native  # noqa: E402
 
 COLS = [("orders", 1, "o_id", "integer", None, 32, 0, None, "NO", None),
         ("orders", 2, "o_c_id", "integer", None, 32, 0, None, "NO", None),
@@ -118,6 +119,65 @@ class Introspect(unittest.TestCase):
         self.assertEqual(native("sqlserver", "nvarchar", -1, None, None, None), "nvarchar")   # (max)
         self.assertEqual(native("sqlserver", "datetime2", None, None, None, 7), "datetime2(7)")
         self.assertEqual(native("mysql", "decimal(10,2) unsigned", None, None, None, None), "decimal(10,2) unsigned")
+
+
+
+class Activity(unittest.TestCase):
+    """The counters through remote_query: updates and deletes are evidence, a load alone isn't; a refusal is none."""
+
+    class Spark:
+        def __init__(self, rows=(), refuse=""):
+            self.rows, self.refuse, self.queries = list(rows), refuse, []
+
+        def sql(self, q):
+            self.queries.append(q)
+            if self.refuse and self.refuse in q:
+                raise RuntimeError("ERROR: permission denied for view x")
+            rows = self.rows
+
+            class R:
+                def collect(self):
+                    return rows
+            return R()
+
+    def test_changes_not_the_load(self):
+        rows = [{"table_name": "a", "live": 10, "ins": 10, "upd": 0, "del": 0},     # its load: no evidence
+                {"table_name": "b", "live": 10, "ins": 10, "upd": 4, "del": 1},
+                {"table_name": "c", "live": 10, "ins": 30, "upd": 0, "del": 0}]     # more inserts than rows: appends
+        s = self.Spark(rows)
+        got, note = activity(s, "pg", "postgres", database="db", schema="app")
+        self.assertEqual(got, {"b": {"inserts": 10, "updates": 4, "deletes": 1},
+                               "c": {"inserts": 30, "updates": 0, "deletes": 0}})
+        self.assertEqual(note, "")
+        self.assertIn("pg_stat_user_tables WHERE schemaname = 'app'", s.queries[0])
+
+    def test_refused_or_no_query(self):
+        got, note = activity(self.Spark(refuse="pg_stat"), "pg", "postgres", database="db", schema="app")
+        self.assertEqual((got, note[:13]), ({}, " (no counters"))
+        s = self.Spark()
+        s.sql = lambda q: (_ for _ in ()).throw(RuntimeError("Table 'performance_schema.x' doesn't exist"))
+        self.assertEqual(activity(s, "my", "mysql", schema="shop")[0], {})   # any error: no activity, not a failure
+        self.assertEqual(activity(self.Spark(), "o", "oracle", schema="X"), ({}, " (no activity query for oracle)"))
+
+    def test_flavor_of_a_postgresql_connection(self):
+        for text, want in (("CockroachDB CCL v25.2.1 (x86_64-pc-linux-gnu)", "cockroachdb"),
+                           ("PostgreSQL 11.2-YB-2.25.1.0-b0 on x86_64-pc-linux-gnu", "yugabytedb"),
+                           ("PostgreSQL 16.4 on x86_64-pc-linux-gnu", "postgres")):
+            s = self.Spark([(text,)])
+            self.assertEqual(flavor(s, "c", "db"), want)
+        self.assertIn("SELECT version()", s.queries[0])
+
+    def test_remote_sizes_fall_back_to_the_catalog_query(self):
+        s = self.Spark(refuse="dm_db_partition_stats")
+        intro._REFUSED_SIZE.discard(("ms", "sqlserver"))
+        intro.sizes(lambda f: s.sql(f or "dm_db_partition_stats").collect(), "sqlserver", "ms")
+        self.assertEqual(s.queries, ["dm_db_partition_stats", "sqlserver-catalog"])
+        intro.sizes(lambda f: s.sql(f or "dm_db_partition_stats").collect(), "sqlserver", "ms")
+        self.assertEqual(s.queries[-1], "sqlserver-catalog")   # refused once: straight to the catalog query
+        intro._REFUSED_SIZE.discard(("cr", "cockroachdb"))
+        c = self.Spark(refuse="SHOW RANGES")
+        intro.sizes(lambda f: c.sql(f or "SHOW RANGES").collect(), "cockroachdb", "cr")
+        self.assertEqual(c.queries, ["SHOW RANGES", "cockroachdb-catalog"])   # CockroachDB has its catalog query
 
 
 if __name__ == "__main__":

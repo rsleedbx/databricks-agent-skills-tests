@@ -637,7 +637,8 @@ def main(argv: list[str]) -> int:
             ["uv", "run", "-q", "--no-project", "--with", "pyspark", "python", "-m", "unittest", "-q",
              SK / "lfc-medallion/tests/test_coltypes.py"])
     s.check("lfc_medallion evidence: bronze keys, history after the snapshot, inferred foreign keys, the connection's catalog, roles, routes, hints (fake spark)",
-            ["python3", "-m", "unittest", "-q", SK / "lfc-medallion/tests/test_evidence.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
+             SK / "lfc-medallion/tests/test_evidence.py"])
     for m in ["tpch", "tpcb", "tpcdi"]:   # the rules moved into lfc_medallion.roles: classify.py still gets every role in these right
         s.check(f"classify.py {m}: every role as the schema's role: says",
                 ["uv", "run", "-q", SK / "cdc-table-plan/scripts/classify.py", SK / f"lfc-source-statschema/schemas/{m}.yaml",

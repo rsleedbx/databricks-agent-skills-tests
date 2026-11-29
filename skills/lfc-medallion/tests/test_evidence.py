@@ -1,8 +1,8 @@
 """Offline checks of lfc_medallion's evidence with a fake spark: bronze (keys from Lakeflow Connect's table property,
 columns up to the first section, row counts, history after the snapshot, foreign keys inferred from names), the
-source through a UC connection (remote_query on PostgreSQL's catalog), the plan's roles and routes, and hints.
+source through a UC connection (lfc-source-catalog's remote_query reads), the plan's roles and routes, and hints.
 
-    python3 -m unittest skills/lfc-medallion/tests/test_evidence.py
+    uv run --no-project --with pyyaml --with sqlglot python -m unittest skills/lfc-medallion/tests/test_evidence.py
 """
 import json
 import os
@@ -12,7 +12,8 @@ import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-change-source", "scripts"))
+for _sib in ("lfc-change-source", "lfc-source-catalog", "lfc-source-statschema"):   # the connection path: [catalog]
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", _sib, "scripts"))
 from lfc_medallion import evidence, table_plan
 
 R = types.SimpleNamespace
@@ -210,31 +211,59 @@ class Plan(unittest.TestCase):
         self.assertTrue(all(t["route"] == "pipeline" for t in p["tables"].values()))
 
 
+class Row(tuple):
+    """A remote_query row: by position (the catalog's column and key queries) and by name (sizes, activity)."""
+
+    def __new__(cls, names, values):
+        r = super().__new__(cls, values)
+        r._names = names
+        return r
+
+    def asDict(self):  # noqa: N802  (pyspark's name)
+        return dict(zip(self._names, self))
+
+
+COLS = ("table_name", "ordinal_position", "column_name", "data_type", "character_maximum_length", "numeric_precision",
+        "numeric_scale", "datetime_precision", "is_nullable", "column_default")
+KEYS = ("kind", "table_name", "constraint_name", "column_name", "ordinal_position", "ref_table", "ref_column",
+        "on_delete", "on_update")
+
+
+def col(t, n, name, typ, prec=None, scale=None):
+    return Row(COLS, (t, n, name, typ, None, prec, scale, None, "NO", None))
+
+
 class Connection(unittest.TestCase):
-    """The source's catalog through remote_query: declared keys and foreign keys, pg_stat_user_tables."""
+    """The source's catalog through remote_query, read by lfc-source-catalog: declared keys and foreign keys, sizes,
+    the counters."""
 
     class Spark:
+        refuse = ()   # the queries (by a word in them) refused as a login without the privilege is
+
         def __init__(self):
             self.queries = []
 
         def sql(self, q):
             self.queries.append(q)
-            if "information_schema.columns" in q:   # out of order: sorted by ord
-                rows = [R(table_name="supplier", column_name="s_acctbal", data_type="numeric", ord=3),
-                        R(table_name="nation", column_name="n_nationkey", data_type="integer", ord=1),
-                        R(table_name="nation", column_name="n_name", data_type="character", ord=2),
-                        R(table_name="supplier", column_name="s_suppkey", data_type="integer", ord=1),
-                        R(table_name="supplier", column_name="s_nationkey", data_type="integer", ord=2)]
+            if any(w in q for w in self.refuse):
+                raise RuntimeError("SELECT command denied to user (permission denied)")
+            if "version()" in q:   # the flavor of a POSTGRESQL connection
+                rows = [Row(("version",), ("PostgreSQL 16.4 on x86_64-pc-linux-gnu",))]
+            elif "information_schema.columns" in q:   # out of order: sorted by ordinal_position
+                rows = [col("supplier", 3, "s_acctbal", "numeric", 15, 2), col("nation", 1, "n_nationkey", "integer"),
+                        col("nation", 2, "n_name", "character"), col("supplier", 1, "s_suppkey", "integer"),
+                        col("supplier", 2, "s_nationkey", "integer")]
             elif "pg_constraint" in q:
-                rows = [R(table_name="nation", constraint_type="PRIMARY KEY", constraint_name="nation_pkey",
-                          column_name="n_nationkey", parent_table=None, ord=1),
-                        R(table_name="supplier", constraint_type="PRIMARY KEY", constraint_name="supplier_pkey",
-                          column_name="s_suppkey", parent_table=None, ord=1),
-                        R(table_name="supplier", constraint_type="FOREIGN KEY", constraint_name="supplier_fk1",
-                          column_name="s_nationkey", parent_table="nation", ord=1)]
-            elif "pg_stat_user_tables" in q:   # nation: only its load, which is no evidence
-                rows = [R(table_name="nation", live=25, ins=25, upd=0, **{"del": 0}),
-                        R(table_name="supplier", live=500, ins=500, upd=3, **{"del": 0})]
+                rows = [Row(KEYS, ("P", "nation", "nation_pkey", "n_nationkey", 1, None, None, None, None)),
+                        Row(KEYS, ("P", "supplier", "supplier_pkey", "s_suppkey", 1, None, None, None, None)),
+                        Row(KEYS, ("F", "supplier", "supplier_fk1", "s_nationkey", 1, "nation", "n_nationkey",
+                                   "NO ACTION", "NO ACTION"))]
+            elif "pg_relation_size" in q:   # the size query
+                rows = [Row(("table_schema", "table_name", "rows_est"), ("east", "nation", 25)),
+                        Row(("table_schema", "table_name", "rows_est"), ("east", "supplier", 500))]
+            elif "pg_stat_user_tables" in q:   # the counters; nation: only its load, which is no evidence
+                n = ("table_name", "live", "ins", "upd", "del")
+                rows = [Row(n, ("nation", 25, 25, 0, 0)), Row(n, ("supplier", 500, 500, 3, 0))]
             else:
                 raise AssertionError(q)
             return R(collect=lambda: rows)
@@ -243,14 +272,17 @@ class Connection(unittest.TestCase):
         spark = self.Spark()
         s = evidence.connection_schema(spark, "pg_conn", "sales", "east", "POSTGRESQL")
         by = {t["name"]: t for t in s["tables"]}
-        self.assertEqual(by["supplier"]["fk_constraints"], [{"columns": ["s_nationkey"], "parent_table": "nation"}])
+        fk = by["supplier"]["fk_constraints"][0]
+        self.assertEqual((fk["columns"], fk["parent_table"]), (["s_nationkey"], "nation"))
         self.assertTrue(by["nation"]["columns"][0]["primary_key"])
-        self.assertEqual(by["supplier"]["columns"][2]["type"], "numeric")
+        self.assertEqual(by["supplier"]["columns"][2]["type"], "decimal")   # statschema's name: a measure to the rules
+        self.assertEqual({n: t["row_count"] for n, t in by.items()}, {"nation": 25, "supplier": 500})
         self.assertEqual(s["activity"]["supplier"]["updates"], 3)
         self.assertNotIn("nation", s["activity"])
         start = "SELECT * FROM remote_query('pg_conn', database => 'sales'"
         self.assertTrue(all(q.startswith(start) for q in spark.queries))
-        self.assertIn("table_schema = \\'east\\'", spark.queries[0])   # PostgreSQL's 'east', inside Spark's string
+        self.assertTrue(all("'east'" in q for q in spark.queries if "version()" not in q))
+        self.assertTrue(any("relispartition" in q for q in spark.queries))   # a partitioned table's partitions aren't tables
 
     def test_plan_through_the_connection(self):
         p = table_plan(self.Spark(), "main", "sales_bronze_east", connection="pg_conn", database="sales",
@@ -261,43 +293,25 @@ class Connection(unittest.TestCase):
 
 
 class Engines(unittest.TestCase):
-    """Each engine's catalog queries: the same columns, no ORDER BY (remote_query runs them as subqueries, and SQL
-    Server refuses ORDER BY there), the schema quoted; activity optional where the engine can fall back to rows."""
+    """The connection types with catalog reads, a login without the counters, the database as MySQL's schema."""
 
-    def test_every_engine_has_its_queries(self):
-        for engine, q in evidence._engine_sql("'east'").items():
-            self.assertTrue({"columns", "keys", "activity"} <= set(q), engine)
-            for kind, sql in q.items():
-                self.assertNotIn("ORDER BY", sql.upper(), (engine, kind))
-        sqlserver = evidence._engine_sql("'east'")["SQLSERVER"]["activity"]   # rows summed apart from the counters
-        self.assertIn("SUM(rows) AS live FROM sys.partitions", sqlserver)
-        self.assertNotIn("MAX(p.rows)", sqlserver)
-        for engine, q in evidence._engine_sql("'east'").items():
-            for kind, sql in q.items():
-                self.assertIn("'east'", sql, (engine, kind))
-                self.assertIn(" AS ORD" if kind in ("columns",) else "", sql.upper())
+    def test_the_connection_types(self):
+        self.assertEqual(evidence.ENGINES, ("POSTGRESQL", "MYSQL", "SQLSERVER"))
 
-    def test_quote_and_backslash(self):
-        self.assertEqual(evidence.sql_string("o'b\\x"), "'o''b\\\\x'")
-
-    def test_no_counters_privilege_gives_row_counts(self):
+    def test_no_counters_privilege_gives_no_activity(self):
         class Spark(Connection.Spark):
-            def sql(self, q):
-                if "table_io_waits" in q:
-                    raise RuntimeError("SELECT command denied to user for table 'table_io_waits_summary_by_table'")
-                if "information_schema.tables" in q and "table_rows" in q:
-                    return R(collect=lambda: [R(table_name="nation", live=25), R(table_name="supplier", live=500)])
-                return super().sql("pg_constraint" if "key_column_usage" in q else q)
-        s = evidence.connection_schema(Spark(), "my_conn", "east", "east", "MYSQL")
+            refuse = ("pg_stat_user_tables WHERE",)   # the counters' query, not the sizes' join
+        s = evidence.connection_schema(Spark(), "pg_conn", "sales", "east", "POSTGRESQL")
         self.assertEqual(s["activity"], {})
         self.assertEqual({t["name"]: t.get("row_count") for t in s["tables"]}, {"nation": 25, "supplier": 500})
         self.assertIn("no counters", s["evidence"])
 
     def test_mysql_schema_is_the_database(self):
         spark = Connection.Spark()
-        with self.assertRaises(AssertionError):   # the fake answers PostgreSQL's key query only; the first query counts
+        with self.assertRaises(AssertionError):   # the fake answers PostgreSQL's queries only; the first query counts
             table_plan(spark, "main", "sales_bronze_east", connection="my", database="shop", engine="MYSQL")
-        self.assertIn("table_schema = \\'shop\\'", spark.queries[0])
+        self.assertIn("'shop'", spark.queries[0])
+        self.assertNotIn("database =>", spark.queries[0])   # MySQL: the connection's database, the schema named
 
     def test_no_tables_found_is_an_error(self):
         class Empty(Connection.Spark):
@@ -387,9 +401,12 @@ class Busy(unittest.TestCase):
                 self.ins = ins
 
             def sql(self, q):
+                n = ("table_name", "live", "ins", "upd", "del")
+                if "pg_relation_size" in q:   # the sizes: nation's rows now
+                    r = ("table_schema", "table_name", "rows_est")
+                    return R(collect=lambda: [Row(r, ("east", "nation", 1000)), Row(r, ("east", "supplier", 500))])
                 if "pg_stat_user_tables" in q:
-                    return R(collect=lambda: [R(table_name="nation", live=1000, ins=self.ins, upd=0, **{"del": 0}),
-                                              R(table_name="supplier", live=500, ins=500, upd=3, **{"del": 0})])
+                    return R(collect=lambda: [Row(n, ("nation", 1000, self.ins, 0, 0)), Row(n, ("supplier", 500, 500, 3, 0))])
                 return super().sql(q)
         kw = {"connection": "pg_conn", "database": "sales", "source_schema": "east", "engine": "POSTGRESQL"}
         quiet = table_plan(Spark(1000), "main", "s", **kw)["tables"]["nation"]
