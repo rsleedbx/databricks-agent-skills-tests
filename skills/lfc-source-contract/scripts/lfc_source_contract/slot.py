@@ -62,8 +62,9 @@ def ssh_run(addr: str, key: str, user: str = "azureuser", sudo: bool = True, wai
         remote = f"{shell[0]}bash -s" if input is None else f"{shell[0]}bash -c {shlex.quote(cmd)}"
         p = run_retrying(run, ssh_argv(addr, key, user, remote, timeout_s=20), input=cmd if input is None else input,
                          waits=waits, sleep=sleep, text=True, capture_output=True)
-        if p.returncode:
-            raise RuntimeError(f"ssh_run: {cmd[:80]}: {(p.stderr or '').strip()[:300]}")
+        if p.returncode:   # the end of stderr: the error follows the warnings
+            err = (p.stderr or "").strip()
+            raise RuntimeError(f"ssh_run: {cmd[:80]}: {err if len(err) <= 600 else '... ' + err[-600:]}")
         return p.stdout
     return go
 

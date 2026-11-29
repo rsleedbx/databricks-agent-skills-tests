@@ -62,7 +62,7 @@
 # ROUNDS=0 PHASE=1: the producers only: bronze, then whether each producer is streaming.
 # Exit 0 when every claim passed, 1 when one failed, 2 when a prerequisite is missing.
 set -uo pipefail
-export PATH=/opt/homebrew/bin:$PATH
+export PATH=${VIRTUAL_ENV:+$VIRTUAL_ENV/bin:}/opt/homebrew/bin:$PATH   # an activated venv's python3 first (yaml, sqlglot)
 : "${PROFILE:?}" "${CATALOG:?}"
 [ -n "${LIMA:-}" ] || : "${VM_IP:?set VM_IP (a cloud VM) or LIMA (a local Lima instance with Podman)}"
 SOURCE=${SOURCE:-crdb}

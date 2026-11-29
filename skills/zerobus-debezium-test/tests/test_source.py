@@ -3,8 +3,11 @@ and T, in the shell's order, with no password on a command line.
 
     python3 -m unittest skills/zerobus-debezium-test/tests/test_source.py
 """
+import base64
+import io
 import os
 import re
+import tarfile
 import sys
 import unittest
 
@@ -119,7 +122,9 @@ class Start(unittest.TestCase):
         src, vm = run("mysql", "--empty")
         self.assertIn("--gtid-mode=ON", vm.calls[0][0])
         self.assertFalse(vm.has(r"fill\.py"))
-        self.assertTrue(vm.has(r"base64 -d \| tar -xf -"))                       # the scripts are there for the export
+        copy = vm.calls[vm.index(r"base64 -d \| tar -xf -")][1]                  # the scripts are there for the export
+        names_in = tarfile.open(fileobj=io.BytesIO(base64.b64decode(copy))).getnames()
+        self.assertTrue({"fill.py", "sq.py", "export.py", "dbapi.py"} <= set(names_in))   # dbapi: fill's connect
         self.assertIsNone(src.dbs[0].t_ns)
 
     def test_sqlserver_capture_and_lsn_in_the_sources_database(self):

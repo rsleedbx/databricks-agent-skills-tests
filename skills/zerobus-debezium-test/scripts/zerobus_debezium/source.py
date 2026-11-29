@@ -161,6 +161,15 @@ def model_ddl(model_yaml: str, sf: float, engine: str, empty: bool = False) -> t
     return shaped, expected, text, run
 
 
+def _bundle():
+    """lfc-source-datagen's bundle.py: what the generator needs beside it (dbapi.py too)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lfc_datagen_bundle", os.path.join(DATAGEN, "..", "bundle.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _schema(engine: str, db: str) -> str:
     return {"cockroachdb": "public", "sqlserver": "dbo", "informix": "informix",
             "oracle": db.upper(), "db2": db.upper()}.get(engine, db)
@@ -262,8 +271,10 @@ class Run:
     def datagen_copy(self) -> None:
         """lfc-source-datagen's scripts and the password file onto the host (the fill's and sq.py's /dg, /pw)."""
         buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            tar.add(DATAGEN, arcname=".", filter=lambda t: None if "__pycache__" in t.name else t)
+        with tarfile.open(fileobj=buf, mode="w") as tar:   # the bundle's python/ (fill.py, sq.py, export.py, dbapi.py)
+            for name, full in _bundle().members():
+                if name.startswith("python/"):
+                    tar.add(full, arcname=name[len("python/"):])
         pw = "echo unused >" if self.e == "cockroachdb" else f"cp {self.rd}/src.pw"
         self.vm(f"umask 077; mkdir -p {self.rd}/datagen && base64 -d | tar -xf - -C {self.rd}/datagen "
                 f"&& {pw} {self.rd}/datagen.pw", base64.b64encode(buf.getvalue()).decode())
