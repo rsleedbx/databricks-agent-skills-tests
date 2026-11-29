@@ -293,7 +293,7 @@ def export_snapshot(v: Vm) -> None:
             raise Stop(f"column lists for EXPORT in {db.database}: {len(stmts)} of {len(v.tables)}")
         try:
             v.src("".join(stmts))
-        except RuntimeError as x:
+        except (RuntimeError, OSError) as x:
             raise Stop(f"EXPORT in {db.database} failed: {str(x)[:200]}") from None
     v.use(1)
     raw = v.go(f"{v.P} exec {v.n.source} sh -c 'mkdir -p /cockroach/cockroach-data/extern/snap && "
@@ -361,11 +361,11 @@ def start_producers(v: Vm, client_id: str) -> None:
                            v.go, v.rd, tpl, s.dbz_image, n.network, podman=v.P, wait_s=s.dbz_start_wait,
                            folder=f"{v.rd}/src{db.i}", seq="ts_ns", ready="POLLING_TASKS",
                            secrets={"@ZB_SECRET@": f"{v.rd}/zb.secret"})
+        v.producers.append(name)   # before its start: a start that fails leaves a container for cleanup
         try:
             d.start()
         except (RuntimeError, TimeoutError) as x:
             raise Stop(f"Debezium start for {db.database} failed: {x}") from None
-        v.producers.append(name)
 
 
 # --- bronze checks ---------------------------------------------------------------------------------------------------
@@ -407,7 +407,7 @@ def probe(v: Vm, cond: str) -> bool:
         try:
             if int(v.one(f"SELECT COUNT(*) FROM {v.LOGQ} WHERE {cond}") or 0) >= 1:
                 return True
-        except RuntimeError:
+        except (RuntimeError, OSError):
             pass
         time.sleep(5)
     return False
@@ -426,7 +426,7 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
                      "--manifest", v.file(f"m{n}{part}-{db.i}.json"))
         try:
             v.src(sql)
-        except RuntimeError as x:
+        except (RuntimeError, OSError) as x:
             v.claim(f"workload-{n}{'' if part == 'before' else '-' + part}", False,
                     f"the round's changes failed on CockroachDB, {db.database}: {str(x)[:200]}")
     v.use(1)
@@ -550,7 +550,7 @@ def snapshot_phase(v: Vm) -> None:
     v.link(f"connection {v.conn}", f"{v.api.host}/explore/connections/{v.conn}")
     try:
         fetch_schemas(v)
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.claim("schema-from-connection", False, str(x)[:300])
         raise Stop("schema-from-connection", 1) from None
     v.claim("schema-from-connection", True, f"remote_query on a POSTGRESQL connection, each source, then "
@@ -700,7 +700,7 @@ def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
     if v.gold:
         try:
             v.wh.sql(v.gold_sql, catalog=v.s.catalog, schema=v.n.schema)
-        except RuntimeError as x:
+        except (RuntimeError, OSError) as x:
             return "GOLD_FAILED", str(x)[:300]
     return "COMPLETED", ""
 
@@ -738,7 +738,7 @@ def each(v: Vm, name: str, what: str, fn, *args) -> None:
         v.use(db.i)
         try:
             ok, r = fn(v, *args)
-        except RuntimeError as x:
+        except (RuntimeError, OSError) as x:
             ok, r = False, f"the check's query failed: {str(x)[:300]}"
         if not ok:
             v.use(1)
@@ -775,7 +775,7 @@ def gold(v: Vm, rnd) -> None:
     v.use(1)
     try:
         got = v.qtsv(f"SELECT * FROM {v.T}.{v.gold}")
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.claim(f"gold-{rnd}", False, f"{v.gold} not read: {str(x)[:300]}")
         return
     a, b = sorted_lines("\n".join(a)), sorted_lines(got)
@@ -787,7 +787,7 @@ def refresh_observed(v: Vm, rnd) -> None:
     if v.gold:
         try:
             r = " ".join(map(str, v.q(REFRESH_SQL.format(gold=f"{v.T}.{v.gold}"))[0]))
-        except (RuntimeError, IndexError) as x:
+        except (RuntimeError, OSError, IndexError) as x:
             r = str(x)[:200]
         v.observe(f"gold-refresh-{rnd}", f"update {rnd}: {r}")
 
@@ -829,7 +829,7 @@ def drift_rows(v: Vm, t: str, prefix: str) -> list[str]:
     try:
         return [r[0] for r in v.q(f"SELECT CONCAT(kind, ':', col) FROM {v.T}.schema_drift WHERE tbl = '{t}' AND "
                                   f"_source = '{prefix}' ORDER BY 1")]
-    except RuntimeError:
+    except (RuntimeError, OSError):
         return []
 
 
@@ -847,7 +847,7 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
                              f"{' '.join(d) or 'nothing'})")
     try:
         fetch_schemas(v, evolve=True)
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.claim(f"evolve-{n}", False, f"the schemas didn't come through again: {str(x)[:300]}")
         return
     changed = v.read("changed.txt").split()
@@ -897,7 +897,7 @@ def silver_rounds(v: Vm) -> None:
     prod = " ".join(v.producers)
     try:
         v.go(f"{v.P} kill {prod} >/dev/null && {v.P} start {prod} >/dev/null")
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.claim("retry-restart", False, f"producer restart failed: {str(x)[:200]}")
     time.sleep(40)
     round_(v, 3, "after")
@@ -938,7 +938,7 @@ def move(v: Vm) -> None:
     mv = v.s.move_table or v.nodedup
     try:
         make_fanout(v, f"{v.T}.cdc_log_{{table}}", f"{v.vol}/_fanout_move", mv)
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.claim(f"move-{mv}", False, f"fan-out job create failed: {str(x)[:200]}")
         return
     v.merge_extra += ["--bronze-table", f"{mv}=cdc_log_{mv}"]
@@ -946,7 +946,7 @@ def move(v: Vm) -> None:
     a = v.one(f"SELECT COUNT(*) FROM {v.LOGQ} WHERE substring_index(destination, '.', -1) = '{mv}'")
     try:
         b = v.one(f"SELECT COUNT(*) FROM {v.T}.cdc_log_{mv}")
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         b = str(x)[:100]
     v.claim(f"move-{mv}", st == "COMPLETED" and a == b,
             f"{mv} moved to its own bronze, cdc_log_{mv} (fan-out --tables {mv}, from the log's beginning: {b} of {a} "
@@ -974,14 +974,18 @@ def round4(v: Vm) -> None:
     v.use(1)
     try:
         v.src(alter(v, 4, "ddl", "a4.json"))
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.observe("schema-add-ddl", f"the ALTER failed on CockroachDB: {str(x)[:200]}")
     with open(v.file("a4.json")) as f:
         a4 = json.load(f)
     t, c, d = a4["table"], a4["column"], a4["default"]
     pre = v.destp[1]
     time.sleep(15)
-    v.src(alter(v, 4, "after"))
+    try:
+        v.src(alter(v, 4, "after"))
+    except (RuntimeError, OSError) as x:
+        v.claim("schema-new-column-bronze", False, f"the change after the ALTER failed: {str(x)[:300]}")
+        return
     ok = probe(v, f"({a4['probe']}) AND destination LIKE '{pre}.%'")
     r = " ".join(map(str, v.q(f"SELECT COUNT(*), COUNT_IF(value:after:{c}::STRING = '{d}') FROM {v.LOGQ} WHERE "
                               f"destination = '{pre}.{t}' AND value:after:{c} IS NOT NULL")[0]))
@@ -1010,14 +1014,19 @@ def round5(v: Vm) -> None:
     v.use(i)
     try:
         v.src(alter(v, 5, "ddl", "a5.json"))
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.observe("schema-change-ddl", f"the ALTERs failed on CockroachDB: {str(x)[:200]}")
     with open(v.file("a5.json")) as f:
         a5 = json.load(f)
     t, x5, p5 = a5["table"], a5.get("drop") or "", a5["probe"]
     c5 = (a5.get("retype") or {}).get("column") or ""
     time.sleep(15)
-    v.src(alter(v, 5, "after"))
+    try:
+        v.src(alter(v, 5, "after"))
+    except (RuntimeError, OSError) as x:
+        v.claim("drift-recorded-5", False, f"the change after the ALTERs failed: {str(x)[:300]}")
+        v.use(1)
+        return
     if p5 is not True and p5 != "true":
         probe(v, f"({p5}) AND destination LIKE '{v.destp[i]}.%'")
     if x5:
@@ -1068,7 +1077,7 @@ def cleanup(v: Vm) -> None:
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {shlex.quote(v.rd)}; true")
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({'|'.join([n.source, *v.producers])})$' "
                     f"|| true").strip()
-    except RuntimeError as x:
+    except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
                      ("jobs", lambda: [jobs.delete_job(v.api, j) for j in [*v.merge_jobs, v.fanout_job] if j]),
@@ -1141,6 +1150,11 @@ def main(argv: list[str] | None = None) -> int:
         rc = x.rc
     except KeyboardInterrupt:
         rc = 130
+    except Exception as x:  # noqa: BLE001 -- an unexpected end: said, the report and cleanup still run
+        import traceback
+        traceback.print_exc()
+        v.claim("run", False, f"stopped by {type(x).__name__}: {str(x)[:300]}")
+        rc = 1
     finally:
         out = report(v)
         print(out)
