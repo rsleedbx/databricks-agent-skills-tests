@@ -18,7 +18,7 @@ A CDC or query-based test needs a steady trickle of inserts, updates and deletes
 | Oracle | `DBMS_LOCK.ALLOCATE_UNIQUE` + `DBMS_LOCK.REQUEST(h, DBMS_LOCK.X_MODE, 60, TRUE)` (released at `COMMIT`; needs `EXECUTE ON DBMS_LOCK`) |
 | Db2 | `LOCK TABLE <table> IN EXCLUSIVE MODE;` inside the compound statement (Db2 has no named lock; this one is held to the statement's commit) |
 
-A fixed row order (`ORDER BY dt, pk`) without the lock keeps the window at *B* rows, since overlapping runs pick the same rows, but each run still updates them: CDC sees every update (8 overlapping runs: 10 rows, 80 updates).
+A fixed row order (`ORDER BY dt, pk`) without the lock keeps the window at *B* rows, since overlapping runs pick the same rows, but each run still updates them: CDC sees every update (with several overlapping runs, each one updates the same rows again; the counts are in internal notes).
 
 ## Run it from Databricks
 
@@ -172,12 +172,14 @@ PostgreSQL also runs a function's side effects inside a `SELECT` (the slot above
 
 2026-10-31, Databricks serverless (environment 4), PostgreSQL 16, MySQL 8.4, SQL Server 2022 and Oracle Database 23 Free in containers on one VM, all four at once; Db2 11.5.9 (container, no TLS: the image serves plain TCP) the same day, on its own. Drivers: PostgreSQL 42.7.4, MySQL Connector/J 9.1.0, mssql-jdbc 12.8.1.jre11, ojdbc11 23.5.0.24.07, IBM JCC 11.5.9.0. Tables of 100 rows, all outside the window; B = 10; a 2-second wait inside each run (between reading the budget and the update) to make the overlap certain.
 
+The counts behind each row are in internal notes. What they showed, with *B* the cap:
+
 | Run | Rows in the window | Updates run |
 |---|---|---|
-| Capped, 3 actions in a row, all engines | 10 | 10 |
-| Fixed `UPDATE ... LIMIT 10`, 3 actions (PostgreSQL) | 30 | 30 |
-| Capped, a failing read retried 4 times (PostgreSQL) | 10 | 10 |
-| Capped, 8 overlapping tasks, no lock | 40 to 80 | 80 |
-| Capped, 8 overlapping tasks, lock, all engines | 10 | 10 |
-| Capped, 64 tasks (8 at a time) on the first four engines at once, lock | 10 (19 to 28 in total over the 2 minutes the queued runs took) | 20 to 30 |
-| Delete + insert, then update, lock, 3 actions then 8 tasks (PostgreSQL) and then 64 tasks (all engines) | 10: 5 deleted and replaced, 5 updated | 5 |
+| Capped, 3 actions in a row, all engines | *B* | *B* |
+| Fixed `UPDATE ... LIMIT B`, 3 actions (PostgreSQL) | a multiple of *B* | the same multiple |
+| Capped, a failing read retried (PostgreSQL) | *B* | *B* |
+| Capped, overlapping tasks, no lock | more than *B* | more than *B* (overlapping runs update the same rows again) |
+| Capped, overlapping tasks, lock, all engines | *B* | *B* |
+| Capped, many tasks (a few at a time) on the first four engines at once, lock | *B* while the runs overlapped; the queued runs added rows over the whole run | more than *B* over the whole run, each action within its cap |
+| Delete + insert, then update, lock, 3 actions then many tasks (PostgreSQL) and then more (all engines) | *B*: part deleted and replaced, the rest updated | the updated part |

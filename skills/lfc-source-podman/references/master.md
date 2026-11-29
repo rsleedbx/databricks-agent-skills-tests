@@ -19,7 +19,7 @@ podman run -d --name <container> -v $D/run-1:/var/lib/postgresql/data:Z ... dock
 
 When the test is done, stop the container (`podman stop -t 60 <container>; podman rm <container>`), then either throw the clone away (`rm -rf $D/run-1`) or keep it as a new master (`mv $D/run-1 $D/masters/$NAME-v2`).
 
-- **Clone speed depends on the VM's filesystem.** Podman machine on macOS (Fedora CoreOS) has an XFS `/var` with reflinks: a 510 MB Postgres master cloned in 0.03 s. Lima's default disk is ext4, so `--reflink=auto` falls back to a full copy.
+- **Clone speed depends on the VM's filesystem.** Podman machine on macOS (Fedora CoreOS) has an XFS `/var` with reflinks: a Postgres master cloned in a fraction of a second. Lima's default disk is ext4, so `--reflink=auto` falls back to a full copy.
 - **Keep the master and its clones on the same filesystem** (both under `$D`). Reflinks can't cross filesystems; `/tmp` is tmpfs on Podman machine.
 - **Always stop the database cleanly** before cloning, keeping, or deleting its files.
 - Use `:Z` on the volume: Podman machine enforces SELinux, and without it the database can't open its data directory.

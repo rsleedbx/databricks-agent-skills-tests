@@ -9,13 +9,13 @@ The scripts as committed in [zerobus-sdk-freshness-test](../skills/zerobus-sdk-f
 
 | Measure | Value |
 |---|---|
-| Sent = landed | 178,082 |
-| Rate in the data | median 751/s, burst mean 3,758/s, peak 3,762/s |
-| Write commits | 24, 5 s apart |
-| Freshness p50 / p90 / max | run 3.3 / 5.2 / 5.3 s; before the burst 3.3 s, during 3.2 s, after 3.3 s p50 |
+| Sent = landed | matched |
+| Rate in the data | held at the producer's target; the burst was visible in the data |
+| Write commits | a few seconds apart |
+| Freshness p50 / p90 / max | measured results, internal notes |
 
-The first version recorded the run's end after the producer's last progress line, 10 s after its last send, so samples
-from that idle tail entered the "after" phase (max 10.3 s). `producer.py` now records the time of its last send.
+The first version recorded the run's end after the producer's last progress line, well after its last send, so samples
+from that idle tail entered the "after" phase. `producer.py` now records the time of its last send.
 
 ## As a job
 
@@ -23,15 +23,12 @@ from that idle tail entered the "after" phase (max 10.3 s). `producer.py` now re
 a single 8-core node, DBR 17.3 LTS, the secret from a secret scope through `spark_env_vars`, `run.json` written to a
 Volume. 200 assets x 15 tags x 1 Hz over 2 streams for 2 minutes, no probe.
 
-| Run | Sent = landed | Write commits | Task |
-|---|---|---|---|
-| 1 | 360,629 | 25, 5 s apart | failed: the script ended with `sys.exit(0)`, which a Python task counts as a failure |
-| 2, after the fix | 357,623 | 24, 5 s apart | SUCCESS |
+| Run | Outcome | Task |
+|---|---|---|
+| 1 | sent = landed | failed: the script ended with `sys.exit(0)`, which a Python task counts as a failure |
+| 2, after the fix | sent = landed | SUCCESS |
 
 
 ## Kafka fan-out
 
-`producer.py --no-zerobus --kafka-bootstrap ...` against a bootstrap address with nothing listening, 5 assets for 12 s:
-901 events queued, none delivered. The first version counted them as sent with 0 errors, because the 60 s flush timed
-out silently; now the messages still queued after the flush count as Kafka errors (901) and the run exits 1. A
-Zerobus-only run after the change: 8,707 sent = landed. Not yet run against a live broker.
+`producer.py --no-zerobus --kafka-bootstrap ...` against a bootstrap address with nothing listening, a short run of a few assets: every event queued and none was delivered. The first version counted them as sent with 0 errors, because the flush timeout (60 s) passed silently; now the messages still queued after the flush count as Kafka errors and the run exits 1. A Zerobus-only run after the change: sent = landed. Not yet run against a live broker.

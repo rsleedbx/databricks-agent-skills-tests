@@ -131,7 +131,7 @@ WantedBy=multi-user.target
 
 `systemctl enable --now podman-restart lfc-jfs` (the Redis container runs with `--restart=always`).
 
-YugabyteDB binds its YSQL port to its advertise address only, so `up` gives its container a static address on the Podman network, `10.88.200.<port - 30000 + 10>` (10.88.200.10 for port 30000): keep that range free of other containers on the VM. Db2's first start takes about two minutes; `up` waits for its setup to finish (15 minutes at most).
+YugabyteDB binds its YSQL port to its advertise address only, so `up` gives its container a static address on the Podman network, `10.88.200.<port - 30000 + 10>` (10.88.200.10 for port 30000): keep that range free of other containers on the VM. Db2's first start is slow; `up` waits for its setup to finish (15 minutes at most).
 
 ## Connect from a workspace
 

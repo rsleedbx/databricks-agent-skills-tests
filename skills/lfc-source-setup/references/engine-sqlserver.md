@@ -378,7 +378,7 @@ SELECT 1 FROM sys.database_principals WHERE name = '<lfc_user>';
 
 ### Query-Based Cursor on datetime2(7)
 
-**Symptom:** A query-based pipeline with a `datetime2(7)` cursor missed rows whose seventh fractional digit changed: 0 of 3 arrived, while the same data with a `datetime2(6)` cursor arrived 2 of 2. The update COMPLETED (tested 2026-10-25, SQL Server 2022 CU27, one run).
+**Symptom:** A query-based pipeline with a `datetime2(7)` cursor missed rows whose seventh fractional digit changed, while the same data with a `datetime2(6)` cursor arrived in full. The update COMPLETED (tested 2026-10-25, SQL Server 2022 CU27, one run; counts: internal notes).
 
 **Fix:** Use a `datetime2(6)` or lower cursor until the case is checked.
 
@@ -386,7 +386,7 @@ SELECT 1 FROM sys.database_principals WHERE name = '<lfc_user>';
 
 **Symptom:** Two cases, tested 2026-10-25 on SQL Server 2022 CU27 (Developer, scaled down):
 - The query governor cost limit (`sp_configure 'query governor cost limit'`) refused the snapshot's full read at compile with error 8649 (estimated cost 91); nothing ran.
-- A Resource Governor `REQUEST_MAX_CPU_TIME_SEC` of 1 ended a 10,000,000-row keyless snapshot early. The update reported COMPLETED with 3,574,695 rows and no error event.
+- A Resource Governor `REQUEST_MAX_CPU_TIME_SEC` of 1 ended a 10,000,000-row keyless snapshot early. The update reported COMPLETED with fewer rows than the source and no error event.
 
 Both limits count compile cost or CPU time, not elapsed time.
 
@@ -420,9 +420,9 @@ Both limits count compile cost or CPU time, not elapsed time.
 
 **Fix:** Keep `VIEW DATABASE STATE` on the ingestion login, and check the new row's count after each schema change. Whether a full refresh recovers the row wasn't tested.
 
-### Change Tracking With Many Tables: Each Table Read About Every 17 s
+### Change Tracking With Many Tables: Each Table Read Periodically
 
-**Symptom:** With 150 change-tracking tables in one gateway, a table changed every 2 s was read every 16.6-18.5 s, up to 10 rows a read, and changes lagged 11-12 s (p50) to 20 s from commit to the gateway's staged change. Idle tables lagged 2-20 s. Every change arrived; no table was starved (tested 2026-10-26, SQL Server 2022 CU27-GDR, one run).
+**Symptom:** With 150 change-tracking tables in one gateway, a table changed every 2 s was read only periodically, several rows a read, and changes lagged commit by seconds to tens of seconds (measured ranges: internal notes). Idle tables lagged longer. Every change arrived; no table was starved (tested 2026-10-26, SQL Server 2022 CU27-GDR, one run).
 
 **Fix:** None tested. To measure a read interval, insert a new key per change: change tracking returns one net change per key between reads, so updating one row again and again shows one change per read. Compare at your table count before splitting the tables over gateways.
 
@@ -508,4 +508,4 @@ Harness mistakes from the 2026-10-25 round. Each one made a case invalid, not a 
 - **Enable CDC on the database first:** run `sys.sp_cdc_enable_db` before the utility's CDC setup. Without it the setup creates no `lakeflow_` capture instance.
 - **Read effective permissions back after every GRANT or REVOKE:** `EXECUTE AS LOGIN = '<login>'; SELECT permission_name FROM fn_my_permissions(NULL, 'DATABASE'); REVERT;`. `CONCAT_WS` needs at least three arguments, which is what broke the listing in that round. A schema-level grant still covers a table after a table-level REVOKE.
 - **Match a literal `_` in `LIKE` with `[_]`:** an `ESCAPE` clause with more than one character fails with Msg 506.
-- **Lag can read healthy with an empty destination:** an integrated pipeline showed lag 5 seconds and zero pending snapshots for about 5 hours while its destination tables had 0 rows (tested 2026-10-25, 450 tables, SQL Server 2022). Count the destination rows and read the table's history: `DESCRIBE HISTORY` showed MERGE versions with `numTargetRowsInserted` 0. The grant had been added after a failed first start, so the cause isn't isolated; the gateway's snapshot events show whether rows were read.
+- **Lag can read healthy with an empty destination:** an integrated pipeline showed a healthy-looking lag and zero pending snapshots for a long time while its destination tables had no rows (tested 2026-10-25, 450 tables, SQL Server 2022). Count the destination rows and read the table's history: `DESCRIBE HISTORY` showed MERGE versions with `numTargetRowsInserted` 0. The grant had been added after a failed first start, so the cause isn't isolated; the gateway's snapshot events show whether rows were read.

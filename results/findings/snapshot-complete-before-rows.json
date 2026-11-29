@@ -23,7 +23,7 @@
   },
   "found": {
     "date": "2026-10-25",
-    "by": "expected-entry test round 2026-10-25: four engines, seven occurrences"
+    "by": "expected-entry test round 2026-10-25: four engines, several occurrences"
   },
   "symptom": "Most cases show no error event. The destination was short after COMPLETED in seven occurrences across the engines; a second plain update completed five of them.",
   "cause": "Not established. The update may run ahead of the gateway's snapshot or flows.",

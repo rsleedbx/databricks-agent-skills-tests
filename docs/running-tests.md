@@ -66,7 +66,7 @@ files its code references, a bin tool to the whole repo. The checks that pass fi
 run or skip together. A check that names no repo path always runs, as do the `bash -n` loops (milliseconds each).
 Passes are kept outside the repo (one ledger per checkout in `~/.cache/test-skip/`; `TEST_SKIP_DIR` moves it), so CI and a fresh
 checkout run everything. `TEST_SKIP_AGAIN=1 bin/test_scripts.py` runs every check. On 2026-11-20 a run with nothing
-changed took 33 s instead of 3 min 15 s.
+changed finishes in a small fraction of a full run (measured results: internal notes).
 
 The live runs skip what didn't change too:
 - `run.py` (and so `bin/run_batch.py` and `bin/run_matrix.py`): a tag and its follow-up turns run only when their
@@ -80,7 +80,7 @@ With databases, it fills TPC-C and the TPC-H spec schema on each engine (schemas
 
 ## Schema-change tests
 
-Each script answers one schema-evolution question by running it on a fresh source database, prints one PASS or FAIL row per claim, and deletes everything it created. First: does `ADD COLUMN` on SQL Server need a full refresh (about 25 minutes). See [lfc-schema-change-test](../skills/lfc-schema-change-test/SKILL.md) for what it needs and the command; it also has a prompt to hand the rerun to a coding agent.
+Each script answers one schema-evolution question by running it on a fresh source database, prints one PASS or FAIL row per claim, and deletes everything it created. First: does `ADD COLUMN` on SQL Server need a full refresh (measured results: internal notes). See [lfc-schema-change-test](../skills/lfc-schema-change-test/SKILL.md) for what it needs and the command; it also has a prompt to hand the rerun to a coding agent.
 
 ## Guidance tests
 

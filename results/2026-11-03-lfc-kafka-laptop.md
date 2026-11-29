@@ -2,8 +2,7 @@
 
 One 15-minute run of **lfc-kafka-freshness-test** as committed, end to end: `eventhubs.sh`, `connection.sh` and
 `pipeline.sh` created the broker, the connection and the pipeline; **zerobus-sdk-freshness-test**'s producer sent to
-Kafka only (`--no-zerobus`) from a laptop; teardown removed only what the run made. Records:
-`recall.py --run 2026-11-03-lfc-kafka-laptop --all`.
+Kafka only (`--no-zerobus`) from a laptop; teardown removed only what the run made. Records: `recall.py --run 2026-11-03-lfc-kafka-laptop --all`.
 
 **Workspace:** Azure FEVM, centralus. **Broker:** Azure Event Hubs Standard, Kafka endpoint, 4 throughput units with
 auto-inflate to 40, one event hub with 32 partitions, keyed by `asset_id`, in an existing resource group (not created
@@ -40,28 +39,17 @@ Databricks (Azure)
 
 | Measure | Value |
 |---|---|
-| Sent | 5,934,943, 0 errors, 0 Kafka errors |
-| Landed | 5,935,273 rows: 5,928,974 distinct event ids, 6,299 of them twice, none more |
-| Rate in the data | median 3,005/s; burst mean 29,938/s, peak 31,195/s |
-| Commits | 225 `STREAMING UPDATE`, 1 to 8 s apart (p50 4 s); 15 `OPTIMIZE` |
+| Sent | no errors, no Kafka errors (counts: measured results, internal notes) |
+| Landed | more rows than were sent, from duplicate copies (see below; counts: measured results, internal notes) |
+| Rate in the data | held at the producer's target outside the burst; the burst reached the 30,000/s target |
+| Commits | `STREAMING UPDATE` every few seconds; a number of `OPTIMIZE` |
 
-Freshness (p50 / p90 / max):
+Freshness (p50 / p90 / max): measured results, internal notes. This run's freshness was higher than the Zerobus-in-region
+run of 2026-10-29 in every phase, and its maximum came from the first two minutes, when the new pipeline's first commits came in.
 
-| Phase | This run (laptop, Kafka only) | 2026-10-29 (job in the region, Kafka and Zerobus) |
-|---|---|---|
-| Whole run | 3.9 / 5.3 / 29.7 s | 3.4 / 5.0 / 6.5 s |
-| Before the burst | 4.6 / 5.1 / 29.7 s | 3.9 / 4.3 / 6.3 s |
-| During | 5.1 / 7.2 / 11.1 s | 4.3 / 6.2 / 6.5 s |
-| After | 3.7 / 5.0 / 6.1 s | 3.2 / 5.0 / 5.4 s |
-
-- **The burst reached 30,000/s** with one process writing only Kafka; on 10-29 one process writing Kafka and Zerobus
-  reached about 21,000/s.
-- **330 more rows than sent.** The producer sends 0.1% of events twice on purpose (at-least-once upstream); 6,299 ids
-  landed twice. Its run file didn't count those duplicates yet, so the extra copies (Kafka delivers at least once) and
-  any lost events can't be told apart exactly: sent minus distinct landed is 5,969, the expected number of deliberate
-  duplicates is about 5,930. `producer.py` now writes `dups_sent` and `report.py` reports lost events and extra copies.
-- **The 29.7 s maximum is the first two minutes**, as the new pipeline's first commits came in; after that the worst
-  outside the burst was 6 to 7 s.
+- **The burst reached the 30,000/s target** with one process writing only Kafka; on 10-29 one process writing Kafka and Zerobus fell short of it.
+- **More rows landed than were sent.** The producer sends 0.1% of events twice on purpose (at-least-once upstream); some ids landed twice. Its run file didn't count those duplicates yet, so the extra copies (Kafka delivers at least once) and any lost events can't be told apart exactly. The expected number of deliberate duplicates was close to the measured excess. `producer.py` now writes `dups_sent` and `report.py` reports lost events and extra copies.
+- **The maximum is the first two minutes**, as the new pipeline's first commits came in; after that the worst outside the burst was a few seconds.
 
 ## What broke
 

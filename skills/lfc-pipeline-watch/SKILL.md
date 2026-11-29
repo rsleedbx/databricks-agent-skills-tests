@@ -13,7 +13,7 @@ print(check(w, "<pipeline id>", since_ms=t0_ms, tables=["intpk", "dtix"]).line()
 watch(w, "<pipeline id>", since_ms=t0_ms, tables=["intpk", "dtix"], every=60)   # one line a minute
 ```
 
-A line: `update RUNNING; ready 1/2; waiting dtix; failed dtix: <its error> staging 187 files 3,412,123 B`.
+A line: `update RUNNING; ready 1/2; waiting dtix; failed dtix: <its error> staging <files> files <bytes> B`.
 
 | Signal | From | Means |
 |---|---|---|
@@ -26,6 +26,6 @@ A line: `update RUNNING; ready 1/2; waiting dtix; failed dtix: <its error> stagi
 
 Flow names it reads: `<catalog>.<schema>.<table>_cdc_flow`, `extractor_<...>_<table>_snapshot_flow`, `[applier_]<catalog>_<schema>_<table>_{snapshot|cdc}_flow`. Pass `tables` for names with `_` in them (the longest table the flow ends with).
 
-Seen 2026-11-26 on e2 (lfcddemo): a SQL Server gateway `ready 2/2` with 256 staging files; a PostgreSQL gateway with both tables failed, `CDC is not enabled on table 'postgres.lfcddemo.intpk'`; one check of three gateways took 47 s, mostly listing staging.
+Seen 2026-11-26 on e2 (lfcddemo): a SQL Server gateway `ready 2/2` with many staging files; a PostgreSQL gateway with both tables failed, `CDC is not enabled on table 'postgres.lfcddemo.intpk'`; one check of three gateways was slow, mostly listing staging.
 
 Rows per run of an ingestion pipeline: the public skill databricks-lakeflow-connect's `rows_per_run.sql`.

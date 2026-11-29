@@ -6,7 +6,7 @@ Answer from this table; don't look the docs up. ✓ = tested on the engine (Post
 |---|---|---|---|---|
 | Columns per table | **1,600** ✓ (dropped columns still count) | **1,017** ✓ (the server's 4,096 is unreachable with InnoDB) | 1,024; 30,000 with sparse columns | 1,000; 4,096 with `MAX_COLUMNS = EXTENDED` (recent releases, 23ai/26ai) |
 | Row size | Must fit an 8 KB page: **8,160 bytes** ✓ in-row; long values move out of row (TOAST) | **65,535** bytes declared ✓; about **8,126** in-page ✓ (16 KB pages) | 8,060 bytes in-row; `varchar(max)` and row overflow move off-row | Rows larger than a block chain across blocks |
-| Rows in one `INSERT ... VALUES` | No fixed limit: 1M rows (8.9 MB of SQL) ✓ | Bounded by `max_allowed_packet` (**64 MB** default ✓, 1 GB max): 1M rows ✓ | **1,000** (more only in a `VALUES` derived table) | One row per `VALUES` before 23ai (use `INSERT ALL` or `UNION ALL` from `DUAL`); 23ai allows several |
+| Rows in one `INSERT ... VALUES` | No fixed limit: 1M rows ✓ | Bounded by `max_allowed_packet` (**64 MB** default ✓, 1 GB max): 1M rows ✓ | **1,000** (more only in a `VALUES` derived table) | One row per `VALUES` before 23ai (use `INSERT ALL` or `UNION ALL` from `DUAL`); 23ai allows several |
 | Bind parameters | 65,535 | 65,535 | 2,100 per call | — |
 | Identifier length | 63 bytes | 64 characters | 128 characters | 128 bytes (30 before 12.2) |
 | Row generator | `generate_series` | Recursive CTE (`cte_max_recursion_depth`, default 1,000) | `GENERATE_SERIES` (2022+, compatibility level 160); recursive CTE (`MAXRECURSION` 100 default, up to 32,767 or 0) | `CONNECT BY LEVEL <= n` from `DUAL`; recursive `WITH` |

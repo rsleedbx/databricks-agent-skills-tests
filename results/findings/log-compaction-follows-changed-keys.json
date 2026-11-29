@@ -13,7 +13,7 @@
     "date": "2026-11-28",
     "by": "lfc-log-silver tests/live_checkpoint_cost.py on a serverless warehouse: a 100,000-row snapshot table and a silver view over it and the log"
   },
-  "symptom": "Hot keys (1,000 keys x 100 updates, 10 last changes deletes): log 100,010 -> 1,000 rows, 525 KB -> 10 KB, the view's read 605 KB -> 91 KB, same count and SUM(hash(*)). Spread keys (100,000 keys once): 100,000 rows before and after, nothing cut",
+  "symptom": "Hot keys (1,000 keys x 100 updates, 10 last changes deletes): the log shrank to one row per live key, and the view's read shrank with it, same count and SUM(hash(*)). Spread keys (100,000 keys once): every row kept before and after, nothing cut",
   "cause": "A view takes each key's newest change over the snapshot, so every earlier change of a key is never read into its rows",
   "effect": "Compaction costs and saves in proportion to the repeats in the log, not to the table; a log of mostly distinct keys needs a checkpoint, not compaction",
   "fix": "Compact a table's log when its events far outnumber its distinct changed keys; checkpoint when the distinct changed keys pass the share of rows"

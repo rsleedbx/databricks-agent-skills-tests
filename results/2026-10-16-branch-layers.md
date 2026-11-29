@@ -4,14 +4,14 @@ Can a large master database live in object storage and be branched per test, lik
 
 | Engine | rclone pull + XFS reflink | `juicefs clone -p` | Reflink isolation (master checksum unchanged after a write on the clone) |
 |---|---|---|---|
-| SQL Server 2022 | ✅ owners restored after pull | ✅ | ✅ 0 MB clone |
+| SQL Server 2022 | ✅ owners restored after pull | ✅ | ✅ clone takes no extra space |
 | Oracle 23ai Free | ✅ | ✅ | ✅ |
 | Db2 11.5 | ✅ needs `.lfc-dirs` (setgid, setuid) | ✅ | ✅ |
 | CockroachDB 25 | ✅ `--links` | ✅ | ✅ |
 | YugabyteDB 2025 | ✅ `--links`, owners | ✅ | ✅ |
-| PostgreSQL 16 (30M rows) | ✅ | ✅ 0.1-0.3 s | ✅ (earlier test) |
+| PostgreSQL 16 (30M rows) | ✅ | ✅ clone is near-instant | ✅ (earlier test) |
 
-Performance (Postgres, pgbench 8 clients): JuiceFS 234 TPS (223 with durability off), XFS reflink clone 514 (864 with durability off). Snapshot-style full read of a 3.8 GB table: JuiceFS from Blob 17-20 s, local XFS on the 32 GB P4 SSD 38-46 s, in memory 12 s: Blob beat the small SSD.
+Performance (Postgres, pgbench 8 clients): JuiceFS was well below the XFS reflink clone on write-heavy work, and the gap was wider with durability off. Snapshot-style full read of a 3.8 GB table: JuiceFS from Blob was faster than local XFS on the small 32 GB SSD, and the in-memory read was fastest (measured results: internal notes).
 
 Rejected: SeaweedFS (no copy-on-write; a branch is a full copy). `cp --reflink` on a JuiceFS mount: `Operation not supported` (use `juicefs clone`).
 

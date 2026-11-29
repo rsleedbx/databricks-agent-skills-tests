@@ -26,7 +26,7 @@ environment:
   - The DDL-capable LogMiner mode is inferred from behavior (FLOW_SCHEMA_CHANGED on compatible changes; the full-refresh error on a dropped primary key and on an added unique key). The pipeline settings
     were not read.
   - The recovery area filled at 10G while the archiver ran (ORA-19809, then ORA-00257). It was raised to db_recovery_file_dest_size 50G and the archiver was valid again.
-  - After the first restart the extractor stalled, with lag growing for about 60 minutes. The rename-table, drop-primary-key and add-unique cases needed a full refresh; the rename table was refreshed under
+  - After the first restart the extractor stalled, with lag growing for a long time. The rename-table, drop-primary-key and add-unique cases needed a full refresh; the rename table was refreshed under
     its old name and failed, the other two caught up.
   - After the catch-up the flow-schema-changed tables still showed their old shapes; their post-change rows had not landed at the last read (2026-10-27 00:48 UTC).
   - Drop table not run. The truncate update was still running at the last read, so its result is not final.

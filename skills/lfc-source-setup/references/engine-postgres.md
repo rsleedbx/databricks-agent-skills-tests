@@ -236,7 +236,7 @@ A replication slot tracks the decoder's position in the WAL stream. Create it be
 - The slot must use `pgoutput`, be `logical`, and live in the database the connection opens.
 - A slot that is lost or dropped isn't recreated, even by a full refresh: create it again by hand, then run the full refresh.
 - A dropped slot is reported as `CDC_NOT_ENABLED` ("Logical replication slot <name> doesn't exist with pgoutput plugin"), not as a deleted-slot error. A lost slot (WAL kept past `max_slot_wal_keep_size`) fails the next update with `INGESTION_GATEWAY_PG_SLOT_IS_INVALIDATED`. Tested 2026-10-25 on PostgreSQL 16.15.
-- Deleting the pipeline doesn't drop a slot it named: the slot was still listed 6 minutes after the delete (tested 2026-10-25, PostgreSQL 16.15). Drop it by hand once the pipeline is gone.
+- Deleting the pipeline doesn't drop a slot it named: the slot was still listed after the delete (tested 2026-10-25, PostgreSQL 16.15). Drop it by hand once the pipeline is gone.
 
 ```sql
 -- Connect as superuser, in the database the connection opens
@@ -322,7 +322,7 @@ ALTER TABLE public.dtix OWNER TO <lfc_user>;
 
 ### wal_level Is replica
 
-**Symptom:** The gateway fails with `INGESTION_GATEWAY_CDC_ERROR.CDC_NOT_ENABLED`: "CDC is not enabled on User <user> ... wal_level is set to 'replica'. It should be set to 'logical' for CDC to work." The ingestion update can sit in `INITIALIZING` for 20 minutes or more with no events (tested 2026-10-25, PostgreSQL 16.15).
+**Symptom:** The gateway fails with `INGESTION_GATEWAY_CDC_ERROR.CDC_NOT_ENABLED`: "CDC is not enabled on User <user> ... wal_level is set to 'replica'. It should be set to 'logical' for CDC to work." The ingestion update can sit in `INITIALIZING` for a long time with no events (tested 2026-10-25, PostgreSQL 16.15).
 
 **Fix:** Set `wal_level = logical`, restart (see Enable Logical Replication above), then start the update again.
 

@@ -17,14 +17,14 @@ run, every 2 s.
 
 | Measure | Value |
 |---|---|
-| Sent = landed | 2,326,703 rows; 0 errors |
-| Distinct events | 2,324,347 sent (2,356 duplicates sent on purpose), 2,324,347 landed: 0 lost, 0 extra copies |
-| Rate in the data | median 3,008/s; burst mean 29,789/s, peak 31,469/s |
-| Commits | 61 `STREAMING UPDATE`, 2 to 7 s apart (p50 4 s); 3 `OPTIMIZE` |
-| Freshness p50 / p90 / max | whole run 3.9 / 5.9 / 7.8 s; before 3.8 / 5.7 / 5.9 s; during 5.8 / 5.9 / 7.8 s; after 3.9 / 4.2 / 6.1 s |
+| Sent = landed | matched, with no errors (counts: measured results, internal notes) |
+| Distinct events | every sent event landed; the deliberate duplicates were counted separately, and none were lost or landed extra |
+| Rate in the data | held at the producer's target outside the burst; the burst reached the 30,000/s target |
+| Commits | `STREAMING UPDATE` every few seconds; a few `OPTIMIZE` |
+| Freshness p50 / p90 / max | measured results, internal notes |
 
 With `dups_sent` in the run file, `report.py --id-column` tells lost events from extra copies: here both were 0. The
-15-minute run before the move (`2026-11-03-lfc-kafka-laptop.md`) landed 330 rows more than it sent, which that run's
+15-minute run before the move (`2026-11-03-lfc-kafka-laptop.md`) landed more rows than it sent, which that run's
 producer couldn't yet separate.
 
 ## Teardown

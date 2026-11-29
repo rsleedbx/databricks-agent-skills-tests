@@ -53,7 +53,7 @@ files numbered from `0`, JSON lines, one change each. A record:
   logged it (all columns for a table with replica identity FULL, such as TPC-B's keyless `history`). Decimals come as
   strings, timestamps as `yyyy-MM-dd HH:mm:ss` text.
 - `cursor.sequence` is `<LSN high>/<LSN low>-<ordinal within the commit>`: it orders the changes. `timestamp` is the
-  source commit (ms), `extractionTimestamp` when the gateway read it: 7.7 ms later on average, 42 ms at most, here.
+  source commit (ms), `extractionTimestamp` when the gateway read it, a short lag later (the measured lag is in internal notes).
 - `txnID` groups a transaction's changes (514 transactions in 95 files here).
 
 To read a change as a row: pick `metadata/table_schemas/<uoid>/target_schema.<schemaVersion>.json`, map each

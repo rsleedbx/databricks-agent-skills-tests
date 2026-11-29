@@ -110,20 +110,20 @@ A TPC benchmark: `$PY $S/shape.py $S/../schemas/tpcc.yaml --sf 10 > shaped.yaml`
 
 **Not reproduced:** other relationships between columns (totals of lines, dates across tables), real text values, the physical order of rows. For TPC-H with the spec's dates across tables (ship = order + 1..121, commit = order + 30..90), prices and lines per order, which its `tpch-verify.sql` checks, use lfc-source-datagen's `scripts/tpc/tpc-schema.sh tpch`.
 
-## Measured (4 vCPUs, Podman VM, Postgres 16 and MySQL 8.4)
+## Results (4 vCPUs, Podman VM, Postgres 16 and MySQL 8.4)
 
-statschema's TPC schemas, built by this pipeline (TPC-C at 2 warehouses, the others at SF 0.1), every table at its target and every foreign key enforced:
+statschema's TPC schemas, built by this pipeline (TPC-C at 2 warehouses, the others at SF 0.1), every table at its target and every foreign key enforced. Building each one takes seconds to a few minutes per engine (measured timings: internal notes):
 
-| Schema | Tables | Rows | Postgres | MySQL |
-|---|---|---|---|---|
-| TPC-B | 4 | 20,002 | 3 s | 11 s |
-| TPC-C | 9 | 1,098,022 | 20 s | 48 s |
-| TPC-H | 8 | 866,030 | 16 s | 35 s |
-| TPC-DI | 18 | 102,567 | 4 s | 20 s |
-| TPC-DS | 24 | 3,834,794 | 35 s | 102 s |
-| TPC-E | 32 | 8,062,150 | not timed | 180 s |
+| Schema | Tables | Rows |
+|---|---|---|
+| TPC-B | 4 | 20,002 |
+| TPC-C | 9 | 1,098,022 |
+| TPC-H | 8 | 866,030 |
+| TPC-DI | 18 | 102,567 |
+| TPC-DS | 24 | 3,834,794 |
+| TPC-E | 32 | 8,062,150 |
 
-A customer-shaped copy: TPC-H at SF 1 on Postgres as the "customer" (`values=ranges`), copied at 1% (86,630 rows): every one of the 61 columns' null fraction, distinct count, and top frequency, all 11 histogram medians, and every table's rows match within tolerance. Replaying its 10 top queries: all 10 plan on the Postgres copy, 8 with the source's plan shape (the other 2 pick a nested loop or an index where 100× the data had a hash join or a scan); all 10 plan on a MySQL copy, 5 with the same shape (the engines differ).
+A customer-shaped copy: TPC-H at SF 1 on Postgres as the "customer" (`values=ranges`), copied at 1%: every one of the 61 columns' null fraction, distinct count, and top frequency, all 11 histogram medians, and every table's rows match within tolerance. Replaying its 10 top queries: they plan on the Postgres copy and mostly keep the source's plan shape (the rest pick a different join method or access path where the copy has far less data); on a MySQL copy they plan too, with fewer keeping the source's shape (the engines differ). Exact counts: internal notes.
 
 ## What changed from statschema
 
@@ -153,6 +153,6 @@ A customer-shaped copy: TPC-H at SF 1 on Postgres as the "customer" (`values=ran
   - Days and seconds since 1970: `DAYS()` and `MIDNIGHT_SECONDS` on Db2; `MDY()` and `TO_CHAR(x, '%H')` on Informix, kept out of sqlglot, which would rewrite the format.
   - The value list's nested `CASE` folded, as for T-SQL.
   - Oracle has no `TIME`: `TIMESTAMP(0)`.
-- **MySQL binary logs grow with every load** (25 GB filled a 50 GB test VM during this skill's tests): on a test container without a CDC reader, purge them (`PURGE BINARY LOGS BEFORE NOW()`) or set `binlog_expire_logs_seconds`; with CDC, size the disk for them.
+- **MySQL binary logs grow with every load** (during this skill's tests they filled a test VM's disk): on a test container without a CDC reader, purge them (`PURGE BINARY LOGS BEFORE NOW()`) or set `binlog_expire_logs_seconds`; with CDC, size the disk for them.
 - **Keys are renumbered** (a source's nation keys 0 … 24 become what the rules or codecs say), and every foreign key follows, so joins work the same.
 - **Text-key order:** a key's `n` must rise with its sort order (the resume probe reads the highest key); code lists are sorted, and digits and base 36 sort as numbers in byte order. A collation that sorts digits after letters breaks this.

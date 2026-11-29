@@ -21,21 +21,21 @@ options:
     breaks: []
     recovery: "none needed; a full refresh of the table (17 history runs during it) left the history correct"
     status: tested
-    evidence: scripts/sqlserver-history-snapshot.sh (6 of 6 claims)
+    evidence: scripts/sqlserver-history-snapshot.sh (claims passed)
   - name: AUTO CDC FROM SNAPSHOT on an SCD type 2 destination
     setup: {effort: 2, what: "one pipeline: history-snapshot-scd2.py (keys + the version's start)"}
     operate: {effort: 2, what: "run after each ingestion update and before a planned full refresh; full scan each run"}
     breaks: [a version made and replaced between two runs is lost if a full refresh comes first]
     recovery: "none needed; the guard fails a run that would read the emptied table"
     status: tested
-    evidence: scripts/sqlserver-scd2-history-snapshot.sh (7 of 7 claims, the source table on CDC)
+    evidence: scripts/sqlserver-scd2-history-snapshot.sh (claims passed, the source table on CDC)
   - name: Change feed into a log and AUTO CDC
     setup: {effort: 2, what: "one pipeline: audit-history.py, about 60 lines"}
     operate: {effort: 3, what: a recovery pipeline after every full refresh}
     breaks: [full refresh of the table (DELTA_SCHEMA_NOT_SET)]
     recovery: "new pipeline with backfill_from = the old schema; gap changes show only as the state at the refresh"
     status: tested
-    evidence: lfc-schema-change-test scripts/sqlserver-cdf-history-recovery.sh (6 of 6 claims)
+    evidence: lfc-schema-change-test scripts/sqlserver-cdf-history-recovery.sh (claims passed)
   - name: MERGE written by hand
     setup: {effort: 5, what: "your code for ordering, deletes and replays"}
     operate: {effort: 4, what: tombstones and replay rules you keep}

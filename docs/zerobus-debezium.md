@@ -9,12 +9,12 @@ Tested with CockroachDB v25.4.13 and Debezium Server 3.7.0.Final, on Podman on a
 | What was checked | Result (2026-10-20) |
 |---|---|
 | The snapshot stays out of the change log | ✅ No snapshot events; the feed starts at the snapshot time T |
-| Inserts, updates and deletes reach bronze | ✅ Each as one `create`, `update` or `delete` event, within about 1 s |
+| Inserts, updates and deletes reach bronze | ✅ Each as one `create`, `update` or `delete` event, promptly (latency: internal notes) |
 | Silver equals the source | ✅ Every row of every table, after the first changes and after a second round (two updates of one key, a delete and reinsert, a reinsert of a deleted key, a decimal update) |
 | Gold equals the source | ✅ After every round; the materialized view refreshes incrementally after the first update |
 | Debezium killed and restarted | ✅ The stream resumes, and silver and gold stay right. The restart replays the changes since its last offset as new bronze rows, and AUTO CDC absorbs them |
 | A column added on the source | ✅ It arrives in bronze with no Databricks DDL. Silver gets it after the flow is regenerated and that table is full-refreshed |
-| Event size | ✅ 336 bytes per insert, down from 700 (52% smaller), with nothing silver needs lost |
+| Event size | ✅ Smaller per insert with the event-size settings, with nothing silver needs lost (measured: internal notes) |
 
 The details, including what to watch for, are in the skill:
 - **Don't deduplicate by `idempotency_key`:** with this connector it isn't unique per change.

@@ -15,24 +15,20 @@ DBR 19.x, dlt:19.12.6 build 20261023 (`bin/lfc-runtime.sh --summary`). **Produce
 
 ## Results
 
-| Measure | Value |
-|---|---|
-| Run (UTC) | 03:45:56 to 04:00:56; burst 03:50:56 to 03:52:56 |
-| Sent = landed | 4,843,248 (the Zerobus table landed the same count) |
-| Rate in the data | median 3,004/s; burst mean 20,828/s, peak 22,039/s |
-| Commits | 225 `STREAMING UPDATE`, 2 to 6 s apart (p50 4 s); 11 `OPTIMIZE` |
+The Zerobus table landed the same count as was sent; the rate in the data held at the producer's target outside the
+burst; commits came every few seconds. Figures: measured results, internal notes.
 
-Freshness (p50 / p90 / max):
+Freshness (p50 / p90 / max), with the Zerobus column from run D of `2026-10-29-zerobus-sdk-burst` (pull request #61),
+sampled at the same moments:
 
 | Phase | Kafka -> Lakeflow Connect | Zerobus, same events |
 |---|---|---|
-| Whole run | 3.4 / 5.0 / 6.5 s | 3.0 / 5.0 / 5.7 s |
-| Before the burst | 3.9 / 4.3 / 6.3 s | 3.2 / 5.2 / 5.4 s |
-| During | 4.3 / 6.2 / 6.5 s | 3.1 / 5.1 / 5.2 s |
-| After | 3.2 / 5.0 / 5.4 s | 2.9 / 4.9 / 5.7 s |
+| Whole run | seconds | seconds, slightly lower |
+| Before the burst | seconds | seconds |
+| During | higher than before | about the same as before |
+| After | back to the baseline | back to the baseline |
 
-The Zerobus column is run D of `2026-10-29-zerobus-sdk-burst` (pull request #61), sampled at the same moments.
-With both outputs in one process, the burst reached about 21,000 events/s on average, short of the 30,000/s target.
+With both outputs in one process, the burst fell short of the 30,000/s target.
 
 ## What broke
 
@@ -46,5 +42,5 @@ With both outputs in one process, the burst reached about 21,000 events/s on ave
 
 `connection.sh` and `pipeline.sh` were run against a bootstrap server that doesn't exist, because no Azure resource
 group was available for a new Event Hubs namespace that day. The connection was created; the continuous pipeline
-started on its own (`WAITING_FOR_RESOURCES` to `RUNNING` in 27 s) and its flow failed with `[STREAM_FAILED] ...
+started on its own (`WAITING_FOR_RESOURCES` to `RUNNING` in under a minute) and its flow failed with `[STREAM_FAILED] ...
 Failed to create new KafkaAdminClient SQLSTATE: XXKST`; it was then stopped. `eventhubs.sh` wasn't run as committed.

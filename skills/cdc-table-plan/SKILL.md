@@ -60,10 +60,9 @@ The rules and what to choose at the start: lfc-change-source's
 The rules one by one, what each miss costs (changes lost, history lost, or only extra work), and the signals from
 published work and the databases' catalogs not used yet: [references/heuristics.md](references/heuristics.md).
 
-Relations only, against the specifications' roles (each TPC table's `role:` in its schema): TPC-H 8 of 8, TPC-B 4 of 4, TPC-DI 19 of 19, TPC-C 8 of 9,
-TPC-DS 22 of 24, TPC-E 28 of 33. Mautic 7.2.1 (128 tables, 199 foreign keys, collected from an installed database),
-against the 25 tables whose writes were traced in its code: 23 of 25 from relations, 24 of 25 with the activity of two
-rounds of its own traffic (`mautic-source`'s `traffic.sh`).
+Relations only, against the specifications' roles (each TPC table's `role:` in its schema): most TPC tables match, the misses by cost in the scores (internal notes). Mautic 7.2.1 (128 tables, 199 foreign keys, collected from an installed database),
+against the tables whose writes were traced in its code: most from relations, nearly all with the activity of two
+rounds of its own traffic (`mautic-source`'s `traffic.sh`). Scores: internal notes.
 
 - **Activity settles what structure can't** (TPC-C `new_order` and TPC-E `trade_request` are queues only by how they're
   used). It also corrected the code reading: Mautic updates every `page_hits` row once after inserting it, so

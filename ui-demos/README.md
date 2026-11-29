@@ -52,7 +52,7 @@ The pipeline, its schema, and its schedule job get the same name, the one the **
 
 ## Run a capture with the script (QBC: PostgreSQL, SQL Server, MySQL)
 
-`lfc_ui/wizard.py` drives the wizard with Playwright **attached to your own signed-in Chrome** (it never launches a browser, so single sign-on isn't involved), boxes each step in red, saves the PNGs, runs the pipeline once, then deletes the job, the pipelines, and the schema (`--keep` keeps them). Measured: 27 steps in 2.5 minutes on PostgreSQL, against about 20 by hand.
+`lfc_ui/wizard.py` drives the wizard with Playwright **attached to your own signed-in Chrome** (it never launches a browser, so single sign-on isn't involved), boxes each step in red, saves the PNGs, runs the pipeline once, then deletes the job, the pipelines, and the schema (`--keep` keeps them). On PostgreSQL the wizard run takes a few minutes, against a longer time by hand (measured results: internal notes).
 
 **Usual way, no prompt:** save the workspace session once, then each run starts Playwright's own browser with it (headless, 1600x900; `--headed` to watch). The Chrome DevTools MCP server can stay on.
 
@@ -63,7 +63,7 @@ cd ui-demos
 ../.venv/bin/python -m lfc_ui.wizard postgres --launch      # or sqlserver, mysql
 ```
 
-`auth save` keeps only the workspace host's cookies, in `auth.json` (mode 600, gitignored): a live session, so never share it, and `rm auth.json` when done. Tested 2026-10-18: Playwright's Chromium with it opened the workspace signed in, and a PostgreSQL run completed in 2.4 minutes.
+`auth save` keeps only the workspace host's cookies, in `auth.json` (mode 600, gitignored): a live session, so never share it, and `rm auth.json` when done. Tested 2026-10-18: Playwright's Chromium with it opened the workspace signed in, and a PostgreSQL run completed (its timing is in the internal notes).
 
 **Without a saved session:** run without `--launch` to attach to your own Chrome: `chrome://inspect/#remote-debugging` on, the Chrome DevTools MCP server **off** (Chrome allows one client on its debug socket; a second gets 403), and click **Allow** in Chrome's "Allow remote debugging?" prompt (Chrome's own, so no script can click it).
 

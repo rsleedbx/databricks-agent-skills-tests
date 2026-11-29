@@ -8,12 +8,12 @@ Everything built so far, run again on AWS. The Python fill planner ran on all si
 
 | Engine | Connection | QBC | QBC via foreign catalog | Integrated CDC | Standard CDC |
 |---|---|---|---|---|---|
-| MySQL 8.4 | ✅ ✅ | ✅ ✅ 11/11 | ⛔ ⛔ no CREATE CATALOG | ✅ ✅ 11/11 | ⛔ ⛔ not enabled |
-| PostgreSQL 16 | ✅ ✅ | ✅ ✅ 11/11 | ⛔ ⛔ no CREATE CATALOG | — (none; the skill stopped) | ⛔ ⛔ not enabled |
-| SQL Server 2022 | ✅ ✅ | ✅ ✅ 12/12 | ⛔ ⛔ no CREATE CATALOG | ✅ ✅ 12/12 | ✅ ✅ serverless gateway, 12/12 |
-| Oracle 23ai Free | ✅ ✅ | ✅ ✅ 11/11 | ⛔ ⛔ no CREATE CATALOG | ✅ ✅ 11/11 | — (none) |
+| MySQL 8.4 | ✅ ✅ | ✅ ✅ | ⛔ ⛔ no CREATE CATALOG | ✅ ✅ | ⛔ ⛔ not enabled |
+| PostgreSQL 16 | ✅ ✅ | ✅ ✅ | ⛔ ⛔ no CREATE CATALOG | — (none; the skill stopped) | ⛔ ⛔ not enabled |
+| SQL Server 2022 | ✅ ✅ | ✅ ✅ | ⛔ ⛔ no CREATE CATALOG | ✅ ✅ | ✅ ✅ serverless gateway |
+| Oracle 23ai Free | ✅ ✅ | ✅ ✅ | ⛔ ⛔ no CREATE CATALOG | ✅ ✅ | — (none) |
 
-Each cell gives the serverless-only workspace first, then the classic one. The foreign-catalog batch ran only on the serverless-only workspace; with no `CREATE CATALOG` on the shared metastore, it couldn't pass on the other.
+Each cell gives the serverless-only workspace first, then the classic one. Every pipeline that ran matched its source after its DML (counts: measured results, internal notes). The foreign-catalog batch ran only on the serverless-only workspace; with no `CREATE CATALOG` on the shared metastore, it couldn't pass on the other.
 
 - **What the system picks when `serverless` is left out** (REST, read back with `pipelines get-update`):
 
@@ -40,21 +40,21 @@ On every workspace the check turned on the Oracle integrated CDC preview, which 
 
 ## Python fill planner on the VM
 
-All six engines reached every target on all six TPC workloads at SF 0.1 (13,035,445 rows, 95 tables each), with Python and the pip drivers on the VM itself. TPC-E took 52 s (SQL Server), 73 s (MySQL), 111 s (Postgres), 261 s (Oracle), 414 s (Informix) and 416 s (Db2).
+All six engines reached every target on all six TPC workloads at SF 0.1 (13,035,445 rows, 95 tables each), with Python and the pip drivers on the VM itself. Fill times per engine and workload: measured results, internal notes. Db2, Informix and Oracle were the slowest of the six.
 
 ## TPC SF1 masters
 
 Each master was started from an XFS reflink clone and read with `fill.py status`:
-- **Postgres, MySQL and SQL Server:** every table at its target in all six workloads, 109,712,237 rows each.
-- **Oracle TPC-E master:** every table at its target, 80,482,507 rows.
-- **Oracle B/C/H/DS/DI master:** B, C, H and DS at target. **TPC-DI had 17 of 18 tables:** `DimTime` was never created, because `ddl.py --dialect oracle` wrote a `TIME` column, which Oracle doesn't have. This corrects the earlier [masters write-up](2026-10-17-tpc-sf1-masters.md). `ddl.py` now writes `TIMESTAMP(0)`, and TPC-DI was rebuilt in the AWS master (18/18 tables, 211,319 rows). The Azure Oracle master probably has the same gap.
+- **Postgres, MySQL and SQL Server:** every table at its target in all six workloads (109,712,237 rows each, the spec total).
+- **Oracle TPC-E master:** every table at its target (80,482,507 rows, the spec total).
+- **Oracle B/C/H/DS/DI master:** B, C, H and DS at target. **TPC-DI had a table missing:** `DimTime` was never created, because `ddl.py --dialect oracle` wrote a `TIME` column, which Oracle doesn't have. This corrects the earlier [masters write-up](2026-10-17-tpc-sf1-masters.md). `ddl.py` now writes `TIMESTAMP(0)`, and TPC-DI was rebuilt in the AWS master, with every table present. The Azure Oracle master probably has the same gap.
 
 ## What broke, and the fixes
 
 | Problem | Fix |
 |---|---|
 | The laptop's VPN egress IP changed between sessions (same day), and SSH to the VM timed out | lfc-source-firewall: check the laptop IP at the start of every session and move the `lfc-myip` rules |
-| Oracle source didn't open: `ORA-19809`, recovery area full (10 GB of archived logs from CDC tests) | `db_recovery_file_dest_size` raised to 25 GB while mounted (nothing deleted) |
+| Oracle source didn't open: `ORA-19809`, recovery area full (archived logs from CDC tests) | `db_recovery_file_dest_size` raised to 25 GB while mounted (nothing deleted) |
 | A `systemd-run --user` job died a few minutes after the SSH call that started it | watch-progress: user units need lingering (`loginctl enable-linger`), or use a system unit |
 | `mssql-python` on Linux: `Failed to load the driver` | its ODBC driver needs the OS package `libltdl7`; python-drivers.md |
 | Informix: `-458` long transaction aborted, then the root dbspace filled and the server blocked | a data dbspace, 50,000 rows per statement (the new default) |

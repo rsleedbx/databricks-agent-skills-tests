@@ -88,12 +88,12 @@ Run any script with no arguments for its usage (`python3 <script>`). Both call t
 `recall.py --test load --all`:
 
 - `results/2026-11-03-lfc-kafka-contract.md`: the workflow above as written, the broker from **lfc-source-eventhubs**'s
-  contract (`SOURCE_JSON`) for the connection, the pipeline and the producer: 4 minutes at 3,000/s with a 10x burst
-  (29,789/s); every distinct event landed once (0 lost, 0 extra copies); freshness p50 3.9 s, p90 5.9 s.
+  contract (`SOURCE_JSON`) for the connection, the pipeline and the producer: 3,000/s with a 10x burst; every distinct event
+  landed once (no loss, no extra copies); freshness at p50 and p90 (measured: internal notes).
 - `results/2026-11-03-lfc-kafka-laptop.md`: the scripts as committed here, end to end on Azure (centralus), producer on
-  a laptop, Kafka only: 3,000/s for 15 minutes with a 10x burst that reached 29,938/s on average; freshness p50 3.9 s,
-  p90 5.3 s; 330 more rows than sent, each an extra copy (no event id more than twice).
+  a laptop, Kafka only: 3,000/s for 15 minutes with a 10x burst; freshness measured (internal notes); some rows arrived as
+  extra copies (no event id more than twice).
   That run's producer didn't yet count the duplicates it sends on purpose (`dups_sent`), so loss isn't ruled out exactly. Teardown
   removed only what the run made.
 - `results/2026-10-29-lfc-kafka-freshness.md`: an earlier producer in a Databricks job, writing Zerobus and Kafka from
-  one process: the burst reached about 21,000/s.
+  one process: the burst ran (rates and freshness: internal notes).

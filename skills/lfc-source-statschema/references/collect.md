@@ -28,7 +28,7 @@ Every collector reads only the catalog and the optimizer's statistics: no table 
 [`collect-mysql.sql`](../scripts/collect-mysql.sql) with [`mysql-normalize.jq`](../scripts/mysql-normalize.jq): `mysql -N -B -r -e "SET @db='sales', @vals='none'; SOURCE collect-mysql.sql" sales | jq -f mysql-normalize.jq > raw.json`
 
 - **Row counts and index cardinalities** are InnoDB's estimates (often 5–10% off); the collector sets `information_schema_stats_expiry = 0`, or they could be a day old.
-- **Null fractions, distinct counts, most common values, and ranges exist only for columns with a histogram.** The DBA builds them once, sampling each table (`histogram_generation_max_mem_size`, 20 MB by default; TPC-H's 8.6M rows took 3 s):
+- **Null fractions, distinct counts, most common values, and ranges exist only for columns with a histogram.** The DBA builds them once, sampling each table (`histogram_generation_max_mem_size`, 20 MB by default; the time it takes scales with table size):
 
   ```sql
   SELECT CONCAT('ANALYZE TABLE `', table_name, '` UPDATE HISTOGRAM ON ', GROUP_CONCAT(CONCAT('`', column_name, '`')), ' WITH 100 BUCKETS;')

@@ -1,20 +1,20 @@
 # Branching a master database with JuiceFS
 
-[master-snapshots.md](master-snapshots.md) pulls the whole master onto the VM's disk and reflink-clones it there. With **JuiceFS**, the master stays in object storage: the VM's disk holds only a cache and the blocks a test changes, and `juicefs clone` makes a copy-on-write branch of any size in about 0.1 s. It works like a Lakebase branch for any engine that keeps its data in files.
+[master-snapshots.md](master-snapshots.md) pulls the whole master onto the VM's disk and reflink-clones it there. With **JuiceFS**, the master stays in object storage: the VM's disk holds only a cache and the blocks a test changes, and `juicefs clone` makes a copy-on-write branch of any size in well under a second. It works like a Lakebase branch for any engine that keeps its data in files.
 
 | | rclone pull + XFS reflink | JuiceFS clone |
 |---|---|---|
 | VM disk needed | the whole master, plus changes | a cache (for example 2 GB), plus changes |
-| First use on a new VM | pull everything (5.5 GB in about 45 s) | mount: ready in seconds, blocks fetched as read |
-| Branch | `cp --reflink`, 0.01–8 s (more files, longer) | `juicefs clone -p`, 0.05–0.3 s |
-| Writes (pgbench, 8 clients, default Postgres) | 514-575 TPS, 864-1,718 with durability off | 188-234 TPS; up to 1,952 with more Postgres memory (see [Write performance](#write-performance)) |
+| First use on a new VM | pull everything (the whole master, minutes) | mount: ready at once, blocks fetched as read |
+| Branch | `cp --reflink`, seconds (more files, longer) | `juicefs clone -p`, a fraction of a second |
+| Writes (pgbench, default Postgres) | faster by default; see [Write performance](#write-performance) | slower by default; closes most of the gap with more Postgres memory |
 | Full-table read (snapshot) | limited by the VM disk | limited by the network to Blob; matched or beat a small Premium SSD |
 | Save | upload whole changed files | nothing to upload: rename the branch |
 | Moving parts | rclone | JuiceFS client, Redis (metadata), FUSE |
 
-Pick **JuiceFS** for masters larger than you want on each VM's disk, for many masters, and for snapshot (initial load) tests, which mostly read. Pick **rclone + reflink** for write-heavy tests (CDC with high change rates), where JuiceFS writes are 2–4 times slower.
+Pick **JuiceFS** for masters larger than you want on each VM's disk, for many masters, and for snapshot (initial load) tests, which mostly read. Pick **rclone + reflink** for write-heavy tests (CDC with high change rates), where JuiceFS writes are several times slower by default.
 
-Tested on Azure (Ubuntu 24.04, Standard_D4s_v5, JuiceFS 1.4, Redis 7, Blob Hot, same region) with Postgres 16, SQL Server 2022, Oracle 23ai Free, Db2 11.5, CockroachDB 25 and YugabyteDB 2025: see the engine table at the end and [engine-masters.md](engine-masters.md).
+Tested on Azure (Ubuntu 24.04, Standard_D4s_v5, JuiceFS 1.4, Redis 7, Blob Hot, same region) with Postgres 16, SQL Server 2022, Oracle 23ai Free, Db2 11.5, CockroachDB 25 and YugabyteDB 2025: see the engine table at the end and [engine-masters.md](engine-masters.md). Measured figures for these runs are in internal notes, not here.
 
 ## Rules
 
@@ -42,7 +42,7 @@ podman run -d --name jfs-redis --restart=always -p 127.0.0.1:6379:6379 -v $J/red
   docker.io/library/redis:7 redis-server --appendonly yes --appendfsync everysec
 ```
 
-Redis keeps the metadata in memory and appends every change to `$J/redis` (about 130 KB of metadata for 6.6 GB of Postgres data). SQLite also works, but writes were 25% slower.
+Redis keeps the metadata in memory and appends every change to `$J/redis`. The metadata stays small next to the data it describes. SQLite also works, but it was slower on writes, so use Redis.
 
 **Access (Azure Blob).** A container in the storage account, for example `juicefs`, and a container SAS (`racwdl`), held in a shell variable on your laptop and piped straight into a root-only file on the VM, so it's never printed or written on the laptop. The connection string must be quoted, since it contains `;` and `&`:
 
@@ -75,7 +75,7 @@ juicefs mount -d --writeback --cache-dir /var/lib/containers/jfs/cache --cache-s
 ```
 
 - `-o allow_other` lets the database containers' users (uid 999, 10001, 54321, ...) use the mount.
-- `--writeback` uploads written blocks in the background: Postgres writes went from 180 to 234 TPS.
+- `--writeback` uploads written blocks in the background. It is the main reason JuiceFS writes are usable at all (see Write performance).
 - `--cache-size` is in MiB. Reads past the cache come from Blob; see "Read performance" below.
 
 ## Use
@@ -83,11 +83,11 @@ juicefs mount -d --writeback --cache-dir /var/lib/containers/jfs/cache --cache-s
 ```bash
 M=/mnt/jfs/masters; B=/mnt/jfs/branches; mkdir -p $M $B
 cp -a /var/lib/containers/lfc-data/master $M/<name>        # once: put a stopped master in (or pull it with rclone)
-juicefs clone -p $M/<name> $B/test-1                       # branch: 0.1 s for any size
+juicefs clone -p $M/<name> $B/test-1                       # branch: near-instant, any size
 podman run -d --name <container> -v $B/test-1:<data path> ... <image>
 # ... test ...
 podman stop -t 60 <container>; podman rm <container>
-rm -rf "${B:?}/test-1"                                           # throw it away (0.1 s)
+rm -rf "${B:?}/test-1"                                           # throw it away (near-instant)
 mv $B/test-1 $M/<name>-v2                                  # or keep it as a new master (instant)
 ```
 
@@ -112,57 +112,50 @@ podman stop -a; systemctl stop podman.socket podman.service; umount /var/lib/con
 rclone copy jfs:juicefs/meta-manual/meta.json.gz /var/tmp/
 podman run -d --name jfs-redis --restart=always -p 127.0.0.1:6379:6379 -v /var/lib/containers/jfs/redis:/data \
   docker.io/library/redis:7 redis-server --appendonly yes --appendfsync everysec
-juicefs load redis://127.0.0.1:6379/1 /var/tmp/meta.json.gz              # an empty Redis db; 0.1 s for 7 masters
+juicefs load redis://127.0.0.1:6379/1 /var/tmp/meta.json.gz              # an empty Redis db; loading the metadata is quick
 # then mount as above, and branch: juicefs clone -p /mnt/jfs/masters/<name> /mnt/jfs/branches/<test>
 ```
 
-On the blank disk, a Postgres branch of a 30M-row master was ready in 1 s and returned every row (the first full count took 14 s, all from Blob). A SQL Server branch returned its 5M rows. In this setup, use one VM at a time on a volume: Redis, the metadata engine, runs on the VM and listens only on 127.0.0.1. That's a choice here, not a JuiceFS limit. With a metadata engine every VM can reach (a shared Redis, or a SQL database), several VMs can mount the volume; that isn't tested here. One VM can run many branches of one master at once, each in its own container. To give another VM a copy today, `cp -a` the master out of the mount and use rclone.
+On the blank disk, a Postgres branch of a large master was ready at once and returned every row; the first full count was slow because every block came from Blob. A SQL Server branch returned all its rows. In this setup, use one VM at a time on a volume: Redis, the metadata engine, runs on the VM and listens only on 127.0.0.1. That's a choice here, not a JuiceFS limit. With a metadata engine every VM can reach (a shared Redis, or a SQL database), several VMs can mount the volume; that isn't tested here. One VM can run many branches of one master at once, each in its own container. To give another VM a copy today, `cp -a` the master out of the mount and use rclone.
 
 ## Read performance (snapshot tests)
 
-A snapshot reads every row once, which is the case JuiceFS handles best. Postgres 16, `COPY pgbench_accounts TO STDOUT` of 30M rows (3.8 GB table), page cache dropped before each run:
+A snapshot reads every row once, which is the case JuiceFS handles best. Postgres 16, `COPY pgbench_accounts TO STDOUT` of a 30M-row table (about 3.8 GB), page cache dropped before each run. Times are in internal notes.
 
-| Where the data came from | Time |
-|---|---|
-| JuiceFS, empty cache (all from Blob) | 17.4–19.9 s |
-| JuiceFS, cache disabled (`--cache-size 0`) | 17.4 s |
-| JuiceFS, from its local cache (10 GB) | 24.0 s |
-| Local XFS, 32 GB Premium SSD (P4) | 37.9–45.7 s |
-| Everything in memory | 11.9 s (Postgres's own COPY cost) |
-
-- On this VM, Blob (about 300 MB/s) was **faster than the small Premium SSD** (P4: 25 MB/s baseline, 170 MB/s burst). So a big cache on a small disk makes reads slower, not faster. Keep the cache small, or put it on a faster disk (a larger Premium SSD, or the local NVMe of a `d` VM size such as D4ds_v5).
+- Reading from Blob with an empty cache, with the cache disabled, and from a warm local cache all landed in the same range. A warm cache was not reliably faster than a cold one.
+- Everything already in memory was fastest, and that time is Postgres's own COPY cost, not storage.
+- A small Premium SSD was **slower** than Blob for this read. So a big cache on a small disk makes reads slower, not faster. Keep the cache small, or put it on a faster disk (a larger Premium SSD, or the local NVMe of a `d` VM size such as D4ds_v5).
 - Raising `--buffer-size`, `--max-downloads` and `--prefetch` changed nothing measurable: Postgres's own COPY work is most of the time.
 - The first read after a mount pays the download; with a cache that fits the data, the next read comes from local disk.
-- Starting a database on a branch with an empty cache took 2.4 s (Postgres).
+- Starting a database on a branch with an empty cache took noticeably longer than on local XFS (Postgres).
 
 ## Write performance
 
-Postgres 16 branch of a 30M-row master (3.8 GB table), pgbench with 8 clients, Standard_D4s_v5. The JuiceFS client is CPU-bound: about 2.7 of 4 cores during pgbench, writing hundreds of MB/s into its cache and Blob for small row updates. The fix is in Postgres, not in the storage layout:
+Postgres 16 branch of a 30M-row table (about 3.8 GB), pgbench with 8 clients, Standard_D4s_v5. The JuiceFS client is CPU-bound: most of the VM's cores are busy during pgbench, writing into its cache and Blob for small row updates. The fix is in Postgres, not in the storage layout. Figures for each step are in internal notes.
 
-| Change | JuiceFS TPS | XFS reflink TPS |
-|---|---|---|
-| Defaults (2 GB cache, `shared_buffers` 128 MB) | 188-225 | 555-575 |
-| WAL (`pg_wal`) copied to local XFS, data on JuiceFS | 195; 222 with durability off | |
-| Mount `--buffer-size 1024`, `--upload-delay 10m`, `--prefetch 0`, a bigger or RAM cache, each alone | 225-238 | |
-| 10 GB cache warmed (`juicefs warmup`) + `--buffer-size 1024 --prefetch 0` | 288-359 | |
-| + Postgres `shared_buffers=4GB`, `max_wal_size=8GB`, `checkpoint_timeout=30min`, 60 s run | **1,952**; 6,265 with durability off | 940; 3,853 with durability off |
-| Same, 6 min with a checkpoint every 2 min | 1,719-1,730 until the first checkpoint, then 154-389 (average 758) | 732-1,329 (average 1,053) |
+- **Defaults** (2 GB cache, `shared_buffers` 128 MB): JuiceFS was several times slower than XFS reflink.
+- **Moving the WAL** (`pg_wal`) to local XFS with data on JuiceFS: no meaningful gain.
+- **Mount tuning alone** (`--buffer-size`, `--upload-delay`, `--prefetch`, a bigger or RAM cache, each on its own): small gains.
+- **A warmed cache** (`juicefs warmup`) plus buffer tuning: a further gain.
+- **Postgres memory and checkpoints** (`shared_buffers`, `max_wal_size`, `checkpoint_timeout`, a short run): JuiceFS moved ahead of XFS reflink for that short run, and was faster again with durability off. Over a longer run with frequent checkpoints, JuiceFS was fast until the first checkpoint and then slowed; XFS was steadier and its average was higher.
 
-- **Give Postgres the memory.** With the working set in `shared_buffers` and checkpoints spread out, JuiceFS is faster than the local disk until a checkpoint writes the dirty pages, then several times slower while it does. Good for short write-heavy tests (minutes); for long ones, a reflink clone on XFS is steadier.
+What this means:
+
+- **Give Postgres the memory.** With the working set in `shared_buffers` and checkpoints spread out, JuiceFS is faster than the local disk until a checkpoint writes the dirty pages, then slower while it does. Good for short write-heavy tests (minutes); for long ones, a reflink clone on XFS is steadier.
 - **Don't split the WAL onto local disk.** It didn't help (the WAL isn't the bottleneck), and it makes a branch two places to manage. Postgres also won't start on an empty `pg_wal`, even after a clean shutdown (`PANIC: could not locate a valid checkpoint record`): the WAL has to be copied, and copied back before keeping a branch.
 - **Durability off** (`fsync=off`, `synchronous_commit=off`, `full_page_writes=off`) helps XFS a lot and JuiceFS only once Postgres has the memory: with `--writeback` an fsync already returns once the block is in the local cache.
-- **Stopping takes longer** with big `shared_buffers`: the shutdown checkpoint writes them (46 s here), and writeback then uploads (57 s). Wait for both before cloning or unmounting.
+- **Stopping takes longer** with big `shared_buffers`: the shutdown checkpoint writes them, and writeback then uploads. Wait for both before cloning or unmounting.
 
 ## Engines tested
 
-Every engine started on a branch, returned the master's rows, took writes, and left the master and later branches unchanged.
+Every engine started on a branch, returned the master's rows, took writes, and left the master and later branches unchanged. Clone is near-instant for all of them. Start time on a branch and the cold full count differ by engine; Db2 was the slowest to start on a branch and CockroachDB the quickest. Figures are in internal notes.
 
-| Engine | `juicefs clone -p` | Start on the branch | Cold full count of 5M rows (empty cache) |
+| Engine | `juicefs clone -p` | Start on the branch | Cold full count of the master's rows (empty cache) |
 |---|---|---|---|
-| SQL Server 2022 | 0.13 s | 6.1 s | 8.9 s (includes recovery) |
-| Oracle 23ai Free | 0.09 s | 30.5 s | 4.6 s |
-| Db2 11.5 | 0.20 s | 71 s | 4.7 s |
-| CockroachDB 25 | 0.10 s | 1.9 s | 3.8 s |
-| YugabyteDB 2025 | 0.22 s | 6.0 s | 7.5 s |
+| SQL Server 2022 | near-instant | fast | includes recovery |
+| Oracle 23ai Free | near-instant | slow start | fast |
+| Db2 11.5 | near-instant | slowest start | fast |
+| CockroachDB 25 | near-instant | quickest start | fast |
+| YugabyteDB 2025 | near-instant | fast | fast |
 
 Per-engine details (owners, clean stops, readiness) and the rclone comparison: [engine-masters.md](engine-masters.md).

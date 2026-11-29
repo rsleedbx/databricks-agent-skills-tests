@@ -20,7 +20,7 @@ Tested end to end with Azure Blob from an Azure VM (Ubuntu 24.04, XFS data disk)
 
 - **Cache and clones on the same XFS filesystem**, under `/var/lib/containers` (see [disk-setup.md](disk-setup.md)). A reflink can't cross filesystems: `cp --reflink=always` from an `rclone mount` or into `/tmp` (often tmpfs) fails with `Invalid cross-device link`.
 - **Stop the database cleanly** (`podman stop -t 60`) before uploading, saving, cloning, or deleting its files. Copying a running database's files gives a torn copy.
-- **Keep empty directories, symlinks and file metadata.** Object storage has no empty directories or symlinks. Postgres won't start without its 12 empty directories (`could not open directory "pg_notify"`), and YugabyteDB keeps `data/pg_data` as a symlink. Always pass `--create-empty-src-dirs --metadata --links` and turn on directory markers. `--links` stores each symlink as a small `.rclonelink` object. On the pull, the first attempt logs `failed to set xattr key "user.tier"` for each symlink, and rclone's automatic retry succeeds; that's expected.
+- **Keep empty directories, symlinks and file metadata.** Object storage has no empty directories or symlinks. Postgres won't start without its empty directories (`could not open directory "pg_notify"`), and YugabyteDB keeps `data/pg_data` as a symlink. Always pass `--create-empty-src-dirs --metadata --links` and turn on directory markers. `--links` stores each symlink as a small `.rclonelink` object. On the pull, the first attempt logs `failed to set xattr key "user.tier"` for each symlink, and rclone's automatic retry succeeds; that's expected.
 - **Save directory owners and modes with the master.** `--metadata` keeps each file's owner and mode, but directories come back owned by root with mode 755, and setuid, setgid and sticky bits are lost. Engines that run as root, or that fix owners on start (Postgres, MySQL, CockroachDB), don't mind. The others fail: SQL Server crashes (`chmod: changing permissions of '/var/opt/mssql/log'`), YugabyteDB gets `Permission denied: '/yb/conf/yugabyted.conf'`, and Db2's instance (uid 1000, setgid directories, setuid security programs) won't start, even after a `chown -R`. So write a list of those entries into the master before uploading (`.lfc-dirs`, below), and reapply it after every pull.
 - **Same engine major version and CPU architecture** as the master. A Postgres 16 master doesn't start in Postgres 17, and amd64 and arm64 data files aren't guaranteed compatible.
 - **Use a recent rclone.** Ubuntu 24.04's package (1.60) is too old for directory markers; run the `rclone/rclone` image, as below.
@@ -65,7 +65,7 @@ podman stop -t 60 <container>
 rclone sync $D/master az:masters/$NAME $F --transfers 16 --checkers 16
 ```
 
-**Trim a Postgres master's WAL first.** A bulk load leaves gigabytes of WAL behind (a TPC-H SF 1 master was 5.8 GB on disk, 2.8 GB of it WAL, for 1.8 GB of tables); checkpoints recycle it only slowly. After a clean stop, with no replication slots, `pg_resetwal` drops it to one segment and leaves the data alone: `podman run --rm --user postgres -v $D/master:/var/lib/postgresql/data docker.io/library/postgres:16 pg_resetwal -D /var/lib/postgresql/data` (the SF 1 master went to 1.9 GB and started with all 8.66M rows). Never on a master with a replication slot: it loses the slot's position.
+**Trim a Postgres master's WAL first.** A bulk load leaves a lot of WAL behind, often more than the tables themselves; checkpoints recycle it only slowly. After a clean stop, with no replication slots, `pg_resetwal` drops it to one segment and leaves the data alone: `podman run --rm --user postgres -v $D/master:/var/lib/postgresql/data docker.io/library/postgres:16 pg_resetwal -D /var/lib/postgresql/data`. The master then starts with all its rows (sizes before and after are in internal notes). Never on a master with a replication slot: it loses the slot's position.
 
 **Pull** (once per VM, and after someone saves a new version):
 
@@ -102,17 +102,17 @@ Overwrite the same name only for a master that's yours alone: `rclone sync` uplo
 
 ## What to expect
 
-From the tests (Postgres 16, 975 files):
+What the tests showed (Postgres 16, a master of many small files), with the timings, sizes and file counts in internal notes:
 
 | Step | Result |
 |---|---|
-| Pull 43 MB, Azure VM in the same region | 2 s (12 s from a laptop; small files dominate, so raise `--transfers`) |
-| Clone, 43 MB / 510 MB | under 1.5 s / 0.2 s, about 1 MB of disk |
+| Pull, Azure VM in the same region | quick; a laptop is much slower, since small files dominate, so raise `--transfers` |
+| Clone | fast, and takes little extra disk |
 | Two clones running at once, one changed | independent; the cache is unchanged |
-| Save after a small change | 10 of 975 files, 18 MB (one WAL segment and the changed table) |
-| Save after updating 1% of rows spread across a 510 MB table | 24 files, 422 MB |
+| Save after a small change | a few files, mostly one WAL segment and the changed table |
+| Save after updating a small share of rows spread across a table | most of the table's files |
 | Fresh pull of a saved copy | starts, with the changes |
-| Pull onto a blank, newly attached data disk (Db2, 862 MB, 61 files), `.lfc-dirs` reapplied | 3.4 s; starts and returns all 5M rows |
-| Round trip without directory markers | 0 of 12 empty directories back; Postgres won't start |
+| Pull onto a blank, newly attached data disk (Db2, many files), `.lfc-dirs` reapplied | quick; starts and returns all 5M rows |
+| Round trip without directory markers | empty directories are lost; Postgres won't start |
 
 `rclone` uploads **whole changed files**, not changed blocks. Postgres stores a table in 1 GB segment files, so scattered updates re-upload most of each segment they touch, and every save includes some 16 MB WAL segments. Small, local changes save quickly; wide updates cost close to a full upload.

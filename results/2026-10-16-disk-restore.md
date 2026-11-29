@@ -4,8 +4,8 @@ The VM's data disk was detached (later deleted) and a blank 32 GB Premium SSD at
 
 | Master | Path | Result |
 |---|---|---|
-| Postgres, 30M rows | metadata dump from Blob → fresh Redis → mount → `juicefs clone -p` | ready in 1 s, all rows correct, first full read 14 s (all from Blob) |
+| Postgres, 30M rows | metadata dump from Blob → fresh Redis → mount → `juicefs clone -p` | ready quickly, all rows correct, first full read from Blob (timings: internal notes) |
 | SQL Server, 5M rows | JuiceFS branch | correct |
-| Db2, 5M rows | rclone pull (3.4 s), `.lfc-dirs` reapplied, reflink clone | correct |
+| Db2, 5M rows | rclone pull, `.lfc-dirs` reapplied, reflink clone | correct |
 
-All seven JuiceFS masters intact afterwards. Fixed along the way: `disk-setup.sh` didn't mount a replacement disk (the old disk's fstab line came first); the az CLI's `vm disk detach/attach` fail with `InvalidApiVersionParameter`, so the swap used `az rest`, and the attach must wait for the old disk to be `Unattached`.
+All JuiceFS masters intact afterwards. Fixed along the way: `disk-setup.sh` didn't mount a replacement disk (the old disk's fstab line came first); the az CLI's `vm disk detach/attach` fail with `InvalidApiVersionParameter`, so the swap used `az rest`, and the attach must wait for the old disk to be `Unattached`.

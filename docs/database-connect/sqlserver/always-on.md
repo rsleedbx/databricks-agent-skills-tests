@@ -29,7 +29,7 @@ the gateway to the primary while the switch is pending, then back:
 1. Keep two Unity Catalog connections with the same login, one to each node, and point the gateway at the primary's
    (the gateway's `connection_name`).
 2. Wait until the table has one capture instance again (`SELECT capture_instance FROM cdc.change_tables WHERE
-   source_object_id = OBJECT_ID('<schema>.<table>')`); in our test it took about 80 seconds after the `ALTER`.
+   source_object_id = OBJECT_ID('<schema>.<table>')`); in our test it took a short while after the `ALTER`.
 3. Point the gateway back at the secondary's connection.
 
 Don't finish the switch from outside the gateway (running the utility objects' merge or disable procedures yourself):

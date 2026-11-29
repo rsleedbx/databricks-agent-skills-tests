@@ -1,6 +1,6 @@
 # Disk I/O limits: predict when a load or a CDC test is disk-bound
 
-A database load writes to the VM's data disk, and in the cloud that disk has a provisioned ceiling: a number of I/O operations per second (IOPS) and a throughput (MB/s). The VM has a ceiling of its own. The lower of the two is what the database gets, however many vCPUs it has. Seen in practice: the same MySQL TPC-E SF 1 fill took 1,173 s on an AWS gp3 volume and 3,857 s on an Azure P10 disk, whose writes sat at exactly 500 per second, 100% busy, 119 ms each (`iostat -x`).
+A database load writes to the VM's data disk, and in the cloud that disk has a provisioned ceiling: a number of I/O operations per second (IOPS) and a throughput (MB/s). The VM has a ceiling of its own. The lower of the two is what the database gets, however many vCPUs it has. Seen in practice: the same MySQL TPC-E SF 1 fill took several times longer on an Azure P10 disk than on an AWS gp3 volume. The P10's writes sat at its IOPS ceiling, the disk 100% busy, with long waits per write (`iostat -x`). The figures are in internal notes.
 
 ## The limits
 
@@ -17,7 +17,7 @@ The effective limit is `min(disk, VM)`. Sources: [Azure disk types](https://lear
 
 **The trap is Azure Premium SSD v1 at a small size:** its IOPS come with its size, so the 128 GiB disk that's plenty of space is a 500-IOPS disk, six times slower to write than the AWS default. A small burst bucket hides it for the first half hour, so short tests look fine and a long load stalls.
 
-Measured on that P10 (Azure Monitor, `Composite Disk Write Operations/sec`, 5-minute averages): short tests with idle time between them ran at up to **1,426 writes/s**, on burst credits; four hours of back-to-back master builds never got above **~500** once the bucket was empty. The same Oracle TPC-H SF 1 fill took 585 s in a short test and 676 s inside the long run. So **time a load on a burstable disk the way it will really run**, or after the bucket is drained (a 30-second `fio` right after the builds, with the bucket partly refilled, read its burst ceiling: 3,482 IOPS and 165 MB/s); gp3 doesn't burst (it delivers what's provisioned all the time), so its short and long runs agree.
+Measured on that P10 (Azure Monitor, `Composite Disk Write Operations/sec`, 5-minute averages): short tests with idle time between them ran well above the baseline, on burst credits; back-to-back master builds that ran for hours stayed at the baseline once the bucket was empty. The same Oracle TPC-H SF 1 fill was clearly faster in the short test than inside the long run. The exact figures are in internal notes. So **time a load on a burstable disk the way it will really run**, or after the bucket is drained (a 30-second `fio` right after the builds, with the bucket partly refilled, read the burst ceiling, which was well above the baseline); gp3 doesn't burst (it delivers what's provisioned all the time), so its short and long runs agree.
 
 ```bash
 # the disk's write rate, 5-minute averages (az disk commands may fail on a CLI with a broken compute api-version; this doesn't)
@@ -37,10 +37,6 @@ Then lift the limit that binds, cheapest first: on Azure, a **Premium SSD v2** d
 
 ## Measured
 
-| Host | Disk | 4k random write | 4k random read | 1 MB sequential write | TPC fill: MySQL TPC-E SF 1 |
-|---|---|---|---|---|---|
-| MacBook (Apple Silicon), Lima VZ VM | virtio on APFS | 3,585 IOPS | 270,103 IOPS | 192 MB/s | 921 s |
-| Azure D4s_v5 | P10, 128 GiB | 3,482 IOPS on credits (500 baseline) | 8,848 IOPS (host read cache) | 165 MB/s on credits | 3,857 s |
-| AWS m6i.xlarge | gp3, 128 GiB, default | 3,096 IOPS | 3,027 IOPS | 129 MB/s | 1,173 s |
+Measured on three hosts: a laptop (Apple Silicon, a Lima VZ VM on virtio over APFS), an Azure D4s_v5 with a 128 GiB P10, and an AWS m6i.xlarge with a 128 GiB gp3 at its default. The 4k random write, 4k random read, 1 MB sequential write and the MySQL TPC-E SF 1 fill times are in internal notes. The pattern: the Azure P10 wrote at a burst rate on credits and read fast from the host's cache; the default gp3 wrote near its provisioned rate all the time; the laptop's writes were about the level of a default gp3, while its reads were far faster.
 
-`fio --direct=1 --ioengine=libaio --iodepth=32` (8 for the sequential write), 30 s each, on the disk that holds `/var/lib/containers`. Every engine and workload: [results/2026-10-17-tpc-sf1-masters.md](../../../results/2026-10-17-tpc-sf1-masters.md). The laptop isn't unlimited either: its writes (the VM's virtual disk on the Mac's file system) are at a default gp3's level, while its reads are a hundred times faster.
+`fio --direct=1 --ioengine=libaio --iodepth=32` (8 for the sequential write), 30 s each, on the disk that holds `/var/lib/containers`. Every engine and workload: [results/2026-10-17-tpc-sf1-masters.md](../../../results/2026-10-17-tpc-sf1-masters.md) (its figures are in internal notes too).

@@ -31,19 +31,19 @@ cases:
   events:
   - class: INGESTION_GATEWAY_DDL_OBJECTS_MISSING
     level: error
-    message: 'pipeline fails at the first update within ~30 s: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
+    message: 'pipeline fails at the first update soon after it starts: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
       the table '
   - class: SNAPSHOT_FAILED_DUE_TO_CDC_FAILURE
     level: error
-    message: 'pipeline fails at the first update within ~30 s: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
+    message: 'pipeline fails at the first update soon after it starts: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
       the table '
   - class: INTEGRATED_CDC_ALL_SOURCE_TABLES_FATALLY_FAILED
     level: error
-    message: 'pipeline fails at the first update within ~30 s: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
+    message: 'pipeline fails at the first update soon after it starts: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
       the table '
   - class: PIPELINE_NON_RETRYABLE_ANALYSIS_CLIENT_ERROR
     level: error
-    message: 'pipeline fails at the first update within ~30 s: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
+    message: 'pipeline fails at the first update soon after it starts: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full refresh
       the table '
   outcome: pipeline-fails
   full_refresh_needed: true
@@ -52,5 +52,5 @@ cases:
   post_change_row_landed: null
   value_check: null
   basis: tested
-  notes: 'recorded: pipeline fails at the first update within ~30 s: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full
+  notes: 'recorded: pipeline fails at the first update soon after it starts: INGESTION_GATEWAY_DDL_OBJECTS_MISSING ("DDL objects missing on table ''<database>.dbo.intpk''. Execute the DDL objects script and full
     refresh the table on the Ingestion Pipeline") -> SNAPSHOT_FAILED_DUE_TO_CDC_FAILURE -> INTEGRATED_CDC_ALL_SOURCE_TABLES_FATALLY_FAILED -> PIPELINE_NON_RETRYABLE_ANALYSIS_CLIENT_ERROR; nothing loads'

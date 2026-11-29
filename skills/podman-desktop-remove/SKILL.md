@@ -35,4 +35,4 @@ Kept: the `podman` CLI (`brew install podman`), Lima and its VMs, and `~/.config
 
 ## Tested
 
-2026-10-18, macOS 26 on Apple Silicon: the app had been dragged out of `/Applications`, but Homebrew still listed the `podman-desktop` cask, and starting it earlier that day had recreated `~/.local/share/containers/podman-desktop` and a `libkrun` machine folder with a `machine-start.lock`. The report found the cask and six leftover paths (about 200 KB), no machines, and no deleted-but-open disks, with a Lima VM running alongside.
+2026-10-18, macOS 26 on Apple Silicon: the app had been dragged out of `/Applications`, but Homebrew still listed the `podman-desktop` cask, and starting it earlier that day had recreated `~/.local/share/containers/podman-desktop` and a `libkrun` machine folder with a `machine-start.lock`. The report found the cask and six leftover paths, no machines, and no deleted-but-open disks, with a Lima VM running alongside.

@@ -408,8 +408,8 @@ def fk_actions():
                     .dropDuplicatesWithinWatermark(["_source", *info["pk"], "_seq", "_op"]).drop("_event_time"))
 
     # each child's versions once per update, a materialized view: the levels' joins read it rather than each
-    # re-reading the child's snapshot files and change log (they made resolving the pipeline's graph take 27 minutes
-    # for Mautic's 125 children)
+    # re-reading the child's snapshot files and change log (they made resolving the pipeline's graph take a long time
+    # for Mautic's many children)
     for child in sorted({c for c, _ in levels}):
         dp.materialized_view(name=f"_fkv_{child}", comment=f"{child}'s versions from T, for its foreign keys' ON DELETE "
                              "changes (cdc.fk_actions): its key, columns, source, sequence, operation and the next "

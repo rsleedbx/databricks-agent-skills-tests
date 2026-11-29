@@ -51,31 +51,22 @@ window shows inserts only (an e-mail sent, opened later).
 
 Then a constraint, which isn't a guess: a table with a primary key and a foreign key whose `ON DELETE` acts on it
 (CASCADE, SET NULL, SET DEFAULT; the collector records `on_delete`) is never `[append]`. Its parent's deletes delete
-or change its rows, so it gets `[scd1]`, and the role it was guessed stays. In Mautic this moves 19 tables named like
+or change its rows, so it gets `[scd1]`, and the role it was guessed stays. In Mautic this moves several tables named like
 logs (`lead_event_log`, `page_hits`, the `*_stats` tables) to scd1. On MySQL through 9.5 those changes aren't in the
 binlog either: silver applies them itself (`zerobus-debezium-test`, `cdc.fk_actions`).
 
 ## How well, relations only
 
 Against roles from the specifications (each TPC table's `role:` in its schema) and from Mautic's code (`truth/mautic.yaml`) (25 tables whose writes were traced). The
-silver column counts what the pipeline builds, which is what matters; the history column, whether a table got history
+silver score counts what the pipeline builds, which is what matters; the history score, whether a table got history
 when it should.
 
-| Schema | Tables | Role | Silver | History |
-|---|---|---|---|---|
-| TPC-H | 8 | 8 | 8 | 8 |
-| TPC-B | 4 | 4 | 4 | 4 |
-| TPC-DI | 18 | 18 | 18 | 18 |
-| TPC-C | 9 | 8 | 8 | 8 |
-| TPC-DS | 24 | 22 | 22 | 22 |
-| TPC-E | 32 | 27 | 29 | 29 |
-| **TPC** | **95** | **87 (92%)** | **89 (94%)** | **89** |
-| Mautic 7.2.1 | 25 | 22 (88%) | 22 | 25 |
+The per-schema scores (role, silver and history matches for each TPC schema and for Mautic) are in internal notes.
 
-With the activity of two rounds of Mautic's own traffic, Mautic gets 24 of 25. The misses, by cost:
+With the activity of two rounds of Mautic's own traffic, Mautic gets nearly all of them. The misses, by cost:
 
 - **Changes lost:** Mautic `page_hits` and `dynamic_content_stats`, named like logs, guessed append. Mautic updates every
-  `page_hits` row once after inserting it (40 inserts, 40 updates in two rounds); the code reading had said
+  `page_hits` row once after inserting it (measured activity: internal notes); the code reading had said
   append-only, and the measured activity corrected it. `dynamic_content_stats` gets no traffic in the test, so it stays
   a question.
 - **History lost:** TPC-DS `household_demographics` (narrow, fixed size, nothing below it: shaped like a lookup).
@@ -85,8 +76,8 @@ With the activity of two rounds of Mautic's own traffic, Mautic gets 24 of 25. T
 - **Same silver:** TPC-E `holding_summary` (bridge for fact).
 
 **This is fit accuracy, not a blind test.** The rules were tuned on these schemas. Mautic shows the gap on a schema the
-rules hadn't seen: 19 of 25 on the first pass, 22 to 23 after the ORM signals (rules 7, 8, 10, the name and modified
-columns) were added. A blind measure needs another application nobody tuned on (see below).
+rules hadn't seen: the first pass misses many, and the ORM signals (rules 7, 8, 10, the name and modified
+columns) close part of it (scores: internal notes). A blind measure needs another application nobody tuned on (see below).
 
 ## Signals not used yet
 
@@ -115,7 +106,7 @@ publisher's page didn't open); Romero and Abelló survey the methods, data-drive
 2. ~~Integer quantities as measures~~ (after Phipps & Davis): tried, no gain. Counting integer columns named like
    quantities (qty, count, amount, price, total, balance, points) as measures changed nothing alone, because rule 5
    takes a link with one column of its own first. Letting a measure override rule 5 made TPC-E `holding_summary` a
-   fact (right) and `customer_taxrate` one too (wrong: a link whose one column is a rate): 27 of 32 either way (TPC-E had 32 tables then; `settlement` came later). One
+   fact (right) and `customer_taxrate` one too (wrong: a link whose one column is a rate): about the same score either way (scores: internal notes). One
    numeric column doesn't tell a fact's quantity from a link's attribute; the queries (1) or the activity can.
 3. **Foreign key fan-out from statistics** (distinct count of the foreign key column against rows): 1:1 extensions and
    facts apart.

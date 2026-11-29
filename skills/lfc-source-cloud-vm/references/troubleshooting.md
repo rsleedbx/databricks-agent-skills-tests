@@ -65,7 +65,7 @@ sudo systemctl restart mysql
 
 **Symptom:** `podman pull` hangs or fails after timeout
 
-**Cause:** Large images (Oracle ~5 GB) or slow network connection
+**Cause:** Large images (Oracle is several GB) or slow network connection
 
 **Fix:**
 ```bash

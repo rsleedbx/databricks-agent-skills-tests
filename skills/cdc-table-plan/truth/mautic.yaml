@@ -17,7 +17,7 @@ campaign_lead_event_failed_log: fact   # 1:1 with the event log; inserted and de
 emails: dimension                      # EmailBundle/Entity/Email.php
 email_stats: fact                      # inserted on send, updated on read and open: EmailBundle/Entity/Stat.php
 email_stats_devices: log               # inserted per open: EmailBundle/Entity/StatDevice.php
-page_hits: fact                        # inserted per hit, then updated once (measured: 40 inserts, 40 updates in 2 traffic rounds); the code reading said append
+page_hits: fact                        # inserted per hit, then updated once (measured activity: internal notes); the code reading said append
 lead_event_log: log                    # the contact timeline, inserted only: LeadBundle/Entity/LeadEventLog.php
 lead_points_change_log: log            # LeadBundle/Entity/PointsChangeLog.php
 form_submissions: log                  # FormBundle/Entity/Submission.php, inserted per post

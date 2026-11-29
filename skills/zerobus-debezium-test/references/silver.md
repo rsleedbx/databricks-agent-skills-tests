@@ -5,7 +5,7 @@
 A run's volume holds everything silver was built from, so a table can be traced back to its inputs. The snapshot as of T is there. The canonical schema is in `_schema/`: statschema's `schema.yaml`, from the UC connection ([scripts/schema-tsv-to-canonical.py](../scripts/schema-tsv-to-canonical.py)) or from the source's DDL (**lfc-source-statschema** `ddl-to-schema.py`), and checked with that skill's `validate.py`. The pipeline files generated from that schema are in `_pipeline/<step>/`. Steps: `1-at-T`, `2-round-4` (a column added), `3-round-5` (a column dropped, another retyped). Each is a claim (`trace-<step>`).
 ## Silver (phase 2)
 
-The full run (rounds 1 to 5, SCD types 1 and 2, gold) passed all 30 claims on 2026-10-20, run 1792534627.
+The full run (rounds 1 to 5, SCD types 1 and 2, gold) passed every claim on 2026-10-20.
 
 **One generator, for every source and model.** [scripts/silver-from-schema.py](../scripts/silver-from-schema.py) is the whole silver pipeline, on both routes. It reads the canonical `schema.yaml` (statschema's format) from the volume's `_schema/` when the pipeline starts, and defines every view, table and flow in a loop. Nothing in it names a table, a column or a type. On the VM route, the schema read through the UC connection becomes that `schema.yaml` ([scripts/schema-tsv-to-canonical.py](../scripts/schema-tsv-to-canonical.py)); on the laptop route, the source's DDL does (**lfc-source-statschema** `ddl-to-schema.py`). The tables come from the source as well (every base table in its schema), so the same script runs a TPC model from **lfc-source-statschema** unchanged. What stays per model is the source's setup, the workload and its checks (rounds 1 to 5), and gold, which is written for one reader's question. A schema change is: a new `schema.yaml` in the volume, then a full refresh of the changed tables. No code is regenerated.
 
@@ -22,7 +22,7 @@ For each source table, it defines two temporary views and two AUTO CDC flows int
 
 The types and the key come from CockroachDB's `information_schema` through `remote_query` on a POSTGRESQL UC connection: `bigint`, `numeric(p,s)`, `text` map to `BIGINT`, `DECIMAL(p,s)`, `STRING`. An insecure node takes any password. The keys come from `key`, not `after`, because a delete's `after` is null.
 
-The check compares every row of every table, source and silver, ordered by the key. It runs after the phase 1 changes, then again after a second round with two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1, and a decimal update. Passed on 2026-10-20 (run 1792530422): `customers` 6 then 7 rows, `orders` 5 then 5, all equal.
+The check compares every row of every table, source and silver, ordered by the key. It runs after the phase 1 changes, then again after a second round with two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1, and a decimal update. Passed on 2026-10-20: after each round every table's rows equal the source's (row counts: internal notes).
 
 **CockroachDB `EXPORT INTO PARQUET` corrupts DECIMAL (v25.4.13).** It writes a DECIMAL column as `BYTE_ARRAY` annotated `DECIMAL(10,2)`, but fills it with the number's text. Readers decode the text as the unscaled integer: `21.00` (`0x32312E3030`) reads as `2155734753.76`, in Databricks and in DuckDB alike. Silver was wrong only for the snapshot rows; the change log's decimals were right. The script exports DECIMAL columns as `STRING` (`<column>::STRING`, from `information_schema`), and silver casts them back.
 
@@ -30,6 +30,6 @@ The check compares every row of every table, source and silver, ordered by the k
 
 `customer_orders` is a materialized view over silver: each customer with the count and total of their orders, `CLUSTER BY (tier)`. The check runs the same query on CockroachDB and compares every row. Results on 2026-10-20 (run 1792531795):
 
-- **Gold equals the source** after every round (6, 7, 8 and 8 rows).
+- **Gold equals the source** after every round (counts: internal notes).
 - **The view refreshes incrementally.** The first update is `COMPLETE_RECOMPUTE` (`FIRST_COMPUTATION`), and the second is `GROUP_AGGREGATE`, `INCREMENTALIZATION_STATUS_INCREMENTAL`. That works because AUTO CDC's backing tables have row tracking and change data feed on. Read it from `event_log('<pipeline id>')`, `event_type = 'planning_information'`: `list-pipeline-events` returns those events without `details`.
 - **Clustering** is as declared: bronze on `destination`, silver on `id`, gold on `tier`. `DESCRIBE DETAIL` fails on a materialized view; `DESCRIBE TABLE EXTENDED` shows `clusteringColumns` for all three.

@@ -6,7 +6,7 @@ How this was checked (2026-10): the closest tools' own pages for Database Lab En
 
 ## A fresh copy of any database, kept in object storage
 
-**What it does.** A master database is populated once, then kept as a stopped data directory in a JuiceFS volume on object storage (tested on Azure Blob; JuiceFS also supports S3 and GCS), with Redis for metadata. A test mounts the volume on a VM running Podman, and `juicefs clone` makes a copy-on-write branch of the master in 0.05–0.3 s. The database then starts on the branch. One master can back many branches at once, each mounted into its own container on the same VM. The VM's disk holds only a cache and the blocks the test changes. Every engine that keeps its data in files works the same way. Tested with Postgres 16, SQL Server 2022, Oracle 23ai Free, Db2 11.5, CockroachDB 25 and YugabyteDB 2025. Setup and measurements: [juicefs-branches.md](../skills/lfc-source-cloud-vm/references/juicefs-branches.md); the local-disk alternative: [master-snapshots.md](../skills/lfc-source-cloud-vm/references/master-snapshots.md).
+**What it does.** A master database is populated once, then kept as a stopped data directory in a JuiceFS volume on object storage (tested on Azure Blob; JuiceFS also supports S3 and GCS), with Redis for metadata. A test mounts the volume on a VM running Podman, and `juicefs clone` makes a copy-on-write branch of the master in a fraction of a second (measured results: internal notes). The database then starts on the branch. One master can back many branches at once, each mounted into its own container on the same VM. The VM's disk holds only a cache and the blocks the test changes. Every engine that keeps its data in files works the same way. Tested with Postgres 16, SQL Server 2022, Oracle 23ai Free, Db2 11.5, CockroachDB 25 and YugabyteDB 2025. Setup and measurements: [juicefs-branches.md](../skills/lfc-source-cloud-vm/references/juicefs-branches.md); the local-disk alternative: [master-snapshots.md](../skills/lfc-source-cloud-vm/references/master-snapshots.md).
 
 | | Engines | Where the data lives | Copy | Model |
 |---|---|---|---|---|
@@ -14,13 +14,13 @@ How this was checked (2026-10): the closest tools' own pages for Database Lab En
 | [Database Lab Engine](https://github.com/postgres-ai/database-lab-engine) | Postgres 10–18 | local disk, ZFS or LVM | thin clone, about 10 s for 1 TiB | open source (Apache 2.0) |
 | Delphix | many | its own storage layer | virtual copies | commercial platform |
 | Managed-database snapshots (RDS, Azure, Cloud SQL) | per service | the service | a restore: minutes to hours, full size | per service |
-| **This repo** | **any engine that keeps data in files** | **your own bucket** | **copy-on-write branch, 0.05–0.3 s** | **open-source parts on your own VM** |
+| **This repo** | **any engine that keeps data in files** | **your own bucket** | **copy-on-write branch, under a second** | **open-source parts on your own VM** |
 
 **What's different here:** one approach for every engine, with the master in your own bucket and only a cache on the VM, built from open-source parts.
 
-**Its limits, measured:**
-- **Reads:** a full read of a 30M-row Postgres table (3.8 GB) took 17–20 s from object storage. Local XFS on a 32 GB Premium SSD (P4) took 38–46 s; that disk was running on burst I/O, not a provisioned-performance disk.
-- **Writes:** 2–4 times slower than local XFS, so XFS reflink clones of a master are the choice for high change rates.
+**Its limits:**
+- **Reads:** a full read of a large Postgres table was faster from object storage than from the small local disk on this setup, and the gap depends on the disk's I/O mode (measured results: internal notes).
+- **Writes:** slower than local XFS, so XFS reflink clones of a master are the choice for high change rates (measured results: internal notes).
 - **One VM per volume, in this setup.** Redis, which holds the volume's metadata, runs on the VM itself and listens only locally. That's this repo's choice, not a JuiceFS limit: with a metadata engine every VM can reach (a shared Redis, or a SQL database), several VMs can mount the same volume. That hasn't been tested here. Today, to give another VM a copy, copy the master out and use rclone. Never mount one bucket with two copies of its metadata.
 
 ## Data generated inside the database, from any schema, with zero bytes of data over the network
@@ -31,7 +31,7 @@ How this was checked (2026-10): the closest tools' own pages for Database Lab En
 - **Fills resume.** Each round re-plans from what's there, and a rerun adds only what's missing until every table reaches its target.
 - **Realistic shapes.** Keys in random, ascending or descending order; values sequential, scrambled or random; part of every table kept auditable.
 
-SQL planners for Postgres, MySQL, SQL Server and Oracle, and a Python planner (through pip drivers, for managed services and for Db2 and Informix) that writes the same SQL for those six engines. Measured: 110M rows, all six TPC workloads at scale factor 1, inside SQL Server 2022 in 1,125 s. [lfc-source-datagen](../skills/lfc-source-datagen/SKILL.md).
+SQL planners for Postgres, MySQL, SQL Server and Oracle, and a Python planner (through pip drivers, for managed services and for Db2 and Informix) that writes the same SQL for those six engines. Measured results for all six TPC workloads at scale factor 1, generated inside SQL Server 2022: internal notes. [lfc-source-datagen](../skills/lfc-source-datagen/SKILL.md).
 
 | | Your schema? | Foreign keys | Where rows are made | Engines |
 |---|---|---|---|---|

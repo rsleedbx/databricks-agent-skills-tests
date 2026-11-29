@@ -50,7 +50,7 @@ Only the fill planner is ported: insert, status, and the report of skipped table
 | MySQL | the seed table `lfc_seed.seed` (2^20 rows, made if missing) | 100,000 |
 | SQL Server | `GENERATE_SERIES` (compatibility level 160) | 1,000,000 |
 | Oracle | `CONNECT BY LEVEL` on `DUAL` | 1,000,000 |
-| Db2 | a recursive common table expression (1M rows in 0.5 s) | 100,000 |
+| Db2 | a recursive common table expression (fast, no seed table) | 100,000 |
 | Informix | `CONNECT BY LEVEL` on `sysmaster:sysdual` | 50,000 (two sessions of 100,000 wide rows each filled the developer image's logical log: -458, long transaction aborted) |
 
 ## Tested
@@ -59,18 +59,7 @@ All tests ran on the laptop (Lima VZ VM, 4 vCPU, 10 GiB), with the six engines i
 
 - **Same SQL as the SQL planners.** On Postgres, MySQL, SQL Server and Oracle, `fill.py plan` wrote the same statements as `plan-insert.sql` for all six TPC schemas, byte for byte apart from the scramble's constants.
 - **Every table at its target.** All six TPC workloads (B, C, H, DS, E, DI) at SF 0.1 reached every target on all six engines: 13.0M rows in 95 tables per engine.
-- **The driver path is as fast as the CLI.** Timings for TPC-H SF 1 (8,660,030 rows):
-
-| Engine | `fill.py` driver | `fill.py` client (laptop baseline) |
-|---|---|---|
-| PostgreSQL 16 (4 sessions) | 118 s | 119 s |
-| MySQL 8.4 (2 sessions) | 151 s | 174 s |
-| SQL Server 2022 (4 sessions) | 208 s | 207 s |
-| Oracle 23ai Free (2 sessions) | 372 s | 307 s |
-| Db2 11.5 (2 sessions) | 583 s | — |
-| Informix 14.10 (2 sessions) | 1,150 s | — |
-
-Db2 and Informix are slow on TPC-E: at SF 0.1, 433 s and 1,650 s, against 45 s on Postgres.
+- **The driver path is as fast as the CLI.** For TPC-H SF 1 (8,660,030 rows), the Python driver path took about the same time as the CLI on Postgres and SQL Server, and was not slower on MySQL; Oracle was somewhat slower through the driver. Db2 and Informix were the slowest engines on TPC-H and by far the slowest on TPC-E. The timings are in internal notes.
 
 ## Engine notes (found in the tests)
 
@@ -81,18 +70,18 @@ Db2 and Informix are slow on TPC-E: at SF 0.1, 433 s and 1,650 s, against 45 s o
 | SQL Server on Linux | `mssql-python` imports, then fails every connection with `Failed to load the driver`: its ODBC driver (in the separate `mssql-python-odbc` wheel from 1.16) needs `libltdl.so.7`, which isn't in the wheel or in Ubuntu 24.04's cloud image. On macOS the wheel has it | Install the OS packages once: `sudo apt-get install -y libltdl7 libkrb5-3 libgssapi-krb5-2` (RHEL: `libtool-ltdl krb5-libs`); `python:3.12-slim` lacks all three (`libkrb5.so.3` and `libgssapi_krb5.so.2` are also needed). Not pip-only on Linux. Check `ldd` on the driver's `libmsodbcsql-*.so` for anything `not found` |
 | Oracle | Positional binds (`:1`) count each use, not each name | Named binds |
 | Db2 | `ibm_db_dbi`'s `.autocommit = True` does nothing (nothing commits, even DDL) | `set_autocommit(True)` |
-| Db2 | A long INSERT (19 KB for TPC-H's `part`) fails with SQL0973N: the package cache was too small, and self-tuning memory shrank an `AUTOMATIC` setting back to 320 pages | `CALL SYSPROC.ADMIN_CMD('UPDATE DB CFG FOR <db> USING PCKCACHESZ 16384')`, fixed, not `AUTOMATIC` |
-| Db2 | SQL0964C, transaction log full: the default log is 38 files of 4 MB, which two sessions inserting 100,000 wide rows each overran. Building a 2^20-row seed table by doubling also overran it | `UPDATE DB CFG ... USING LOGSECOND 200`; Db2 needs no seed table anyway |
+| Db2 | A long INSERT (for TPC-H's `part`) fails with SQL0973N: the package cache was too small, and self-tuning memory shrank an `AUTOMATIC` setting back to 320 pages | `CALL SYSPROC.ADMIN_CMD('UPDATE DB CFG FOR <db> USING PCKCACHESZ 16384')`, fixed, not `AUTOMATIC` |
+| Db2 | SQL0964C, transaction log full: the default log is 38 files of 4 MB, which two sessions inserting wide rows overran. Building a 2^20-row seed table by doubling also overran it | `UPDATE DB CFG ... USING LOGSECOND 200`; Db2 needs no seed table anyway |
 | Db2 | `RAND()` isn't allowed in `ROW_NUMBER() OVER (ORDER BY ...)` (SQL0583N); `HEX` of a BIGINT is little-endian; there's no `HASH_MD5` or `PI()` | Random key order sorts by a hash of n; `TO_HEX`, `HASH(x, 0)` (MD5), `ACOS(-1)` |
 | Informix | `autocommit` set after connecting leaves a transaction open (`CREATE DATABASE`: -377) | `informix_db.connect(..., autocommit=True)` |
 | Informix | No `%`, `GREATEST`, `LEAST`, MD5, random function, recursive CTE, or `ORDER BY` in a subquery | `MOD`, `CASE`; strings repeat n instead of MD5; keys go in ascending order; `--data random` isn't available; probes use `MAX` / `MIN` |
 | Informix | `INT8 * INT` is a DECIMAL, and `MOD` of a DECIMAL returns INTEGER: -1215 above 2^31. n from a DECIMAL key formula made `MOD` return NULL (-391 on a NOT NULL column) | `ddl.py` casts `MOD`'s dividend to BIGINT; the planner casts n to INT8 |
 | Informix | `NUMTODSINTERVAL(n, 'DAY')` gives NULL for a few thousand days and more; an `HOUR TO SECOND` value plus a `DAY TO SECOND` interval is -1266 | Days by `MDY(1, 1, 1970) + n`; times are `EXTEND` of the full timestamp |
-| Informix | The developer image's root dbspace (1.6 GB) filled with the six SF 0.1 databases | Add a dbspace (`onspaces -c -d datadbs ...`) and `CREATE DATABASE <db> IN datadbs WITH LOG` |
-| Db2, Informix | A 150-value list as a simple `CASE` over an inner `CASE` re-evaluates the inner one for every `WHEN` (Informix: 2.5 ms a row) | `ddl.py` folds it into one searched `CASE`, as for SQL Server |
+| Informix | The developer image's small root dbspace filled with the six SF 0.1 databases | Add a dbspace (`onspaces -c -d datadbs ...`) and `CREATE DATABASE <db> IN datadbs WITH LOG` |
+| Db2, Informix | A 150-value list as a simple `CASE` over an inner `CASE` re-evaluates the inner one for every `WHEN` (Informix: a slow row-by-row evaluation) | `ddl.py` folds it into one searched `CASE`, as for SQL Server |
 | CockroachDB | The Postgres planners create their functions in `pg_temp`, which CockroachDB refuses (`cannot create user-defined functions under a temporary schema`) | `fill.py postgres` (no SQL functions); `lfc-source-cloud-vm's lfc-vm masters build` does this |
 | CockroachDB | A leading-zero string casts to an integer as octal: `'0008'::bigint` fails, `CAST('0320' AS BIGINT)` is 208. TPC-E's `lfc:n={CAST(tx_id AS BIGINT)}` tags make the probes wrong, and a second round re-inserts keys (`taxrate_pkey`) | The planner's text-key cast strips leading zeros (fixed in `engines/postgres.py`); the tag itself is `ddl.py`'s CockroachDB output and isn't fixed yet |
-| CockroachDB | One 600,000-row INSERT with its foreign-key checks ran 12 minutes without committing a row | `--rows 50000` (TPC-H SF 1 at about 2.0M rows a minute on the shared VM, 2026-10-28) |
+| CockroachDB | One very large INSERT with its foreign-key checks ran for a long time without committing a row | `--rows 50000` (the load rate on the shared VM, 2026-10-28, is in internal notes) |
 | Informix | The developer image refuses a 30 GB dbspace (`Demo Version limits exceeded`); 1 GB is accepted. The chunk file must exist, owner `informix`, mode 660 | Size the dbspace to the demo's limit: the SF 0.1 master holds all six workloads (13.0M rows) in 1 GB; SF 1 (about 110M rows) doesn't fit |
 | Db2 | `CREATE DATABASE` fails with `SQL0293N` on a disk with 4096-byte logical sectors (Azure Premium SSD v2's default): Db2's 512-byte direct-I/O writes get `EINVAL` | `db2set DB2_4K_DEVICE_SUPPORT=ON`, restart the instance, then create the database (lfc-source-cloud-vm `references/disk-setup.md`, "Logical sector size"); `slot.sh` and `lfc-source-cloud-vm's lfc-vm masters build` do it |
 

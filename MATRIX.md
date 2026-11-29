@@ -104,7 +104,7 @@ Additional criteria per mode:
   whether it then reached the source, plus the workspace type (`workspace.compute`:
   `serverless-only` or `classic`). Keep these apart: **not started** (compute not allowed,
   refused at create, in seconds), **started but the source unreachable** (the firewall; on
-  classic this shows only after the cluster's ~8 min start), and a rerun **switched** to
+  classic this shows only after the cluster has started, which takes minutes), and a rerun **switched** to
   serverless because of the firewall (`switched_from`, `switch_reason: firewall`). To see what
   the default picks on each workspace type, run the matrix with `LFC_SERVERLESS=unset`; with the
   test firewall, a classic pick records as started, source not reached (firewall).

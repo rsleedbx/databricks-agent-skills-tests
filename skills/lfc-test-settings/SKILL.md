@@ -15,7 +15,7 @@ and writes it; run it with no arguments for its usage.
 ## The first run: setup, then fast
 
 What changes rarely (the Azure and AWS accounts, the shared workspaces, local Podman or a VM) is found once:
-`python3 scripts/settings.py setup` lists it all in one parallel pass (about 6 s): the Azure subscriptions, the AWS
+`python3 scripts/settings.py setup` lists it all in one parallel pass: the Azure subscriptions, the AWS
 profiles and their accounts and the GCP configurations (from the configs, no network), every Databricks profile and
 whether its login works, and local Podman, next to what's saved. Ask every missing question at once, with a recommendation for each, `set` the
 answers, then `settings.py checked`.

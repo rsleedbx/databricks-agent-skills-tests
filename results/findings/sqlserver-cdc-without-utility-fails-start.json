@@ -21,7 +21,7 @@
     "date": "2026-10-26",
     "by": "DDL matrix: SQL Server CDC runs with no utility script, and with utility script 1.7 then CLEANUP"
   },
-  "symptom": "The first update fails within about 30 s: INGESTION_GATEWAY_DDL_OBJECTS_MISSING (DDL objects missing on a table; execute the DDL objects script and full refresh the table), then SNAPSHOT_FAILED_DUE_TO_CDC_FAILURE and PIPELINE_NON_RETRYABLE_ANALYSIS_CLIENT_ERROR; nothing loads",
+  "symptom": "The first update fails soon after it starts: INGESTION_GATEWAY_DDL_OBJECTS_MISSING (DDL objects missing on a table; execute the DDL objects script and full refresh the table), then SNAPSHOT_FAILED_DUE_TO_CDC_FAILURE and PIPELINE_NON_RETRYABLE_ANALYSIS_CLIENT_ERROR; nothing loads",
   "cause": "CDC enabled by hand, with no utility objects, fails the gateway at the first snapshot. After CLEANUP of the utility CDC objects, every table fails the same way, change tracking tables in the same database included",
   "effect": "No table in the pipeline loads; the tables need the objects restored and a full refresh",
   "fix": "Install utility script 1.7 before the first update. Don't run CLEANUP on a database that a pipeline reads",
