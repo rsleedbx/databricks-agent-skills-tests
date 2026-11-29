@@ -140,7 +140,8 @@ def main(argv=None) -> int:
     ap.add_argument("--admin-user", default="azureuser")
     ap.add_argument("--owner", help="your owner name on the slot VM (the container's name), for shell steps")
     ap.add_argument("--notebook", required=True, help="the workspace path of notebooks/debezium-server-zerobus.py")
-    ap.add_argument("--package", required=True, help="what the notebook pip-installs: this package's wheel or URL")
+    ap.add_argument("--package", required=True, help="what the notebook pip-installs: the repo's archive URL, or this package's wheel (its "
+                    "siblings then from the main archive, the wheel over them)")
     ap.add_argument("--zb-client-id", required=True, help="the service principal's application id")
     ap.add_argument("--scope", required=True, help="the secret scope with zb-client-secret; the db password goes there")
     ap.add_argument("--base", type=int, default=100, help="the first id the rounds use")

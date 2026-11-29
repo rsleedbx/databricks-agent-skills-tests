@@ -30,7 +30,8 @@
 
 dbutils.widgets.text("name", "dbz")   # the producer: its folder in the Volume, its topic prefix (- as _)
 dbutils.widgets.dropdown("engine", "postgres", ["postgres", "sqlserver", "mysql", "oracle", "db2"])
-dbutils.widgets.text("package", "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip")
+dbutils.widgets.text("package", "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip")   # the repo's archive, or a wheel of zerobus_debezium
+dbutils.widgets.text("archive", "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip")   # with a wheel: where its siblings come from
 dbutils.widgets.text("catalog", "")   # empty: the workspace default catalog
 dbutils.widgets.text("schema", "cdc")
 dbutils.widgets.text("volume", "debezium")
@@ -56,7 +57,7 @@ dbutils.widgets.text("max_runtime_sec", "3600")
 dbutils.widgets.text("start_timeout_sec", "600")   # not streaming by then: stop, failed, with Debezium's errors
 
 W = {k: dbutils.widgets.get(k) for k in [
-    "name", "engine", "package", "catalog", "schema", "volume", "log_table", "db_host", "db_port", "db_name",
+    "name", "engine", "package", "archive", "catalog", "schema", "volume", "log_table", "db_host", "db_port", "db_name",
     "db_user", "secret_scope", "secret_key", "zb_client_id", "zb_secret_key", "zb_endpoint", "tables", "db_schema",
     "slot_name",
     "publication_name", "heartbeat_ms", "debezium_version", "java_major", "idle_timeout_sec", "max_runtime_sec",
@@ -71,12 +72,15 @@ import subprocess
 import sys
 
 PIP = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
-if W["package"].endswith(".zip"):   # the repo's archive: zerobus-debezium with the siblings it uses, all from it
-    subprocess.run(PIP + [f"lfc-packages @ {W['package']}#subdirectory=skills/lfc-packages/scripts"], check=True)
-    import lfc_packages  # noqa: E402
-    lfc_packages.install(["zerobus-debezium"], ref=W["package"])
-else:                               # a wheel or requirement the caller built
-    subprocess.run(PIP + [W["package"]], check=True)
+# zerobus-debezium with the siblings it uses, from the repo's archive: package itself when it is one (an old
+# #subdirectory= fragment dropped), else archive; then a wheel the caller built, over the archive's copy
+base = W["package"].split("#")[0]
+archive = base if base.endswith(".zip") else W["archive"]
+subprocess.run(PIP + [f"lfc-packages @ {archive}#subdirectory=skills/lfc-packages/scripts"], check=True)
+import lfc_packages  # noqa: E402
+lfc_packages.install(["zerobus-debezium"], ref=archive)
+if not base.endswith(".zip"):
+    subprocess.run(PIP + ["--no-deps", "--force-reinstall", W["package"]], check=True)
 from zerobus_debezium import destination, engines  # noqa: E402
 
 ENGINE = engines.get(W["engine"])
