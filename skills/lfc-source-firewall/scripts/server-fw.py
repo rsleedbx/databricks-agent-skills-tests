@@ -24,12 +24,16 @@ import subprocess
 import sys
 import urllib.request
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # its package, beside it
+sys.path.append(os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
+from lfc_source_firewall import egress  # noqa: E402
+
 CAP = {"sql": 128, "mysql": 500, "pg": 500}
 FW = {"sql": ["sql", "server", "firewall-rule"], "pg": ["postgres", "flexible-server", "firewall-rule"],
       "mysql": ["mysql", "flexible-server", "firewall-rule"]}
 SRV = {"sql": "--server", "pg": "--server-name", "mysql": "--name"}
 RULE = {"sql": "--name", "pg": "--name", "mysql": "--rule-name"}
-IPR = "https://www.databricks.com/networking/v1/ip-ranges.json"
 
 
 def az(*args: str) -> object:
@@ -62,11 +66,13 @@ def merged(cidrs: list[str]) -> list[tuple[str, str]]:
 
 
 def region(profile: str) -> tuple[str, str]:
-    out = subprocess.run(["databricks", "metastores", "summary", "--profile", profile, "-o", "json"],
-                         capture_output=True, text=True)
-    if out.returncode:
-        sys.exit(f"{profile}: can't read the metastore ({out.stderr.strip()[:200]}); log in: databricks auth login --profile {profile}")
-    cloud, reg, _ = json.loads(out.stdout)["global_metastore_id"].split(":", 2)
+    """The cloud and region of the profile's workspace (its metastore's)."""
+    from lfc_rest import Rest, uc
+    try:
+        gid = uc.metastore_summary(Rest.connect(profile))["global_metastore_id"]
+    except Exception as e:  # noqa: BLE001  the login or the API's refusal, said once
+        sys.exit(f"{profile}: can't read the metastore ({str(e).strip()[:200]}); log in: databricks auth login --profile {profile}")
+    cloud, reg, _ = gid.split(":", 2)
     return cloud, reg
 
 
@@ -84,13 +90,12 @@ def main() -> int:
     regions = {f"{c}:{r}": label for label, (c, r) in ((p, region(p)) for p in opt("--profiles").split(",") if p)}
     regions.update({x: "--regions" for x in opt("--regions").split(",") if x and x not in regions})
     if regions:
-        ipr = json.load(urllib.request.urlopen(IPR, timeout=30))
+        ipr = egress.fetch(timeout=30)
         for cr, label in regions.items():
             cloud, reg = cr.split(":", 1)
-            got = sorted({c for x in ipr["prefixes"] if x["type"] == "outbound" and x["platform"] == cloud
-                          and x["region"] == reg for c in x["ipv4Prefixes"]})
+            got = egress.ranges(ipr, cloud, reg)
             if not got:
-                sys.exit(f"no serverless ranges for {cr} in {IPR}: don't guess the IPs")
+                sys.exit(f"no serverless ranges for {cr} in {egress.URL}: don't guess the IPs")
             want[f"serverless {cloud} {reg} ({label})"] = got
     if opt("--cidrs"):
         want["--cidrs"] = opt("--cidrs").split(",")

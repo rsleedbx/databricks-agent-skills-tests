@@ -152,6 +152,10 @@ owners:
     match: /api/2\.1/unity-catalog
     owners: [lfc_rest.uc]
     why: Unity Catalog's metastore, catalogs, schemas, tables, connections, permissions and tags through lfc_rest
+  egress-ips:
+    match: networking/v1/ip-ranges
+    owners: [lfc_source_firewall.egress]
+    why: Databricks' published serverless egress ranges, downloaded and read for one cloud and region
   identity-api:
     match: /api/2\.0/preview/scim/v2/Me
     owners: [lfc_rest]

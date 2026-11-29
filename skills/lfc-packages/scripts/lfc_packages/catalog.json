@@ -261,6 +261,19 @@
    },
    "extras": {}
   },
+  "lfc-source-firewall": {
+   "skill": "lfc-source-firewall",
+   "layer": "sources",
+   "folder": "skills/lfc-source-firewall/scripts",
+   "imports": [
+    "lfc_source_firewall"
+   ],
+   "uses": [],
+   "requires": [],
+   "description": "What a source's firewall must let in from Databricks: the published serverless egress ranges for a cloud and region.",
+   "package_data": {},
+   "extras": {}
+  },
   "lfc-statschema": {
    "skill": "lfc-source-statschema",
    "layer": "shape",
