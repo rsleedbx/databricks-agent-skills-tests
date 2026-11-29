@@ -35,6 +35,21 @@ def resolve(name: str, cat: dict | None = None) -> str:
     raise KeyError(f"no package {name!r} in this repo: one of {', '.join(sorted(cat))}")
 
 
+def _extras(n: str) -> list:
+    return [e.strip() for e in n.split("[", 1)[1].rstrip("]").split(",")] if "[" in n else []
+
+
+def extra_requires(names, cat: dict | None = None) -> list:
+    """The third-party requirements of the extras asked for (lfc-source-contract[mysql]: pymysql), in order."""
+    cat = catalog() if cat is None else cat
+    out: list = []
+    for n in [names] if isinstance(names, str) else names:
+        pip = resolve(n, cat)
+        for e in _extras(n):
+            out += [x for x in (cat[pip].get("extra_requires") or {}).get(e, []) if x not in out]
+    return out
+
+
 def closure(names, cat: dict | None = None) -> list:
     """The named packages and every sibling they use, each after the ones it uses."""
     cat = catalog() if cat is None else cat
@@ -50,8 +65,7 @@ def closure(names, cat: dict | None = None) -> list:
         out.append(pip)
     for n in [names] if isinstance(names, str) else names:
         pip = resolve(n, cat)
-        extras = [e.strip() for e in n.split("[", 1)[1].rstrip("]").split(",")] if "[" in n else []
-        for e in extras:   # name[extra]: the extra's siblings too (lfc-lakehouse-builder[source])
+        for e in _extras(n):   # name[extra]: the extra's siblings too (lfc-lakehouse-builder[source])
             if e not in (cat[pip].get("extras") or {}):
                 raise KeyError(f"{pip} has no extra {e!r}: {', '.join(cat[pip].get('extras') or {}) or 'none'}")
             for dep in cat[pip]["extras"][e]:
@@ -74,7 +88,8 @@ def plan(names, ref: str = "main", local: str | Path | None = None, cat: dict | 
     else:
         a = archive(ref)
         where = {p: f"{a}#subdirectory={cat[p]['folder']}" for p in closure(names, cat)}
-    return list(where.values()) if urls else [f"{p} @ {u}" for p, u in where.items()]
+    extra = extra_requires(names, cat)   # a URL requirement can't carry an extra: its drivers are named here
+    return (list(where.values()) if urls else [f"{p} @ {u}" for p, u in where.items()]) + extra
 
 
 def install(names, ref: str = "main", local: str | Path | None = None, quiet: bool = True, pip_args=()) -> list:

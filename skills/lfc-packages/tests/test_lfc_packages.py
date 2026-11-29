@@ -150,6 +150,14 @@ class Plan(unittest.TestCase):
         with self.assertRaises(KeyError):
             core.closure(["x-builder[nope]"], cat)
 
+    def test_an_extras_drivers_are_planned(self):
+        cat = {**CAT, "x-contract": {"skill": "x-contract", "folder": "skills/x-contract/scripts",
+                                     "imports": ["x_contract"], "uses": [], "extras": {"mysql": [], "sqlserver": []},
+                                     "extra_requires": {"mysql": ["pymysql"], "sqlserver": ["mssql-python"]}}}
+        self.assertEqual(core.plan(["x-contract"], cat=cat)[1:], [])
+        self.assertEqual(core.plan(["x-contract[mysql,sqlserver]"], cat=cat)[1:], ["pymysql", "mssql-python"])
+        self.assertEqual(core.plan(["x-contract[mysql]"], cat=cat, urls=True)[1:], ["pymysql"])   # a bare URL too
+
     def test_cycle_refused(self):
         cyc = {**CAT, "x-rest": {**CAT["x-rest"], "uses": ["x-source"]}}
         with self.assertRaises(ValueError):
