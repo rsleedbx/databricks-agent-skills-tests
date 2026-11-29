@@ -19,10 +19,11 @@ class Names(unittest.TestCase):
     def setUp(self):
         self.n = names.of("rlee", "postgres", "tpch", E)
 
-    def test_the_names_the_shell_made(self):
+    def test_the_names_the_shell_made(self):   # (the network and host folder now with the prefix too)
         n = self.n
         self.assertEqual(n.schema, f"rlee_pg_tpch_dbz_{E}")
-        self.assertEqual((n.network, n.source, n.host_dir), (f"pg-dbz-{E}", f"rlee-pg-{E}", f"/tmp/dbz-pg-{E}"))
+        self.assertEqual((n.network, n.source, n.host_dir),
+                         (f"rlee-pg-dbz-{E}", f"rlee-pg-{E}", f"/tmp/dbz-rlee-pg-{E}"))
         self.assertEqual((n.producer(), n.producer(2), n.producer(1, shard=3)),
                          (f"rlee-debezium-{E}", f"rlee-debezium2-{E}", f"rlee-debezium-{E}-s3"))
         self.assertEqual(n.pipeline(), f"rlee-pg-tpch-dbz-silver-{E}")
@@ -54,6 +55,8 @@ class Names(unittest.TestCase):
         self.assertNotRegex(f"other-pg-{E}", p["container"])
         self.assertNotRegex("rlee-pg-123", p["container"])                  # no epoch
         self.assertNotRegex(f"rlee_pg_tpch_dbz_{E}_x", p["schema"])
+        self.assertNotRegex(names.of("other", "postgres", "tpch", E).network, p["network"])   # another user's run
+        self.assertNotRegex(names.of("other", "postgres", "tpch", E).host_dir, p["host_dir"])
 
 
 if __name__ == "__main__":

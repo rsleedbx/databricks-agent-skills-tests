@@ -169,7 +169,8 @@ SQLSERVER = Engine(
                "database.trustServerCertificate": "true"},
     _mssql_setup, _mssql_capture, _mssql_dml,
     source=lambda c: {"database": c.get("database", "dbz"), "schema": "dbo", "table": TABLE, "login": c["user"]},
-    position_sql=lambda c: "SELECT MAX([Current LSN]) AS lsn FROM sys.fn_dblog(NULL, NULL);\n",
+    position_sql=lambda c: (f"USE [{c.get('database', 'dbz')}];\n"   # fn_dblog reads the current database's log
+                            "SELECT MAX([Current LSN]) AS lsn FROM sys.fn_dblog(NULL, NULL);\n"),
     position_of=lambda v: (_mssql_lsn(v), f"log LSN {v}"))
 
 

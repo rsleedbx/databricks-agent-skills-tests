@@ -67,6 +67,7 @@ class Refusals(unittest.TestCase):
             ["--sp-client-id", "app", "--sp-secret-file", "/nonexistent"],
             ["--placement", "/nonexistent"],
         ]
+        self.assertIn("Lima", settings.check(settings.parse(["--catalog", "c", "--lima", "l", "--engine", "postgres"])))
         self.assertTrue(settings.check(settings.parse(["--catalog", "c"])))
         for args in refused[1:]:
             self.assertTrue(settings.check(parse(*args)), args)

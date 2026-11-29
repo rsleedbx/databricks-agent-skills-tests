@@ -117,6 +117,7 @@ class RunEngineTest(unittest.TestCase):
             self.assertEqual(got[0], ns, name)
             self.assertIn(label, got[1], name)
         self.assertTrue(engines.get("db2").position_moves)
+        self.assertTrue(engines.get("sqlserver").position_sql({"database": "tpch1"}).startswith("USE [tpch1];"))
         self.assertIsNone(engines.get("mysql").position_sql)   # MySQL's T is the snapshot's binlog position
         self.assertIn("dbz_slot_2", engines.get("yugabytedb").position_sql({"slot": "dbz_slot_2"}))
 

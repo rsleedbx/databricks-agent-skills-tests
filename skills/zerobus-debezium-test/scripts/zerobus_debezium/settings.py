@@ -172,8 +172,9 @@ def check(s: Settings) -> str:
         return "DBZ_SHARDS: CockroachDB with Debezium Server only (YugabyteDB would need a slot per shard)"
     if s.sink not in ("zerobus", "kafka"):
         return "SINK: zerobus or kafka"
-    if s.schema_via == "volume" and s.engine in ("postgres", "yugabytedb"):
-        return f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"
+    if s.schema_via == "volume" and s.engine in ("postgres", "yugabytedb"):   # (Lima's default: Databricks can't
+        return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
+                + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
     if s.sp_client_id and not (s.sp_secret_file and os.access(os.path.expanduser(s.sp_secret_file), os.R_OK)):
         return "SP_CLIENT_ID needs SP_SECRET_FILE, a readable file with the OAuth secret"
     return ""

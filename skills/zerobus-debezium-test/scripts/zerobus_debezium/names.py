@@ -34,7 +34,7 @@ class Names:
     # --- the VM ---
     @property
     def network(self) -> str:
-        return f"{self.src}-dbz-{self.epoch}"
+        return f"{self.prefix}-{self.src}-dbz-{self.epoch}"
 
     @property
     def source(self) -> str:
@@ -48,7 +48,7 @@ class Names:
 
     @property
     def host_dir(self) -> str:
-        return f"/tmp/dbz-{self.src}-{self.epoch}"
+        return f"/tmp/dbz-{self.prefix}-{self.src}-{self.epoch}"
 
     def producer(self, i: int = 1, shard: int | None = None) -> str:
         """Source i's Debezium Server (Kafka Connect: the one worker, i=1); shard k of DBZ_SHARDS or a placement."""
@@ -111,8 +111,8 @@ def patterns(prefix: str) -> dict[str, re.Pattern]:
     p, src = re.escape(prefix), "(" + "|".join(SHORT.values()) + ")"
     rx = {
         "container": rf"{p}-({src}|debezium[0-9]*|sq|[a-z]+-web[0-9]+)-{E}(-s[0-9]+)?",
-        "network": rf"{src}-dbz-{E}",
-        "host_dir": rf"/tmp/dbz-{src}-{E}",
+        "network": rf"{p}-{src}-dbz-{E}",   # (the prefix in each: a shared VM has other users' runs)
+        "host_dir": rf"/tmp/dbz-{p}-{src}-{E}",
         "schema": rf"{p}_{src}_[a-z0-9]+_dbz_{E}(_snap[0-9]+|_s[0-9]+)?",
         "principal": rf"{p}-zerobus-dbz-{E}",
         "connection": rf"{p}-{src}-dbz-{E}",
