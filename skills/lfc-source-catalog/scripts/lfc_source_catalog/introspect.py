@@ -92,7 +92,8 @@ def raw(columns: list, keys: list, sizes: list, engine: str, schema: str) -> dic
     return {"source_dialect": ENGINES[engine][2], "values": "none", "tables": [tables[n] for n in sorted(tables)]}
 
 
-REFUSED = ("permission denied", "ORA-00942", "ORA-01031", "access denied", "insufficient privilege", "command denied")
+REFUSED = ("permission denied", "permission was denied", "does not have permission", "ORA-00942", "ORA-01031",
+           "access denied", "insufficient privilege", "command denied")   # SQL Server says it both ways
 
 
 _REFUSED_SIZE: set = set()   # (connection, engine) whose full size query was refused: the catalog one first next time
@@ -167,16 +168,15 @@ def activity(session, connection: str, engine: str, database: str | None = None,
     """(activity, note): each table's changes the source counted ({table: {inserts, updates, deletes}}), through a
     standard UC connection (remote_query). Inserts alone, no more than the rows there now, can't tell a load from
     appends, so a table with only those isn't in it; updates and deletes are. A login without the counters' privilege,
-    or an engine with no query for them, gets {} and a note saying so (the schema's row counts still stand)."""
+    or an engine with no query for them, gets {} and a note saying so (the schema's row counts still stand): the
+    counters are optional evidence, so any error reading them (a refusal, performance_schema off) is none."""
     if engine not in ACTIVITY:
         return {}, f" (no activity query for {engine})"
     try:
         rows = session.sql(remote_query(connection, engine, database, service, file=ACTIVITY[engine],
                                         folder=os.path.join(SQL, "activity"), fill={"__SCHEMA__": schema})).collect()
-    except Exception as e:  # noqa: BLE001  no privilege for the counters: no activity evidence, said
-        if not any(x.lower() in str(e).lower() for x in REFUSED):
-            raise
-        return {}, f" (no counters: {str(e).splitlines()[0][:80]})"
+    except Exception as e:  # noqa: BLE001  no counters to read (no privilege, performance_schema off): said
+        return {}, f" (no counters: {(str(e).splitlines() or [type(e).__name__])[0][:80]})"
     out = {}
     for r in rows:
         d = {str(k).lower(): v for k, v in (r.asDict() if hasattr(r, "asDict") else dict(r)).items()}

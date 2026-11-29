@@ -154,6 +154,9 @@ class Activity(unittest.TestCase):
     def test_refused_or_no_query(self):
         got, note = activity(self.Spark(refuse="pg_stat"), "pg", "postgres", database="db", schema="app")
         self.assertEqual((got, note[:13]), ({}, " (no counters"))
+        s = self.Spark()
+        s.sql = lambda q: (_ for _ in ()).throw(RuntimeError("Table 'performance_schema.x' doesn't exist"))
+        self.assertEqual(activity(s, "my", "mysql", schema="shop")[0], {})   # any error: no activity, not a failure
         self.assertEqual(activity(self.Spark(), "o", "oracle", schema="X"), ({}, " (no activity query for oracle)"))
 
     def test_flavor_of_a_postgresql_connection(self):
