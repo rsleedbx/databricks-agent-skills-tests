@@ -1,8 +1,8 @@
-"""lfc_introspection.introspect on a fake session: the three catalog statements (columns, keys, sizes) through
+"""lfc_source_catalog.introspect on a fake session: the three catalog statements (columns, keys, sizes) through
 remote_query, each engine's type text (lengths, decimals, a timestamp's digits, MySQL's whole column_type), a
 composite foreign key with its action, a keyless table, rows and bytes from the size query. Offline.
 
-    uv run --no-project --with pyyaml --with sqlglot python -m unittest skills/lfc-introspection/tests/test_introspect.py
+    uv run --no-project --with pyyaml --with sqlglot python -m unittest skills/lfc-source-catalog/tests/test_introspect.py
 """
 import os
 import sys
@@ -10,7 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from lfc_introspection.introspect import introspect, native  # noqa: E402
+from lfc_source_catalog.introspect import introspect, native  # noqa: E402
 
 COLS = [("orders", 1, "o_id", "integer", None, 32, 0, None, "NO", None),
         ("orders", 2, "o_c_id", "integer", None, 32, 0, None, "NO", None),

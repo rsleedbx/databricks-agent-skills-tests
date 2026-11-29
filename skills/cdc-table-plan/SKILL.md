@@ -26,8 +26,8 @@ runs them from files.
 
 ```bash
 PY="uv run"; S=skills/cdc-table-plan/scripts
-# the schema: lfc-source-statschema's collector and to-canonical.py (schema.yaml); the activity, when there is some:
-mysql -N -B -r -e "SET @db='sales'; SOURCE skills/lfc-source-statschema/scripts/collect-activity-mysql.sql" > activity.json
+# the schema: lfc-source-catalog's collector and to-canonical.py (schema.yaml); the activity, when there is some:
+mysql -N -B -r -e "SET @db='sales'; SOURCE skills/lfc-source-catalog/scripts/collect-activity-mysql.sql" > activity.json
 $PY $S/classify.py schema.yaml --activity activity.json > plan.yaml          # the first guess, with its evidence
 $PY $S/classify.py schema.yaml --truth truth.yaml                             # against known roles: what it gets wrong
 $PY $S/classify.py schema.yaml --truth schema                                 # against the roles the schema's tables carry (role:)

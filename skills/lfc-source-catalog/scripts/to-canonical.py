@@ -11,7 +11,7 @@ import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import yaml
 
-from statschema.tools.canonical import convert, write  # noqa: E402
+from lfc_source_catalog.canonical import convert, write  # noqa: E402
 
 schema, stats = convert(json.load(open(sys.argv[1])))
 write(schema, stats, sys.argv[2], sys.argv[3])

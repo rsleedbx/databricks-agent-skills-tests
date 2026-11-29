@@ -6,7 +6,7 @@
 # After a deploy, run each triggered job once by hand: a table update trigger didn't fire for a change made before
 # the job's first run (2026-11-26: a routing_iteration row waited a long time; after one run by hand, the next fired promptly).
 bundle:
-  name: lfc_introspection
+  name: lfc_source_catalog
 
 include:
   - resources/*.yml
@@ -20,7 +20,7 @@ variables:
     description: the trigger's wait after a run before it runs again
     default: 60
   tests_repo_archive:
-    description: where pip installs lfc-source-statschema and lfc-introspection from
+    description: where pip installs lfc-source-statschema and lfc-source-catalog from
     default: https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip
 
 targets:

@@ -69,7 +69,7 @@ FlowThrough meets every source at three contracts, staged in Delta, and the proc
 
 | Contract | What it holds | Staged as | Today |
 |---|---|---|---|
-| Plan | the source's schema and statistics, and each table's route | Delta tables | lfc-introspection's `introspection_schema` and `introspection_stats`; lfc-routing's `routing_decisions` |
+| Plan | the source's schema and statistics, and each table's route | Delta tables | lfc-source-catalog's `introspection_schema` and `introspection_stats`; lfc-routing's `routing_decisions` |
 | Snapshot | every table's rows once, after its log has started | a Delta or streaming table per source table | lfc-change-source `SNAPSHOTS` (`qbc`, `jdbc`), `intake` |
 | Append-only log | every table's changes, into one log or several | Delta tables, changes only | lfc-change-source's adapters (`cdc_log`, `gateway_log`, ...) |
 

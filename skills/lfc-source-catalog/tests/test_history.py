@@ -1,7 +1,7 @@
-"""lfc_introspection.history offline: rows from the documents, what changed between runs, which requests are
+"""lfc_source_catalog.history offline: rows from the documents, what changed between runs, which requests are
 pending, run_pending's statements on a fake session (a run recorded, a failed one too).
 
-    python3 -m unittest skills/lfc-introspection/tests/test_history.py
+    python3 -m unittest skills/lfc-source-catalog/tests/test_history.py
 """
 import json
 import os
@@ -10,7 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from lfc_introspection import history  # noqa: E402
+from lfc_source_catalog import history  # noqa: E402
 
 S1 = {"tables": [{"name": "orders", "columns": [{"name": "id", "type": "integer", "native_type": "int", "primary_key": True},
                                                 {"name": "amt", "type": "decimal", "native_type": "numeric(10,2)"}]},

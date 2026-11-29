@@ -642,14 +642,14 @@ def main(argv: list[str]) -> int:
         s.check(f"classify.py {m}: every role as the schema's role: says",
                 ["uv", "run", "-q", SK / "cdc-table-plan/scripts/classify.py", SK / f"lfc-source-statschema/schemas/{m}.yaml",
                  "--truth", "schema"])
-    s.check("lfc_introspection: schema.yaml and stats.yaml from the catalog (three statements, types per engine, keys, sizes; fake session)",
+    s.check("lfc_source_catalog: schema.yaml and stats.yaml from the catalog (three statements, types per engine, keys, sizes; fake session)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
-             SK / "lfc-introspection/tests/test_introspect.py"])
-    s.check("lfc_introspection history: on demand, kept by run (rows, changes between runs, pending requests, a failed run recorded; fake session)",
-            ["python3", "-m", "unittest", "-q", SK / "lfc-introspection/tests/test_history.py"])
-    s.check("statschema canonical.convert: a collector's raw document as to-canonical.py wrote it",
+             SK / "lfc-source-catalog/tests/test_introspect.py"])
+    s.check("lfc_source_catalog history: on demand, kept by run (rows, changes between runs, pending requests, a failed run recorded; fake session)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-source-catalog/tests/test_history.py"])
+    s.check("lfc_source_catalog canonical.convert: a collector's raw document as to-canonical.py wrote it",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
-             SK / "lfc-source-statschema/tests/test_canonical.py"])
+             SK / "lfc-source-catalog/tests/test_canonical.py"])
     s.check("lfc_change_source land filtered: LIST, read once a file and table (a table added to the filter read for), a file being written waits (fake session)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_land_filtered.py"])
     s.check("lfc_change_source moved: a moved table read as its old log up to the cut and its new one after it (the overlap once)",

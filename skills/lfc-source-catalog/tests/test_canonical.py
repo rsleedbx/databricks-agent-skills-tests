@@ -1,8 +1,8 @@
-"""statschema.tools.canonical.convert: a raw collector document (every field it reads: keys, unique, indexes,
+"""lfc_source_catalog.canonical.convert: a raw collector document (every field it reads: keys, unique, indexes,
 defaults, generated columns, most common values, foreign keys with actions, a keyless table) -> the schema and stats
 documents in tests/canonical/, as to-canonical.py wrote them before the conversion became a function.
 
-    uv run --no-project --with pyyaml --with sqlglot python -m unittest skills/lfc-source-statschema/tests/test_canonical.py
+    uv run --no-project --with pyyaml --with sqlglot python -m unittest skills/lfc-source-catalog/tests/test_canonical.py
 """
 import json
 import os
@@ -13,7 +13,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from statschema.tools.canonical import convert  # noqa: E402
+from lfc_source_catalog.canonical import convert  # noqa: E402
 
 
 class Convert(unittest.TestCase):

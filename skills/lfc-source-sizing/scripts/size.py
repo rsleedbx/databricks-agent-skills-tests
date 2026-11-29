@@ -7,7 +7,7 @@
   PostgreSQL, SQL Server, CockroachDB and YugabyteDB need --database; Oracle --service (the PDB). MySQL covers every user database at once.
   MariaDB uses the MySQL query (its connection is a MYSQL one; no PROCESS variant: MariaDB has no innodb_tablespaces).
   CockroachDB and YugabyteDB: a POSTGRESQL connection and the PostgreSQL query (--database, as for PostgreSQL).
-  Db2 and Informix have no Unity Catalog connection type: run lfc-introspection's scripts/lfc_introspection/sql/size/db2.sql or informix.sql with the engine's client.
+  Db2 and Informix have no Unity Catalog connection type: run lfc-source-catalog's scripts/lfc_source_catalog/sql/size/db2.sql or informix.sql with the engine's client.
 
 The query is size_query.remote_query (the same statement a notebook runs with spark.sql); it runs on a SQL warehouse
 of the workspace through lfc_rest (lfc_change_source.engine.Warehouse: a running one first). The report is DuckDB's
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))   # size_query.py beside this file (it finds lfc-introspection's statements)
+sys.path.insert(0, str(HERE))   # size_query.py beside this file (it finds lfc-source-catalog's statements)
 from size_query import SizeQueryError, remote_query
 
 try:   # installed (pip install the lfc-rest skill's scripts), else beside this skill in a checkout

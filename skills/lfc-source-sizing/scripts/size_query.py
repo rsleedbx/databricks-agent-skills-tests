@@ -14,10 +14,10 @@ import os
 import re
 import sys
 
-# the statement and the per-engine queries live in lfc-introspection (lfc_introspection.catalog), which data
+# the statement and the per-engine queries live in lfc-source-catalog (lfc_source_catalog.catalog), which data
 # generation and routing read too; this file is sizing's command line over them
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-introspection", "scripts"))
-from lfc_introspection.catalog import ENGINES, HERE, NEEDS_DATABASE, SQL_FILE, SizeQueryError, remote_query  # noqa: E402,F401
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-source-catalog", "scripts"))
+from lfc_source_catalog.catalog import ENGINES, HERE, NEEDS_DATABASE, SQL_FILE, SizeQueryError, remote_query  # noqa: E402,F401
 
 
 def main(argv=None):

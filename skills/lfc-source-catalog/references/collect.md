@@ -49,4 +49,4 @@ Every collector reads only the catalog and the optimizer's statistics: no table 
 - **`schema.yaml`**: canonical types (`integer`, `long`, `decimal` with precision and scale, `string` with length, `char`, `boolean`, `date`, `timestamp`, `timestamptz`, `time`, `binary`), `not_null`, `primary_key`, `unique`, the source's type as `native_type` (kept when the target is the same engine), `fk_constraints`, `load_after`.
 - **`stats.yaml`**: per column `null_fraction`, `n_distinct`, `avg_width_bytes`, `min_value`, `max_value`, `most_common_values` (frequencies as fractions of the **non-null** rows, statschema's convention; Postgres and MySQL store fractions of all rows), `histogram_bounds`, `correlation`; per table `indexes` and `foreign_keys` (with `avg_children_per_parent`). The file also says which `values` level it holds.
 
-[`validate.py`](../scripts/validate.py) loads them with statschema's own model.
+statschema's [`validate.py`](../../lfc-source-statschema/scripts/validate.py) loads them with statschema's own model.

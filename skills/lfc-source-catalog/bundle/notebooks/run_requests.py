@@ -2,7 +2,7 @@
 # MAGIC %md
 # MAGIC # Introspection requests
 # MAGIC
-# MAGIC Runs every request in `introspection_request` that has no run yet (lfc_introspection.history.run_pending): each
+# MAGIC Runs every request in `introspection_request` that has no run yet (lfc_source_catalog.history.run_pending): each
 # MAGIC source's catalog read through its Unity Catalog connection, appended to `introspection_runs` (the documents and
 # MAGIC what changed since its previous run), `introspection_schema` and `introspection_stats`. A table update trigger on
 # MAGIC `introspection_request` runs this job; the first run creates the tables.
@@ -17,7 +17,7 @@ import sys
 archive = dbutils.widgets.get("tests_repo_archive")
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"lfc-packages @ {archive}#subdirectory=skills/lfc-packages/scripts"])
 import lfc_packages  # noqa: E402
-lfc_packages.install(["lfc-introspection"], ref=archive)   # with lfc-statschema, from the same archive
+lfc_packages.install(["lfc-source-catalog"], ref=archive)   # with lfc-statschema, from the same archive
 
 # COMMAND ----------
 
@@ -25,7 +25,7 @@ dbutils.library.restartPython()
 
 # COMMAND ----------
 
-from lfc_introspection import history
+from lfc_source_catalog import history
 
 dbutils.widgets.text("catalog", "")
 dbutils.widgets.text("schema", "")

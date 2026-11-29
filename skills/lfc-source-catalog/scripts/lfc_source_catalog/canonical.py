@@ -1,7 +1,15 @@
-"""canonical: a collector's raw document (collect-postgres.sql, collect-mysql.sql through mysql-normalize.jq, or
-lfc-introspection's catalog reads) -> statschema's canonical schema and stats documents. to-canonical.py is its command
-line; the field rules are in its header."""
-from .canon import canon
+"""canonical: a collector's raw document (collect-postgres.sql, collect-mysql.sql through mysql-normalize.jq, or the
+catalog reads through a UC connection, introspect) -> statschema's canonical schema and stats documents. to-canonical.py
+is its command line; the field rules are in its header. The format and its types (canon) are statschema's."""
+import os
+import sys
+
+try:   # installed (pip install lfc-statschema), else beside this skill in a checkout
+    from statschema.tools.canon import canon
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "lfc-source-statschema",
+                                    "scripts"))
+    from statschema.tools.canon import canon  # noqa: E402
 
 
 def convert(raw: dict) -> tuple:

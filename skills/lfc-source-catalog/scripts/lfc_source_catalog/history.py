@@ -9,7 +9,7 @@ run_pending(), which introspects each source asked for and appends the run. Noth
   introspection_schema   a row a column a run: run, source, tbl, ordinal, col, type, native_type, not_null, pk
   introspection_stats    a row a table a run: run, source, tbl, row_count, data_size_bytes
 
-    from lfc_introspection import history
+    from lfc_source_catalog import history
     for q in history.ddl("`c`.`s`"): session.sql(q)
     history.run_pending(session, "`c`.`s`")            # what the job runs
     schema, stats = history.latest(session, "`c`.`s`", "lfcddemo-azurevm-pg")
@@ -36,14 +36,14 @@ def ddl(schema: str) -> list:
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{REQUEST} (n INT, source STRING, engine STRING, database STRING, "
             "src_schema STRING, `by` STRING, at TIMESTAMP, note STRING, service STRING) "
             "TBLPROPERTIES (delta.enableChangeDataFeed = true) "
-            "COMMENT 'lfc_introspection: add a row (n + 1, the source) to run an introspection'",
+            "COMMENT 'lfc_source_catalog: add a row (n + 1, the source) to run an introspection'",
             f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} (run INT, source STRING, at TIMESTAMP, status STRING, "
             "error STRING, tables INT, changes STRING, schema_json STRING, stats_json STRING) "
-            "COMMENT 'lfc_introspection: each run, its documents and what changed since the source''s previous run'",
+            "COMMENT 'lfc_source_catalog: each run, its documents and what changed since the source''s previous run'",
             f"CREATE TABLE IF NOT EXISTS {schema}.{SCHEMA} (run INT, source STRING, tbl STRING, ordinal INT, col STRING, "
-            "type STRING, native_type STRING, not_null BOOLEAN, pk BOOLEAN) COMMENT 'lfc_introspection: columns, by run'",
+            "type STRING, native_type STRING, not_null BOOLEAN, pk BOOLEAN) COMMENT 'lfc_source_catalog: columns, by run'",
             f"CREATE TABLE IF NOT EXISTS {schema}.{STATS} (run INT, source STRING, tbl STRING, row_count BIGINT, "
-            "data_size_bytes BIGINT) COMMENT 'lfc_introspection: rows and bytes, by run'"]
+            "data_size_bytes BIGINT) COMMENT 'lfc_source_catalog: rows and bytes, by run'"]
 
 
 def rows(schema_doc: dict, stats_doc: dict) -> tuple:
@@ -162,7 +162,7 @@ def per_source(items: list, fn, workers: int = 8) -> list:
 
 def run_pending(session, schema: str, introspect=None, via: str = "jdbc", connection_for=None) -> list:
     """Every pending request run and recorded (a failure is a run too, with its error). introspect: the function
-    that reads a source (lfc_introspection.introspect.introspect; another for a test). connection_for(source) -> the
+    that reads a source (lfc_source_catalog.introspect.introspect; another for a test). connection_for(source) -> the
     connection to read through (via jdbc: the source's UC JDBC connection; default the source itself), the runs still
     recorded under the source. The runs' rows."""
     if introspect is None:

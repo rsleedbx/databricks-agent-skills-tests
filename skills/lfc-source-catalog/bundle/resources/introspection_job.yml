@@ -1,7 +1,7 @@
 resources:
   jobs:
     introspection_job:
-      name: lfc-introspection-${var.schema}
+      name: lfc-source-catalog-${var.schema}
       trigger:
         pause_status: UNPAUSED
         table_update:

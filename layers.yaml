@@ -38,7 +38,7 @@ layers:
     skills:
       - lfc-source-statschema
       - lfc-source-datagen
-      - lfc-introspection
+      - lfc-source-catalog
 
   contract:
     may_use: [common]

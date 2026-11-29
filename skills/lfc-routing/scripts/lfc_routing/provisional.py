@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 
 from lfc_change_source import producer
-from lfc_introspection import history
+from lfc_source_catalog import history
 
 REQUEST, RUNS = "cdc_request", "cdc_runs"
 

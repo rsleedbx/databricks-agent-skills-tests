@@ -9,7 +9,7 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for s in ("lfc-routing", "lfc-change-source", "lfc-introspection"):
+for s in ("lfc-routing", "lfc-change-source", "lfc-source-catalog"):
     sys.path.insert(0, os.path.join(HERE, "..", "..", s, "scripts"))
 from lfc_routing import provisional  # noqa: E402
 

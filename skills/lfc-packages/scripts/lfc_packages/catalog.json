@@ -38,25 +38,6 @@
    "description": "Deploys a fan-in ingestion as a bundle, set up like an integrated CDC pipeline.",
    "package_data": {}
   },
-  "lfc-introspection": {
-   "skill": "lfc-introspection",
-   "layer": "shape",
-   "folder": "skills/lfc-introspection/scripts",
-   "imports": [
-    "lfc_introspection"
-   ],
-   "uses": [
-    "lfc-statschema"
-   ],
-   "requires": [],
-   "description": "Reads a live source's catalog (tables, columns, keys, rows, bytes) through a UC connection into the canonical files.",
-   "package_data": {
-    "lfc_introspection": [
-     "sql/*.sql",
-     "sql/size/*.sql"
-    ]
-   }
-  },
   "lfc-log-silver": {
    "skill": "lfc-log-silver",
    "layer": "lakeflow",
@@ -170,8 +151,8 @@
    ],
    "uses": [
     "lfc-change-source",
-    "lfc-introspection",
-    "lfc-medallion"
+    "lfc-medallion",
+    "lfc-source-catalog"
    ],
    "requires": [],
    "description": "FlowThrough's per-table decisions: class, change log, snapshot method and silver method, plus when to compact or checkpoint.",
@@ -190,6 +171,25 @@
    ],
    "description": "Creates a SaaS ingestion pipeline as a bundle or a small notebook.",
    "package_data": {}
+  },
+  "lfc-source-catalog": {
+   "skill": "lfc-source-catalog",
+   "layer": "shape",
+   "folder": "skills/lfc-source-catalog/scripts",
+   "imports": [
+    "lfc_source_catalog"
+   ],
+   "uses": [
+    "lfc-statschema"
+   ],
+   "requires": [],
+   "description": "Reads a live source's catalog (tables, columns, keys, rows, bytes) through a UC connection into the canonical files.",
+   "package_data": {
+    "lfc_source_catalog": [
+     "sql/*.sql",
+     "sql/size/*.sql"
+    ]
+   }
   },
   "lfc-source-cloud-vm": {
    "skill": "lfc-source-cloud-vm",

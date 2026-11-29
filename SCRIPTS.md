@@ -21,6 +21,7 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `bin/run_batch.py` <prompts-file>...: run several prompt files in parallel, each in its own scratch WORK_DIR.
 - `bin/run_matrix.py` [batch ...]: run the full Lakeflow Connect matrix (see MATRIX.md) against one workspace.
 - `bin/scripts_index.py` [--check]: write SCRIPTS.md, one line per runnable script (a #! line): its path and the first line of its usage heade...
+- `bin/smoke_packages_workspace.py` --profile P [--ref REF] [--folder DIR] [NAME...]: each package installed alone in a serverless job of its own, from t...
 - `bin/stop_after.py` <minutes> <pipeline-id>...: stop each pipeline's latest update once it has run longer than a limit.
 - `bin/test_gate.py` should a check of bin/test_scripts.py run, given what changed since it last passed?
 - `bin/test_scripts.py` ruff: noqa: E501  (the check names are the suite's names, long as they were in test_scripts.sh) !/usr/bin/env python3...
@@ -53,10 +54,6 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `skills/lfc-downstream-history/scripts/sqlserver-scd2-history-snapshot.sh` keep an SCD type 2 destination table's versions across a full refresh (history-snapshot-scd2.py: AUTO CDC FROM SNAPSH...
 - `skills/lfc-downstream-history/scripts/sqlserver-scd2-refresh-probe.sh` what a reader of a Lakeflow Connect SCD type 2 destination can still read after a full refresh of it, to choose how a...
 
-## lfc-introspection
-
-- `skills/lfc-introspection/scripts/introspect.py` a source database's schema.yaml and stats.yaml (statschema's format), read through a Unity Catalog connection with re...
-
 ## lfc-kafka-freshness-test
 
 - `skills/lfc-kafka-freshness-test/scripts/connection.py` <name> [--profile P] (--source-json F | --bootstrap <host:port> --user <user> --password-file F) [--apply]:
@@ -80,6 +77,10 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `skills/lfc-meta-ads/scripts/schedule.py` <pipeline-id> [--profile <name>] --cron "<quartz>" [--tz <zone>] [--email a@x,b@y] [--name <job>] [--paused] Creates ...
 - `skills/lfc-meta-ads/scripts/schema-diff.py` --lfc lfc.tsv [--fivetran fivetran.tsv] (--mapping map.yaml | --tables-map tables.tsv) [--out diff.tsv]
 - `skills/lfc-meta-ads/scripts/schema.py` <catalog>.<schema> [--profile <name>] [--warehouse <id>] [--tables t1,t2] > columns.tsv Every column of every table i...
+
+## lfc-packages
+
+- `skills/lfc-packages/scripts/packages.py` lfc-packages from a checkout (no install): plan, install, smoke, clean, check, write, baseline.
 
 ## lfc-pipeline-diagram
 
@@ -125,6 +126,11 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `skills/lfc-source-azure-sql/scripts/lfc-setup.py` the test login, seed tables, and change tracking + CDC on an Azure SQL Database or Managed Instance.
 - `skills/lfc-source-azure-sql/scripts/mi.py` plan|create|wait|status|endpoint|stop|start|delete: an Azure SQL Managed Instance behind its own NSG.
 - `skills/lfc-source-azure-sql/scripts/sqldb.py` plan|create|status|wake|delete: an Azure SQL Database (serverless, auto-pause) on its own logical server.
+
+## lfc-source-catalog
+
+- `skills/lfc-source-catalog/scripts/introspect.py` a source database's schema.yaml and stats.yaml (statschema's format), read through a Unity Catalog connection with re...
+- `skills/lfc-source-catalog/scripts/to-canonical.py` uv run to-canonical.py raw.json schema.yaml stats.yaml A collector's output (collect-postgres.sql, or collect-mysql.s...
 
 ## lfc-source-cloud-vm
 
@@ -202,7 +208,6 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `skills/lfc-source-statschema/scripts/statschema/tools/ddl.py` uv run ddl.py schema.yaml --dialect postgres > schema.sql (scripts/ddl.py is a wrapper over this file; from Python: s...
 - `skills/lfc-source-statschema/scripts/statschema/tools/ddl_to_schema.py` uv run ddl-to-schema.py --dialect mysql < schema.sql > schema.yaml (scripts/ddl-to-schema.py is a wrapper over this f...
 - `skills/lfc-source-statschema/scripts/statschema/tools/shape.py` uv run shape.py schema.yaml [--stats stats.yaml] [--sf 1] [--scale 1] [--keep-small 1000] > shaped.yaml   (and expect...
-- `skills/lfc-source-statschema/scripts/to-canonical.py` uv run to-canonical.py raw.json schema.yaml stats.yaml A collector's output (collect-postgres.sql, or collect-mysql.s...
 - `skills/lfc-source-statschema/scripts/validate.py` uv run validate.py schema.yaml [stats.yaml] [queries.yaml] Load each file with statschema's own model (the package ne...
 
 ## lfc-sqlserver-secondary
