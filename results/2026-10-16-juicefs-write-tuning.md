@@ -9,7 +9,7 @@ Each change was tried against the default JuiceFS branch and against an XFS refl
 - **Empty local `pg_wal`** (an idea from a generated script): doesn't start: `PANIC: could not locate a valid checkpoint record`.
 - **One mount option at a time** (`--buffer-size`, `--upload-delay`, `--prefetch 0`, bigger or RAM cache): small gains.
 - **Warmed 10 GB cache + `--buffer-size 1024 --prefetch 0`:** a clearer gain.
-- **+ Postgres `shared_buffers=4GB`, fewer checkpoints (60 s run):** the largest gain; JuiceFS moved close to the XFS clone, and with durability off it was faster than XFS.
+- **+ Postgres `shared_buffers=4GB`, fewer checkpoints (60 s run):** the largest gain; JuiceFS moved ahead of the XFS clone for that short run, and with durability off it was faster again.
 - **Same, 6 min, checkpoint every 2 min:** JuiceFS throughput dropped at each checkpoint; XFS was steadier.
 
 The JuiceFS client was CPU-bound writing every evicted Postgres page. Giving Postgres the memory is the simplest and biggest win; for long write-heavy runs the XFS reflink clone stays steadier.

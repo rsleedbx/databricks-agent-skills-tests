@@ -19,7 +19,7 @@ How this was checked (2026-10): the closest tools' own pages for Database Lab En
 **What's different here:** one approach for every engine, with the master in your own bucket and only a cache on the VM, built from open-source parts.
 
 **Its limits:**
-- **Reads:** a full read of a large Postgres table is faster from local disk than from object storage on this setup, and the read-timing gap depends on the disk's I/O mode (measured results: internal notes).
+- **Reads:** a full read of a large Postgres table was faster from object storage than from the small local disk on this setup, and the gap depends on the disk's I/O mode (measured results: internal notes).
 - **Writes:** slower than local XFS, so XFS reflink clones of a master are the choice for high change rates (measured results: internal notes).
 - **One VM per volume, in this setup.** Redis, which holds the volume's metadata, runs on the VM itself and listens only locally. That's this repo's choice, not a JuiceFS limit: with a metadata engine every VM can reach (a shared Redis, or a SQL database), several VMs can mount the same volume. That hasn't been tested here. Today, to give another VM a copy, copy the master out and use rclone. Never mount one bucket with two copies of its metadata.
 
