@@ -235,7 +235,13 @@
    ],
    "description": "One small JSON file saying where a test's source database is and how to log in, and the code that reads it.",
    "package_data": {},
-   "extras": {}
+   "extras": {
+    "db2": [],
+    "informix": [],
+    "mysql": [],
+    "oracle": [],
+    "sqlserver": []
+   }
   },
   "lfc-source-datagen": {
    "skill": "lfc-source-datagen",
