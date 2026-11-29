@@ -19,7 +19,7 @@ from lfc_change_source import producer  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_source_catalog import history  # noqa: E402
 from lfc_routing import provisional  # noqa: E402
-from lfc_source_contract import cdc, psql as psql_cursor  # noqa: E402
+from lfc_source_contract import cdc, psql as psql_cursor, slot  # noqa: E402
 
 from lfc_change_source._rest import Rest, target_catalog  # noqa: E402
 E, CAT, CONN = os.environ["RUN"], target_catalog(Rest.connect(os.environ["PROFILE"]), os.environ.get("CATALOG")), os.environ["CONNECTION"]
@@ -30,7 +30,7 @@ LOGQ = f"`{CAT}`.`robertlee_pg_tpch_dbz_{E}`.cdc_log"   # in SQL
 NAME = f"robertlee-debezium-{E}"
 wh = Warehouse(os.environ["WAREHOUSE"], WorkspaceClient(profile=os.environ["PROFILE"]))
 q = lambda s: wh.sql(s).collect()  # noqa: E731
-vm = producer.ssh_run(os.environ["VM_IP"], os.environ["SSH_KEY"])
+vm = slot.ssh_run(os.environ["VM_IP"], os.environ["SSH_KEY"])
 psql = lambda sql: vm(f"podman exec -i {SRC} psql -U postgres -d tpch1 -At -v ON_ERROR_STOP=1 <<'SQL'\n{sql}\nSQL\n").strip()  # noqa: E731
 TEMPLATE = f"{RD}/template.properties"   # tests/live_split.py made it: the run's config with every table
 

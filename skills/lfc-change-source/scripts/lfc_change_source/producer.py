@@ -301,22 +301,3 @@ def reconcile(running: Spec | None, want: list, name: str, log: str) -> dict:
     if not added and not dropped and running.log == log:
         return {"action": "none", "spec": running, "added": (), "dropped": ()}
     return {"action": "restart", "spec": Spec(running.name, log, want), "added": added, "dropped": dropped}
-
-
-def ssh_run(host: str, key: str, user: str = "azureuser", tries: int = 3) -> Callable:
-    """A run(command) for the adapters: a shell command as root on `host` over ssh, sent on stdin (no quoting through
-    ssh), retried when the connection fails (ssh's exit 255) before it ran; its output, or RuntimeError."""
-    import subprocess
-    import time
-
-    def run(cmd: str) -> str:
-        for i in range(tries):
-            p = subprocess.run(["ssh", "-o", "ConnectTimeout=20", "-o", "BatchMode=yes", "-i", key, f"{user}@{host}",
-                                "sudo bash -s"], input=cmd, text=True, capture_output=True)
-            if p.returncode != 255:
-                break
-            time.sleep(5 * (i + 1))
-        if p.returncode:
-            raise RuntimeError(f"ssh_run: {cmd[:80]}: {p.stderr.strip()[:300]}")
-        return p.stdout
-    return run

@@ -1,0 +1,89 @@
+"""zerobus_debezium.settings offline: each engine's defaults, and the settings a run refuses before it creates anything.
+
+    python3 -m unittest skills/zerobus-debezium-test/tests/test_settings.py
+"""
+import os
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+
+from zerobus_debezium import settings  # noqa: E402
+
+BASE = ["--catalog", "c", "--vm-ip", "203.0.113.10"]
+
+
+def parse(*args):
+    return settings.parse([*BASE, *args])
+
+
+class Defaults(unittest.TestCase):
+    def test_each_engine_gets_the_shells_defaults(self):
+        s = parse()
+        self.assertEqual((s.engine, s.rounds, s.sink, s.schema_via), ("cockroachdb", "5", "zerobus", "connection"))
+        self.assertTrue(s.drop_fields.endswith(",source"))
+        self.assertEqual(s.src_image, "docker.io/cockroachdb/cockroach:v25.4.13")   # lfc_vm.engines' image
+        ms = parse("--engine", "sqlserver")
+        self.assertEqual((ms.rounds, ms.schema_via, ms.drop_fields), ("3", "volume", settings.DROP_FIELDS))
+        self.assertEqual(parse("--engine", "yugabytedb").sink, "kafka")
+        self.assertIn("debezium-server-ifx", parse("--engine", "informix").dbz_image)
+        self.assertEqual(parse("--lima", "l", "--engine", "postgres").schema_via, "volume")
+
+    def test_given_flags_win_and_modes_set_what_follows(self):
+        self.assertEqual(parse("--engine", "postgres", "--rounds", "3").rounds, "3")
+        self.assertEqual(parse("--rounds", "0").phase, 2)   # no rounds: no gold
+        app = parse("--engine", "mysql", "--app", "mautic")
+        self.assertEqual((app.rounds, app.model, app.plan), ("app", "mautic", "auto"))
+        self.assertEqual(parse("--mix", "40").model, "mix40")
+        self.assertTrue(parse("--keep").keep)
+        self.assertFalse(parse("--no-plan-change").plan_change)
+
+
+class Refusals(unittest.TestCase):
+    def test_dropped_modes_are_named(self):
+        for flag, value in (("--bronze", "per-table"), ("--bronze", "fanout"), ("--snap", "qbc"),
+                            ("--on-drift", "fail"), ("--fks", "0"), ("--phase", "1")):
+            why = settings.check(parse(flag, value))
+            self.assertIn("dropped", why, flag)
+            self.assertIn(value, why, flag)
+
+    def test_the_shells_combinations(self):
+        refused = [
+            [],                                                          # (no VM: below, without BASE's)
+            ["--model", "TPC-H"],
+            ["--nsrc", "0"],
+            ["--app", "mautic"],                                         # not on mysql
+            ["--rounds", "4"],
+            ["--pipes", "2"],                                            # ROUNDS=0 only
+            ["--split", "--rounds", "0", "--pipes", "2"],                # SILVER=merge only
+            ["--engine", "sqlserver", "--silver", "merge"],
+            ["--engine", "oracle", "--rounds", "5"],
+            ["--engine", "yugabytedb", "--dbz-shards", "2"],
+            ["--sink", "kafka", "--dbz-shards", "2"],
+            ["--engine", "postgres", "--schema-via", "volume"],
+            ["--sp-client-id", "app", "--sp-secret-file", "/nonexistent"],
+            ["--placement", "/nonexistent"],
+        ]
+        self.assertTrue(settings.check(settings.parse(["--catalog", "c"])))
+        for args in refused[1:]:
+            self.assertTrue(settings.check(parse(*args)), args)
+
+    def test_what_has_a_recorded_run_passes(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+            for args in ([], ["--engine", "postgres", "--rounds", "5"], ["--silver", "merge"],
+                         ["--silver", "merge", "--rounds", "0", "--pipes", "4", "--split"],
+                         ["--dbz-shards", "4", "--rounds", "0"], ["--engine", "mysql", "--app", "mautic"],
+                         ["--engine", "db2"], ["--engine", "yugabytedb"], ["--placement", f.name],
+                         ["--sp-client-id", "app", "--sp-secret-file", f.name]):
+                self.assertEqual(settings.check(parse(*args)), "", args)
+
+    def test_main_exits_2_on_a_refusal(self):
+        with unittest.mock.patch("sys.stderr"):
+            self.assertEqual(settings.main([*BASE, "--snap", "qbc"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

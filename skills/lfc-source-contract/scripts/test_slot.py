@@ -66,6 +66,22 @@ class Ssh(unittest.TestCase):
         self.assertEqual(slot.run_retrying(lambda a, **k: done(255, err="x"), argv, waits=(), sleep=waits.append)
                          .returncode, 255)   # no waits left: the failure is the answer
 
+    def test_ssh_run_a_command_on_stdin_or_with_input(self):
+        calls, waits = [], []
+
+        def run(argv, input=None, **kw):
+            calls.append((argv[-1], input))
+            return done(255, err="reset") if len(calls) == 1 else done(0, "ok\n")
+        vm = slot.ssh_run("h", "~/k", "u", sudo=False, waits=(7,), run=run, sleep=waits.append)
+        self.assertEqual(vm("podman ps"), "ok\n")
+        self.assertEqual((calls[-1], waits), (("bash -s", "podman ps"), [7]))   # retried once, the command on stdin
+        vm("cat > /tmp/f", input="secret")
+        self.assertEqual(calls[-1], ("bash -c 'cat > /tmp/f'", "secret"))      # data on stdin, the command an argument
+        root = slot.ssh_run("h", "~/k", run=lambda a, input=None, **k: done(0, a[-1]))
+        self.assertEqual(root("x"), "sudo bash -s")
+        with self.assertRaises(RuntimeError):
+            slot.ssh_run("h", "~/k", waits=(), run=lambda a, **k: done(1, err="no"))("false")
+
 
 class SqlArgs(unittest.TestCase):
     def test_database_first_client_flags_ignored(self):
