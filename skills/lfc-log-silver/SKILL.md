@@ -21,7 +21,7 @@ is read often. A small table costs per statement (a MERGE has a fixed floor of s
 per byte; transport and how many sources feed a table don't change the cell.
 
 Code: [scripts/lfc_log_silver/silver.py](scripts/lfc_log_silver/silver.py), installed as the package `lfc-log-silver`
-(`pip install <archive>#subdirectory=skills/lfc-log-silver/scripts`), with lfc-change-source beside it. The AUTO CDC
+(`lfc_packages.install(["lfc-log-silver"])`, with the siblings it uses: [lfc-packages](../lfc-packages/SKILL.md)). The AUTO CDC
 pipeline source: [scripts/pipelines/auto_cdc_from_log.py](scripts/pipelines/auto_cdc_from_log.py).
 
 FlowThrough, the four layers (transport, a table's silver, many sources into one, gold), each in one table: [docs/design.md](../../docs/design.md).
@@ -73,7 +73,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   changed keys since its snapshot (`since`), lfc-routing `routing.upkeep` on them, then the hot tables' logs
   compacted (lfc-change-source `land.compact`: each key's last change) and the much-changed ones checkpointed. A
   MERGE table's checkpoint is a `DEEP CLONE` into one kept `<name>__ck`, so a later one copies only changed files.
-- The dashboard [dashboard/flowthrough.lvdash.json](dashboard/flowthrough.lvdash.json) shows that schema: change events a
+- The dashboard [scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json](scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json) shows that schema: change events a
   minute by table and the newest one's age (its `cdc_log`, a view over the log), snapshots waiting and ready, each
   table's route now and proposed, and the stored tables' positions (`_log_silver`). Each table's row starts with
   links to its raw CDC (the Raw CDC page, filtered to it), raw snapshot and silver (CDC + snapshot, Catalog Explorer's

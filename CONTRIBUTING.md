@@ -20,6 +20,10 @@ Record each result with `record.py` ([lfc-test-results](skills/lfc-test-results/
 
 Every skill and bin script is in a layer ([docs/layers.md](docs/layers.md)). A new one goes into [layers.yaml](layers.yaml) under the layer it belongs to, and a reference may only point to a layer that layer may use: `bin/check_layers.py` (run by `bin/test_scripts.py`) fails otherwise. A fix that removes a reference from [layers-baseline.txt](layers-baseline.txt) is welcome; adding a line to it needs a reason in the pull request.
 
+## Packages
+
+A skill's Python package (a folder with `__init__.py` in its `scripts/`) is a pip package with one `pyproject.toml`, so notebooks, jobs, Genie Code and other repos install only what they need ([docs/packages.md](docs/packages.md)). Its `dependencies` name each sibling package its code imports by its bare project name, files it reads ship in it as package-data, no two skills import each other, and its `description` is one sentence. [lfc-packages](skills/lfc-packages/SKILL.md) installs a package with the siblings it uses, all from one archive (`lfc_packages.install(["lfc-log-silver"], ref="<branch>")`); an installer that names the archive itself must give that closure, or go through `install()` or `plan()`. `python3 skills/lfc-packages/scripts/packages.py check` (run by `bin/test_scripts.py`) checks all of it, that docs/packages.md is current (`packages.py write`), and that a concern in [layers.yaml](layers.yaml)'s `owners:` (an API path) is done only by its owner ([owners-baseline.txt](owners-baseline.txt): copies not moved yet; it only shrinks). `packages.py clean` installs each package alone in a venv of its own and imports every module. To work on several at once, install them editable with no dependencies: `pip install --no-deps -e skills/<skill>/scripts ...`.
+
 ## What can't go in
 
 This repo is public. No customer data, internal information, IPs, hostnames, IDs, emails, workspace or catalog names, or credentials, in code, results, docs or commit messages ([SECURITY.md](SECURITY.md)).

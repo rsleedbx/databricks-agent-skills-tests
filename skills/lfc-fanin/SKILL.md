@@ -46,8 +46,8 @@ MERGE), with every keyed table's history (SCD type 2), a keyless table appended,
 run: this job doesn't run that pipeline yet.
 
 Code: [scripts/lfc_fanin/fanin.py](scripts/lfc_fanin/fanin.py), installed as the package `lfc-fanin`
-(`pip install <archive>#subdirectory=skills/lfc-fanin/scripts`) next to `lfc-change-source`, `lfc-routing`,
-`lfc-medallion` and `lfc-log-silver`; no pipeline.
+(`lfc_packages.install(["lfc-fanin"])`, which brings `lfc-change-source`, `lfc-routing`, `lfc-medallion` and
+`lfc-log-silver` from the same archive: [lfc-packages](../lfc-packages/SKILL.md)); no pipeline.
 
 ## Test a database end to end
 

@@ -36,6 +36,7 @@ import math
 import os
 import shutil
 
+import lfc_packages
 import yaml
 
 from . import lobs as lobs_mod
@@ -45,7 +46,7 @@ TABLES_PER_PIPELINE = 250      # recommended; a pipeline takes at most 999 sourc
 HARD_TABLES = 999
 
 
-MEDALLION = ("lfc-change-source", "lfc-medallion")   # the packages the jobs and pipelines install from the archive
+MEDALLION = ["lfc-medallion"]   # what the jobs and pipelines install from the archive, with the siblings it uses
 
 
 def lob_groups(lobs: int, tables: int, limit: int) -> list[tuple[int, int]]:
@@ -187,7 +188,7 @@ def resources(m: dict, archive: str) -> dict:
         "name": f"${{var.prefix}}_{n}_transform", "catalog": "${var.catalog}",
         "schema": f"${{resources.schemas.{n}_silver.name}}", "serverless": True, "photon": True,
         "event_log": log(f"{n}_transform"),
-        "environment": {"dependencies": [f"{archive}#subdirectory=skills/{d}/scripts" for d in MEDALLION]},
+        "environment": {"dependencies": lfc_packages.plan(MEDALLION, ref=archive, urls=True)},
         "configuration": conf,
         "libraries": [{"file": {"path": "../transform/n1.py"}}] +
                      [{"file": {"path": f"../marts/{m['pack']}/{f}"}} for f in m["marts"]]}
@@ -222,7 +223,7 @@ def resources(m: dict, archive: str) -> dict:
     jobs = {f"{n}_refresh": {
         "name": f"${{var.prefix}}_{n}_refresh",
         "environments": [{"environment_key": "medallion", "spec": {
-            "client": "2", "dependencies": [f"{archive}#subdirectory=skills/{d}/scripts" for d in MEDALLION]}}],
+            "client": "2", "dependencies": lfc_packages.plan(MEDALLION, ref=archive, urls=True)}}],
         "tasks": ingest_tasks + [merge_task,
             {"task_key": "transform", "depends_on": [{"task_key": "merge"}],   # waits for a facts cycle running
              "notebook_task": {"notebook_path": "../transform/refresh.py", "base_parameters": {

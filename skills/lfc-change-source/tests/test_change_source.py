@@ -199,6 +199,31 @@ class Conformance(unittest.TestCase):
                                 for c in classes), name)
 
 
+class Timeout(unittest.TestCase):
+    def test_a_statement_past_its_time_is_cancelled(self):
+        from lfc_change_source.engine import Warehouse
+        calls = []
+
+        class Api:
+            def post(self, path, body=None):
+                calls.append(path)
+                return {"statement_id": "s1", "status": {"state": "RUNNING"}}
+
+            def get(self, path, **q):
+                return {"statement_id": "s1", "status": {"state": "RUNNING"}}
+        w = Warehouse.__new__(Warehouse)
+        w.id, w.api, w.poll_s = "wh", Api(), 0
+        with self.assertRaisesRegex(RuntimeError, "still RUNNING after 0.05 s"):
+            w.sql("SELECT 1", timeout_s=0.05)
+        self.assertEqual(calls[-1], "/api/2.0/sql/statements/s1/cancel")
+
+    def test_list_updates_and_newest(self):
+        from lfc_change_source import pipeline
+        api = types.SimpleNamespace(get=lambda p, **q: {"updates": [{"update_id": "u2"}, {"update_id": "u1"}]})
+        self.assertEqual([u["update_id"] for u in pipeline.list_updates(api, "p")], ["u2", "u1"])
+        self.assertEqual(pipeline.newest_update(api, "p"), "u2")
+
+
 class Engine(unittest.TestCase):
     def test_phases_from_query_history_rest(self):   # the REST answer: res, each with its metrics
         from lfc_change_source._rest import Rest

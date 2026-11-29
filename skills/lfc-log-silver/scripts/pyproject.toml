@@ -1,9 +1,13 @@
 [project]
 name = "lfc-log-silver"
 version = "0.1.0"
-description = "Silver from a change log: a typed table per source table, by view, MERGE (every round or when changed) or AUTO CDC"
+description = "Silver tables kept current from a change log, by view, MERGE or AUTO CDC."
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+  "lfc-change-source",
+  "lfc-rest",
+  "lfc-routing",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -11,3 +15,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["lfc_log_silver"]
+
+[tool.setuptools.package-data]
+lfc_log_silver = ["lvdash/*.json"]

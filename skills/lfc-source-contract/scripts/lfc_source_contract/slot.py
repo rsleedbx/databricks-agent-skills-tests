@@ -32,6 +32,25 @@ SLOT_KEY = "~/.ssh/lfc_slot_ed25519"
 HERE = Path(__file__).resolve()
 
 
+def ssh_argv(addr: str, key: str, user: str, *remote: str, extra: tuple = (), timeout_s: int = 15) -> list[str]:
+    """ssh's argv to user@addr with only that key, no prompts, a connect timeout and keepalives; remote: the command."""
+    return ["ssh", "-i", os.path.expanduser(str(key)), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", f"ConnectTimeout={timeout_s}", "-o", "ServerAliveInterval=20", *extra, f"{user}@{addr}", *remote]
+
+
+def run_retrying(run, argv: list[str], input: str | None = None, waits=WAITS, sleep=None,
+                 **kw) -> subprocess.CompletedProcess:
+    """run(argv, input=..., **kw) (subprocess.run's signature), tried again after each wait while ssh itself fails
+    (exit 255) for a reason other than a refused key; the last result."""
+    for wait in (*waits, None):
+        p = run(argv, input=input, **kw)
+        if p.returncode != 255 or "Permission denied" in (p.stderr or "") or wait is None:
+            return p
+        print(f"ssh failed ({argv[-1] if argv else ''}); retrying in {wait}s", file=sys.stderr)
+        (sleep or time.sleep)(wait)
+    return p
+
+
 class Fail(Exception):
     """The command's end: the message on stderr, then exit rc (2: a usage or setting refused before ssh)."""
 
@@ -56,7 +75,7 @@ class Slot:
         self.admin_key = os.path.expanduser(admin_key) if admin_key else None
 
     def ssh(self, key: str, user: str) -> list[str]:
-        return ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{user}@{self.host}"]
+        return ssh_argv(self.host, key, user)
 
     def words(self) -> list[str]:
         """ssh and the words before lfc-slot's command: the forced command, or sudo lfc-slot as the owner."""
@@ -70,14 +89,8 @@ class Slot:
         for w in words:
             if not WORD.match(w):
                 raise Fail(f"a word is letters, digits, _ . -: {w}", 2)
-        for wait in (*waits, None):
-            p = subprocess.run(self.words() + words, input=stdin, text=True, check=False,
-                               stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
-            if p.returncode != 255 or "Permission denied" in (p.stderr or "") or wait is None:
-                return p
-            print(f"ssh to {self.host} failed; retrying in {wait}s", file=sys.stderr)
-            time.sleep(wait)
-        return p
+        return run_retrying(subprocess.run, self.words() + words, stdin, waits, text=True, check=False,
+                            stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
 
     def _out(self, words: list[str], stdin: str | None = None) -> str:
         p = self.run(words, stdin)

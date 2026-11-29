@@ -1,7 +1,7 @@
 [project]
 name = "lfc-statschema"
 version = "0.2.0"
-description = "statschema's canonical schema model, DDL tools (ddl, ddl_to_schema, shape) and the TPC models, for the Lakeflow Connect tests"
+description = "The canonical model format for a database's schema and statistics, the TPC models, and tools to scale a model and write DDL for any engine."
 requires-python = ">=3.10"
 dependencies = ["pyyaml", "sqlglot"]
 

@@ -1,13 +1,13 @@
 [project]
 name = "lfc-source-datagen"
 version = "0.3.0"
-description = "The datagen skill's Python side: TPC spec DDL and TPC business sources, for a notebook, job or pipeline"
+description = "Creates and fills source tables with generated data inside the database."
 requires-python = ">=3.10"
 dependencies = [
   "psycopg[binary]>=3.2",
   "databricks-sdk>=0.81",
-  "lfc-statschema @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-statschema",
-  "lfc-source-contract @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-contract/scripts",
+  "lfc-source-contract",
+  "lfc-statschema",
 ]
 
 [project.scripts]

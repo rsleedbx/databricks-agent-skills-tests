@@ -451,6 +451,10 @@ def main(argv: list[str]) -> int:
     s.check("layers: every skill and bin script is in layers.yaml, every cross-skill reference is allowed or in layers-baseline.txt",
             ["python3", R / "bin/check_layers.py"])
     s.check("check_layers: unit tests on a fixture tree", ["python3", "-m", "unittest", "-q", R / "bin/test_check_layers.py"])
+    s.check("packages: each skill's package declares the siblings it imports, installers closed, owners, docs current",
+            ["python3", SK / "lfc-packages/scripts/packages.py", "check"])
+    s.check("lfc_packages: plan, closure and each check on fixture trees",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-packages/tests/test_lfc_packages.py"])
     s.check("test_gate: a check's inputs (skill, its code references, a bin tool, none) and the $T group",
             ["python3", "-m", "unittest", "-q", R / "bin/test_test_gate.py"])
     s.check("test_skip: fingerprints, passes, failures, TEST_SKIP_AGAIN",
@@ -673,7 +677,7 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "lfc-medallion/tests/test_stack.py"])
     s.check("lfc_medallion_pack: 20-70-10 tiers, pipelines within the table limit, render, the TPC-B marts against the model, timings and predict",
             s.sh(f"PYTHONPATH='{SK}/lfc-medallion-pack/scripts:{SK}/lfc-medallion/scripts:{SK}/lfc-change-source/scripts:{DG}:{SS}:"
-                 f"{SK}/lfc-source-contract/scripts' uv run -q --no-project --with pyyaml --with sqlglot python -W ignore -m "
+                 f"{SK}/lfc-source-contract/scripts:{SK}/lfc-packages/scripts' uv run -q --no-project --with pyyaml --with sqlglot python -W ignore -m "
                  f"unittest -q '{SK}/lfc-medallion-pack/tests/test_pack.py' 2>&1"))
     s.check("history-snapshot-scd2.py: the guards (a reload not finished, an emptied table); with pyspark + Java 17/21 also their DataFrame form and versions",
             ["python3", "-m", "unittest", "-q", SK / "lfc-downstream-history/tests/test_history_snapshot_scd2.py"])

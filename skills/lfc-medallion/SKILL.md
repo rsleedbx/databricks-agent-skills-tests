@@ -44,16 +44,11 @@ That defines `all_<table>` for every table any source has (`name="n1_{table}"` c
 some sources have is stacked from those. Silver and gold are SQL files in the same pipeline that read `all_<table>`.
 The sources and tables are found when each update starts, so a new source or table needs only its ingestion.
 
-The package is `scripts/lfc_medallion` (no dependencies beyond the pipeline's Spark). A serverless pipeline installs it
-from this repo through its environment (bundle `resources.pipelines.<name>`):
+The package is `scripts/lfc_medallion` (with `lfc-change-source` and `lfc-rest`). A serverless pipeline installs
+them through its environment (bundle `resources.pipelines.<name>`), one archive URL a line, as
+`lfc_packages.plan(["lfc-medallion"], ref="main", urls=True)` gives them (lfc-medallion-pack renders them so).
 
-```yaml
-environment:
-  dependencies:
-    - "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-medallion/scripts"
-```
-
-The archive URL, not `lfc-medallion @ git+https://...`: the pipeline passes the line to `%pip install` unquoted, so the
+The URLs alone, not `lfc-medallion @ <url>`: the pipeline passes the line to `%pip install` unquoted, so the
 spaces split it and pip looks for `lfc-medallion` on PyPI (`ENVIRONMENT_PIP_INSTALL_ERROR`). A branch or tag name in
 place of `main` pins a version. Offline tests: `python3 -m unittest skills/lfc-medallion/tests/test_stack.py`.
 

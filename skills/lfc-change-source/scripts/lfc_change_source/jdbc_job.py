@@ -1,13 +1,13 @@
 """jdbc_job: a snapshot method beside qbc, for a source with no query-based connector (Db2, Informix) or a table read
 directly: Spark's jdbc source (SELECT *, intake.jdbc) through a UC connection of TYPE JDBC, run as a serverless job of
-lfc-change-source's notebooks/jdbc_snapshot.py. The same two calls as qbc: snapshot() takes it, snapshot_table() names
+this package's notebooks/jdbc_snapshot.py. The same two calls as qbc: snapshot() takes it, snapshot_table() names
 it. The order is qbc's: the change capture first, a change of its own landed, then the snapshot (no position needed).
 
     got = jdbc_job.snapshot(api, "me_db2_jdbc", ["DBZ.CUSTOMERS"], "main", "cdc_snap", "/Users/me/jdbc_snapshot",
                             package="/Volumes/main/cdc/v/wheels/lfc_change_source-0.1.0-py3-none-any.whl")
     jdbc_job.snapshot_table("main", "cdc_snap", "DBZ.CUSTOMERS")   # `main`.`cdc_snap`.`customers`
 
-Run from a checkout: the notebook is read beside this package and uploaded to notebook_path.
+The notebook ships in the package (package-data) and is uploaded to notebook_path.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import time
 
 from . import jobs
 
-NOTEBOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "notebooks", "jdbc_snapshot.py")
+NOTEBOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notebooks", "jdbc_snapshot.py")
 
 
 def _q(name: str) -> str:

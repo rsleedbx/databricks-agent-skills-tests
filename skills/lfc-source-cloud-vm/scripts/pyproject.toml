@@ -1,0 +1,13 @@
+[project]
+name = "lfc-source-cloud-vm"
+version = "0.1.0"
+description = "Databases on Azure, AWS or GCP VMs (packages or Podman), including the shared slot VM."
+requires-python = ">=3.9"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_vm"]

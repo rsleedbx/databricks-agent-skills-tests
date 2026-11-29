@@ -1,9 +1,11 @@
 [project]
 name = "lfc-change-source"
 version = "0.1.0"
-description = "The change-source contract: snapshot, changes, watermark and stats per source and table, whatever carries the changes"
+description = "What every change source gives its consumer per table (snapshot, changes, position, stats), whatever carries the changes."
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+  "lfc-rest",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -11,3 +13,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["lfc_change_source"]
+
+[tool.setuptools.package-data]
+lfc_change_source = ["notebooks/*.py"]

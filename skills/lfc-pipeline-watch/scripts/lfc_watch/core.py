@@ -9,8 +9,11 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest, not_found
+try:   # installed (pip), else beside this skill in a checkout
+    from lfc_rest import Rest, not_found
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "lfc-rest", "scripts"))
+    from lfc_rest import Rest, not_found
 
 DONE = ("COMPLETED",)                       # a snapshot flow is done
 UP = ("RUNNING", "COMPLETED")               # a cdc flow captures; an update runs

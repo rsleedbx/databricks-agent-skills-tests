@@ -1,0 +1,281 @@
+{
+ "generated_by": "python3 skills/lfc-packages/scripts/packages.py write",
+ "packages": {
+  "lfc-change-source": {
+   "skill": "lfc-change-source",
+   "layer": "contract",
+   "folder": "skills/lfc-change-source/scripts",
+   "imports": [
+    "lfc_change_source"
+   ],
+   "uses": [
+    "lfc-rest"
+   ],
+   "requires": [],
+   "description": "What every change source gives its consumer per table (snapshot, changes, position, stats), whatever carries the changes.",
+   "package_data": {
+    "lfc_change_source": [
+     "notebooks/*.py"
+    ]
+   }
+  },
+  "lfc-fanin": {
+   "skill": "lfc-fanin",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-fanin/scripts",
+   "imports": [
+    "lfc_fanin"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-log-silver",
+    "lfc-medallion",
+    "lfc-routing"
+   ],
+   "requires": [
+    "pyyaml"
+   ],
+   "description": "Deploys a fan-in ingestion as a bundle, set up like an integrated CDC pipeline.",
+   "package_data": {}
+  },
+  "lfc-introspection": {
+   "skill": "lfc-introspection",
+   "layer": "shape",
+   "folder": "skills/lfc-introspection/scripts",
+   "imports": [
+    "lfc_introspection"
+   ],
+   "uses": [
+    "lfc-statschema"
+   ],
+   "requires": [],
+   "description": "Reads a live source's catalog (tables, columns, keys, rows, bytes) through a UC connection into the canonical files.",
+   "package_data": {
+    "lfc_introspection": [
+     "sql/*.sql",
+     "sql/size/*.sql"
+    ]
+   }
+  },
+  "lfc-log-silver": {
+   "skill": "lfc-log-silver",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-log-silver/scripts",
+   "imports": [
+    "lfc_log_silver"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-rest",
+    "lfc-routing"
+   ],
+   "requires": [],
+   "description": "Silver tables kept current from a change log, by view, MERGE or AUTO CDC.",
+   "package_data": {
+    "lfc_log_silver": [
+     "lvdash/*.json"
+    ]
+   }
+  },
+  "lfc-medallion": {
+   "skill": "lfc-medallion",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-medallion/scripts",
+   "imports": [
+    "lfc_medallion"
+   ],
+   "uses": [
+    "lfc-change-source"
+   ],
+   "requires": [],
+   "description": "n:1 stacking of many sources' tables, fact or dimension plans, and the merge route.",
+   "package_data": {}
+  },
+  "lfc-medallion-pack": {
+   "skill": "lfc-medallion-pack",
+   "layer": "packs",
+   "folder": "skills/lfc-medallion-pack/scripts",
+   "imports": [
+    "lfc_medallion_pack"
+   ],
+   "uses": [
+    "lfc-medallion",
+    "lfc-packages",
+    "lfc-source-contract",
+    "lfc-source-datagen"
+   ],
+   "requires": [
+    "pyyaml>=6",
+    "sqlglot>=25"
+   ],
+   "description": "Builds a customer's own n:1 lakehouse from their schemas, a module repeated across many LOBs.",
+   "package_data": {
+    "lfc_medallion_pack": [
+     "packs/*/*",
+     "templates/*",
+     "templates/*/*"
+    ]
+   }
+  },
+  "lfc-packages": {
+   "skill": "lfc-packages",
+   "layer": "common",
+   "folder": "skills/lfc-packages/scripts",
+   "imports": [
+    "lfc_packages"
+   ],
+   "uses": [],
+   "requires": [],
+   "description": "Installs a skill's package with the siblings it uses from one archive, smoke-tests the installed copy, and checks that each package installs alone.",
+   "package_data": {
+    "lfc_packages": [
+     "catalog.json"
+    ]
+   }
+  },
+  "lfc-pipeline-watch": {
+   "skill": "lfc-pipeline-watch",
+   "layer": "common",
+   "folder": "skills/lfc-pipeline-watch/scripts",
+   "imports": [
+    "lfc_watch"
+   ],
+   "uses": [
+    "lfc-rest"
+   ],
+   "requires": [],
+   "description": "Where a gateway or ingestion pipeline stands (state, each table's flows, errors), once or until ready, failed or stalled.",
+   "package_data": {}
+  },
+  "lfc-rest": {
+   "skill": "lfc-rest",
+   "layer": "common",
+   "folder": "skills/lfc-rest/scripts",
+   "imports": [
+    "lfc_rest"
+   ],
+   "uses": [],
+   "requires": [
+    "databricks-sdk"
+   ],
+   "description": "The one way Python calls a Databricks workspace: REST paths through lfc_rest.Rest, with the SDK only signing in.",
+   "package_data": {}
+  },
+  "lfc-routing": {
+   "skill": "lfc-routing",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-routing/scripts",
+   "imports": [
+    "lfc_routing"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-introspection",
+    "lfc-medallion"
+   ],
+   "requires": [],
+   "description": "FlowThrough's per-table decisions: class, change log, snapshot method and silver method, plus when to compact or checkpoint.",
+   "package_data": {}
+  },
+  "lfc-saas-pipeline": {
+   "skill": "lfc-saas-pipeline",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-saas-pipeline/scripts",
+   "imports": [
+    "lfc_saas_pipeline"
+   ],
+   "uses": [],
+   "requires": [
+    "databricks-sdk"
+   ],
+   "description": "Creates a SaaS ingestion pipeline as a bundle or a small notebook.",
+   "package_data": {}
+  },
+  "lfc-source-cloud-vm": {
+   "skill": "lfc-source-cloud-vm",
+   "layer": "sources",
+   "folder": "skills/lfc-source-cloud-vm/scripts",
+   "imports": [
+    "lfc_vm"
+   ],
+   "uses": [],
+   "requires": [],
+   "description": "Databases on Azure, AWS or GCP VMs (packages or Podman), including the shared slot VM.",
+   "package_data": {}
+  },
+  "lfc-source-contract": {
+   "skill": "lfc-source-contract",
+   "layer": "contract",
+   "folder": "skills/lfc-source-contract/scripts",
+   "imports": [
+    "lfc_source_contract"
+   ],
+   "uses": [],
+   "requires": [
+    "databricks-sdk>=0.81",
+    "psycopg[binary]>=3.2"
+   ],
+   "description": "One small JSON file saying where a test's source database is and how to log in, and the code that reads it.",
+   "package_data": {}
+  },
+  "lfc-source-datagen": {
+   "skill": "lfc-source-datagen",
+   "layer": "shape",
+   "folder": "skills/lfc-source-datagen/scripts",
+   "imports": [
+    "lfc_source_datagen"
+   ],
+   "uses": [
+    "lfc-source-contract",
+    "lfc-statschema"
+   ],
+   "requires": [
+    "databricks-sdk>=0.81",
+    "psycopg[binary]>=3.2"
+   ],
+   "description": "Creates and fills source tables with generated data inside the database.",
+   "package_data": {
+    "lfc_source_datagen._tpc": [
+     "*.sql"
+    ]
+   }
+  },
+  "lfc-statschema": {
+   "skill": "lfc-source-statschema",
+   "layer": "shape",
+   "folder": "skills/lfc-source-statschema",
+   "imports": [
+    "statschema"
+   ],
+   "uses": [],
+   "requires": [
+    "pyyaml",
+    "sqlglot"
+   ],
+   "description": "The canonical model format for a database's schema and statistics, the TPC models, and tools to scale a model and write DDL for any engine.",
+   "package_data": {
+    "statschema._schemas": [
+     "*.yaml"
+    ]
+   }
+  },
+  "zerobus-debezium": {
+   "skill": "zerobus-debezium-test",
+   "layer": "lakeflow",
+   "folder": "skills/zerobus-debezium-test/scripts",
+   "imports": [
+    "zerobus_debezium"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-log-silver",
+    "lfc-rest",
+    "lfc-routing",
+    "lfc-source-contract"
+   ],
+   "requires": [],
+   "description": "Tests CDC through Debezium Server's Zerobus sink into one append-only log.",
+   "package_data": {}
+  }
+ }
+}

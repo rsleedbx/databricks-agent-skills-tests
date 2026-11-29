@@ -37,7 +37,9 @@ SKILL = Path(__file__).resolve().parents[1]
 REPO = SKILL.parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 sys.path.insert(0, str(REPO / "bin/test_skip/scripts"))
+sys.path.insert(0, str(SKILL.parent / "lfc-packages/scripts"))
 import test_skip
+from lfc_packages import archive
 
 RUNNER = "lfc-saas-pipeline"
 START_DAYS = 1   # start_datetime the tests pass, days back (Wiz: ~35k audit entries a day), where the bundle has that variable
@@ -49,7 +51,6 @@ CURSORS = {
     "atlassian-audit-logs": {"audit_logs": "`time`"},
     "openai": {"audit_logs": "timestamp_seconds(effective_at)"},
 }
-ARCHIVE = "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/{ref}.zip"
 
 
 def connectors(only: str | None) -> list[str]:
@@ -172,7 +173,7 @@ def run_notebook(profile: str, slug: str, catalog: str, schema: str, ref: str, e
     me = json.loads(cli(profile, "current-user", "me", "-o", "json"))["userName"]
     path = f"/Users/{me}/lfc-saas-pipeline/{slug}-pipeline"
     text = (SKILL / "notebooks" / f"{slug}-pipeline.py").read_text().replace(
-        ARCHIVE.format(ref="main"), ARCHIVE.format(ref=ref))
+        archive("refs/heads/main"), archive(f"refs/heads/{ref}"))
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "nb.py"
         f.write_text(text)

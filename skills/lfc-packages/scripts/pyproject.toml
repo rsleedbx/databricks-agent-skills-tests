@@ -1,0 +1,19 @@
+[project]
+name = "lfc-packages"
+version = "0.1.0"
+description = "Installs a skill's package with the siblings it uses from one archive, smoke-tests the installed copy, and checks that each package installs alone."
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+lfc-packages = "lfc_packages.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_packages"]
+
+[tool.setuptools.package-data]
+lfc_packages = ["catalog.json"]
