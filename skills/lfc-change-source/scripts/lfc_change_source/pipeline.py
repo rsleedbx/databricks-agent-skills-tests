@@ -5,24 +5,45 @@ from __future__ import annotations
 import time
 
 
+def get(api, pid: str) -> dict:
+    """The pipeline: name, spec, state, latest_updates, cluster_id, ..."""
+    return api.get(f"/api/2.0/pipelines/{pid}")
+
+
+def spec(api, pid: str) -> dict:
+    """The pipeline's spec ({} when it has none)."""
+    return get(api, pid).get("spec") or {}
+
+
+def listed(api, like: str):
+    """The pipelines whose name matches the SQL LIKE pattern `like` (the API's own filter): their status dicts."""
+    yield from api.pages("/api/2.0/pipelines", "statuses", filter="name LIKE '" + like.replace("'", "''") + "'")
+
+
 def find(api, name: str) -> list:
     """The ids of the pipelines named exactly `name`."""
-    flt = "name LIKE '" + name.replace("'", "''") + "'"
-    return [x["pipeline_id"] for x in api.pages("/api/2.0/pipelines", "statuses", filter=flt) if x.get("name") == name]
+    return [x["pipeline_id"] for x in listed(api, name) if x.get("name") == name]
+
+
+def edit(api, pid: str, spec: dict) -> None:
+    """The pipeline's whole spec replaced (a PUT; a running update restarts on it)."""
+    api.put(f"/api/2.0/pipelines/{pid}", {**spec, "id": pid})
+
+
+def upsert(api, spec: dict, view_group: str | None = "users") -> tuple:
+    """(id, created): the pipeline named spec["name"], its spec put when one has that name, else created (with
+    CAN_VIEW for view_group)."""
+    have = find(api, spec["name"])
+    if have:
+        edit(api, have[0], spec)
+        return have[0], False
+    return create(api, spec, view_group), True
 
 
 def upsert_pipeline(w, spec: dict) -> str:
-    """The pipeline named spec["name"]: created, or its spec put when one has that name. Its id. w: an lfc_rest.Rest
-    or a WorkspaceClient."""
+    """upsert's id, for a w that is an lfc_rest.Rest or a WorkspaceClient."""
     from ._rest import Rest
-    api = Rest.of(w)
-    have = find(api, spec["name"])
-    if have:
-        api.put(f"/api/2.0/pipelines/{have[0]}", spec)
-        return have[0]
-    pid = api.post("/api/2.0/pipelines", spec)["pipeline_id"]
-    grant_view(api, pid)
-    return pid
+    return upsert(Rest.of(w), spec)[0]
 
 
 def grant_view(api, pipeline_id: str, group: str = "users") -> None:
@@ -37,14 +58,13 @@ def run_pipeline(w, pid: str, timeout: int = 3600, full_refresh: bool = False) -
     on an older spec, is stopped first). full_refresh: every table rebuilt (a snapshot taken again from scratch)."""
     from ._rest import Rest
     api = Rest.of(w)
-    if api.get(f"/api/2.0/pipelines/{pid}").get("state") == "RUNNING":   # no state: created and never run
-        api.post(f"/api/2.0/pipelines/{pid}/stop")
-        api.poll_until(lambda: api.get(f"/api/2.0/pipelines/{pid}"), lambda p: p.get("state") in ("IDLE", "FAILED"),
-                       every=10, timeout=900)
-    u = api.post(f"/api/2.0/pipelines/{pid}/updates", {"full_refresh": True} if full_refresh else {})["update_id"]
+    if get(api, pid).get("state") == "RUNNING":   # no state: created and never run
+        stop(api, pid)
+        api.poll_until(lambda: get(api, pid), lambda p: p.get("state") in ("IDLE", "FAILED"), every=10, timeout=900)
+    u = start_update(api, pid, full_refresh=full_refresh)
     t0 = time.time()
     while True:
-        st = ((api.get(f"/api/2.0/pipelines/{pid}/updates/{u}").get("update")) or {}).get("state")
+        st = get_update(api, pid, u).get("state")
         if st in ("COMPLETED", "FAILED", "CANCELED") or time.time() - t0 > timeout:
             return st
         time.sleep(15)
@@ -63,9 +83,10 @@ def create(api, spec: dict, view_group: str | None = "users") -> str:
     return pid
 
 
-def start_update(api, pid: str, refresh: list | None = None, full_refresh: bool = False) -> str:
-    """An update started (refresh: the tables to fully refresh); its id."""
-    body = {"full_refresh_selection": list(refresh)} if refresh else ({"full_refresh": True} if full_refresh else {})
+def start_update(api, pid: str, refresh: list | None = None, full_refresh: bool = False, **body) -> str:
+    """An update started (refresh: the tables to fully refresh; body: any other field of the request, e.g. cause);
+    its id."""
+    body = ({"full_refresh_selection": list(refresh)} if refresh else ({"full_refresh": True} if full_refresh else {})) | body
     return api.post(f"/api/2.0/pipelines/{pid}/updates", body)["update_id"]
 
 
@@ -76,7 +97,12 @@ def get_update(api, pid: str, update_id: str) -> dict:
 
 def list_updates(api, pid: str, max_results: int = 5) -> list:
     """The pipeline's latest updates, newest first ([] when it has none)."""
-    return api.get(f"/api/2.0/pipelines/{pid}/updates", max_results=max_results).get("updates") or []
+    return (api.get(f"/api/2.0/pipelines/{pid}/updates", max_results=max_results).get("updates") or [])[:max_results]
+
+
+def all_updates(api, pid: str, limit: int | None = None):
+    """Every update of the pipeline, newest first, page by page (limit: stop after that many)."""
+    yield from api.pages(f"/api/2.0/pipelines/{pid}/updates", "updates", limit, max_results=100)
 
 
 def newest_update(api, pid: str) -> str:

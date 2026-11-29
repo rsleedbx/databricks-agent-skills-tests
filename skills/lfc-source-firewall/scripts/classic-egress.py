@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import os
 import re
 import sys
@@ -36,6 +35,7 @@ from lfc_rest import Rest
 
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 from lfc_change_source import jobs
+from lfc_change_source.engine import Warehouse
 
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-azure-sql", "scripts"))
 from script_common import Fail
@@ -74,11 +74,11 @@ def from_audit(api: Rest, warehouse: str, days: int) -> int:
     ws = api.get("/api/2.1/unity-catalog/current-metastore-assignment").get("workspace_id")
     sql = ("SELECT DISTINCT source_ip_address FROM system.access.audit WHERE event_date >= current_date() - "
            f"{days} AND workspace_id = {ws} AND user_agent LIKE '%Databricks-Service/driver%'")
-    r = api.post("/api/2.0/sql/statements", {"warehouse_id": warehouse, "wait_timeout": "50s", "statement": sql})
-    if (r.get("status") or {}).get("state") != "SUCCEEDED":
-        print(json.dumps(r.get("status"), indent=2), file=sys.stderr)
+    try:
+        rows = Warehouse(warehouse, api).sql(sql, raw=True).collect()
+    except RuntimeError as e:   # the statement's error class and message
+        print(str(e), file=sys.stderr)
         return 1
-    rows = (r.get("result") or {}).get("data_array") or []
     return finish([row[0] for row in rows if row])
 
 
@@ -101,7 +101,7 @@ def node_type(host: str) -> str:
 
 
 def from_job(api: Rest, runs: int) -> int:
-    user = api.get("/api/2.0/preview/scim/v2/Me")["userName"]
+    user = api.me()["userName"]
     nb = f"/Users/{user}/lfc-classic-egress-ip"
     body = {"run_name": "lfc-classic-egress-ip", "tasks": [{"task_key": "ip", "notebook_task": {"notebook_path": nb},
             "new_cluster": {"spark_version": spark_version(api), "node_type_id": node_type(api.host), "num_workers": 0,
@@ -112,7 +112,7 @@ def from_job(api: Rest, runs: int) -> int:
     texts = []
     try:
         for _ in range(runs):
-            rid = api.post("/api/2.1/jobs/runs/submit", body)["run_id"]
+            rid = jobs.submit_run(api, body)
             st = jobs.wait(api, rid, timeout_s=1800)
             if st["result"] != "SUCCESS":
                 raise Fail(1, f"run {rid} ended {st['life_cycle']} {st['result']}: {st['url']}")

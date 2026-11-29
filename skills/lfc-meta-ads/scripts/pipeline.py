@@ -30,7 +30,7 @@ from urllib.parse import quote
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from lfc_meta_ads import Fail, connect, link, not_found, parser, run_main
+from lfc_meta_ads import Fail, connect, link, not_found, parser, pl, run_main
 
 TABLES = "campaigns,ad_sets,ads,ad_images,ad_creatives,ad_videos,custom_audiences,custom_conversions"
 BREAKDOWNS = os.path.join(HERE, "..", "references", "meta-breakdowns.tsv")
@@ -61,10 +61,7 @@ def breakdowns_listed(bset: str) -> bool:
 
 
 def find_pipeline(api, name: str) -> str:
-    for p in api.pages("/api/2.0/pipelines", "statuses", filter=f"name LIKE '{name}'"):
-        if p.get("name") == name:
-            return p.get("pipeline_id") or ""
-    return ""
+    return next(iter(pl.find(api, name)), "")
 
 
 def ensure_schema(api, catalog: str, schema: str) -> None:
@@ -149,12 +146,10 @@ def _main(argv, api):
     api = api or connect(a.profile)
     ensure_schema(api, a.catalog, a.schema)
     link(api, "schema", f"/explore/data/{a.catalog}/{a.schema}")
-    pid = find_pipeline(api, a.name)
-    if pid:
-        api.put(f"/api/2.0/pipelines/{pid}", {**spec, "id": pid})
+    pid, created = pl.upsert(api, spec)
+    if not created:
         print(f"updated pipeline {a.name} ({len(objects)} objects)", file=sys.stderr)
     else:
-        pid = api.post("/api/2.0/pipelines", spec).get("pipeline_id", "")
         print(f"created pipeline {a.name} ({len(objects)} objects)", file=sys.stderr)
         # stderr only: stdout is the id
         diagram = [sys.executable, SHOW_DIAGRAM, pid] + (['--profile', a.profile] if a.profile else [])

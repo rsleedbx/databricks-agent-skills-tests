@@ -18,6 +18,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from lfc_change_source import pipeline
+
 from ._shell import cut_f, head1, output_of
 
 SHORT = "extread"
@@ -71,7 +73,7 @@ def run(r) -> None:
         mode = "unknown"
     else:
         try:
-            spec = r.api.get(f"/api/2.0/pipelines/{ap}").get("spec") or {}
+            spec = pipeline.spec(r.api, ap)
             gw = (spec.get("ingestion_definition") or {}).get("ingestion_gateway_id") or ""
             mode = "standard" if gw else "integrated"
         except Exception as e:  # noqa: BLE001

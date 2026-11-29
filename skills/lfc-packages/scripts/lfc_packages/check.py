@@ -14,7 +14,8 @@
              that uses no sibling (or lfc-packages itself, to bootstrap): any other goes through install() or plan(),
              which give the whole closure from one archive (a sibling left out is looked up on PyPI by its bare name)
   owners     a concern in layers.yaml's owners: (an API path) appears only in its owners' files; owners-baseline.txt
-             lists the copies not moved yet (a stale line fails, so it only shrinks)
+             lists the copies not moved yet (a stale line fails, so it only shrinks). In a .py file, comments and
+             docstrings don't count: a path named in prose isn't a call
 
 Scripts beside the packages and tests are left out of declared/inside; the owners rule reads every tracked .py,
 .yml and .json under skills/, bin/ and .claude/skills/ except tests.
@@ -100,6 +101,34 @@ def module_files(root: Path, module: str, owner: dict) -> list:
     return [h.relative_to(root).as_posix() for h in hits]
 
 
+def code_text(text: str) -> str:
+    """A .py file's text without its comments and docstrings (the text as it is when it doesn't parse)."""
+    import io
+    import tokenize
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return text
+    lines = text.splitlines(keepends=True)
+    drop = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and body \
+                and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            drop.update(range(body[0].lineno - 1, body[0].end_lineno))
+    out = ["\n" if i in drop else ln for i, ln in enumerate(lines)]
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                r, c = tok.start[0] - 1, tok.start[1]
+                if r not in drop:
+                    out[r] = out[r][:c] + "\n"
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return "".join(out)
+
+
 def owner_copies(root: Path, owners: dict, owner: dict) -> list:
     """[(concern, file)] for every file outside a concern's owners that matches it."""
     own_files = {c: {f for m in spec["owners"] for f in module_files(root, m, owner)} for c, spec in owners.items()}
@@ -113,6 +142,8 @@ def owner_copies(root: Path, owners: dict, owner: dict) -> list:
             text = f.read_text()
         except UnicodeDecodeError:
             continue
+        if f.suffix == ".py":
+            text = code_text(text)
         for c, pat in pats.items():
             if rel not in own_files[c] and pat.search(text):
                 out.append((c, rel))

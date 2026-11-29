@@ -120,7 +120,10 @@ def check(api, who: str, catalog: str = "", connection: str = "", modes: str = "
             r.row("WARN", "gateway route: direct_cdc_connector", "not found" if v is None else str(v).lower(),
                   "enable it (lfc-workspace-setup step 1), or ask the account team")
 
-    me = _get(api, "/api/2.0/preview/scim/v2/Me")
+    try:
+        me = api.me()
+    except Exception:  # noqa: BLE001  not visible to this caller: the row says so
+        me = {}
     self_ = me.get("userName") == who
     if self_:
         wsadmin = any(g.get("display") == "admins" for g in me.get("groups") or [])

@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lfc_meta_ads import Fail, connect, parser, run_main, uuid_arg
+from lfc_meta_ads import Fail, connect, jobs, parser, pl, run_main, uuid_arg
 
 
 def _main(argv, api):
@@ -27,11 +27,11 @@ def _main(argv, api):
 
     for pid in a.pipelines:
         uuid_arg(pid)
-        print(f"pipeline {pid}: {api.get(f'/api/2.0/pipelines/{pid}').get('name')}")
+        print(f"pipeline {pid}: {pl.get(api, pid).get('name')}")
     for j in a.jobs:
         if not re.fullmatch(r"[0-9]+", j):
             raise Fail(f"job id is a number: {j}", 2)
-        print(f"job {j}: {api.get('/api/2.1/jobs/get', job_id=j).get('settings', {}).get('name')}")
+        print(f"job {j}: {jobs.get_job(api, j).get('settings', {}).get('name')}")
     sch = a.schema
     if sch:
         if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", sch):
@@ -53,10 +53,10 @@ def _main(argv, api):
         if answer != "y":
             return 1
     for j in a.jobs:
-        api.post("/api/2.1/jobs/delete", {"job_id": int(j)})
+        jobs.delete_job(api, j)
         print(f"deleted job {j}")
     for pid in a.pipelines:
-        api.delete(f"/api/2.0/pipelines/{pid}")
+        pl.delete(api, pid)
         print(f"deleted pipeline {pid}")
     if sch:
         api.delete(f"/api/2.1/unity-catalog/schemas/{quote(sch)}", force="true")

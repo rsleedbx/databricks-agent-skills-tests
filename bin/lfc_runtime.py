@@ -24,11 +24,12 @@ from pathlib import Path
 
 R = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(R / "skills" / "lfc-rest" / "scripts"))
+sys.path.insert(0, str(R / "skills" / "lfc-change-source" / "scripts"))
 sys.path.insert(0, str(R / "skills" / "lfc-pipeline-watch" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lfc_rest import Rest  # noqa: E402
 from lfc_watch.core import events as pipeline_events  # noqa: E402
-import pipeline_api  # noqa: E402
+from lfc_change_source import pipeline as pl  # noqa: E402
 
 EVENTS_CAP = 40 * 250   # the API's pages, as far as a pipeline's whole history is read
 BUILD = re.compile(r"dp-[0-9]{8}")
@@ -114,7 +115,7 @@ def main(argv: list[str]) -> int:
         return 0
     print(f"Update {update} at {ts}")
 
-    kind = kind_of(pipeline_api.get(api, pipe).get("spec") or {})
+    kind = kind_of(pl.spec(api, pipe))
     d = os.path.join(os.environ.get("LFC_RUNTIME_DIR") or os.path.expanduser("~/.lfc-test/runtime"), profile)
     os.makedirs(d, mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)

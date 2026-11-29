@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """pipeline-diagram.py: draw a Lakeflow Connect database pipeline as text and/or Mermaid.
 
-The pipeline, its gateway and its UC connection are read through the REST API (workspace_api.py: the Python SDK, so it
-runs in a notebook too; the Databricks CLI without the SDK) or from saved JSON, so the
+The pipeline, its gateway and its UC connection are read through the REST API (workspace_api.py: lfc_rest on the Python SDK,
+so it runs in a notebook too) or from saved JSON, so the
 diagram shows what was created: gateway or integrated CDC, serverless or classic, staging, the connection and the
 host:port it points at, the destination tables and their SCD type. What the API can't see (where the source runs,
 replicas, the firewall, a secret store) comes from flags.
@@ -715,9 +715,9 @@ def main(argv=None):
         if (conn or {}).get("connection_type", "").upper() == "KAFKA" or kafka_options(ap.get("spec", ap).get("ingestion_definition")) is not None:
             return emit(a, kafka_model(a, ap, conn, host))
     else:
-        ap = api.get(f"/api/2.0/pipelines/{a.pipeline}", a.profile)
+        ap = api.pipeline(a.pipeline, a.profile)
         gid = (ap.get("spec", {}).get("ingestion_definition") or {}).get("ingestion_gateway_id")
-        gw = api.get(f"/api/2.0/pipelines/{gid}", a.profile) if gid else None
+        gw = api.pipeline(gid, a.profile) if gid else None
         cname = ((gw or {}).get("spec", {}).get("gateway_definition") or {}).get("connection_name") \
             or (ap.get("spec", {}).get("ingestion_definition") or {}).get("connection_name")
         conn = api.get(f"/api/2.1/unity-catalog/connections/{cname}", a.profile) if cname else None
@@ -730,7 +730,7 @@ def main(argv=None):
         if not a.capture and (conn or {}).get("connection_type", "").upper() == "SQLSERVER":
             reader = gid or ap.get("pipeline_id")
             try:
-                events = api.get(f"/api/2.0/pipelines/{reader}/events", a.profile, {"max_results": 250}).get("events", [])
+                events = api.events(reader, a.profile)
             except api.ApiError:
                 events = []
     emit(a, model(a, ap, gw, conn, host, events))

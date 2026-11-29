@@ -25,6 +25,8 @@ for _skill in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):   # appen
     if _path not in sys.path:
         sys.path.append(_path)
 
+from lfc_change_source import jobs  # noqa: F401  (the job calls, re-exported for the scripts)
+from lfc_change_source import pipeline as pl  # noqa: F401  (the pipeline calls, re-exported)
 from lfc_change_source.engine import Warehouse
 from lfc_rest import Rest, not_found  # noqa: F401  (re-exported for the scripts)
 from lfc_watch.core import (

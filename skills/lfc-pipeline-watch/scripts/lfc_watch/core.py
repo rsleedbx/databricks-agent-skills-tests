@@ -28,10 +28,18 @@ def ms(ts) -> float:
     return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp() * 1000
 
 
-def events(api, pipeline_id: str, since_ms: float = 0, max_events: int = 1000) -> list:
-    """The pipeline's events since since_ms, newest first, with their details (the REST answer)."""
+def iter_events(api, pipeline_id: str, filter: str = "", limit: int | None = None):
+    """The pipeline's events, newest first, read a page (250, the API's most) at a time as the caller goes: a caller
+    that stops early reads no more pages. filter: the API's own (e.g. "level in ('ERROR')")."""
+    q = {"max_results": 250} | ({"filter": filter} if filter else {})
+    yield from Rest.of(api).pages(f"/api/2.0/pipelines/{pipeline_id}/events", "events", limit, **q)
+
+
+def events(api, pipeline_id: str, since_ms: float = 0, max_events: int | None = 1000, filter: str = "") -> list:
+    """The pipeline's events since since_ms, newest first, with their details (the REST answer); iter_events'
+    filter. max_events None: every event."""
     out = []
-    for e in Rest.of(api).pages(f"/api/2.0/pipelines/{pipeline_id}/events", "events", max_events, max_results=250):
+    for e in iter_events(api, pipeline_id, filter, max_events):
         if since_ms and e.get("timestamp") and ms(e["timestamp"]) < since_ms:
             break
         out.append(e)

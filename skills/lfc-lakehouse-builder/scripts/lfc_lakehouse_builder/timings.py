@@ -7,8 +7,8 @@
 One JSON line per step: the module's scale (lobs, tables, pipelines), the step (source, deploy, ingest_<k>,
 transform, verify, gateway_explore), its seconds, and for a pipeline update its phases (seconds in each state:
 WAITING_FOR_RESOURCES, INITIALIZING, SETTING_UP_TABLES, RUNNING) and how many flows it defined. A record names no
-workspace, host, id or user: it can go in a public repo. Read from the Jobs and Pipelines REST APIs through the
-Databricks CLI (`databricks api get`, your profile), so no token is handled, after the run.
+workspace, host, id or user: it can go in a public repo. Read from the Jobs and Pipelines REST APIs after the run,
+through lfc_rest (your profile on a laptop, the notebook's own login in a workspace; no token is handled).
 
 predict fits each step's seconds to a line in tables (least squares over the records of that step) and gives the
 seconds at the tables asked; with one record of a step it scales that one in proportion. A step whose time doesn't
@@ -17,7 +17,6 @@ grow with tables (deploy, verify's install) comes out flat.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 
 PHASES = ("WAITING_FOR_RESOURCES", "INITIALIZING", "SETTING_UP_TABLES", "RUNNING", "COMPLETED", "FAILED", "CANCELED")
@@ -42,43 +41,18 @@ def scale(plan: dict, module: str, lobs: int | None = None) -> dict:
             "pipelines": len(groups), "tables_per_pipeline": groups[0], "group_tables": groups}
 
 
-class Api:
-    """GET through the Databricks CLI: databricks api get <path> [--profile p], JSON back."""
-
-    def __init__(self, profile: str | None = None):
-        self.profile = profile
-
-    def get(self, path: str, **query) -> dict:
-        import subprocess
-        import urllib.parse
-        q = ("?" + urllib.parse.urlencode(query)) if query else ""
-        cmd = ["databricks", "api", "get", path + q] + (["--profile", self.profile] if self.profile else [])
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode:
-            raise RuntimeError(f"{' '.join(cmd[:4])}: {r.stderr.strip()[:300]}")
-        return json.loads(r.stdout or "{}")
-
-    def events(self, pipeline_id: str):
-        """A pipeline's events, newest first, page by page."""
-        token = None
-        while True:
-            q = {"max_results": 250} | ({"page_token": token} if token else {})
-            d = self.get(f"/api/2.0/pipelines/{pipeline_id}/events", **q)
-            yield from d.get("events", [])
-            token = d.get("next_page_token")
-            if not token:
-                return
-
-
-def update_phases(api: Api, pipeline_id: str, start_ms: int, end_ms: int) -> dict:
-    """The pipeline update a job task ran (created in the task's window): seconds per state, flows defined."""
-    ups = [u for u in api.get(f"/api/2.0/pipelines/{pipeline_id}/updates", max_results=25).get("updates", [])
+def update_phases(api, pipeline_id: str, start_ms: int, end_ms: int) -> dict:
+    """The pipeline update a job task ran (created in the task's window): seconds per state, flows defined. api: an
+    lfc_rest.Rest."""
+    from lfc_change_source import pipeline as pl
+    from lfc_watch.core import iter_events
+    ups = [u for u in pl.list_updates(api, pipeline_id, 25)
            if start_ms - 60_000 <= int(u.get("creation_time", 0)) <= end_ms]
     if not ups:
         return {}
     u = min(ups, key=lambda x: int(x["creation_time"]))
     ev = []
-    for e in api.events(pipeline_id):   # newest first: stop past its start
+    for e in iter_events(api, pipeline_id):   # newest first: stop past its start
         if _ts(e["timestamp"]) * 1000 < int(u["creation_time"]) - 60_000:
             break
         if (e.get("origin") or {}).get("update_id") == u["update_id"]:
@@ -98,9 +72,10 @@ def update_phases(api: Api, pipeline_id: str, start_ms: int, end_ms: int) -> dic
     return {"phases": phases, "flows": flows, "state": marks[-1][1] if marks else None}
 
 
-def explored(api: Api, pipeline_id: str, until_ms: int) -> dict | None:
+def explored(api, pipeline_id: str, until_ms: int) -> dict | None:
     """A gateway's last schema exploration before until_ms (the run's end): its seconds and the tables it found."""
-    for e in api.events(pipeline_id):
+    from lfc_watch.core import iter_events
+    for e in iter_events(api, pipeline_id):
         if _ts(e["timestamp"]) * 1000 > until_ms:
             continue
         m = EXPLORED.search(e.get("message") or "")
@@ -114,21 +89,23 @@ def _task_row(t: dict) -> dict:
             "result": (t.get("state") or {}).get("result_state", "")}
 
 
-def record(api: Api, plan: dict, module: str, run_id: int, source_run: int | None = None,
+def record(api, plan: dict, module: str, run_id: int, source_run: int | None = None,
            deploy_seconds: float | None = None, note: str = "", lobs: int | None = None,
            kind: str = "", task_kinds: dict[str, str] | None = None) -> list[dict]:
     """kind tags the run: first (each pipeline's first snapshot), steady (no new tables), grown (tables added);
-    task_kinds overrides it per task ({"ingest_1": "grown"})."""
+    task_kinds overrides it per task ({"ingest_1": "grown"}). api: an lfc_rest.Rest."""
+    from lfc_change_source import jobs
+    from lfc_change_source import pipeline as pl
     sc = scale(plan, module, lobs)
     groups = sc.pop("group_tables")
     base = sc | {"date": dt.date.today().isoformat(), "kind": kind, "note": note}
     out = []
     if source_run:
-        t = api.get("/api/2.2/jobs/runs/get", run_id=source_run)["tasks"][0]
+        t = jobs.get_run(api, source_run)["tasks"][0]
         out.append(base | _task_row(t) | {"step": "source"})
     if deploy_seconds is not None:
         out.append(base | {"step": "deploy", "seconds": deploy_seconds})
-    run = api.get("/api/2.2/jobs/runs/get", run_id=run_id)
+    run = jobs.get_run(api, run_id)
     gateways = {}
     for t in sorted(run["tasks"], key=lambda x: x.get("start_time", 0)):
         row = base | _task_row(t)
@@ -140,7 +117,7 @@ def record(api: Api, plan: dict, module: str, run_id: int, source_run: int | Non
         pid = (t.get("pipeline_task") or {}).get("pipeline_id")
         if pid:
             row |= update_phases(api, pid, t["start_time"], t["end_time"])
-            gw = ((api.get(f"/api/2.0/pipelines/{pid}").get("spec") or {}).get("ingestion_definition") or {})
+            gw = pl.spec(api, pid).get("ingestion_definition") or {}
             if gw.get("ingestion_gateway_id") and k:
                 gateways[int(k.group(1))] = gw["ingestion_gateway_id"]
         out.append(row)

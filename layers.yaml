@@ -99,7 +99,6 @@ layers:
       - lfc-runtime.sh
       - compute_report.py
       - stop_after.py
-      - pipeline_api.py
 
   repo:
     may_use: [all]
@@ -135,8 +134,8 @@ layers:
 owners:
   pipelines-api:
     match: /api/2\.0/pipelines
-    owners: [lfc_change_source.pipeline, lfc_change_source.cdc_pipeline, lfc_watch.core]
-    why: a pipeline's spec, updates and events through lfc_rest
+    owners: [lfc_change_source.pipeline, lfc_change_source.cdc_pipeline, lfc_watch.core, lfc_saas_pipeline]
+    why: a pipeline's spec, updates and events through lfc_rest (lfc_saas_pipeline - the docs' SaaS cells, installed alone)
   statements-api:
     match: /api/2\.0/sql/statements
     owners: [lfc_change_source.engine]

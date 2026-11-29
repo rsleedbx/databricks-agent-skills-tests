@@ -48,26 +48,18 @@ def flow_types(pipeline_id, profile, cache, max_pages=40):
     most per page)."""
     if pipeline_id in cache:
         return cache[pipeline_id]
-    out, update, token = {}, None, None
-    for _ in range(max_pages):
-        q = {"max_results": 250, **({"page_token": token} if token else {})}
-        try:
-            ev = api.get(f"/api/2.0/pipelines/{pipeline_id}/events", profile, q)
-        except api.ApiError:
-            break
-        done = False
-        for e in ev.get("events", []):
+    out, update = {}, None
+    try:
+        for e in api.iter_events(pipeline_id, profile, limit=max_pages * 250):
             uid = (e.get("origin") or {}).get("update_id")
             if update is not None and uid and uid != update:
-                done = True                                 # an older update: the newest one's definitions are read
-                break
+                break                                       # an older update: the newest one's definitions are read
             fd = (e.get("details") or {}).get("flow_definition")
             if fd and fd.get("output_dataset"):
                 update = update or uid
                 out.setdefault(norm(fd["output_dataset"]), fd.get("flow_type"))
-        token = ev.get("next_page_token")
-        if done or not token:
-            break
+    except api.ApiError:
+        pass
     cache[pipeline_id] = out
     return out
 

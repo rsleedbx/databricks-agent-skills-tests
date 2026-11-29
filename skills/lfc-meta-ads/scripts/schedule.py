@@ -12,7 +12,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lfc_meta_ads import Fail, connect, link, parser, run_main, uuid_arg
+from lfc_meta_ads import Fail, connect, jobs, link, parser, pl, run_main, uuid_arg
 
 
 def _main(argv, api):
@@ -29,7 +29,7 @@ def _main(argv, api):
     uuid_arg(a.pipeline)
     if not a.cron:
         raise Fail("--cron is required", 2, usage)
-    name = a.name or f"{api.get(f'/api/2.0/pipelines/{a.pipeline}').get('name')} schedule"
+    name = a.name or f"{pl.get(api, a.pipeline).get('name')} schedule"
     pause = "PAUSED" if a.paused else "UNPAUSED"
     settings = {
         "name": name,
@@ -40,13 +40,10 @@ def _main(argv, api):
     if a.email:
         settings["email_notifications"] = {"on_failure": a.email.split(",")}
 
-    job = next(api.pages("/api/2.1/jobs/list", "jobs", name=name), None)
-    if job:
-        jid = job["job_id"]
-        api.post("/api/2.1/jobs/reset", {"job_id": jid, "new_settings": settings})
+    jid, created = jobs.upsert_job(api, settings)
+    if not created:
         print(f"reset job {name}", file=sys.stderr)
     else:
-        jid = api.post("/api/2.1/jobs/create", settings).get("job_id")
         print(f"created job {name}: {a.cron} {a.tz} ({pause})", file=sys.stderr)
     link(api, "job", f"/jobs/{jid}")
     print(jid)

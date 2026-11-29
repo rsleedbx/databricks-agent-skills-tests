@@ -20,13 +20,15 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
 from lfc_rest import Rest
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-change-source", "scripts"))
+from lfc_change_source import pipeline as pl
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kafka_source import ContractError, read
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-pipeline-diagram", "scripts"))
 from show_diagram import draw
 
-API = "/api/2.0/pipelines"
 
 
 def spec_for(name: str, conn: str, cat: str, sch: str, tbl: str, topic: str, offset: str) -> dict:
@@ -76,7 +78,7 @@ def main(argv=None, api=None) -> int:
         return 0
     api = Rest.of(api) if api is not None else Rest.connect(a.profile or os.environ.get("PROFILE") or None)
     try:
-        pid = api.post(API, spec).get("pipeline_id")
+        pid = pl.create(api, spec)
     except Exception as e:  # noqa: BLE001  the API's own error, shown
         print(f"pipeline create refused: {str(e).strip().splitlines()[0][:200] if str(e).strip() else ''}")
         return 1

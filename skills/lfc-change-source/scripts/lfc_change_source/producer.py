@@ -266,7 +266,8 @@ class WorkspaceDebeziumServer:
         cleared by it. Its result once ended, None if it hasn't in wait_s."""
         if not self.run_id:
             return None
-        self.api.post("/api/2.1/jobs/runs/cancel", {"run_id": self.run_id})
+        from . import jobs
+        jobs.cancel(self.api, self.run_id)
         return self._wait_end(wait_s)
 
     def position(self) -> str:
