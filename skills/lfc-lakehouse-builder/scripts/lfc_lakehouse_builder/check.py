@@ -77,7 +77,7 @@ def reads(p: dict) -> dict[str, set[str]]:
     out = {}
     for sql in mart_sql(p).values():
         for view, body in statements(sql):
-            out[view] = set(refs(body)["tables"].values())
+            out[view] = set(refs(body)["names"])
     return out
 
 
@@ -110,7 +110,7 @@ def check(p: dict, cols: dict[str, list[str]] | None = None) -> list[str]:
                 problems.append(f"{where}: doesn't parse ({e})")
                 continue
             alias = r["tables"]
-            for name in alias.values():
+            for name in r["names"]:
                 if name.startswith("all_") and name[4:] not in cols:
                     problems.append(f"{where}: {name}: no table {name[4:]} in the model")
             for table, name in r["columns"]:
