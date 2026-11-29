@@ -134,9 +134,10 @@ class Warehouse:
 
     def _sql(self, query, args, raw, timeout_s, catalog, schema) -> _Result:
         params = [{"name": k, "value": None if v is None else str(v)} for k, v in (args or {}).items()] or None
-        # wait_timeout 0s: the POST returns at once and the statement is polled; a POST held open longer than the
-        # client's read timeout (60 s, a statement with a long plan) was retried, and a retried POST can start it again
-        body = {"statement": query, "warehouse_id": self.id, "wait_timeout": "0s", "on_wait_timeout": "CONTINUE",
+        # wait_timeout 10s: a short statement comes back in the POST (0.4 s, against 0.8 s submitted at once and
+        # polled); a longer one is polled. Held well under the client's read timeout (60 s): a POST held past it was
+        # retried, and a retried POST can start the statement again
+        body = {"statement": query, "warehouse_id": self.id, "wait_timeout": "10s", "on_wait_timeout": "CONTINUE",
                 "disposition": "INLINE", "format": "JSON_ARRAY", **({"parameters": params} if params else {}),
                 **({"catalog": catalog} if catalog else {}), **({"schema": schema} if schema else {})}
         r = self.api.post("/api/2.0/sql/statements", body)

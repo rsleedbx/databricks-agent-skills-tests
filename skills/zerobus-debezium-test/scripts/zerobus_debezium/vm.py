@@ -761,8 +761,9 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         feed_moved(v, tos)
         for db in v.dbs:
             sch, srcs, to = silver_of(v, db.i), sources(v, db.i), tos[db.i]
-            v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
-                     f"zerobus_debezium.vm run {v.n.epoch})'")
+            if db.i not in v.last_to:   # its first round
+                v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
+                         f"zerobus_debezium.vm run {v.n.epoch})'")
             v.ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
             v.last_to[db.i] = to
             if refresh:
