@@ -36,11 +36,19 @@ def _row(check: str, want, got, ok: bool, detail: str = "") -> dict:
     return {"check": check, "want": str(want), "got": str(got), "ok": bool(ok), "detail": detail}
 
 
-def params(model: str, signals: str) -> dict:
-    """A LOB's signal numbers by their names, from the model's signals: block (statschema.signals)."""
+def signal_spec(m: dict) -> list[dict]:
+    """The module's signals: block, as render put it in the plan (a pack's own schema file's, or its model's); a plan
+    from before reads its model's (statschema.signals)."""
+    if "signal_spec" in m:
+        return m["signal_spec"]
     from statschema.signals import spec
+    return list(spec(m["model"]))
+
+
+def params(m: dict, signals: str) -> dict:
+    """A LOB's signal numbers by their names, from the module's signals: block."""
     out = {}
-    for sig, nums in zip(spec(model), signals.split("/")):
+    for sig, nums in zip(signal_spec(m), signals.split("/")):
         if nums:
             out |= dict(zip(sig["parameters"], (int(x) for x in nums.split(","))))
     return out
@@ -51,10 +59,12 @@ def built_signals(spark, plan: dict, module: str, connection: str, database: str
     statschema.signals.parameters), in one remote_query for every LOB. A LOB keeps the numbers it was built
     with when the module grows and re-ranks it into another tier; a LOB without the comment is left out (its plan's
     numbers are used)."""
-    from statschema.signals import parameters, spec
+    from statschema.signals import parameters
     m = next(x for x in plan["modules"] if x["module"] == module)
-    sigs = spec(m["model"])
+    sigs = signal_spec(m)
     schemas = {x["source_schema"]: x["name"] for x in m["lobs"]}
+    if not sigs or not schemas:   # no signal to read back (a customer's schema without one)
+        return {}
     names = ", ".join("'" + s.replace("'", "''") + "'" for s in schemas)
     tables = ", ".join("'" + g["table"] + "'" for g in sigs)
     q = ("SELECT n.nspname AS s, c.relname AS t, obj_description(c.oid, 'pg_class') AS d FROM pg_class c "
@@ -69,11 +79,11 @@ def built_signals(spark, plan: dict, module: str, connection: str, database: str
     return out
 
 
-def readout_rate(model: str, ro: dict) -> str:
-    """The rate a gold row should be labelled at: the model's signal rule (statschema.signals.expected_rate)
+def readout_rate(m: dict, ro: dict) -> str:
+    """The rate a gold row should be labelled at: the module's signal rule (statschema.signals.expected_rate)
     with the rule's columns and formulas as the gold table has them (readout: columns, formulas)."""
-    from statschema.signals import expected_rate, spec
-    sig = next(s for s in spec(model) if s["name"] == ro["signal"])
+    from statschema.signals import expected_rate
+    sig = next(s for s in signal_spec(m) if s["name"] == ro["signal"])
     return expected_rate(sig, ro.get("columns"), ro.get("formulas"))
 
 
@@ -139,10 +149,10 @@ def run(spark, plan: dict, module: str, catalog: str, prefix: str, marts: dict[s
     ro = m.get("readout")
     if not ro:
         return out
-    rate = ro.get("rate") or readout_rate(m["model"], ro)
+    rate = ro.get("rate") or readout_rate(m, ro)
     tiers: dict[str, list] = {}
     for x in m["lobs"]:
-        p = (built or {}).get(x["name"]) or params(m["model"], x["signals"])   # as built: a re-tiered LOB's own
+        p = (built or {}).get(x["name"]) or params(m, x["signals"])   # as built: a re-tiered LOB's own
         r = _one(spark, f"SELECT COUNT(*) AS n, AVG(CASE WHEN {ro['label']} THEN 1.0 ELSE 0.0 END) AS got, "
                         f"AVG({bind(rate, p)}) AS want FROM {gold}.`{ro['table']}` "
                         f"WHERE `{col}` = '{x['name']}'")[0]

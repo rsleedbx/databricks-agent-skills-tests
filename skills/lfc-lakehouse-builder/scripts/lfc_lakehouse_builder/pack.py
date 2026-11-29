@@ -74,6 +74,12 @@ def mart_sql(p: dict) -> dict[str, str]:
     return out
 
 
+def signal_spec(p: dict) -> list[dict]:
+    """The signals the pack's sources carry: the signals: block of its schema file, else of its model."""
+    from statschema.signals import spec
+    return list(spec(p.get("schema_path") or p["model"]))
+
+
 def signals(p: dict, tier: str) -> str:
     """A tier's signal numbers, as lfc_source_datagen takes them (comma-separated; signals joined by /)."""
     s = p["tiers"][tier].get("signals", "")

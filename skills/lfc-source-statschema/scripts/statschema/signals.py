@@ -16,10 +16,11 @@ import re
 @functools.lru_cache(maxsize=None)
 def spec(model: str) -> tuple[dict, ...]:
     """The model's signals that have a step: a rule (rule_sql) or a SQL file (TPC-H's lead times are built by
-    tpch_sources)."""
+    tpch_sources). model: a model's name, or a schema.yaml's path."""
     import yaml
     from .tools import model as model_path
-    with open(model_path(model)) as f:
+    import os
+    with open(model if os.path.isfile(model) else model_path(model)) as f:
         return tuple(s for s in (yaml.safe_load(f) or {}).get("signals") or [] if s.get("sql") or s.get("rule"))
 
 

@@ -184,7 +184,7 @@ fi
 # canonical schema.yaml in the Volume, which the pipeline reads (the laptop)
 SNAP=${SNAP:-files}; case $SNAP:$SOURCE in files:*|qbc:pg) ;; *) echo "SNAP=$SNAP: files, or qbc for SOURCE=pg so far"; exit 2;; esac
 SCHEMA_VIA=${SCHEMA_VIA:-$([ -n "${LIMA:-}" ] || [ "$SOURCE" = mysql ] || [ "$SOURCE" = mssql ] || [ "$SOURCE" = oracle ] || [ "$SOURCE" = db2 ] || [ "$SOURCE" = informix ] && echo volume || echo connection)}   # MySQL: its collector; SQL Server, Oracle: the model
-STATSCHEMA=${STATSCHEMA:-$PWD/../lfc-source-statschema/scripts}; CATALOG=${CATALOG:-$PWD/../lfc-source-catalog/scripts}; DATAGEN=${DATAGEN:-$PWD/../lfc-source-datagen/scripts}
+STATSCHEMA=${STATSCHEMA:-$PWD/../lfc-source-statschema/scripts}; SRC_CATALOG=${SRC_CATALOG:-$PWD/../lfc-source-catalog/scripts}; DATAGEN=${DATAGEN:-$PWD/../lfc-source-datagen/scripts}
 HERE=$(cd "$(dirname "$CHECK")" && pwd)
 MODEL_YAML=$HERE/../models/$MODEL.yaml; [ -f "$MODEL_YAML" ] || MODEL_YAML=$STATSCHEMA/../schemas/$MODEL.yaml
 APPDIR=$HERE/../../$APP-source/scripts; [ -n "$APP" ] && { [ -f "$APPDIR/setup.py" ] || { echo "APP=$APP: no $APP-source skill's setup.py"; exit 2; }
@@ -376,10 +376,10 @@ counts() { # the current source's rows per table, "table<TAB>rows" lines, in one
 # collect_schema <out.yaml>: the current source's schema as statschema's canonical schema.yaml, from its own catalog
 # (lfc-source-statschema's MySQL collector: keys, foreign keys, types with their precision, generated columns)
 collect_schema() {
-  { echo "SET @db='$SRC_DB', @vals='none';"; cat "$CATALOG/collect-mysql.sql"; } \
+  { echo "SET @db='$SRC_DB', @vals='none';"; cat "$SRC_CATALOG/collect-mysql.sql"; } \
     | vm "$PODMAN exec -i $SRCC sh -c 'MYSQL_PWD=\$MYSQL_ROOT_PASSWORD exec mysql -uroot -N -B -r --default-character-set=utf8mb4 $SRC_DB'" > "$W/raw-mysql.json" 2>"$W/collect.err" \
-    && jq -f "$CATALOG/mysql-normalize.jq" "$W/raw-mysql.json" > "$W/raw.json" 2>>"$W/collect.err" \
-    && (cd "$CATALOG/.." && uv run -q scripts/to-canonical.py "$W/raw.json" "$1" "$W/stats-collected.yaml") >/dev/null 2>>"$W/collect.err"; }
+    && jq -f "$SRC_CATALOG/mysql-normalize.jq" "$W/raw-mysql.json" > "$W/raw.json" 2>>"$W/collect.err" \
+    && (cd "$SRC_CATALOG/.." && uv run -q scripts/to-canonical.py "$W/raw.json" "$1" "$W/stats-collected.yaml") >/dev/null 2>>"$W/collect.err"; }
 filled() { # the rows per table, as "table=rows ..." (more than 20 tables: how many, and their rows)
   counts > "$W/counts-$I.tsv"
   if [ "$NT" -le 20 ]; then awk -F'\t' '{printf "%s=%s ", $1, $2}' "$W/counts-$I.tsv"
@@ -1869,7 +1869,7 @@ if [ "$PHASE" -ge 2 ]; then
       [ "$n" = 1 ] && [ "${PLAN_CHANGE:-1}" = 1 ] && [ "$PLAN" != none ] && { plan_change; app_check "r$n-plan"; }
     done
     # the activity the rounds made, and what the plan would be with it (the relations' guess, now with evidence)
-    { echo "SET @db='${SDB[1]}';"; cat "$CATALOG/collect-activity-mysql.sql"; } | vm "$PODMAN exec -i $SRCC sh -c 'MYSQL_PWD=\$MYSQL_ROOT_PASSWORD exec mysql -uroot -N -B -r'" > "$W/activity.json" 2>/dev/null
+    { echo "SET @db='${SDB[1]}';"; cat "$SRC_CATALOG/collect-activity-mysql.sql"; } | vm "$PODMAN exec -i $SRCC sh -c 'MYSQL_PWD=\$MYSQL_ROOT_PASSWORD exec mysql -uroot -N -B -r'" > "$W/activity.json" 2>/dev/null
     TR=$PLANDIR/truth/$MODEL.yaml; [ -f "$TR" ] || TR=schema   # an app's checked tables, else the schema's role: lines
     if [ -s "$W/activity.json" ]; then
       observe plan-with-activity "relations only: $(python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --truth "$TR" 2>&1 | tail -1); with this run's activity: $(python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --activity "$W/activity.json" --truth "$TR" 2>&1 | tail -1)"

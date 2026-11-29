@@ -170,7 +170,12 @@ class Plan(unittest.TestCase):
         with mock.patch.dict(sys.modules, blocked):
             m = plan.plan(project(self.d, bank={"pack": "packs/bank", "lobs": 2}))["modules"][0]
             self.assertEqual(sorted(m["columns"]), sorted(COLS))
+            self.assertEqual([s["name"] for s in m["signal_spec"]], [s["name"] for s in pack.signal_spec(pack.load("tpcb"))])
             self.assertEqual(check.check(pack.load("packs/bank", self.d)), [])
+            # a schema without signals: verify reads none back, and asks the source nothing
+            none = {"modules": [m | {"signal_spec": []}]}
+            self.assertEqual(verify.built_signals(None, none, "bank", "conn", "db"), {})
+            self.assertEqual(verify.params(m | {"signal_spec": []}, ""), {})
             with self.assertRaisesRegex(ImportError, r"lfc-lakehouse-builder\[source\]"):
                 plan.plan(project(self.d, bank={"pack": "tpcb", "lobs": 2}))
 

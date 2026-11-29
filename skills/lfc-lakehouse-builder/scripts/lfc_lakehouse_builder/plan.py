@@ -115,6 +115,7 @@ def module_plan(name: str, m: dict, project: dict, base: str) -> dict:
             "readout": p.get("readout"), "marts": p["marts"], "tables_per_pipeline": limit,
             "hints": m.get("hints") or {}, "dimension_tables": dims,
             "columns": source_schema.columns(p),   # the sources' columns: the checks in the workspace read them here
+            "signal_spec": pack_mod.signal_spec(p),   # the signals: block the sources carry, for verify
             "fact_chain": _fact_chain(p, facts) if m.get("split_by_role") and dims and facts else []}
 
 
