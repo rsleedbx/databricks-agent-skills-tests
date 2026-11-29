@@ -247,7 +247,7 @@ def runtime_from_events(events: list[dict]) -> dict | None:
 def sql_rows(profile: str, warehouse: str, statement: str) -> tuple[list[str], list[list]]:
     """The statement's column names and rows, each value the API's text."""
     try:
-        rows = Warehouse(warehouse, _api(profile)).sql(statement, raw=True).collect()
+        rows = Warehouse(warehouse, _api(profile)).sql(statement, raw=True, timeout_s=300).collect()
     except RuntimeError as e:
         sys.exit(f"statement failed: {str(e)[:300]}")
     return (list(rows[0].asDict()) if rows else []), [list(r) for r in rows]

@@ -75,7 +75,7 @@ def from_audit(api: Rest, warehouse: str, days: int) -> int:
     sql = ("SELECT DISTINCT source_ip_address FROM system.access.audit WHERE event_date >= current_date() - "
            f"{days} AND workspace_id = {ws} AND user_agent LIKE '%Databricks-Service/driver%'")
     try:
-        rows = Warehouse(warehouse, api).sql(sql, raw=True).collect()
+        rows = Warehouse(warehouse, api).sql(sql, raw=True, timeout_s=300).collect()
     except RuntimeError as e:   # the statement's error class and message
         print(str(e), file=sys.stderr)
         return 1

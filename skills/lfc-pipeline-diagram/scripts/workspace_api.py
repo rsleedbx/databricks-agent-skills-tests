@@ -9,14 +9,22 @@ import os
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):   # installed, else beside this skill
-    _p = os.path.join(_HERE, "..", "..", _sib, "scripts")
-    if _p not in sys.path:
-        sys.path.append(_p)
 
-from lfc_change_source import pipeline as _pipeline  # noqa: E402
-from lfc_rest import Rest  # noqa: E402
-from lfc_watch import core as _watch  # noqa: E402
+
+def _siblings():
+    """lfc_rest and the owners, imported at the first API call (a run from saved JSON needs none of them): installed,
+    else beside this skill in a checkout. Missing is an ApiError."""
+    for sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
+        p = os.path.join(_HERE, "..", "..", sib, "scripts")
+        if p not in sys.path:
+            sys.path.append(p)
+    try:
+        from lfc_change_source import pipeline
+        from lfc_rest import Rest
+        from lfc_watch import core
+    except ImportError as e:
+        raise ApiError(f"{e.name or e}: install the lfc-rest, lfc-change-source and lfc-pipeline-watch skills") from e
+    return Rest, pipeline, core
 
 
 class ApiError(Exception):
@@ -33,6 +41,7 @@ def _first_line(e, default):
 def _rest(profile):
     """The signed-in Rest for profile (cached); no SDK, a bad profile or no login is an ApiError."""
     if profile not in _clients:
+        Rest = _siblings()[0]
         try:
             _clients[profile] = Rest.connect(profile)
         except ImportError as e:
@@ -53,22 +62,22 @@ def get(path, profile=None, query=None):
 
 def via(profile=None):
     """A Rest whose GETs are get()'s (looked up at call time), for the owners' calls."""
-    return Rest(lambda method, path, query, body, **kw: get(path, profile, query), profile or "")
+    return _siblings()[0](lambda method, path, query, body, **kw: get(path, profile, query), profile or "")
 
 
 def pipeline(pipeline_id, profile=None):
     """The pipeline: name, spec, state, ..."""
-    return _pipeline.get(via(profile), pipeline_id)
+    return _siblings()[1].get(via(profile), pipeline_id)
 
 
 def events(pipeline_id, profile=None, max_events=250):
     """The pipeline's newest events (with details), newest first."""
-    return _watch.events(via(profile), pipeline_id, max_events=max_events)
+    return _siblings()[2].events(via(profile), pipeline_id, max_events=max_events)
 
 
 def iter_events(pipeline_id, profile=None, limit=None):
     """The pipeline's events, newest first, a page at a time as the caller goes."""
-    yield from _watch.iter_events(via(profile), pipeline_id, limit=limit)
+    yield from _siblings()[2].iter_events(via(profile), pipeline_id, limit=limit)
 
 
 def host(profile=None):
