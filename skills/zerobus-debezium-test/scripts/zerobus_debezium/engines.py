@@ -13,6 +13,7 @@ The test table is `customers (id, name, balance DECIMAL(12,2))` in the engine's 
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -47,6 +48,12 @@ class Engine:
     source: Callable | None = None
     jars: tuple = ()             # Maven coordinates Debezium Server's lib/ needs added (Informix's driver and client)
     include_db: bool = False     # table.include.list names the database too (Informix: database.owner.table)
+    # T, the source's position before the producer starts: position_sql(conn) reads it (one value, as the admin, in
+    # conn's database), position_of(value) -> (silver's sequence for it, as an int; how it reads). No SQL: T is the
+    # producer's start (Informix). position_moves: read it until it moves once (Db2: the register after a reinit)
+    position_sql: Callable | None = None
+    position_of: Callable | None = None
+    position_moves: bool = False
 
     def setup(self, conn: dict) -> list:
         return self.setup_steps(conn)
@@ -63,17 +70,20 @@ class Engine:
         pre = f"{database}." if self.include_db and database else ""
         return ",".join(f"{pre}{schema}.{t}" for t in tables)
 
-    def source_properties(self, conn: dict, folder: str, name: str, heartbeat_ms: int = 10000,
-                          history_folder: str | None = None, tables: str | None = None) -> dict:
+    def source_properties(self, conn: dict, folder: str, name: str, heartbeat_ms: int | None = 10000,
+                          history_folder: str | None = None, tables: str | None = None,
+                          topic_prefix: str | None = None) -> dict:
         """debezium.source.* for application.properties; folder: where the offsets live; history_folder: the schema
         history's (default folder). On a UC Volume the history can't be appended to (Debezium reopens it: "Illegal
         seek"), so the workspace notebook keeps it on local disk and copies it to the Volume. tables: the
-        table.include.list (default the test table)."""
-        p = {"connector.class": self.connector, "name": name, "topic.prefix": name.replace("-", "_"),
+        table.include.list (default the test table). topic_prefix: the events' destination prefix (default the name's,
+        dashes as underscores); heartbeat_ms None: no heartbeat."""
+        p = {"connector.class": conn.get("connector") or self.connector, "name": name,
+             "topic.prefix": topic_prefix or name.replace("-", "_"),
              "database.hostname": conn["host"], "database.port": str(conn["port"]),
              "database.user": conn["user"], "database.password": conn["password"],
              "table.include.list": tables or self.table, **COMMON, **self.props(conn),
-             "heartbeat.interval.ms": str(heartbeat_ms),
+             **({"heartbeat.interval.ms": str(heartbeat_ms)} if heartbeat_ms is not None else {}),
              "offset.storage": "org.apache.kafka.connect.storage.FileOffsetBackingStore",
              "offset.storage.file.filename": f"{folder}/offsets.dat", "offset.flush.interval.ms": "1000"}
         if self.history:
@@ -142,6 +152,12 @@ def _mssql_capture(conn, schema, tables, restart):
                               "@role_name = NULL, @supports_net_changes = 0;\nGO\n" for t in tables))]
 
 
+def _mssql_lsn(v: str) -> int:
+    """fn_dblog's LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
+    a, b, c = (int(x, 16) for x in v.strip().split(":"))
+    return a * 281474976710656 + b * 65536 + c
+
+
 def _mssql_dml(stmts):
     return "USE [dbz];\nGO\n" + "".join(f"{s};\n" for s in stmts) + "GO\n"
 
@@ -152,7 +168,9 @@ SQLSERVER = Engine(
     lambda c: {"database.names": c.get("database", "dbz"), "database.encrypt": "true",
                "database.trustServerCertificate": "true"},
     _mssql_setup, _mssql_capture, _mssql_dml,
-    source=lambda c: {"database": c.get("database", "dbz"), "schema": "dbo", "table": TABLE, "login": c["user"]})
+    source=lambda c: {"database": c.get("database", "dbz"), "schema": "dbo", "table": TABLE, "login": c["user"]},
+    position_sql=lambda c: "SELECT MAX([Current LSN]) AS lsn FROM sys.fn_dblog(NULL, NULL);\n",
+    position_of=lambda v: (_mssql_lsn(v), f"log LSN {v}"))
 
 
 # --- MySQL: the binlog in ROW format with full images (the slot's container has it); a database of its own ------------
@@ -239,7 +257,9 @@ ORACLE = Engine(
     _oracle_setup, _oracle_capture, _oracle_dml,
     # LogMiner's common user reads for the snapshot too (SELECT ANY TABLE): the CDB's service, the PDB as catalog
     source=lambda c: {"database": c.get("service", "FREEPDB1"), "schema": c.get("owner", "LFC_USER"), "table": TABLE,
-                      "login": "C##DBZUSER", "service": "FREE"})
+                      "login": "C##DBZUSER", "service": "FREE"},
+    position_sql=lambda c: "SELECT current_scn FROM v$database;\n",   # as SYSDBA
+    position_of=lambda v: (int(v), f"SCN {v.strip()}"))
 
 
 # --- Db2: ASN capture (Debezium's management scripts, compiled in the container), archive logging, the capture agent
@@ -304,7 +324,11 @@ DB2 = Engine(
     _db2_setup, _db2_capture, lambda stmts: "".join(f"{s};\n" for s in stmts), lag_s=90,
     source=lambda c: {"database": c.get("database", "LFCDB"), "schema": "DBZ", "table": TABLE, "login": c["user"],
                       "tls": False},
-    notes=["the capture agent asncap must run in the container; a container restart stops it"])
+    notes=["the capture agent asncap must run in the container; a container restart stops it"],
+    # the register's synch point once it moved past the reinit: the low 8 bytes of a 16-byte LSN, as
+    # source.change_lsn's third part (SEQUENCES' db2_lsn)
+    position_sql=lambda c: "SELECT HEX(SYNCHPOINT) AS sp FROM ASNCDC.IBMSNAP_REGISTER WHERE GLOBAL_RECORD = 'Y';\n",
+    position_of=lambda v: (int(v.strip()[-15:], 16), f"ASN synch point {v.strip()}"), position_moves=True)
 
 
 # --- PostgreSQL: pgoutput on a slot of the producer's own (slot.name), a publication for the test table ---------------
@@ -330,9 +354,18 @@ def _pg_capture(conn, schema, tables, restart):
     adds = "".join(f"IF NOT EXISTS (SELECT FROM pg_publication_tables WHERE pubname = '{pub}' AND schemaname = '{schema}' "
                    f"AND tablename = '{t}') THEN ALTER PUBLICATION {pub} ADD TABLE {schema}.{t}; END IF; " for t in tables)
     db = conn.get("database")   # the tables' database: a publication is per database
+    # make_slot: the slot made now, after the publication, so T (its consistent point) is read before Debezium starts
+    slot = (f"SELECT 1 FROM pg_create_logical_replication_slot('{conn.get('slot', 'dbz_slot')}', 'pgoutput');\n"
+            if conn.get("make_slot") else "")
     return [("sql", f"DO $$BEGIN {ident}IF NOT EXISTS (SELECT FROM pg_publication WHERE pubname = '{pub}') THEN "
                     f"CREATE PUBLICATION {pub} FOR TABLE {', '.join(f'{schema}.{t}' for t in tables)}; END IF; "
-                    f"{adds}END$$;\nSHOW wal_level;\n", db)]
+                    f"{adds}END$$;\nSHOW wal_level;\n{slot}", db)]
+
+
+def _pg_lsn(v: str) -> tuple[int, str]:
+    """'<lsn text> <lsn number>' -> (the number, how it reads)."""
+    text, n = v.split()
+    return int(n), f"LSN {text}"
 
 
 POSTGRES = Engine(
@@ -340,9 +373,49 @@ POSTGRES = Engine(
     "lsn",
     lambda c: {"database.dbname": c.get("database", "postgres"), "plugin.name": "pgoutput",
                "slot.name": c.get("slot", "dbz_slot"), "publication.name": c.get("publication", "dbz_publication"),
-               "publication.autocreate.mode": "disabled"},
+               "publication.autocreate.mode": "disabled",
+               **({"database.sslmode": c["sslmode"]} if c.get("sslmode") else {})},
     _pg_setup, _pg_capture, lambda stmts: "".join(f"{s};\n" for s in stmts), history=False,
-    source=lambda c: {"database": c.get("database", "postgres"), "schema": "dbz", "table": TABLE, "login": c["user"]})
+    source=lambda c: {"database": c.get("database", "postgres"), "schema": "dbz", "table": TABLE, "login": c["user"]},
+    position_sql=lambda c: ("SELECT confirmed_flush_lsn::TEXT || ' ' || (confirmed_flush_lsn - '0/0'::pg_lsn)::BIGINT "
+                            f"FROM pg_replication_slots WHERE slot_name = '{c.get('slot', 'dbz_slot')}';\n"),
+    position_of=_pg_lsn)
+
+# --- YugabyteDB: PostgreSQL's connector and capture on YSQL (port 5433); T the slot's consistent snapshot, a hybrid
+#     time (microseconds << 12), which the snapshot reads as of (yb_read_time); events ordered by ts_ns
+YUGABYTE = dataclasses.replace(
+    POSTGRES, name="yugabytedb", seq="ts_ns",
+    position_sql=lambda c: ("SELECT yb_restart_commit_ht FROM pg_replication_slots "
+                            f"WHERE slot_name = '{c.get('slot', 'dbz_slot')}';\n"),
+    position_of=lambda v: ((int(v) >> 12) * 1000, f"hybrid time {v.strip()} ({int(v) >> 12} us)"))
+
+
+# --- CockroachDB: its connector reads a sinkless changefeed from a cursor (T, the cluster time, an HLC), with no
+#     snapshot of its own; rangefeeds on. The insecure node takes any password; events ordered by ts_ns ----------------
+def _crdb_capture(conn, schema, tables, restart):
+    return [("sql", "SET CLUSTER SETTING kv.rangefeed.enabled = true;\n")]
+
+
+def _crdb_setup(conn):
+    return [("sql", f"CREATE TABLE IF NOT EXISTS public.{TABLE} (id INT NOT NULL PRIMARY KEY, name VARCHAR(100), "
+                    "balance DECIMAL(12,2));\n")] + _crdb_capture(conn, "public", [TABLE], False)
+
+
+COCKROACH = Engine(
+    "cockroachdb", "io.debezium.connector.cockroachdb.CockroachDBConnector", "public", f"public.{TABLE}", "id",
+    "ts_ns",
+    lambda c: {"database.dbname": c.get("database", "defaultdb"), "database.sslmode": "disable",
+               **({"database.server.name": c["server_name"]} if c.get("server_name") else {}),
+               **({"cockroachdb.changefeed.cursor": c["cursor"]} if c.get("cursor") else {}),   # T (else: now)
+               "cockroachdb.changefeed.sink.type": "sinkless",
+               "cockroachdb.changefeed.resolved.interval": "5s", "cockroachdb.changefeed.include.diff": "false",
+               "cockroachdb.changefeed.include.updated": "true",
+               **({"cockroachdb.changefeed.enriched.properties": c["enriched"]} if c.get("enriched") else {})},
+    _crdb_setup, _crdb_capture, lambda stmts: "".join(f"{s};\n" for s in stmts), history=False,
+    source=lambda c: {"database": c.get("database", "defaultdb"), "schema": "public", "table": TABLE,
+                      "login": c["user"], "tls": False},
+    position_sql=lambda c: "SELECT cluster_logical_timestamp();\n",
+    position_of=lambda v: (int(v.strip().split(".")[0]), f"cluster time {v.strip()}"))
 
 
 # --- Informix: its CDC API, through the database syscdcv1 (made by the server's own script; no restart), a logged
@@ -370,10 +443,12 @@ INFORMIX = Engine(
     _ifx_setup, _ifx_capture, lambda stmts: "".join(f"{s};\n" for s in stmts),
     source=lambda c: {"database": c.get("database", "lfcddemo"), "schema": "informix", "table": TABLE,
                       "login": c["user"], "tls": False},
-    jars=IFX_JARS, include_db=True)
+    jars=IFX_JARS, include_db=True,
+    # T: Debezium's start, after the snapshot (nothing writes between them, so every event comes after it)
+    position_of=lambda v: (0, "Debezium's start, after the snapshot"))
 
 
-ENGINES = {e.name: e for e in (SQLSERVER, MYSQL, ORACLE, DB2, POSTGRES, INFORMIX)}
+ENGINES = {e.name: e for e in (SQLSERVER, MYSQL, ORACLE, DB2, POSTGRES, INFORMIX, YUGABYTE, COCKROACH)}
 # Debezium Server's log lines: streaming has started; the engine stopped on an error (lfc_change_source's
 # DebeziumServer waits for the same two)
 READY, FAILED = "Starting streaming", "Engine has failed"
@@ -386,10 +461,13 @@ def get(name: str) -> Engine:
         raise ValueError(f"engine is one of {sorted(ENGINES)}: {name}") from None
 
 
-def sink_properties(endpoint: str, workspace_url: str, client_id: str, client_secret: str, table: str) -> dict:
+def sink_properties(endpoint: str, workspace_url: str, client_id: str, client_secret: str, table: str,
+                    max_record_bytes: int | None = None) -> dict:
     """Debezium Server's Zerobus sink: envelope into one change-log table (unquoted catalog.schema.table), VARIANT
-    fields sent as JSON text, no tombstones, the source's position as the idempotency key."""
-    return {"debezium.sink.type": "zerobus",
+    fields sent as JSON text, no tombstones, the source's position as the idempotency key. max_record_bytes: the
+    largest event it sends (default the sink's own)."""
+    return {**({"debezium.sink.zerobus.max.record.bytes": str(max_record_bytes)} if max_record_bytes else {}),
+            "debezium.sink.type": "zerobus",
             "debezium.sink.zerobus.endpoint": endpoint,
             "debezium.sink.zerobus.workspace.url": workspace_url,
             "debezium.sink.zerobus.client.id": client_id,
