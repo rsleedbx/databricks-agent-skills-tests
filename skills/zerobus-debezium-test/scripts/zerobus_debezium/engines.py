@@ -309,7 +309,7 @@ def _db2_capture(conn, schema, tables, restart):
         ("shell", "command -v curl >/dev/null || (yum install -y -q curl >/dev/null 2>&1 || microdnf install -y curl)"),
         ("shell", fetch),
         ("shell", _db2_as(guard)),
-        ("sql", f"GRANT DBADM ON DATABASE TO USER {u};\n"),
+        *([("sql", f"GRANT DBADM ON DATABASE TO USER {u};\n")] if u != "DB2INST1" else []),   # the owner: SQL0554N
         ("shell_detached", _db2_as(f"pgrep -x asncap >/dev/null || sqllib/bin/asncap {DB2_ASN}")),   # by name: -f matched this shell
         ("sleep", "30"),
         ("sql", "".join(f"CALL ASNCDC.ADDTABLE('{schema}', '{t}');\n" for t in tables)),
@@ -347,19 +347,22 @@ def _pg_capture(conn, schema, tables, restart):
     keyless table with the default replica identity gets REPLICA IDENTITY FULL first: in a publication that publishes
     updates and deletes, PostgreSQL refuses them on a table with no replica identity (the application's own too)."""
     pub = conn.get("publication", "dbz_publication")
+    def q(t):
+        return '"' + t.replace('"', '""') + '"'
     ident = "".join(
         f"IF NOT EXISTS (SELECT FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = "
         f"c.relnamespace WHERE i.indisprimary AND n.nspname = '{schema}' AND c.relname = '{t}') AND (SELECT c.relreplident "
         f"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{schema}' AND c.relname = '{t}') "
-        f"= 'd' THEN ALTER TABLE {schema}.{t} REPLICA IDENTITY FULL; END IF; " for t in tables)
+        f"= 'd' THEN ALTER TABLE {schema}.{q(t)} REPLICA IDENTITY FULL; END IF; " for t in tables)
     adds = "".join(f"IF NOT EXISTS (SELECT FROM pg_publication_tables WHERE pubname = '{pub}' AND schemaname = '{schema}' "
-                   f"AND tablename = '{t}') THEN ALTER PUBLICATION {pub} ADD TABLE {schema}.{t}; END IF; " for t in tables)
+                   f"AND tablename = '{t}') THEN ALTER PUBLICATION {pub} ADD TABLE {schema}.{q(t)}; END IF; "
+                   for t in tables)
     db = conn.get("database")   # the tables' database: a publication is per database
     # make_slot: the slot made now, after the publication, so T (its consistent point) is read before Debezium starts
     slot = (f"SELECT 1 FROM pg_create_logical_replication_slot('{conn.get('slot', 'dbz_slot')}', 'pgoutput');\n"
             if conn.get("make_slot") else "")
     return [("sql", f"DO $$BEGIN {ident}IF NOT EXISTS (SELECT FROM pg_publication WHERE pubname = '{pub}') THEN "
-                    f"CREATE PUBLICATION {pub} FOR TABLE {', '.join(f'{schema}.{t}' for t in tables)}; END IF; "
+                    f"CREATE PUBLICATION {pub} FOR TABLE {', '.join(f'{schema}.{q(t)}' for t in tables)}; END IF; "
                     f"{adds}END$$;\nSHOW wal_level;\n{slot}", db)]
 
 

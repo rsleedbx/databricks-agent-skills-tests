@@ -1,0 +1,3 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+lfc_source_contract.slot.ssh_run: a shell command on a VM over ssh, retried while ssh itself fails | address, key, user -> run(command, input) -> output
+lfc_source_contract.slot.run_steps: an engine's setup steps in order, each on the database's client, in its container, or a wait | steps, sql, shell -> log
