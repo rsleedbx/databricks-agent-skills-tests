@@ -164,6 +164,10 @@ owners:
     match: (psycopg|pymysql|mssql_python|oracledb|ibm_db_dbi|informix_db)\.connect\(
     owners: [lfc_source_contract.dbapi]
     why: one DB-API connection to a source database per engine, in autocommit, retried while the server starts
+  sqlserver-utility:
+    match: lakeflowSetup(ChangeTracking|ChangeDataCapture)|lakeflowFixPermissions|_extras/documents/utility_script
+    owners: [lfc_source_contract.sqlserver]
+    why: Microsoft's SQL Server utility objects script and the setup statements that use it
   identity-api:
     match: /api/2\.0/preview/scim/v2/Me
     owners: [lfc_rest]

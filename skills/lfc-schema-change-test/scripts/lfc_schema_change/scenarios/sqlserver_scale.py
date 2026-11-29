@@ -101,7 +101,7 @@ def run(r) -> None:
     if reused:
         r.log(f"reusing {name}: {have} tracked tables")
         quiet(r, f"CREATE USER {r.conn_user} FOR LOGIN {r.conn_user};\n")
-        quiet(r, f"EXEC dbo.lakeflowFixPermissions @User = '{r.conn_user}', @Tables = 'SCHEMAS:{schemas}';\n")
+        quiet(r, sqlserver.fix_permissions_sql(r.conn_user, f"SCHEMAS:{schemas}") + "\n")
     else:
         if have != "-1":
             r.log(f"{name} is incomplete ({have} tracked): dropping it to build again")
@@ -203,8 +203,7 @@ def track_and_backup(r, model: str, schemas: str, nt: int, copies: int, bak: str
     that all are tracked, then a backup for the next run."""
     r.db.utility_objects()
     try:
-        ct_out = r.db.sql(f"EXEC dbo.lakeflowSetupChangeTracking @Tables = 'SCHEMAS:{schemas}', @User = '{r.conn_user}', "
-                          "@CreateDdlSupportingObjects = 1;\n")
+        ct_out = r.db.sql(sqlserver.setup_sql("ct", [f"SCHEMAS:{schemas}"], r.conn_user) + "\n")
     except Exception as e:  # noqa: BLE001  the count below decides
         ct_out = output_of(e)
     keyless = [ln.replace(" ", "") for ln in ask(
@@ -212,9 +211,8 @@ def track_and_backup(r, model: str, schemas: str, nt: int, copies: int, bak: str
            f"LIKE '{model}[_]%' AND NOT EXISTS (SELECT 1 FROM sys.key_constraints k WHERE k.parent_object_id = t.object_id AND "
            "k.type = 'PK');\n").splitlines() if ln.replace(" ", "")]
     if keyless:
-        quiet(r, "".join(f"EXEC dbo.lakeflowSetupChangeDataCapture @Tables = '{k}', @User = '{r.conn_user}';\n"
-                         for k in keyless))
-    quiet(r, f"EXEC dbo.lakeflowFixPermissions @User = '{r.conn_user}', @Tables = 'SCHEMAS:{schemas}';\n")
+        quiet(r, "".join(sqlserver.setup_sql("cdc", [k], r.conn_user) + "\n" for k in keyless))
+    quiet(r, sqlserver.fix_permissions_sql(r.conn_user, f"SCHEMAS:{schemas}") + "\n")
     tracked_n = re.sub(r"\s", "", ask(
         r, f"SET NOCOUNT ON; SELECT (SELECT COUNT(*) FROM sys.change_tracking_tables c JOIN sys.tables t ON t.object_id = "
            f"c.object_id WHERE SCHEMA_NAME(t.schema_id) LIKE '{model}[_]%') + (SELECT COUNT(*) FROM sys.tables t WHERE "
