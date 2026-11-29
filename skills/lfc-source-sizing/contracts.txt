@@ -1,0 +1,5 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+scripts/size.py:cell: a value as tables.csv writes it | - -> -
+scripts/size.py:rows_to_csv: the size rows written to tables.csv | size rows -> [files]
+scripts/size.py:sql_quote: a string literal's quotes doubled | - -> -
+scripts/size.py:main: a source's size rows as tables.csv and the DuckDB report, through sizes() | connection, engine, [source] -> size rows, [files]

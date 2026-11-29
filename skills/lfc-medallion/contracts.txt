@@ -1,0 +1,12 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+lfc_medallion.evidence.split_tables: a model's tables by how they change, from their roles | role, route -> role
+lfc_medallion.evidence.canonical_type: a Spark or PostgreSQL type as the canonical type the rules read | native type -> canonical type
+lfc_medallion.evidence.connection_type_of: a connection's type from Unity Catalog | connection -> connection type
+lfc_medallion.evidence.connection_schema: a source's tables, keys, row counts and activity through lfc-source-catalog | session, connection, connection type, [source] -> schema document, activity, note
+lfc_medallion.evidence.is_reset: whether a history entry replaces the table's rows | history -> -
+lfc_medallion.evidence.history_activity: a bronze table's changes after its snapshot, from its history | session, history -> activity
+lfc_medallion.evidence.infer_foreign_keys: foreign keys added from column names | schema document -> schema document
+lfc_medallion.evidence.recorded_keys: the primary key Lakeflow Connect records on a bronze table | session, bronze -> schema document
+lfc_medallion.evidence.bronze_schema: a bronze schema's tables, keys, row counts and activity | session, bronze -> schema document, activity, note
+lfc_medallion.evidence.apply_hints: the hints applied over a plan | plan, hints -> plan
+lfc_medallion.evidence.table_plan: each table's role, silver and route from the source or bronze, then the hints | session, connection, connection type, bronze, hints, route -> plan

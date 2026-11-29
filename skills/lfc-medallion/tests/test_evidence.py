@@ -286,7 +286,7 @@ class Connection(unittest.TestCase):
 
     def test_plan_through_the_connection(self):
         p = table_plan(self.Spark(), "main", "sales_bronze_east", connection="pg_conn", database="sales",
-                       source_schema="east", engine="POSTGRESQL")
+                       source_schema="east", connection_type="POSTGRESQL")
         self.assertEqual(p["evidence"], "connection pg_conn (POSTGRESQL)")
         self.assertEqual(p["tables"]["nation"]["route"], "merge")
         self.assertNotIn("inferred", p["tables"]["supplier"]["why"])
@@ -296,7 +296,7 @@ class Engines(unittest.TestCase):
     """The connection types with catalog reads, a login without the counters, the database as MySQL's schema."""
 
     def test_the_connection_types(self):
-        self.assertEqual(evidence.ENGINES, ("POSTGRESQL", "MYSQL", "SQLSERVER"))
+        self.assertEqual(evidence.CONNECTION_TYPES, ("POSTGRESQL", "MYSQL", "SQLSERVER"))
 
     def test_no_counters_privilege_gives_no_activity(self):
         class Spark(Connection.Spark):
@@ -309,7 +309,7 @@ class Engines(unittest.TestCase):
     def test_mysql_schema_is_the_database(self):
         spark = Connection.Spark()
         with self.assertRaises(AssertionError):   # the fake answers PostgreSQL's queries only; the first query counts
-            table_plan(spark, "main", "sales_bronze_east", connection="my", database="shop", engine="MYSQL")
+            table_plan(spark, "main", "sales_bronze_east", connection="my", database="shop", connection_type="MYSQL")
         self.assertIn("'shop'", spark.queries[0])
         self.assertNotIn("database =>", spark.queries[0])   # MySQL: the connection's database, the schema named
 
@@ -318,7 +318,7 @@ class Engines(unittest.TestCase):
             def sql(self, q):
                 return R(collect=list)
         with self.assertRaisesRegex(ValueError, "no tables in database shop, schema nope"):
-            table_plan(Empty(), "main", "b", connection="c", database="shop", source_schema="nope", engine="POSTGRESQL")
+            table_plan(Empty(), "main", "b", connection="c", database="shop", source_schema="nope", connection_type="POSTGRESQL")
 
     def test_engine_from_the_connection_and_fallback(self):
         class W:
@@ -328,7 +328,7 @@ class Engines(unittest.TestCase):
 
             def get(self, name):
                 return R(connection_type=R(value=self.kind))
-        self.assertEqual(evidence.connection_engine("c", W("SQLSERVER")), "SQLSERVER")
+        self.assertEqual(evidence.connection_type_of("c", W("SQLSERVER")), "SQLSERVER")
         p = table_plan(BronzeSpark(), "main", "sales_bronze_east", connection="snow", workspace=W("SNOWFLAKE"))
         self.assertIn("connection type SNOWFLAKE: no catalog queries for it, bronze used", p["evidence"])
         self.assertEqual(p["tables"]["lineitem"]["role"], "fact")
@@ -408,7 +408,7 @@ class Busy(unittest.TestCase):
                 if "pg_stat_user_tables" in q:
                     return R(collect=lambda: [Row(n, ("nation", 1000, self.ins, 0, 0)), Row(n, ("supplier", 500, 500, 3, 0))])
                 return super().sql(q)
-        kw = {"connection": "pg_conn", "database": "sales", "source_schema": "east", "engine": "POSTGRESQL"}
+        kw = {"connection": "pg_conn", "database": "sales", "source_schema": "east", "connection_type": "POSTGRESQL"}
         quiet = table_plan(Spark(1000), "main", "s", **kw)["tables"]["nation"]
         self.assertEqual(quiet["route"], "merge")   # only its load
         busy = table_plan(Spark(4000), "main", "s", **kw)["tables"]["nation"]

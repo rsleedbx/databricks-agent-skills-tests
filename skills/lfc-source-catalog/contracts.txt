@@ -1,0 +1,23 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+# Nouns are glossary.txt's; [x] is an outside read or write. seams' iograph.py reads these.
+lfc_source_catalog.catalog.query_text: a catalog query file's text with its placeholders filled | engine, catalog query, source -> sql text
+lfc_source_catalog.catalog.remote_query: the remote_query statement that runs a catalog query through a connection | connection, engine, catalog query, source -> sql text
+lfc_source_catalog.catalog.refused: whether an error is a login's refusal to read a view | - -> -
+lfc_source_catalog.catalog.sizes: the size rows, each fallback query tried after a refusal | engine, connection, [source] -> size rows
+lfc_source_catalog.introspect.native: a column's native type from information_schema's pieces | engine, column rows -> native type
+lfc_source_catalog.introspect.raw: the raw document from the column, key and size rows | column rows, key rows, size rows, engine -> raw document
+lfc_source_catalog.introspect.sizes_jdbc: sizes() through Spark's jdbc source | engine, connection, [source] -> size rows
+lfc_source_catalog.introspect.introspect: a source's schema and stats documents through a connection | session, connection, engine, via, [source] -> schema document, stats document
+lfc_source_catalog.introspect.flavor: which engine a POSTGRESQL connection reaches | session, connection, [source] -> flavor
+lfc_source_catalog.introspect.activity: each table's counted changes, or a note why there are none | session, connection, engine, [source] -> activity, note
+lfc_source_catalog.canonical.convert: the schema and stats documents from a raw document | raw document -> schema document, stats document
+lfc_source_catalog.canonical.write: the two documents as schema.yaml and stats.yaml | schema document, stats document -> [files]
+lfc_source_catalog.history.ddl: CREATE TABLE IF NOT EXISTS for the history tables | session -> sql text
+lfc_source_catalog.history.rows: the history tables' rows for one run's documents | schema document, stats document -> history rows
+lfc_source_catalog.history.changes: what differs between two runs' documents | schema document, stats document -> changes
+lfc_source_catalog.history.pending: the requests with no run yet | request, run -> request
+lfc_source_catalog.history.latest: a source's latest run's documents | session, [history tables] -> schema document, stats document
+lfc_source_catalog.history.record: a run appended to the history tables | session, request, schema document, stats document -> [history tables], run
+lfc_source_catalog.history.ensure: the history tables created when missing | session -> [history tables]
+lfc_source_catalog.history.per_source: a function run per request, one source's in order, sources at once | request -> run
+lfc_source_catalog.history.run_pending: every pending request introspected and recorded | session, [history tables], connection -> [history tables], run
