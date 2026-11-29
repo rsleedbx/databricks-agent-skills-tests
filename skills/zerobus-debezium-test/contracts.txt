@@ -5,3 +5,5 @@ zerobus_debezium.names.of: every name a run creates on the VM and in the workspa
 zerobus_debezium.names.patterns: the patterns that match every name a run with this prefix creates, for sweep | prefix -> patterns
 zerobus_debezium.settings.main: checks a run's settings and prints them, or the reason they can't run | argv -> settings, exit code
 zerobus_debezium.names.prefix_of: a user's prefix for a run's names | user name -> prefix
+zerobus_debezium.audit.triggers: the history check's truth in a source: an audit table and a trigger per table writing every row change, in commit order, as JSON | engine, tables, schema -> SQL
+zerobus_debezium.audit.main: prints the audit triggers for an engine's source | argv -> SQL
