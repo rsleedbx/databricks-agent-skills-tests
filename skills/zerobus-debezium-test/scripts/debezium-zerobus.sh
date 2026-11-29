@@ -62,7 +62,11 @@
 # ROUNDS=0 PHASE=1: the producers only: bronze, then whether each producer is streaming.
 # Exit 0 when every claim passed, 1 when one failed, 2 when a prerequisite is missing.
 set -uo pipefail
-export PATH=${VIRTUAL_ENV:+$VIRTUAL_ENV/bin:}/opt/homebrew/bin:$PATH   # an activated venv's python3 first (yaml, sqlglot)
+export PATH=/opt/homebrew/bin:$PATH
+# PY: the one Python every step on this machine runs (they import yaml and sqlglot): PYTHON, else the activated venv's
+# (VIRTUAL_ENV), else python3 on PATH. Checked here, so a run without them stops before it creates anything
+PY=${PYTHON:-${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python3}}; PY=${PY:-python3}
+"$PY" -c 'import yaml, sqlglot' 2>/dev/null || { echo "python ($PY) can't import yaml and sqlglot: set PYTHON to one that can, or activate a venv with them"; exit 2; }
 : "${PROFILE:?}" "${CATALOG:?}"
 [ -n "${LIMA:-}" ] || : "${VM_IP:?set VM_IP (a cloud VM) or LIMA (a local Lima instance with Podman)}"
 SOURCE=${SOURCE:-crdb}
@@ -189,7 +193,7 @@ HERE=$(cd "$(dirname "$CHECK")" && pwd)
 MODEL_YAML=$HERE/../models/$MODEL.yaml; [ -f "$MODEL_YAML" ] || MODEL_YAML=$STATSCHEMA/../schemas/$MODEL.yaml
 APPDIR=$HERE/../../$APP-source/scripts; [ -n "$APP" ] && { [ -f "$APPDIR/setup.py" ] || { echo "APP=$APP: no $APP-source skill's setup.py"; exit 2; }
   MODEL_YAML=$(mktemp -t app.XXXXXX); MIXF=$MODEL_YAML; echo "tables: []" > "$MODEL_YAML"; }   # collected once the app made it
-if [ -n "${MIX:-}" ]; then MODEL_YAML=$(mktemp -t mix.XXXXXX); MIXF=$MODEL_YAML; python3 -I "$HERE/mix-models.py" --tables "$MIX" --schemas "$STATSCHEMA/../schemas" > "$MODEL_YAML" || exit 2; fi
+if [ -n "${MIX:-}" ]; then MODEL_YAML=$(mktemp -t mix.XXXXXX); MIXF=$MODEL_YAML; "$PY" -I "$HERE/mix-models.py" --tables "$MIX" --schemas "$STATSCHEMA/../schemas" > "$MODEL_YAML" || exit 2; fi
 [ -f "$MODEL_YAML" ] || { echo "MODEL $MODEL: no models/$MODEL.yaml, nor lfc-source-statschema schemas/$MODEL.yaml"; exit 2; }
 # Oracle and Db2: a boolean column as a 0/1 SMALLINT. Debezium captures no change of a table with a BOOLEAN column on
 # either (documented: Oracle 23's native BOOLEAN isn't supported by its connector; Db2's SQL Replication can't capture
@@ -207,8 +211,8 @@ SQLD=$(case $SOURCE in (crdb) echo crdb;; (mysql) echo mysql;; (mssql) echo mssq
 fold() { case $SQLD in oracle|db2) echo "$1" | tr a-z A-Z;; informix) echo "$1" | tr A-Z a-z;; *) echo "$1";; esac; }
 # MPFX: what model-sql.py qualifies a table with: the database (CockroachDB, MySQL) or schema (YugabyteDB, PostgreSQL)
 # named after the source, or SQL Server's dbo (the client connects to the source's database)
-msql() { python3 -I "$HERE/model-sql.py" "$MODEL_YAML" "$@" --prefix "$MPFX" --dialect "$SQLD"; }
-msel() { python3 -I "$HERE/model-sql.py" "$W/schema-$I.yaml" select "$@" --dialect "$SQLD"; }   # on source I's schema
+msql() { "$PY" -I "$HERE/model-sql.py" "$MODEL_YAML" "$@" --prefix "$MPFX" --dialect "$SQLD"; }
+msel() { "$PY" -I "$HERE/model-sql.py" "$W/schema-$I.yaml" select "$@" --dialect "$SQLD"; }   # on source I's schema
 # the first table with a primary key: the one the SCD type 2 history without deduplication is built for
 NODEDUP=$(yq -r '[.tables[] | select([.columns[] | select(.primary_key == true)] | length > 0)][0].name // ""' "$MODEL_YAML")
 RESULTS=(); FAILED=0
@@ -397,7 +401,7 @@ if [ -n "$APP" ]; then
   SRC_VERSION=$(echo 'SELECT version();' | src | tail -1 | cut -c1-80)
 else
   ENGINE=$(case $SOURCE in (pg) echo postgres;; (mssql) echo sqlserver;; (crdb) echo cockroachdb;; (yb) echo yugabytedb;; (*) echo "$SOURCE";; esac)
-  (uv run -q --project "$STATSCHEMA/.." --directory "$HERE" python -m zerobus_debezium.source --catalog "$CATALOG" --engine "$ENGINE" \
+  (cd "$HERE" && "$PY" -m zerobus_debezium.source --catalog "$CATALOG" --engine "$ENGINE" \
     --model "$MODEL" --nsrc "$NSRC" --sf "$SF" $([ "$EMPTY" = 1 ] && echo --empty) --schema-via "$SCHEMA_VIA" --src-port "$SRC_PORT" \
     --src-image "$SRC_IMAGE" --podman "$PODMAN" $([ -n "${LIMA:-}" ] && echo "--lima $LIMA" || echo "--vm-ip $VM_IP") --vm-user "${VM_USER:-azureuser}" \
     --ssh-key "${SSH_KEY:-$HOME/.ssh/lfc_test_rsa}" --prefix "$PREFIX" --rounds "$ROUNDS" --sink "$SINK" --silver "$SILVER" --phase "$PHASE" \
@@ -442,13 +446,13 @@ HS=$(echo "$TABLES" | tr ' A-Z' '\na-z' | awk '{t[$0]} END {for (x in t) if ((x 
 DS=${DBZ_SHARDS:-1}; [ "$DS" -gt 1 ] && { [ "$SOURCE" = crdb ] && [ "$SINK" = zerobus ] || { echo "DBZ_SHARDS: CockroachDB with Debezium Server only (YugabyteDB would need a slot per shard)"; exit 2; }; }
 if [ -n "$PLACEMENT" ]; then   # the placement's servers: table -> server index; every group's servers in one numbering
   echo "$TABLES" | tr ' ' '\n' > "$W/tables.txt"
-  python3 -I "$HERE/placement.py" "$PLACEMENT" "$W/tables.txt" > "$W/placement.tsv" || exit 2
+  "$PY" -I "$HERE/placement.py" "$PLACEMENT" "$W/tables.txt" > "$W/placement.tsv" || exit 2
   [ "$(awk -F'\t' '$4 == "pipeline" {g[$2]} END {print length(g)}' "$W/placement.tsv")" -le 1 ] \
     || { echo "PLACEMENT: one pipeline group so far (each pipeline would define schema_drift, and gold)"; exit 2; }
   cut -f1,5 "$W/placement.tsv" > "$W/dbz-shard.tsv"; DS=$(awk -F'\t' '$2 + 1 > n {n = $2 + 1} END {print n}' "$W/dbz-shard.tsv")
   [ "$DS" -gt 1 ] && { [ "$SOURCE" = crdb ] && [ "$SINK" = zerobus ] || { echo "PLACEMENT: several servers with CockroachDB and Debezium Server only"; exit 2; }; }
 else
-echo "$TABLES" | tr ' ' '\n' | python3 -I -c "import sys, zlib; [print(t + '\t' + str(zlib.crc32(t.encode()) % $DS)) for t in sys.stdin.read().split()]" > "$W/dbz-shard.tsv"
+echo "$TABLES" | tr ' ' '\n' | "$PY" -I -c "import sys, zlib; [print(t + '\t' + str(zlib.crc32(t.encode()) % $DS)) for t in sys.stdin.read().split()]" > "$W/dbz-shard.tsv"
 fi
 place() { awk -F'\t' -v t="$1" -v c="$2" '$1 == t {print $c; exit}' "$W/placement.tsv" 2>/dev/null; }   # place <table> <column>
 include() { awk -F'\t' -v k="${1:-}" -v s="$([ "$SOURCE" = informix ] && echo "$SRC_DB.")$SRC_SCHEMA" 'k == "" || $2 == k {printf "%s%s.%s", (n++ ? "," : ""), s, $1}' "$W/dbz-shard.tsv"; }   # Informix: database.owner.table
@@ -562,7 +566,7 @@ schemas() {
   [ $ok = 0 ] || return 1
   rm -rf "${W:?}/changed"; : > "$W/changed.txt"
   [ "${1:-}" = evolve ] && { cp "$W/schema.yaml" "$W/schema-before.yaml"; cur="--current $W/schema-before.yaml --changed-dir $W/changed"; }
-  python3 -I "$HERE/schema-union.py" $(for i in $(seq 1 "$NSRC"); do echo "$W/schema-$i.yaml"; done) $cur > "$W/schema.yaml" 2>"$W/changed.txt" \
+  "$PY" -I "$HERE/schema-union.py" $(for i in $(seq 1 "$NSRC"); do echo "$W/schema-$i.yaml"; done) $cur > "$W/schema.yaml" 2>"$W/changed.txt" \
     || { cat "$W/changed.txt" > "$W/schema.err"; return 1; }
   tsv_of "$W/schema.yaml" > "$W/schema.tsv"
 }
@@ -1116,7 +1120,7 @@ if [ "$PHASE" -ge 2 ]; then
   PLAN=${PLAN:-$([ -n "$APP" ] && echo auto || echo none)}; PLANDIR=$HERE/../../cdc-table-plan
   case $PLAN in none) ;;
     auto) RV=$PLANDIR/truth/$MODEL.yaml; [ -f "$RV" ] || RV=schema
-          python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --review "$RV" > "$W/_plan.yaml" 2>"$W/plan.err" \
+          "$PY" -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --review "$RV" > "$W/_plan.yaml" 2>"$W/plan.err" \
             || { echo "classify.py failed: $(head -c 300 "$W/plan.err")"; exit 2; };;
     *) cp "$PLAN" "$W/_plan.yaml" || exit 2;; esac
   if [ "$PLAN" != none ]; then dbx fs cp "$W/_plan.yaml" "dbfs:$VOL/_plan.yaml" --overwrite >/dev/null || { echo "_plan.yaml upload failed"; exit 2; }
@@ -1153,7 +1157,7 @@ if [ "$PHASE" -ge 2 ]; then
          ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name AND k.column_name = c.column_name
        WHERE c.table_schema = '$SRC_SCHEMA' AND c.table_name <> 'audit'$([ "$SOURCE" = crdb ] && echo " AND c.is_hidden = 'NO'")\")
      ORDER BY 1, 2" > "$W/schema-$I.tsv" 2>"$W/schema.err" && [ -s "$W/schema-$I.tsv" ] \
-     && python3 -I "$HERE/schema-tsv-to-canonical.py" "$W/schema-$I.tsv" "$SRC_NAME $SRC_VERSION, $SRC_DB's information_schema through the UC connection $CONN" > "$W/schema-$I.yaml"; }
+     && "$PY" -I "$HERE/schema-tsv-to-canonical.py" "$W/schema-$I.tsv" "$SRC_NAME $SRC_VERSION, $SRC_DB's information_schema through the UC connection $CONN" > "$W/schema-$I.yaml"; }
   if schemas; then
     claim schema-from-connection PASS "remote_query on a POSTGRESQL connection, each source, then schema-union.py: $(brief)"
   else claim schema-from-connection FAIL "$(cut -c1-300 "$W/schema.err")"; exit 1; fi
@@ -1163,7 +1167,7 @@ if [ "$PHASE" -ge 2 ]; then
   if [ "$SNAP" = qbc ]; then T0=$SECONDS
     for i in $(seq 1 "$NSRC"); do use "$i"
       q "CREATE SCHEMA IF NOT EXISTS \`$CATALOG\`.${S}_snap$i COMMENT 'QBC snapshot of source $i (debezium-zerobus.sh run $E)'" >/dev/null || exit 2
-      python3 -I "$HERE/../../lfc-change-source/scripts/lfc_change_source/qbc.py" --profile "$PROFILE" --name "$PREFIX-$SOURCE-snap-$E-$i" \
+      "$PY" -I "$HERE/../../lfc-change-source/scripts/lfc_change_source/qbc.py" --profile "$PROFILE" --name "$PREFIX-$SOURCE-snap-$E-$i" \
         --connection "$CONN" --catalog "$CATALOG" --schema "${S}_snap$i" --source-catalog "$SRC_DB" --source-schema "$SRC_SCHEMA" \
         --schema-tsv "$W/schema-$i.tsv" > "$W/qbc-$i.json" 2>"$W/qbc-$i.err" \
         || { claim snapshot-qbc FAIL "source $i: $(cat "$W/qbc-$i.json" "$W/qbc-$i.err" | tail -3 | cut -c1-300)"; exit 1; }
@@ -1178,7 +1182,7 @@ if [ "$PHASE" -ge 2 ]; then
   for i in $(seq 1 "$NSRC"); do q "CREATE SCHEMA IF NOT EXISTS \`$CATALOG\`.${S}_snap$i COMMENT 'Snapshot of source $i (debezium-zerobus.sh run $E)'" >/dev/null || exit 2
     SNAP_SCHEMAS+=("${S}_snap$i"); SRCS+=(--source "${DESTP[$i]}=$CATALOG.${S}_snap$i=$W/schema-$i.yaml"); done
   CSVJ=$(case $SOURCE in (mysql) echo '{"nullValue": "\\N", "escape": "\\", "multiLine": "true"}';; (mssql|oracle|db2|informix) echo '{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}';; (*) echo '{}';; esac)
-  python3 -I "$HERE/snapshot-intake.py" --profile "$PROFILE" --warehouse "$WAREHOUSE" --mode "$([ "$SNAP" = qbc ] && echo table || echo files)" \
+  "$PY" -I "$HERE/snapshot-intake.py" --profile "$PROFILE" --warehouse "$WAREHOUSE" --mode "$([ "$SNAP" = qbc ] && echo table || echo files)" \
     --volume "$VOL" --format "$SNAP_FMT" --csv "$CSVJ" $([ "$SOURCE" = mysql ] && echo --binhex) ${SRCS[@]+"${SRCS[@]}"} --out "$W/_snapshot.tsv" \
     > "$W/intake.jsonl" 2>"$W/intake.err" && dbx fs cp "$W/_snapshot.tsv" "dbfs:$VOL/_snapshot.tsv" --overwrite >/dev/null \
     || { claim snapshot-contract FAIL "$(tail -3 "$W/intake.err" | cut -c1-300)"; exit 1; }
@@ -1309,7 +1313,7 @@ if [ "$PHASE" -ge 2 ]; then
   # what was created, drawn (lfc-pipeline-diagram): the model, the source and its capture, the producer, Zerobus and bronze;
   # to stderr and $W/diagram.md; it never fails the run (DIAGRAM=0 skips it)
   if [ "${DIAGRAM:-1}" = 1 ]; then
-    DG=(python3 "$HERE/../../lfc-pipeline-diagram/scripts/pipeline-diagram.py" --ingest zerobus
+    DG=("$PY" "$HERE/../../lfc-pipeline-diagram/scripts/pipeline-diagram.py" --ingest zerobus
       --engine "$(case $SOURCE in crdb) echo cockroachdb;; yb) echo yugabytedb;; pg) echo postgresql;; mssql) echo sqlserver;; *) echo "$SOURCE";; esac)"
       --bronze "$(for l in $LOGS; do printf '%s,' "$CATALOG.$S.$l"; done | sed 's/,$//')"
       --producer "$([ "$SINK" = kafka ] && echo 'Kafka Connect (Zerobus sink)' || echo 'Debezium Server (Zerobus sink)')"
@@ -1399,9 +1403,9 @@ if [ "$PHASE" -ge 2 ]; then
     local e p a=("$W/schema.yaml" --target "$CATALOG.$S" --history-suffix "$HS")
     [ -f "$W/_plan.yaml" ] && a+=(--plan "$W/_plan.yaml"); [ "$NSRC" -gt 1 ] && a+=(--source-key)
     for p in 1 2 3 4; do
-      e=$(q "$(python3 -I "$HERE/fk-actions.py" "${a[@]}" --count)" 2>>"$W/fk.err" | awk -F'\t' '$2 > 0 {printf "%s%s", (n++ ? "," : ""), $1}')
+      e=$(q "$("$PY" -I "$HERE/fk-actions.py" "${a[@]}" --count)" 2>>"$W/fk.err" | awk -F'\t' '$2 > 0 {printf "%s%s", (n++ ? "," : ""), $1}')
       [ -z "$e" ] && return 0
-      python3 -I "$HERE/fk-actions.py" "${a[@]}" --edges "$e" | while IFS= read -r x; do q "$x" >/dev/null 2>>"$W/fk.err" || echo "fk-actions: a statement failed: $(tail -c 200 "$W/fk.err")" >&2; done
+      "$PY" -I "$HERE/fk-actions.py" "${a[@]}" --edges "$e" | while IFS= read -r x; do q "$x" >/dev/null 2>>"$W/fk.err" || echo "fk-actions: a statement failed: $(tail -c 200 "$W/fk.err")" >&2; done
       echo "fk-actions pass $p: foreign keys $e had rows to change" | tee -a "$W/fk.log" >&2
     done; }
   # rows_src <table> / rows_dbx <table> [where]: the current source's rows of the table, on the source and in silver
@@ -1422,7 +1426,7 @@ if [ "$PHASE" -ge 2 ]; then
   cmp_hist() { # every version of one source's keys, against that source's own history from T (feed-<i>.tsv)
     if [ -f "$W/snapT-$I-$1.tsv" ]; then cp "$W/snapT-$I-$1.tsv" "$W/snap-$I-$1.tsv"; else snap_select "$1" | src > "$W/snap-$I-$1.tsv"; fi
     q "$(msel "$1" --side databricks --prefix "$T" --from "$2" --where "_source = '$DEST_PREFIX'" --order __START_AT)" > "$W/hist-$I-$2.tsv"
-    python3 -I "$CHECK" "$W/schema-$I.tsv" "$1" "$W/snap-$I-$1.tsv" "$W/feed-$I.tsv" "$W/hist-$I-$2.tsv" 2>&1; }
+    "$PY" -I "$CHECK" "$W/schema-$I.tsv" "$1" "$W/snap-$I-$1.tsv" "$W/feed-$I.tsv" "$W/hist-$I-$2.tsv" 2>&1; }
   history() { # history <table> <history table> <claim|observe>: every version, against the source's own history from T
     keyed "$1" || return 0
     if [ "$3" = observe ]; then use 1; observe "history-$2" "versions expected, in silver, keys that differ ($SRC_DB): $(cmp_hist "$1" "$2")"
@@ -1444,7 +1448,7 @@ if [ "$PHASE" -ge 2 ]; then
     # SILVER=merge keeps each row's sequence, _seq, in <t> (AUTO CDC keeps it hidden), and its event's, _idem, in the history
     awk -F'\t' -v hs="$HS" -v m="$SILVER" '{c[$1] = c[$1] "," tolower($3); if ($5 == 1) key[$1]} END {for (t in c) {print t "\t" substr(c[t], 2) ",_source" (m == "merge" && (t in key) ? ",_seq" : "");
       if (t in key) print t hs "\t" substr(c[t], 2) ",_source,__end_at,__start_at" (m == "merge" ? ",_idem" : "")}}' "$W/schema.tsv" \
-      | python3 -I -c 'import sys; [print(t.lower() + "\t" + ",".join(sorted(c.split(",")))) for t, c in (l.rstrip("\n").split("\t") for l in sys.stdin)]' | LC_ALL=C sort > "$W/want.tsv"
+      | "$PY" -I -c 'import sys; [print(t.lower() + "\t" + ",".join(sorted(c.split(",")))) for t, c in (l.rstrip("\n").split("\t") for l in sys.stdin)]' | LC_ALL=C sort > "$W/want.tsv"
     # silver's schemas: the run's, and with SPLIT=1 its <S>_s<k> (a table's name is unique across them; the state
     # tables, _cdc_*, are in each, and no check looks at them)
     local sch="table_schema RLIKE '^${S}(_s[0-9]+)?\$'"
@@ -1550,9 +1554,9 @@ if [ "$PHASE" -ge 2 ]; then
       for f in "$W"/dgq.*; do
         while [ "$(jobs -r | wc -l)" -ge 4 ]; do sleep 1; done
         ( a=$(awk -F'\t' '$2 != "scd2" {printf "%s%s", (n++ ? "," : ""), $1}' "$f"); h=$(awk -F'\t' '$2 == "scd2" {printf "%s%s", (n++ ? "," : ""), $1}' "$f")
-          { [ -n "$a" ] && python3 -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$a" --where "_source = '$DEST_PREFIX'"
+          { [ -n "$a" ] && "$PY" -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$a" --where "_source = '$DEST_PREFIX'"
             [ -n "$a" ] && [ -n "$h" ] && printf ' UNION ALL '
-            [ -n "$h" ] && python3 -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$h" --where "_source = '$DEST_PREFIX' AND __END_AT IS NULL"; } > "$f.sql"
+            [ -n "$h" ] && "$PY" -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$h" --where "_source = '$DEST_PREFIX' AND __END_AT IS NULL"; } > "$f.sql"
           Q=$(cat "$f.sql") sql > "$f.out" 2>"$f.err" ) &
       done; wait
       cat "$W"/dgq.*.err | grep -q . && { echo "silver digest failed: $(cat "$W"/dgq.*.err | head -c 300)"; return 1; }
@@ -1605,7 +1609,7 @@ if [ "$PHASE" -ge 2 ]; then
     [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] || { observe plan-diff "no table to edit: append ${a:-none}, dimension ${b:-none}, fact ${c:-none} (with rows)"; return; }
     A=$a B=$b C=$c yq -i '.tables[strenv(A)].silver = ["scd1"] | .tables[strenv(B)].silver = ["scd1"] | .tables[strenv(C)].silver = ["scd1", "scd2"]
       | .tables[strenv(A)].decided_by = "customer" | .tables[strenv(B)].decided_by = "customer" | .tables[strenv(C)].decided_by = "customer"' "$W/_plan.yaml"
-    dj=$(python3 -I "$PLANDIR/scripts/plan.py" diff "$W/plan-before.yaml" "$W/_plan.yaml" --schema "$W/schema.yaml" --json); rc=$?
+    dj=$("$PY" -I "$PLANDIR/scripts/plan.py" diff "$W/plan-before.yaml" "$W/_plan.yaml" --schema "$W/schema.yaml" --json); rc=$?
     observe plan-diff "edit: ${a:-?} append -> scd1, ${b:-?} scd2 dropped, ${c:-?} scd2 added; plan.py diff (exit $rc): $(echo "$dj" | yq -p json -r '.actions[] | .action + " " + .target' | paste -sd';' -)"
     rf=$(echo "$dj" | yq -p json -o json -I0 '.refresh')
     [ "$(echo "$dj" | yq -p json -r '[.actions[] | .action + " " + .target] | sort | join(",")')" = "$(printf '%s\n' "add $c$HS" "drop $b$HS" "rebuild $a" | sort | paste -sd, -)" ] \
@@ -1635,7 +1639,7 @@ if [ "$PHASE" -ge 2 ]; then
     { echo "SET @db='${SDB[1]}';"; cat "$SRC_CATALOG/collect-activity-mysql.sql"; } | vm "$PODMAN exec -i $SRCC sh -c 'MYSQL_PWD=\$MYSQL_ROOT_PASSWORD exec mysql -uroot -N -B -r'" > "$W/activity.json" 2>/dev/null
     TR=$PLANDIR/truth/$MODEL.yaml; [ -f "$TR" ] || TR=schema   # an app's checked tables, else the schema's role: lines
     if [ -s "$W/activity.json" ]; then
-      observe plan-with-activity "relations only: $(python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --truth "$TR" 2>&1 | tail -1); with this run's activity: $(python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --activity "$W/activity.json" --truth "$TR" 2>&1 | tail -1)"
+      observe plan-with-activity "relations only: $("$PY" -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --truth "$TR" 2>&1 | tail -1); with this run's activity: $("$PY" -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --activity "$W/activity.json" --truth "$TR" 2>&1 | tail -1)"
     fi
   elif [ "$ROUNDS" = 0 ]; then
     [ "$st" = COMPLETED ] && claim silver-update-1 PASS "the first update of $PIPES $([ "$SILVER" = merge ] && echo 'merge-silver.py job(s)' || echo 'pipeline(s)') over $NT source table(s): ${U1_S}s ($(cat "$W/update_s"))" \
@@ -1729,7 +1733,7 @@ if [ "$PHASE" -ge 2 ]; then
     # audit_redo <table>: MySQL's audit triggers name each column, so after a schema change they're made again from the
     # table as it is (a trigger naming a dropped column fails every change to the table: round 5's UPDATE did)
     audit_redo() { [ "$SOURCE" = mysql ] && [ -z "$APP" ] || return 0
-      collect_schema "$W/schema-now.yaml" && (cd "$HERE" && python3 -m zerobus_debezium.audit --engine mysql "$W/schema-now.yaml" --only "$1" --replace) | src >/dev/null \
+      collect_schema "$W/schema-now.yaml" && (cd "$HERE" && "$PY" -m zerobus_debezium.audit --engine mysql "$W/schema-now.yaml" --only "$1" --replace) | src >/dev/null \
         || observe "audit-triggers-$1" "the audit triggers of $1 couldn't be made again after the schema change: $(head -c 200 "$W/collect.err")"; }
     # round 4, schema drift on one host: a column added on source 1 only (model-sql.py: lfc_r4 on the first table with
     # a key), with a default, then a change that sets it. ROUNDS=3 stops before it
