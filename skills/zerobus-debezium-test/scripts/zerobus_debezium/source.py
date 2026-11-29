@@ -1,0 +1,534 @@
+"""source: the run's own source on the VM, made before T: a Podman network and the engine's container, a database per
+source with the model's tables filled, the history check's audit triggers, change capture, and T (the position each
+producer starts from).
+
+    from zerobus_debezium import names, settings, source
+    m = source.model_ddl(model_yaml, s.sf, s.engine, s.empty)        # (shaped model, expected rows, DDL, DDL to run)
+    src = source.start(go, s, names.of(prefix, s.engine, s.model, epoch), m[3], model_yaml)
+    src.dbs[0].t_ns, src.tables, src.version
+
+    python -m zerobus_debezium.source --catalog c --engine postgres --vm-ip <vm> --epoch <E> --prefix <p> \\
+        --model-yaml <model.yaml> --work <dir>     # -> <dir>/run.json, shaped.yaml, expected.json, ddl.sql, ddl.run
+
+The container is the run's, not a slot database (each run starts from a fresh source), on the run's network; it is
+published at src_port only when the schema comes through a UC connection. The shell's clients stay as they were,
+because the checks after this step read through them: SQL Server's and Oracle's sq.sh mounted at /lfc, and for Db2 and
+Informix lfc-source-datagen's sq.py in a client container. Passwords are made on the VM, kept in host_dir's 0600 files
+and the container's env, and any SQL with one goes on stdin. go: a run(command, input=None) on the VM
+(slot.ssh_run); with input the command is bash -c's argument, so nothing is quoted through ssh twice.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+from dataclasses import dataclass, field
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILLS = os.path.join(HERE, "..", "..", "..")
+for dep in ("lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema"):   # a checkout
+    sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
+
+from lfc_source_contract import slot  # noqa: E402
+from lfc_vm import engines as vm_engines  # noqa: E402
+
+from zerobus_debezium import audit, engines, names, settings  # noqa: E402
+
+DATAGEN = os.path.join(SKILLS, "lfc-source-datagen", "scripts", "python")
+SOURCES = os.path.join(HERE, "..", "sources")
+DIALECT = {"cockroachdb": "cockroachdb", "sqlserver": "tsql", "oracle": "oracle", "mysql": "mysql", "db2": "db2",
+           "informix": "informix", "postgres": "postgres", "yugabytedb": "postgres"}
+PY = "docker.io/library/python:3.12-slim"
+MSSQL_PY = "localhost/lfc-datagen-mssql:3.12-2"   # mssql-python's ODBC driver needs libltdl and Kerberos too
+GEN = "P=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
+GEN_AN = "P=P$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"   # letters and digits (Oracle, Db2)
+
+
+class Failed(Exception):
+    """A step of the source failed: the message says which (the run stops with exit 2)."""
+
+
+@dataclass(frozen=True)
+class Box:
+    """How the run starts and talks to one engine's container (the shell's per-engine branch, as data)."""
+    alias: str                    # its name on the run's network
+    secret: str = ""              # shell in host_dir writing src.pw and src.env from $P (made by gen)
+    gen: str = GEN
+    opts: str = ""                # more podman run options ({rd}: host_dir)
+    args: str = ""                # the image's command ({slots}: replication slots and senders)
+    dirs: str = ""                # host folders to make first ({rd})
+    ready: tuple = ("sql", "SELECT 1;\n")   # ("sql", text) | ("log", line) | ("exec", command, exec options)
+    tries: tuple = (60, 3)        # (tries, seconds between)
+    fill: str = ""                # fill.py's arguments ({db}, {schema})
+    pip: str = ""
+    client: bool = False          # sq.py in a client container (Db2, Informix)
+    sq: str = ""                  # sources/<sq> mounted at /lfc (SQL Server, Oracle)
+    version: str = "SELECT version();\n"
+
+
+PG_SSL = ("-c wal_level=logical -c max_replication_slots={slots} -c max_wal_senders={slots} -c ssl=on "
+          "-c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem "
+          "-c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key")
+BOXES = {
+    "cockroachdb": Box("cockroachdb", args="start-single-node --insecure --advertise-addr=cockroachdb", tries=(30, 2),
+                       fill="fill.py pg public --host cockroachdb --port 26257 --user root --database {db} "
+                            "--password-file /pw", pip="psycopg psycopg-binary"),
+    "postgres": Box("postgres", "echo $P > {rd}/src.pw && echo POSTGRES_PASSWORD=$P > {rd}/src.env", args=PG_SSL,
+                    ready=("exec", "pg_isready -U postgres -h 127.0.0.1", ""), tries=(60, 2),
+                    fill="fill.py pg {db} --host postgres --port 5432 --user postgres --database {db} "
+                         "--password-file /pw",
+                    pip="psycopg psycopg-binary"),
+    # --secure: TLS (yugabyted makes the certificates) and the yugabyte user's password; src.pgenv for its clients
+    "yugabytedb": Box("yugabytedb", "echo $P > {rd}/src.pw && echo YSQL_PASSWORD=$P > {rd}/src.env "
+                                    "&& printf 'PGPASSWORD=%s\\nPGSSLMODE=require\\n' $P > {rd}/src.pgenv",
+                      args="bin/yugabyted start --background=false --secure --advertise_address=yugabytedb",
+                      ready=("exec", "bin/ysqlsh -h yugabytedb -U yugabyte -c 'SELECT 1'",
+                             "--env-file {rd}/src.pgenv "),
+                      fill="fill.py pg {db} --host yugabytedb --port 5433 --user yugabyte --database {db} "
+                           "--password-file /pw", pip="psycopg psycopg-binary"),
+    # the binlog in row format with whole row images and GTIDs; the snapshot is written by INTO OUTFILE into /snap
+    "mysql": Box("mysql", "echo $P > {rd}/src.pw && cp {rd}/src.pw {rd}/mysql.pw "
+                          "&& echo MYSQL_ROOT_PASSWORD=$P > {rd}/src.env",
+                 opts="-v {rd}/snap:/snap:Z", dirs="{rd}/snap",
+                 args="--server-id=1 --log-bin=binlog --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON "
+                      "--enforce-gtid-consistency=ON --secure-file-priv=/snap",
+                 fill="fill.py mysql {db} --host mysql --port 3306 --user root --database {db} --password-file /pw",
+                 pip="pymysql"),
+    # SQL Server Agent runs CDC's capture jobs; sa's password: upper, lower, a digit and a symbol
+    "sqlserver": Box("mssql", "echo $P > {rd}/src.pw && printf 'ACCEPT_EULA=Y\\nMSSQL_PID=Developer\\n"
+                              "MSSQL_AGENT_ENABLED=true\\nMSSQL_SA_PASSWORD=%s\\n' $P > {rd}/src.env",
+                     gen="P=Aa1!$(head -c 18 /dev/urandom | base64 | tr -d '/+=')", sq="mssql-sq.sh",
+                     fill="fill.py sqlserver dbo --host mssql --port 1433 --user sa --database {db} "
+                          "--password-file /pw --trust-server-certificate", pip="mssql-python",
+                     version="SELECT CONCAT('SQL Server ', CAST(SERVERPROPERTY('ProductVersion') AS VARCHAR(32)), ' ', "
+                             "CAST(SERVERPROPERTY('Edition') AS VARCHAR(64)));\n"),
+    "oracle": Box("oracle", "echo $P > {rd}/src.pw && echo ORACLE_PASSWORD=$P > {rd}/src.env", gen=GEN_AN,
+                  sq="oracle-sq.sh", ready=("log", vm_engines.READY_LOG["oracle"]), tries=(120, 5),
+                  fill="fill.py oracle {schema} --host oracle --user {db} --database FREEPDB1 --password-file /pw",
+                  pip="oracledb", version="SELECT banner_full FROM v$version;\n"),
+    "db2": Box("db2", "echo $P > {rd}/src.pw && printf 'LICENSE=accept\\nDB2INSTANCE=db2inst1\\nDB2INST1_PASSWORD=%s\\n"
+                      "AUTOCONFIG=false\\n' $P > {rd}/src.env", gen=GEN_AN, opts="--privileged",
+               ready=("log", "Setup has completed"), tries=(180, 5), client=True, pip="ibm-db",
+               fill="fill.py db2 {schema} --host db2 --user db2inst1 --database LFCDB --password-file /pw",
+               version="SELECT SERVICE_LEVEL FROM TABLE(SYSPROC.ENV_GET_INST_INFO()) AS t;\n"),
+    # the developer image's own password; its volumes given to the container's user (:U), or the server stays offline
+    "informix": Box("ifx", "echo in4mix > {rd}/src.pw", gen=":", dirs="{rd}/ifx-data {rd}/ifx-config",
+                    opts="-e LICENSE=accept -v {rd}/ifx-data:/opt/ibm/data:U,Z -v {rd}/ifx-config:/opt/ibm/config:U,Z",
+                    ready=("sql", "SELECT 1 AS ok FROM sysmaster:sysdual;\n"), tries=(120, 5), client=True,
+                    pip="informix-driver",
+                    # one session: Informix doesn't wait for a lock by default, so two filling at once collided
+                    fill="fill.py informix {db} --host ifx --user informix --server informix --password-file /pw "
+                         "--sessions 1",
+                    version="SELECT DBINFO('version', 'full') AS v FROM sysmaster:sysdual;\n"),
+}
+
+
+@dataclass
+class Db:
+    """One source database: its names, and T once read (t_hlc: how the shell's later steps read it)."""
+    i: int
+    database: str
+    schema: str
+    t_ns: int | None = None
+    t_hlc: str = ""
+    t_us: int | None = None
+
+
+@dataclass
+class Source:
+    engine: str
+    dbs: list = field(default_factory=list)
+    tables: list = field(default_factory=list)   # the first database's, as the source names them
+    version: str = ""
+
+
+def model_ddl(model_yaml: str, sf: float, engine: str, empty: bool = False) -> tuple[str, dict, str, str]:
+    """(the model shaped at sf, the rows each table should get, its DDL in the engine's dialect, the DDL to run:
+    without the datagen tags (COMMENT ON lines) when empty)."""
+    from statschema.tools import ddl, shape
+    shaped, expected = shape(model_yaml, sf)
+    text = ddl(shaped, DIALECT[engine])
+    run = "".join(x for x in text.splitlines(keepends=True) if not (empty and x.startswith("COMMENT ON ")))
+    return shaped, expected, text, run
+
+
+def _bundle():
+    """lfc-source-datagen's bundle.py: what the generator needs beside it (dbapi.py too)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lfc_datagen_bundle", os.path.join(DATAGEN, "..", "bundle.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _schema(engine: str, db: str) -> str:
+    return {"cockroachdb": "public", "sqlserver": "dbo", "informix": "informix",
+            "oracle": db.upper(), "db2": db.upper()}.get(engine, db)
+
+
+class Run:
+    """The run's source container and its clients, through go."""
+
+    def __init__(self, go, s: settings.Settings, n: names.Names, log=print, sleep=time.sleep):
+        self.go, self.s, self.n, self.log, self.sleep = go, s, n, log, sleep
+        self.e, self.box = s.engine, BOXES[s.engine]
+        self.P, self.C, self.Q, self.rd = s.podman, n.source, n.client, n.host_dir
+
+    def vm(self, cmd: str, input: str | None = None) -> str:
+        return self.go(cmd, input)
+
+    # --- the clients (the shell's src and srcq) -------------------------------------------------------------------
+    def client(self, db: str = "", schema: str = "", how: str = "src") -> str:
+        """The client command for stdin: in db (how srcq: unqualified names in its schema); Oracle's how: the user,
+        sysdba or cdb."""
+        P, C, Q, e = self.P, self.C, self.Q, self.e
+        if e == "cockroachdb":
+            return f"{P} exec -i {C} cockroach sql --insecure --format=tsv" + (f" -d {db}" if how == "srcq" else "")
+        if e == "yugabytedb":
+            return (f"{P} exec -i --env-file {self.rd}/src.pgenv {C} bin/ysqlsh -h yugabytedb -U yugabyte -d "
+                    f"{db or 'yugabyte'} -q -A -z -P footer=off -v ON_ERROR_STOP=1 | tr '\\000' '\\t'")
+        if e == "postgres":
+            return (f"{P} exec -i {C} psql -U postgres -d {db or 'postgres'} -q -A -z -P footer=off -v ON_ERROR_STOP=1 "
+                    "| tr '\\000' '\\t'")
+        if e == "mysql":   # utf8mb4: a digest over latin1 bytes differed from Databricks' UTF-8
+            return (f"{P} exec -i {C} sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD exec mysql -uroot -B "
+                    f"--default-character-set=utf8mb4 {db}".rstrip() + "'")
+        if e == "sqlserver":
+            return f"{P} exec -i {C} sh /lfc/sq.sh {db or 'master'}"
+        if e == "oracle":
+            return f"{P} exec -i {C} sh /lfc/sq.sh {how if how in ('sysdba', 'cdb') else db}"
+        if e == "db2":
+            return (f"{P} exec -i {Q} python /dg/sq.py db2 --host db2 --user db2inst1 --database LFCDB "
+                    "--password-file /pw"
+                    + (f" --schema {schema}" if schema else ""))
+        return (f"{P} exec -i {Q} python /dg/sq.py informix --host ifx --user informix --server informix --database "
+                f"{db or 'sysmaster'} --password-file /pw")
+
+    def sql(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
+        if how == "srcq" and self.e in ("postgres", "yugabytedb"):
+            text = f"SET search_path TO {db};\n" + text
+        return self.vm("set -o pipefail; " + self.client(db, schema, how), text)   # psql's status, not tr's
+
+    def last(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
+        lines = [x for x in self.sql(text, db, schema, how).splitlines() if x.strip()]
+        return lines[-1].strip() if lines else ""
+
+    def container(self, cmd: str, detached: bool = False, root: bool = True) -> str:
+        return self.vm(f"{self.P} exec {'-d ' if detached else ''}{'-u 0 ' if root else ''}{self.C} bash -lc "
+                       f"{shlex.quote(cmd)}")
+
+    # --- the container ---------------------------------------------------------------------------------------------
+    def start_command(self) -> str:
+        b, s, rd = self.box, self.s, self.rd
+        port = f"-p {s.src_port}:{vm_engines.get(self.e).cport} " if s.schema_via == "connection" else ""
+        env = f"--env-file {rd}/src.env " if b.secret and self.e != "informix" else ""
+        lfc = f"-v {rd}/lfc:/lfc:ro,Z " if b.sq else ""
+        opts = b.opts.format(rd=rd) + " " if b.opts else ""
+        secret = f" && {b.gen} && {b.secret.format(rd=rd)}" if b.secret else ""
+        mount = (f" && cat > {rd}/lfc/sq.sh && chmod 755 {rd}/lfc && chmod 644 {rd}/lfc/sq.sh" if b.sq else "")
+        return (f"umask 077; mkdir -p {rd} {b.dirs.format(rd=rd)}{' ' + rd + '/lfc' if b.sq else ''}".rstrip()
+                + (f" && chmod 777 {rd}/snap" if self.e == "mysql" else "") + mount + secret
+                + f" && {self.P} network create {self.n.network} >/dev/null && {self.P} run -d --name {self.C} "
+                f"--network {self.n.network} --network-alias {b.alias} {env}{lfc}{opts}{port}{s.src_image} "
+                + b.args.format(slots=s.nsrc + 4) + " >/dev/null")
+
+    def start_container(self) -> None:
+        sq = None
+        if self.box.sq:
+            with open(os.path.join(SOURCES, self.box.sq)) as f:
+                sq = f.read()
+        try:
+            self.vm(self.start_command(), sq)
+        except RuntimeError as x:
+            raise Failed(f"{self.e} start failed: {x}") from None
+
+    def wait_ready(self) -> None:
+        kind, what, *opts = self.box.ready
+        tries, every = self.box.tries
+        for _ in range(tries):
+            try:
+                if kind == "log":
+                    self.vm(f"{self.P} logs {self.C} 2>&1 | grep -q -F {shlex.quote(what)}")
+                elif kind == "exec":
+                    self.vm(f"{self.P} exec {opts[0].format(rd=self.rd)}{self.C} {what}")
+                else:
+                    self.sql(what)
+                return
+            except RuntimeError:
+                self.sleep(every)
+        raise Failed(f"{self.e} doesn't answer after {tries * every} s")
+
+    # --- the fill ---------------------------------------------------------------------------------------------------
+    def datagen_copy(self) -> None:
+        """lfc-source-datagen's scripts and the password file onto the host (the fill's and sq.py's /dg, /pw)."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:   # the bundle's python/ (fill.py, sq.py, export.py, dbapi.py)
+            for name, full in _bundle().members():
+                if name.startswith("python/"):
+                    tar.add(full, arcname=name[len("python/"):])
+        pw = "echo unused >" if self.e == "cockroachdb" else f"cp {self.rd}/src.pw"
+        self.vm(f"umask 077; mkdir -p {self.rd}/datagen && base64 -d | tar -xf - -C {self.rd}/datagen "
+                f"&& {pw} {self.rd}/datagen.pw", base64.b64encode(buf.getvalue()).decode())
+
+    def _cache(self) -> str:
+        return (f"C=$HOME/.cache/dbz-zerobus; mkdir -p $C/pip; {self.P} run {{how}} --network {self.n.network} "
+                f"-v {self.rd}/datagen:/dg:ro,Z -v {self.rd}/datagen.pw:/pw:ro,Z -v $C/pip:/root/.cache/pip:Z")
+
+    def fill(self, db: Db) -> None:
+        img = MSSQL_PY if self.e == "sqlserver" else PY
+        if img == MSSQL_PY:
+            self.vm(f"{self.P} image exists {img} || printf 'FROM {PY}\\nRUN apt-get update -qq "
+                    "&& apt-get install -y -qq libltdl7 libkrb5-3 libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*\\n' "
+                    f"| {self.P} build -q -t {img} "
+                    "-f - >/dev/null")
+        args = self.box.fill.format(db=db.database, schema=db.schema)
+        try:
+            self.vm(self._cache().format(how="--rm") + f" {img} sh -c 'pip install -q --disable-pip-version-check "
+                    f"{self.box.pip} && python /dg/{args}'")
+        except RuntimeError as x:
+            raise Failed(f"fill of {db.database} failed: {x}") from None
+
+    def start_client(self) -> None:
+        """Db2's and Informix's client: sq.py in a container on the network, its driver installed once."""
+        self.vm(self._cache().format(how=f"-d --name {self.Q}") + f" {PY} sh -c 'pip install -q "
+                f"--disable-pip-version-check {self.box.pip} && touch /tmp/ready && sleep infinity' >/dev/null")
+        for _ in range(60):
+            try:
+                self.vm(f"{self.P} exec {self.Q} test -f /tmp/ready")
+                return
+            except RuntimeError:
+                self.sleep(5)
+        raise Failed(f"{self.e}: the client container isn't ready")
+
+    # --- per engine -------------------------------------------------------------------------------------------------
+    def steps(self, steps: list, db: Db, how: str = "src") -> None:
+        """An engine's capture steps (engines.capture) on db: sql through its client (Oracle: how cdb), shell in the
+        source container."""
+        slot.run_steps(steps, lambda text, d: self.sql(text, d or db.database, db.schema, how),
+                       lambda text, detached, root: self.container(text, detached, root), log=self.log,
+                       sleep=self.sleep, name=db.database)
+
+    def prepare(self, first: Db) -> None:
+        """What the engine needs once, before any database."""
+        e = self.e
+        if e == "cockroachdb":
+            self.steps(engines.get(e).capture({}, "public", []), first)
+        elif e == "oracle":   # ARCHIVELOG (restarts the instance), supplemental logging, LogMiner's user
+            self.opw = self.vm(f"cat {self.rd}/src.pw").strip()
+            self.steps(engines.get(e).capture({"password": self.opw}, first.schema, [], restart=True)[:2], first, "cdb")
+        elif e == "db2":      # LFCDB on 4K sectors, the fill's package cache and log files, then the client
+            self.container(engines._db2_as(vm_engines.DB2_DB + "\n    db2 update db cfg for LFCDB using PCKCACHESZ "
+                                           "16384 LOGSECOND 200 >/dev/null"))
+
+    def create(self, db: Db) -> None:
+        e, d = self.e, db.database
+        if e == "cockroachdb":
+            self.sql(f"CREATE DATABASE {d};\n")
+        elif e == "postgres":
+            self.vm(f"{self.P} exec {self.C} psql -U postgres -q -c 'CREATE DATABASE {d}'")
+            self.sql(f"CREATE SCHEMA {d};\n", d)
+        elif e == "yugabytedb":
+            self.vm(f"{self.P} exec --env-file {self.rd}/src.pgenv {self.C} bin/ysqlsh -h yugabytedb -U yugabyte "
+                    f"-c 'CREATE DATABASE {d}'")
+            self.sql(f"CREATE SCHEMA {d};\n", d)
+        elif e == "mysql":
+            self.sql(f"CREATE DATABASE `{d}`;\n")
+        elif e == "sqlserver":   # the first exec into a new container has dropped its attach once: retried
+            for k in range(3):
+                try:
+                    self.sql(f"IF DB_ID(N'{d}') IS NULL CREATE DATABASE [{d}];\n")
+                    break
+                except RuntimeError:
+                    if k == 2:
+                        raise
+                    self.sleep(5)
+        elif e == "oracle":
+            self.sql(f'CREATE USER {d} IDENTIFIED BY "{self.opw}" QUOTA UNLIMITED ON USERS;\nGRANT CREATE SESSION, '
+                     f"CREATE TABLE, CREATE TRIGGER, CREATE SEQUENCE, CREATE PROCEDURE, CREATE VIEW TO {d};\n",
+                     how="sysdba")
+        elif e == "db2":
+            self.sql(f"CREATE SCHEMA {db.schema};\n", schema=db.schema)
+        else:
+            self.sql(f"CREATE DATABASE {d} WITH LOG;\n")
+
+    def tables(self, db: Db) -> list[str]:
+        """Every base table of the source's schema but the audit table (the shell's TABLES)."""
+        e = self.e
+        if e == "oracle":
+            q = "SELECT table_name FROM user_tables WHERE table_name NOT LIKE 'LFC\\_%' ESCAPE '\\' ORDER BY 1;\n"
+        elif e == "db2":
+            q = (f"SELECT tabname FROM syscat.tables WHERE tabschema = '{db.schema}' AND type = 'T' "
+                 "AND tabname NOT LIKE 'LFC%' ORDER BY 1;\n")
+        elif e == "informix":
+            q = ("SELECT tabname FROM systables WHERE tabid >= 100 AND tabtype = 'T' AND tabname NOT LIKE 'lfc%' "
+                 "ORDER BY 1;\n")
+        else:
+            q = (f"SELECT table_name FROM {db.database + '.' if e == 'cockroachdb' else ''}information_schema.tables "
+                 f"WHERE table_schema = '{db.schema}' AND table_type = 'BASE TABLE' AND table_name NOT IN ('audit', "
+                 "'systranschemas') ORDER BY 1;\n")
+        out = self.sql(q, db.database, db.schema)
+        return [x.strip() for x in out.splitlines()[1:] if x.strip()]
+
+    def conn(self, db: Db) -> dict:
+        return {"postgres": {"database": db.database, "publication": "dbz_pub", "slot": f"dbz_slot_{db.i}",
+                             "make_slot": True},
+                "sqlserver": {"database": db.database}, "mysql": {"database": db.database},
+                "informix": {"database": db.database}, "oracle": {"password": getattr(self, "opw", "")},
+                "db2": {"user": "db2inst1", "database": "LFCDB"}}.get(
+            "postgres" if self.e == "yugabytedb" else self.e, {})
+
+    def position(self, db: Db) -> None:
+        e, eng = self.e, engines.get(self.e)
+        if eng.position_sql is None:   # Informix: Debezium's start, after the snapshot
+            db.t_ns, db.t_hlc = eng.position_of("")
+            return
+        conn = self.conn(db)
+        v = self.last(eng.position_sql(conn), db.database, db.schema, "sysdba" if e == "oracle" else "src")
+        try:
+            db.t_ns, text = eng.position_of(v)
+        except (ValueError, IndexError):
+            raise Failed(f"{e}: no position in {db.database}: {v[:200]}") from None
+        db.t_hlc = {"postgres": f"slot {conn.get('slot')} at {text}", "yugabytedb": f"slot {conn.get('slot')}, {text}",
+                    "cockroachdb": v}.get(e, text)
+        if e == "yugabytedb":
+            db.t_us = int(v) >> 12
+
+    def moved_position(self, db: Db, tries: int = 30, every: int = 5) -> str:
+        """Db2: the register's synch point once it moved past the reinit."""
+        eng, t0 = engines.get(self.e), None
+        for _ in range(tries):
+            self.sleep(every)
+            try:
+                v = self.last(eng.position_sql({}), schema=db.schema)
+            except RuntimeError:
+                continue
+            if not v or any(c not in "0123456789ABCDEF" for c in v):
+                continue
+            if t0 is None:
+                t0 = v
+            elif v != t0:
+                return v
+        raise Failed(f"{self.e}: no capture synch point")
+
+
+def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: str, log=print,
+          sleep=time.sleep) -> Source:
+    """The run's source: its network and container, then for each database the model's tables, the fill (none when
+    s.empty), the audit triggers, change capture and T. CockroachDB: one T, the cluster time after every database is
+    filled; Db2: one, the capture register's once it moved; MySQL: none here (T is the snapshot's, later)."""
+    r, e = Run(go, s, n, log, sleep), s.engine
+    with open(model_yaml) as f:
+        model_tables = yaml.safe_load(f)["tables"]
+    src = Source(e, [Db(i, n.database(i), _schema(e, n.database(i))) for i in range(1, s.nsrc + 1)])
+    r.start_container()
+    if e == "informix":   # it answers through its client, so the client starts before the wait
+        r.datagen_copy()
+        r.start_client()
+    r.wait_ready()
+    r.prepare(src.dbs[0])
+    if e != "informix":   # the fill's scripts (and Db2's client, after its database exists)
+        r.datagen_copy()
+    if e == "db2":
+        r.start_client()
+    for db in src.dbs:
+        t0 = time.time()
+        try:
+            r.create(db)
+            r.sql(ddl_run, db.database, db.schema, "srcq")
+        except RuntimeError as x:
+            raise Failed(f"{e} setup of {db.database} failed: {x}") from None
+        log(f"{db.database}: {len(model_tables)} tables created in {int(time.time() - t0)}s")
+        if not s.empty:
+            r.fill(db)
+        if e != "cockroachdb":
+            try:
+                r.sql(audit.triggers(e, model_tables, schema=db.schema), db.database, db.schema)
+            except RuntimeError as x:
+                raise Failed(f"{e} audit triggers in {db.database} failed: {x}") from None
+        tables = r.tables(db)
+        if not tables:
+            raise Failed(f"no tables in {db.schema}")
+        if db.i == 1:
+            src.tables = tables
+        if e != "cockroachdb":
+            try:
+                r.steps(engines.get(e).capture(r.conn(db), db.schema, tables, restart=e == "db2"), db,
+                        "cdb" if e == "oracle" else "src")
+            except RuntimeError as x:
+                raise Failed(f"{e} change capture in {db.database} failed: {x}") from None
+        if e not in ("cockroachdb", "db2", "mysql"):
+            r.position(db)
+    if e == "cockroachdb":   # one cluster time for every database: each changefeed starts there
+        r.position(src.dbs[0])
+        for db in src.dbs[1:]:
+            db.t_ns, db.t_hlc = src.dbs[0].t_ns, src.dbs[0].t_hlc
+    elif e == "db2":
+        v = r.moved_position(src.dbs[0])
+        for db in src.dbs:
+            db.t_ns, db.t_hlc = engines.get(e).position_of(v)
+    lines = [x for x in r.sql(r.box.version, src.dbs[0].database, src.dbs[0].schema,
+                              "sysdba" if e == "oracle" else "src").splitlines() if x.strip()]
+    src.version = (lines[1] if e == "oracle" and len(lines) > 1 else lines[-1] if lines else "")[:80]
+    return src
+
+
+def vm_run(s: settings.Settings):
+    """go for the run's host: the VM over ssh (as the VM user: the root Podman socket needs no sudo), or Lima."""
+    if s.lima:
+        def go(cmd: str, input: str | None = None) -> str:
+            p = subprocess.run(["limactl", "shell", s.lima, "--", "bash", "-c", cmd], input=input, text=True,
+                               capture_output=True)
+            if p.returncode:
+                raise RuntimeError(f"lima: {cmd[:80]}: {(p.stderr or '').strip()[:300]}")
+            return p.stdout
+        return go
+    return slot.ssh_run(s.vm_ip, os.path.expanduser(s.ssh_key), s.vm_user, sudo=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m zerobus_debezium.source", description=__doc__.split("\n\n")[0],
+                                 add_help=False, allow_abbrev=False)   # --model and --prefix pass through whole
+    for f in ("--epoch", "--model-yaml", "--work"):
+        ap.add_argument(f, required=True)
+    a, rest = ap.parse_known_args(argv)
+    s = settings.parse(rest)
+    why = settings.check(s)
+    if why:
+        print(why, file=sys.stderr)
+        return 2
+    if s.app:
+        print("source: APP installs its own tables (the shell's APP step)", file=sys.stderr)
+        return 2
+    if not s.prefix:
+        print("source: --prefix (the run's names start with it)", file=sys.stderr)
+        return 2
+    n = names.of(s.prefix, s.engine, s.model, int(a.epoch))
+    shaped, expected, ddl_text, ddl_run = model_ddl(a.model_yaml, s.sf, s.engine, s.empty)
+    for name, text in (("shaped.yaml", shaped), ("expected.json", json.dumps(expected)), ("ddl.sql", ddl_text),
+                       ("ddl.run", ddl_run)):
+        with open(os.path.join(a.work, name), "w") as f:
+            f.write(text)
+    try:
+        src = start(vm_run(s), s, n, ddl_run, a.model_yaml)
+    except Failed as x:
+        print(x, file=sys.stderr)
+        return 2
+    out = {"engine": src.engine, "version": src.version, "tables": src.tables,
+           "names": {"network": n.network, "source": n.source, "client": n.client, "host_dir": n.host_dir},
+           "dbs": [db.__dict__ for db in src.dbs]}
+    with open(os.path.join(a.work, "run.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

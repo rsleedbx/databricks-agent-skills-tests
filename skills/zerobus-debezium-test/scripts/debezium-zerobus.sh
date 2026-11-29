@@ -63,6 +63,10 @@
 # Exit 0 when every claim passed, 1 when one failed, 2 when a prerequisite is missing.
 set -uo pipefail
 export PATH=/opt/homebrew/bin:$PATH
+# PY: the one Python every step on this machine runs (they import yaml and sqlglot): PYTHON, else the lfc venv
+# (~/.venvs/lfc), never a plain python3, which lacks them. Checked here, so a run without it stops before it creates anything
+PY=${PYTHON:-$HOME/.venvs/lfc/bin/python3}
+"$PY" -c 'import yaml, sqlglot' 2>/dev/null || { echo "python $PY can't import yaml and sqlglot: make the venv (python3 -m venv ~/.venvs/lfc && ~/.venvs/lfc/bin/pip install pyyaml sqlglot) or set PYTHON to one with them"; exit 2; }
 : "${PROFILE:?}" "${CATALOG:?}"
 [ -n "${LIMA:-}" ] || : "${VM_IP:?set VM_IP (a cloud VM) or LIMA (a local Lima instance with Podman)}"
 SOURCE=${SOURCE:-crdb}
@@ -189,7 +193,7 @@ HERE=$(cd "$(dirname "$CHECK")" && pwd)
 MODEL_YAML=$HERE/../models/$MODEL.yaml; [ -f "$MODEL_YAML" ] || MODEL_YAML=$STATSCHEMA/../schemas/$MODEL.yaml
 APPDIR=$HERE/../../$APP-source/scripts; [ -n "$APP" ] && { [ -f "$APPDIR/setup.py" ] || { echo "APP=$APP: no $APP-source skill's setup.py"; exit 2; }
   MODEL_YAML=$(mktemp -t app.XXXXXX); MIXF=$MODEL_YAML; echo "tables: []" > "$MODEL_YAML"; }   # collected once the app made it
-if [ -n "${MIX:-}" ]; then MODEL_YAML=$(mktemp -t mix.XXXXXX); MIXF=$MODEL_YAML; python3 -I "$HERE/mix-models.py" --tables "$MIX" --schemas "$STATSCHEMA/../schemas" > "$MODEL_YAML" || exit 2; fi
+if [ -n "${MIX:-}" ]; then MODEL_YAML=$(mktemp -t mix.XXXXXX); MIXF=$MODEL_YAML; "$PY" -I "$HERE/mix-models.py" --tables "$MIX" --schemas "$STATSCHEMA/../schemas" > "$MODEL_YAML" || exit 2; fi
 [ -f "$MODEL_YAML" ] || { echo "MODEL $MODEL: no models/$MODEL.yaml, nor lfc-source-statschema schemas/$MODEL.yaml"; exit 2; }
 # Oracle and Db2: a boolean column as a 0/1 SMALLINT. Debezium captures no change of a table with a BOOLEAN column on
 # either (documented: Oracle 23's native BOOLEAN isn't supported by its connector; Db2's SQL Replication can't capture
@@ -207,8 +211,8 @@ SQLD=$(case $SOURCE in (crdb) echo crdb;; (mysql) echo mysql;; (mssql) echo mssq
 fold() { case $SQLD in oracle|db2) echo "$1" | tr a-z A-Z;; informix) echo "$1" | tr A-Z a-z;; *) echo "$1";; esac; }
 # MPFX: what model-sql.py qualifies a table with: the database (CockroachDB, MySQL) or schema (YugabyteDB, PostgreSQL)
 # named after the source, or SQL Server's dbo (the client connects to the source's database)
-msql() { python3 -I "$HERE/model-sql.py" "$MODEL_YAML" "$@" --prefix "$MPFX" --dialect "$SQLD"; }
-msel() { python3 -I "$HERE/model-sql.py" "$W/schema-$I.yaml" select "$@" --dialect "$SQLD"; }   # on source I's schema
+msql() { "$PY" -I "$HERE/model-sql.py" "$MODEL_YAML" "$@" --prefix "$MPFX" --dialect "$SQLD"; }
+msel() { "$PY" -I "$HERE/model-sql.py" "$W/schema-$I.yaml" select "$@" --dialect "$SQLD"; }   # on source I's schema
 # the first table with a primary key: the one the SCD type 2 history without deduplication is built for
 NODEDUP=$(yq -r '[.tables[] | select([.columns[] | select(.primary_key == true)] | length > 0)][0].name // ""' "$MODEL_YAML")
 RESULTS=(); FAILED=0
@@ -229,7 +233,7 @@ case $CLOUD in azure) ZB="https://$WS_ID.zerobus.$REGION.azuredatabricks.net";; 
 [ -n "$HOST" ] && [ "$HOST" != null ] || { echo "no host for profile $PROFILE"; exit 2; }
 WAREHOUSE=${WAREHOUSE:-$(dbx warehouses list -o json | yq '[.[] | select(.enable_serverless_compute)][0].id')}; export WAREHOUSE
 vm 'command -v podman >/dev/null' || { echo "no Podman on $HOSTDESC"; exit 2; }
-E=$(date +%s); S=${PREFIX}_${SOURCE}_${MODEL}_dbz_$E; NET=$SOURCE-dbz-$E; SRCC=$PREFIX-$SOURCE-$E; DBZ=$PREFIX-debezium-$E; RD=/tmp/dbz-$SOURCE-$E
+E=$(date +%s); S=${PREFIX}_${SOURCE}_${MODEL}_dbz_$E; NET=$PREFIX-$SOURCE-dbz-$E; SRCC=$PREFIX-$SOURCE-$E; DBZ=$PREFIX-debezium-$E; RD=/tmp/dbz-$PREFIX-$SOURCE-$E
 SQR=$(case $SOURCE in (db2|informix) echo "$PREFIX-sq-$E";; esac)   # Db2, Informix: the client container (sq.py)
 T="\`$CATALOG\`.$S"
 # per source i: SDB (database), DESTP (destination prefix), TNS (T in ns, silver's sequence for its snapshot), THLC and
@@ -335,17 +339,13 @@ if [ "$SCHEMA_VIA" = connection ]; then
   [ "$p" != "$SRC_PORT" ] && echo "port $SRC_PORT is in use (a kept run?): using $p"; SRC_PORT=$p
 fi
 
-# --- source: the model, sized, created and filled before T --------------------------------------------------------------
-# statschema's shape.py gives each table its rows (SF) and each column its datagen tags, ddl.py the DDL;
-# lfc-source-datagen's fill.py fills it from a container on the run's network (nothing is published for it)
+# --- source: the model, sized, created and filled before T ---------------------------------------------------------------
+# zerobus_debezium.source: the network and the source's container (the run's own, fresh each run), a database per source
+# with the model's DDL (statschema shape and ddl; EMPTY: no datagen tags), the fill (lfc-source-datagen's fill.py in a
+# container on the run's network, nothing published for it), the history check's audit triggers, change capture and T.
+# It writes run.json (T per source, the tables, the version) and the files below read: shaped.yaml, expected.json,
+# ddl.sql, ddl.run. The clients above (src, srcq) read the same containers.
 # (APP: the application makes its own tables and rows; nothing is shaped or generated)
-[ -n "$APP" ] || (cd "$STATSCHEMA/.." && uv run -q scripts/shape.py "$MODEL_YAML" --sf "$SF" --expected "$W/expected.json" > "$W/shaped.yaml" 2>"$W/shape.err" \
-  && uv run -q scripts/ddl.py "$W/shaped.yaml" --dialect "$(case $SOURCE in (crdb) echo cockroachdb;; (mssql) echo tsql;; (oracle) echo oracle;; (mysql) echo mysql;; (db2) echo db2;; (informix) echo informix;; (*) echo postgres;; esac)" > "$W/ddl.sql" 2>>"$W/shape.err") \
-  || { echo "model $MODEL: shape.py or ddl.py failed: $(head -c 300 "$W/shape.err")"; exit 2; }
-# EMPTY=1: no datagen tags (COMMENT ON, one line each); FKS=0: no foreign keys (ALTER TABLE ... FOREIGN KEY, one line each)
-[ -n "$APP" ] && : > "$W/ddl.sql"
-{ [ "$EMPTY" = 1 ] && grep -v '^COMMENT ON ' || cat; } < "$W/ddl.sql" | { [ "$FKS" = 0 ] && grep -v -E '^ALTER TABLE .* FOREIGN KEY ' || cat; } > "$W/ddl.run"
-NT=$(yq '.tables | length' "$MODEL_YAML")
 # the source's engine and driver for lfc-source-datagen's Python scripts (fill.py, export.py)
 DGE=$(case $SOURCE in (mssql) echo sqlserver;; (mysql) echo mysql;; (oracle) echo oracle;; (db2) echo db2;; (informix) echo informix;; (*) echo pg;; esac)
 DGPIP=$(case $SOURCE in (mssql) echo mssql-python;; (mysql) echo pymysql;; (oracle) echo oracledb;; (db2) echo ibm-db;; (informix) echo informix-driver;; (*) echo psycopg psycopg-binary;; esac)
@@ -353,9 +353,6 @@ DGX=$([ "$SOURCE" = mssql ] && echo --trust-server-certificate)
 # mssql-python's ODBC driver also needs the OS libraries libltdl.so.7 and Kerberos (libkrb5, libgssapi_krb5) on Linux (lfc-source-datagen's python-drivers.md):
 # an image with it, built once on the host from python:3.12-slim and kept
 DGIMG=$([ "$SOURCE" = mssql ] && echo localhost/lfc-datagen-mssql:3.12-2 || echo docker.io/library/python:3.12-slim)
-dg_copy() { # dg_copy <password>: the datagen scripts and the password file onto the host (@file: the source's src.pw)
-  COPYFILE_DISABLE=1 tar --no-xattrs -C "$DATAGEN/python" --exclude __pycache__ -cf - . | vm "umask 077; mkdir -p $RD/datagen && tar -xf - -C $RD/datagen \
-    && $([ "$1" = @file ] && echo "cp $RD/src.pw" || echo "echo $1 >") $RD/datagen.pw"; }
 dgrun() { # dgrun <host dir for /out, or ''> <script and args>: a datagen script in a container on the run's network
   local out=$1; shift
   [ "$DGIMG" = localhost/lfc-datagen-mssql:3.12-2 ] && { vm "$PODMAN image exists $DGIMG || printf 'FROM docker.io/library/python:3.12-slim\nRUN apt-get update -qq && apt-get install -y -qq libltdl7 libkrb5-3 libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*\n' \
@@ -363,11 +360,6 @@ dgrun() { # dgrun <host dir for /out, or ''> <script and args>: a datagen script
   vm "C=\$HOME/.cache/dbz-zerobus; mkdir -p \$C/pip; $PODMAN run --rm --network $NET -v $RD/datagen:/dg:ro,Z -v $RD/datagen.pw:/pw:ro,Z \
     ${out:+-v $out:/out:Z} -v \$C/pip:/root/.cache/pip:Z $DGIMG sh -c 'pip install -q --disable-pip-version-check $DGPIP \
     && python /dg/$*'"; }
-fill() { # fill <host> <port> <user> <password> <schema>: lfc-source-datagen's fill.py, every table to its target
-  # <password> @file: the source's password file on the host ($RD/src.pw), so it isn't on a command line
-  dg_copy "$4" || return 1
-  dgrun "" "fill.py $DGE $5 --host $1 --port $2 --user $3 --database $SRC_DB --password-file /pw $DGX" > "$W/fill.out" 2>&1
-}
 counts() { # the current source's rows per table, "table<TAB>rows" lines, in one session (MySQL quotes with backticks);
   # the columns named, so no header row looks like a count (Db2 names an unnamed column 1, 2)
   yq -r '.tables[].name' "$MODEL_YAML" | while read -r t; do fold "$t"; done \
@@ -384,47 +376,8 @@ filled() { # the rows per table, as "table=rows ..." (more than 20 tables: how m
   counts > "$W/counts-$I.tsv"
   if [ "$NT" -le 20 ]; then awk -F'\t' '{printf "%s=%s ", $1, $2}' "$W/counts-$I.tsv"
   else awk -F'\t' '{n++; r += $2; if ($2 == 0) z++} END {printf "%d tables, %d rows, %d empty ", n, r, z}' "$W/counts-$I.tsv"; fi; }
-# cdc_sql <schema> <i>: YugabyteDB's and PostgreSQL's change capture, after the fill, so only the changes from T are in it:
-# the truth for the history check, an audit trigger writing every change, in commit order, to a table not published.
-# REPLICA IDENTITY DEFAULT (the key) on tables with a key, set before the slot exists; a table without one keeps
-# ddl.py's FULL. A replication slot's name is the cluster's, so each database has its own (dbz_slot_<i>).
-cdc_sql() { sed "s/@S@/$1/g; s/@I@/$2/g" <<'SQL'
-CREATE TABLE @S@.audit (seq BIGSERIAL PRIMARY KEY, tbl TEXT NOT NULL, op TEXT NOT NULL, row_data JSONB);
-CREATE FUNCTION @S@.audit_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-  INSERT INTO @S@.audit (tbl, op, row_data) VALUES (TG_TABLE_NAME, TG_OP, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END);
-  RETURN NULL; END $$;
-DO $$ DECLARE t text; BEGIN
-  FOR t IN SELECT table_name FROM information_schema.tables WHERE table_schema = '@S@' AND table_type = 'BASE TABLE' AND table_name <> 'audit' LOOP
-    EXECUTE format('CREATE TRIGGER %I AFTER INSERT OR UPDATE OR DELETE ON @S@.%I FOR EACH ROW EXECUTE FUNCTION @S@.audit_fn()', t || '_audit', t); END LOOP; END $$;
-DO $$ DECLARE t text; BEGIN
-  FOR t IN SELECT tc.table_name FROM information_schema.table_constraints tc WHERE tc.table_schema = '@S@' AND tc.constraint_type = 'PRIMARY KEY' AND tc.table_name <> 'audit' LOOP
-    EXECUTE format('ALTER TABLE @S@.%I REPLICA IDENTITY DEFAULT', t); END LOOP;
-  -- YugabyteDB 2026.1 refuses CREATE PUBLICATION ... FOR TABLES IN SCHEMA ("not supported yet"): list the tables
-  EXECUTE (SELECT 'CREATE PUBLICATION dbz_pub FOR TABLE ' || string_agg(format('@S@.%I', table_name), ', ')
-           FROM information_schema.tables WHERE table_schema = '@S@' AND table_type = 'BASE TABLE' AND table_name <> 'audit'); END $$;
-SELECT 1 FROM pg_create_logical_replication_slot('dbz_slot_@I@', 'pgoutput');
-SQL
-}
-if [ "$SOURCE" = crdb ]; then
-  vm "$PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC --network $NET --network-alias cockroachdb \
-    $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:26257") $SRC_IMAGE start-single-node --insecure --advertise-addr=cockroachdb >/dev/null" || { echo "CockroachDB start failed"; exit 2; }
-  for _ in $(seq 1 30); do echo 'SELECT 1;' | src >/dev/null 2>&1 && break; sleep 2; done
-  echo 'SET CLUSTER SETTING kv.rangefeed.enabled = true;' | src >/dev/null || { echo "CockroachDB setup failed"; exit 2; }
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; echo "CREATE DATABASE $SRC_DB;" | src >/dev/null && srcq < "$W/ddl.run" >/dev/null || { echo "CockroachDB setup of $SRC_DB failed"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    # the insecure node takes any password
-    [ "$EMPTY" = 1 ] || fill cockroachdb 26257 root unused public || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-  done
-  SRC_VERSION=$(echo 'SELECT version();' | src | tail -1 | cut -c1-80)
-  # T: the cluster time, after every database is filled; one for all of them. Each Debezium's changefeed starts
-  # there, with no snapshot of its own.
-  t=$(echo 'SELECT cluster_logical_timestamp();' | src | tail -1)
-  for i in $(seq 1 "$NSRC"); do THLC[$i]=$t; TNS[$i]=${t%%.*}; done   # the wall time in nanoseconds: silver's sequence
-  # snap_select <table>: its rows at T in the current source, rendered as model-sql.py renders them (header row first)
-  # (the clause in a variable: bash 5.2 doesn't expand $T_HLC inside quotes in a ${s/.../...} replacement)
-  snap_select() { local s a=" AS OF SYSTEM TIME '$T_HLC' ORDER BY "; s=$(msel "$1" --side source --prefix "$SRC_DB"); echo "${s/ ORDER BY /$a}"; }
-elif [ "$SOURCE" = mysql ]; then
+if [ -n "$APP" ]; then
+  : > "$W/ddl.sql"; : > "$W/ddl.run"
   # the binlog in row format with whole row images and GTIDs (a round waits for its last transaction's GTID); the
   # snapshot is written by INTO OUTFILE into /snap, a host folder. The root password: a file, and the container's env
   vm "umask 077; mkdir -p $RD/snap && chmod 777 $RD/snap && P=\$(head -c 18 /dev/urandom | base64 | tr -d '/+=') && echo \$P > $RD/mysql.pw \
@@ -433,16 +386,7 @@ elif [ "$SOURCE" = mysql ]; then
     --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON --enforce-gtid-consistency=ON --secure-file-priv=/snap >/dev/null" || { echo "MySQL start failed"; exit 2; }
   sqr() { vm "$PODMAN exec -i $SRCC sh -c 'MYSQL_PWD=\$MYSQL_ROOT_PASSWORD exec mysql -uroot -B --default-character-set=utf8mb4'"; }   # no database
   for _ in $(seq 1 60); do echo 'SELECT 1;' | sqr >/dev/null 2>&1 && break; sleep 3; done
-  if [ -z "$APP" ]; then   # a model: its DDL, the fill, and the history check's truth (sources/audit-triggers.py's triggers)
   vm "cp $RD/mysql.pw $RD/src.pw"
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; echo "CREATE DATABASE \`$SRC_DB\`;" | sqr > "$W/ddl.out" 2>&1 && srcq < "$W/ddl.run" >> "$W/ddl.out" 2>&1 \
-      || { echo "MySQL setup of $SRC_DB failed: $(head -c 300 "$W/ddl.out")"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    if [ "$EMPTY" = 1 ]; then dg_copy @file; else fill mysql 3306 root @file "$SRC_DB" || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }; fi
-    python3 -I "$HERE/sources/audit-triggers.py" --dialect mysql "$MODEL_YAML" | src > "$W/cdc.out" 2>&1 || { echo "MySQL audit triggers in $SRC_DB failed: $(head -c 300 "$W/cdc.out")"; exit 2; }
-  done; use 1
-  else
   # APP: the application into each database (its setup.py on the host, a web container per database for its traffic)
   COPYFILE_DISABLE=1 tar --no-xattrs -C "$APPDIR" -cf - setup.py traffic.py mautic_host.py | vm "mkdir -p $RD/app && tar -xf - -C $RD/app" || { echo "$APP scripts copy failed"; exit 2; }
   for i in $(seq 1 "$NSRC"); do use "$i"
@@ -454,204 +398,30 @@ elif [ "$SOURCE" = mysql ]; then
   collect_schema "$MODEL_YAML" || { echo "the $APP schema couldn't be collected: $(head -c 300 "$W/collect.err")"; exit 2; }
   NT=$(yq '.tables | length' "$MODEL_YAML")
   NODEDUP=   # no history without deduplication: the rounds that check it don't run with an APP
-  fi
   SRC_VERSION=$(echo 'SELECT version();' | src | tail -1 | cut -c1-80)
-elif [ "$SOURCE" = informix ]; then
-  # Informix Developer: CDC's own database (syscdcv1, from the image's script), then a logged database per source.
-  # informix's password: the developer image's own (the source is reachable only on the run's network). Its two
-  # volumes (dbspaces, config) as host folders under the run's, given to the container's user (:U; without it the
-  # server, which runs as informix, can't write them and stays offline: lfc-source-podman's engines.md)
-  vm "umask 077; mkdir -p $RD/ifx-data $RD/ifx-config && echo in4mix > $RD/src.pw && $PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC \
-    --network $NET --network-alias ifx -e LICENSE=accept -v $RD/ifx-data:/opt/ibm/data:U,Z -v $RD/ifx-config:/opt/ibm/config:U,Z \
-    $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:9088") $SRC_IMAGE >/dev/null" \
-    || { echo "Informix start failed"; exit 2; }
-  dg_copy @file || exit 2
-  vm "C=\$HOME/.cache/dbz-zerobus; mkdir -p \$C/pip; $PODMAN run -d --name $SQR --network $NET -v $RD/datagen:/dg:ro,Z -v $RD/datagen.pw:/pw:ro,Z \
-    -v \$C/pip:/root/.cache/pip:Z docker.io/library/python:3.12-slim sh -c 'pip install -q --disable-pip-version-check informix-driver && touch /tmp/ready && sleep infinity' >/dev/null" \
-    || { echo "Informix client container failed"; exit 2; }
-  for _ in $(seq 1 120); do echo "SELECT 1 AS ok FROM sysmaster:sysdual;" | IFXDB=sysmaster src >/dev/null 2>&1 && break; sleep 5; done
-  echo "SELECT 1 AS ok FROM sysmaster:sysdual;" | IFXDB=sysmaster src > "$W/ready.out" 2>&1 || { echo "Informix doesn't answer: $(tail -2 "$W/ready.out")"; exit 2; }
-  vm "$PODMAN exec $SRCC bash -lc 'dbaccess - \$INFORMIXDIR/etc/syscdcv1.sql'" > "$W/setup.out" 2>&1 || { echo "Informix CDC database failed: $(tail -3 "$W/setup.out")"; exit 2; }
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; echo "CREATE DATABASE $SRC_DB WITH LOG;" | IFXDB=sysmaster src > "$W/ddl.out" 2>&1 && srcq < "$W/ddl.run" >> "$W/ddl.out" 2>&1 \
-      || { echo "Informix setup of $SRC_DB failed: $(tail -3 "$W/ddl.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    # one session: Informix doesn't wait for a lock by default, so two filling at once (TPC-C's district and stock)
-    # collided (-425, ISAM -107: a record locked)
-    [ "$EMPTY" = 1 ] || dgrun "" "fill.py informix $SRC_DB --host ifx --user informix --server informix --password-file /pw --sessions 1" > "$W/fill.out" 2>&1 \
-      || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    python3 -I "$HERE/sources/audit-triggers.py" --dialect informix "$MODEL_YAML" | src > "$W/cdc.out" 2>&1 \
-      || { echo "Informix audit triggers in $SRC_DB failed: $(tail -3 "$W/cdc.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    # T: before every event. Debezium starts after the snapshot, from the log's position then, and nothing writes
-    # between them, so the snapshot is the state there and every event comes after it
-    TNS[$i]=0; THLC[$i]="Debezium's start, after the snapshot"
-  done; use 1
-  SRC_VERSION=$(echo "SELECT DBINFO('version', 'full') AS v FROM sysmaster:sysdual;" | src | tail -1 | cut -c1-80)
-  snap_select() { msel "$1" --side source --prefix "$MPFX"; }   # the rows now; at T they're in the snapT files
-elif [ "$SOURCE" = db2 ]; then
-  # Db2 Community: one database, LFCDB, with archive logging (ASN capture reads the logs). The image makes the
-  # instance (a few minutes; measured: internal notes), not the database: on a disk of 4096-byte logical sectors (the shared VM's) CREATE
-  # DATABASE fails with SQL0293N unless DB2_4K_DEVICE_SUPPORT=ON is set first (lfc-source-cloud-vm slot.sh db2_db,
-  # references/disk-setup.md). The instance user's password: a file on the host and the container's env
-  vm "umask 077; mkdir -p $RD && P=P\$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9') && echo \$P > $RD/src.pw \
-    && printf 'LICENSE=accept\nDB2INSTANCE=db2inst1\nDB2INST1_PASSWORD=%s\nAUTOCONFIG=false\n' \$P > $RD/src.env \
-    && $PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC --privileged --network $NET --network-alias db2 --env-file $RD/src.env \
-    $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:50000") $SRC_IMAGE >/dev/null" || { echo "Db2 start failed"; exit 2; }
-  for _ in $(seq 1 180); do vm "$PODMAN logs $SRCC 2>&1 | grep -q 'Setup has completed'" && break; sleep 5; done
-  db2c() { vm "$PODMAN exec -u 0 $SRCC su - db2inst1 -c \"$1\""; }   # db2c <command>: as the instance user
-  db2c "db2set DB2_4K_DEVICE_SUPPORT=ON && { db2stop force; db2start; } >/dev/null 2>&1; db2 create database LFCDB >/dev/null \
-    && mkdir -p ~/archive && db2 update db cfg for LFCDB using LOGARCHMETH1 DISK:\\\$HOME/archive >/dev/null && db2 backup db LFCDB to /dev/null >/dev/null" \
-    && db2c "db2 connect to LFCDB" >/dev/null 2>&1 || { echo "Db2: LFCDB wasn't created"; exit 2; }
-  # (archive logging leaves the database backup pending, refusing connections, until one backup: hence the backup)
-  # Debezium's management scripts (debezium-examples, tutorial/debezium-db2-init/db2server, pinned): the ASN control
-  # tables, ADDTABLE, and the UDF that starts the capture agent; dbsetup.sh compiles the UDF (bldrtn, gcc: in the
-  # image), binds the catalog for JDBC, backs up and restarts the database. Before it, lfc-source-datagen's settings
-  # for a fill (a package cache that doesn't shrink, more log files)
-  DB2X=${DB2_INIT_URL:-https://raw.githubusercontent.com/debezium/debezium-examples/8d0f2f0175483853f430cb1574631c2dc3332dcf/tutorial/debezium-db2-init/db2server}
-  vm "mkdir -p $RD/asncdc && cd $RD/asncdc && for f in asncdc.c asncdc_UDF.sql asncdcaddremove.sql asncdctables.sql dbsetup.sh; do curl -sfL -o \$f $DB2X/\$f || exit 1; done \
-    && $PODMAN exec -u 0 $SRCC mkdir -p /asncdctools/src && for f in *; do $PODMAN cp \$f $SRCC:/asncdctools/src/\$f || exit 1; done \
-    && $PODMAN exec -u 0 $SRCC sh -c 'chmod -R 755 /asncdctools && chown -R db2inst1 /asncdctools'" || { echo "Db2: Debezium's management scripts failed"; exit 2; }
-  db2c "db2 update db cfg for LFCDB using PCKCACHESZ 16384 LOGSECOND 200 >/dev/null; bash /asncdctools/src/dbsetup.sh LFCDB" > "$W/setup.out" 2>&1 \
-    || { echo "Db2 setup failed: $(grep -m2 -E 'SQL[0-9]{4}[NC]' "$W/setup.out")"; exit 2; }
-  # the client: sq.py in a container on the network, with ibm-db installed once
-  dg_copy @file || exit 2
-  vm "C=\$HOME/.cache/dbz-zerobus; mkdir -p \$C/pip; $PODMAN run -d --name $SQR --network $NET -v $RD/datagen:/dg:ro,Z -v $RD/datagen.pw:/pw:ro,Z \
-    -v \$C/pip:/root/.cache/pip:Z docker.io/library/python:3.12-slim sh -c 'pip install -q --disable-pip-version-check ibm-db && touch /tmp/ready && sleep infinity' >/dev/null" \
-    || { echo "Db2 client container failed"; exit 2; }
-  for _ in $(seq 1 60); do vm "$PODMAN exec $SQR test -f /tmp/ready" 2>/dev/null && break; sleep 5; done
-  # the capture agent, before any table goes into capture mode (Debezium's documented order: started, ADDTABLE,
-  # reinit; started after ADDTABLE, it finds 0 registrations and leaves them inactive), by itself: a detached exec
-  # as the instance user (the UDF that starts it, called through the driver, stays open with it and never answers)
-  ASN="capture_schema=asncdc capture_server=LFCDB"
-  vm "$PODMAN exec -d -u 0 $SRCC su - db2inst1 -c 'sqllib/bin/asncap $ASN'" >/dev/null || { echo "Db2: the capture agent didn't start"; exit 2; }
-  sleep 30
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; echo "CREATE SCHEMA $SRC_SCHEMA;" | src > "$W/ddl.out" 2>&1 && srcq < "$W/ddl.run" >> "$W/ddl.out" 2>&1 \
-      || { echo "Db2 setup of $SRC_SCHEMA failed: $(tail -3 "$W/ddl.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    [ "$EMPTY" = 1 ] || dgrun "" "fill.py db2 $SRC_SCHEMA --host db2 --user db2inst1 --database LFCDB --password-file /pw" > "$W/fill.out" 2>&1 \
-      || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    python3 -I "$HERE/sources/audit-triggers.py" --dialect db2 "$MODEL_YAML" | src > "$W/cdc.out" 2>&1 \
-      || { echo "Db2 audit triggers in $SRC_SCHEMA failed: $(tail -3 "$W/cdc.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    yq -r '.tables[].name' "$MODEL_YAML" | while read -r t; do printf "CALL ASNCDC.ADDTABLE('%s', '%s');\n" "$SRC_SCHEMA" "$(fold "$t")"; done | src >> "$W/cdc.out" 2>&1 \
-      || { echo "Db2 capture mode in $SRC_SCHEMA failed: $(tail -3 "$W/cdc.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-  done; use 1
-  # the capture agent was started before the tables were put into capture mode (see above); now it's told about
-  # them. T: its register's synch point, once it moved past the reinit (the low 8 bytes of a 16-byte LSN, as
-  # source.change_lsn's third part); nothing writes until the snapshot has been read
-  sleep 10; db2c "sqllib/bin/asnccmd $ASN reinit" > "$W/reinit.out" 2>&1
-  t0=; for _ in $(seq 1 30); do sleep 5
-    t=$(echo "SELECT HEX(SYNCHPOINT) AS sp FROM ASNCDC.IBMSNAP_REGISTER WHERE GLOBAL_RECORD = 'Y';" | src 2>/dev/null | tail -1)
-    case $t in ''|*[!0-9A-F]*) continue;; esac; [ -z "$t0" ] && { t0=$t; continue; }; [ "$t" != "$t0" ] && break; done
-  case $t in ''|*[!0-9A-F]*) echo "Db2: no capture synch point: $t ($(head -c 200 "$W/reinit.out"))"; exit 2;; esac
-  for i in $(seq 1 "$NSRC"); do TNS[$i]=$((16#${t: -15})); THLC[$i]="ASN synch point $t"; done
-  SRC_VERSION=$(echo "SELECT SERVICE_LEVEL FROM TABLE(SYSPROC.ENV_GET_INST_INFO()) AS t;" | src | tail -1 | cut -c1-80)
-  snap_select() { msel "$1" --side source --prefix "$MPFX"; }   # the rows now; at T they're in the snapT files
-elif [ "$SOURCE" = oracle ]; then
-  # Oracle Database Free: ARCHIVELOG and supplemental logging for LogMiner, and Debezium's user (sources/oracle-setup.sql,
-  # which restarts the instance). The password (letters and digits, as Oracle takes it unquoted too): a file on the
-  # host and the container's env; every user the test makes has it. A schema (user) per source in FREEPDB1
-  vm "umask 077; mkdir -p $RD/lfc && cat > $RD/lfc/sq.sh && chmod 755 $RD/lfc && chmod 644 $RD/lfc/sq.sh && P=P\$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9') && echo \$P > $RD/src.pw \
-    && echo ORACLE_PASSWORD=\$P > $RD/src.env && $PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC --network $NET \
-    --network-alias oracle --env-file $RD/src.env -v $RD/lfc:/lfc:ro,Z $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:1521") $SRC_IMAGE >/dev/null" \
-    < "$HERE/sources/oracle-sq.sh" || { echo "Oracle start failed"; exit 2; }
-  for _ in $(seq 1 120); do vm "$PODMAN logs $SRCC 2>&1 | grep -q 'DATABASE IS READY TO USE'" && break; sleep 5; done
-  sqo() { vm "$PODMAN exec -i $SRCC sh /lfc/sq.sh $1"; }   # sqo <user|sysdba|cdb>
-  OPW=$(vm "cat $RD/src.pw"); OSQL=$(cat "$HERE/sources/oracle-setup.sql")   # in bash, so the password is on no command line
-  echo "${OSQL//@PW@/$OPW}" | sqo cdb > "$W/setup.out" 2>&1 || { echo "Oracle setup failed: $(grep -m2 -E 'ORA-|SP2-' "$W/setup.out")"; exit 2; }
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; printf 'CREATE USER %s IDENTIFIED BY "%s" QUOTA UNLIMITED ON USERS;\nGRANT CREATE SESSION, CREATE TABLE, CREATE TRIGGER, CREATE SEQUENCE, CREATE PROCEDURE, CREATE VIEW TO %s;\n' \
-      "$SRC_DB" "$OPW" "$SRC_DB" | sqo sysdba > "$W/ddl.out" 2>&1 && srcq < "$W/ddl.run" >> "$W/ddl.out" 2>&1 \
-      || { echo "Oracle setup of $SRC_DB failed: $(grep -m2 -E 'ORA-|SP2-' "$W/ddl.out")"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    if [ "$EMPTY" = 1 ]; then dg_copy @file; else
-      dg_copy @file && dgrun "" "fill.py oracle $SRC_SCHEMA --host oracle --user $SRC_DB --database FREEPDB1 --password-file /pw" > "$W/fill.out" 2>&1 \
-        || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }; fi
-    src < "$HERE/sources/oracle-cdc.sql" > "$W/cdc.out" 2>&1 || { echo "Oracle change capture in $SRC_DB failed: $(grep -m2 -E 'ORA-|SP2-|PLS-' "$W/cdc.out")"; exit 2; }
-    # T: the database's SCN (silver's sequence: source.scn, each change's own); nothing writes until the snapshot has
-    # been read, so the snapshot is the state there; its rows for the history check are kept (snapT)
-    scn=$(echo 'SELECT current_scn FROM v$database;' | sqo sysdba | tail -1)
-    case $scn in ''|*[!0-9]*) echo "no SCN: $scn"; exit 2;; esac
-    TNS[$i]=$scn; THLC[$i]="SCN $scn"
-  done
-  SRC_VERSION=$(echo 'SELECT banner_full FROM v$version;' | sqo sysdba | sed -n 2p | cut -c1-80)
-  snap_select() { msel "$1" --side source --prefix "$MPFX"; }   # the rows now; at T they're in the snapT files
-elif [ "$SOURCE" = mssql ]; then
-  # SQL Server Agent runs CDC's capture jobs. The client script (no secret in it) readable by the container's user,
-  # mssql, though the run's files are 0600. The sa password (upper, lower, a digit and a symbol, as SQL Server
-  # requires): a file on the host and the container's env, off every command line
-  vm "umask 077; mkdir -p $RD/lfc && cat > $RD/lfc/sq.sh && chmod 755 $RD/lfc && chmod 644 $RD/lfc/sq.sh && P=Aa1!\$(head -c 18 /dev/urandom | base64 | tr -d '/+=') && echo \$P > $RD/src.pw \
-    && printf 'ACCEPT_EULA=Y\nMSSQL_PID=Developer\nMSSQL_AGENT_ENABLED=true\nMSSQL_SA_PASSWORD=%s\n' \$P > $RD/src.env \
-    && $PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC --network $NET --network-alias mssql --env-file $RD/src.env \
-    -v $RD/lfc:/lfc:ro,Z $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:1433") $SRC_IMAGE >/dev/null" < "$HERE/sources/mssql-sq.sh" \
-    || { echo "SQL Server start failed"; exit 2; }
-  sqm() { vm "$PODMAN exec -i $SRCC sh /lfc/sq.sh master"; }
-  for _ in $(seq 1 60); do echo 'SELECT 1;' | sqm >/dev/null 2>&1 && break; sleep 3; done
-  echo 'SELECT 1;' | sqm > "$W/ready.out" 2>&1 || { echo "SQL Server doesn't answer: $(head -c 200 "$W/ready.out")"; exit 2; }
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    # the first exec into a new container has dropped its attach once ("connection reset by peer"): retried, and safe
-    # to repeat
-    T0=$SECONDS; for _ in 1 2 3; do echo "IF DB_ID(N'$SRC_DB') IS NULL CREATE DATABASE [$SRC_DB];" | sqm > "$W/ddl.out" 2>&1 && break; sleep 5; done
-    echo "SELECT 1;" | src >/dev/null 2>>"$W/ddl.out" && srcq < "$W/ddl.run" >> "$W/ddl.out" 2>&1 \
-      || { echo "SQL Server setup of $SRC_DB failed: $(head -c 300 "$W/ddl.out")"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    if [ "$EMPTY" = 1 ]; then dg_copy @file; else fill mssql 1433 sa @file dbo || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }; fi
-    src < "$HERE/sources/mssql-cdc.sql" > "$W/cdc.out" 2>&1 || { echo "SQL Server CDC in $SRC_DB failed: $(head -c 300 "$W/cdc.out")"; exit 2; }
-    # T: the log's last LSN (silver's sequence: source.change_lsn, file:offset:slot in hex); nothing writes until the
-    # snapshot has been read, so the snapshot is the state there; its rows for the history check are kept (snapT)
-    lsn=$(echo 'SELECT MAX([Current LSN]) AS lsn FROM sys.fn_dblog(NULL, NULL);' | src | tail -1)
-    IFS=: read -r l1 l2 l3 <<< "$lsn"; case $l1$l2$l3 in ''|*[!0-9a-fA-F]*) echo "no log LSN in $SRC_DB: $lsn"; exit 2;; esac
-    TNS[$i]=$((16#$l1 * 281474976710656 + 16#$l2 * 65536 + 16#$l3)); THLC[$i]="log LSN $lsn"
-  done
-  SRC_VERSION=$(echo "SELECT CONCAT('SQL Server ', CAST(SERVERPROPERTY('ProductVersion') AS VARCHAR(32)), ' ', CAST(SERVERPROPERTY('Edition') AS VARCHAR(64)));" | src | tail -1 | cut -c1-80)
-  snap_select() { msel "$1" --side source --prefix "$MPFX"; }   # the rows now; at T they're in the snapT files
-elif [ "$SOURCE" = pg ]; then
-  # logical decoding (wal_level=logical), a slot and a sender per database; TLS with the image's self-signed (snakeoil)
-  # certificate, which clients trust with sslmode=require (the socket psql inside the container needs none). The password: a file on the host and the
-  # container's env (the fill, the UC connection and Debezium read the file), off every command line
-  vm "umask 077; mkdir -p $RD && P=\$(head -c 18 /dev/urandom | base64 | tr -d '/+=') && echo \$P > $RD/src.pw && echo POSTGRES_PASSWORD=\$P > $RD/src.env \
-    && $PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC --network $NET --network-alias postgres --env-file $RD/src.env \
-    $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:5432") $SRC_IMAGE -c wal_level=logical -c max_replication_slots=$((NSRC + 4)) \
-    -c max_wal_senders=$((NSRC + 4)) -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
-    -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null" || { echo "PostgreSQL start failed"; exit 2; }
-  for _ in $(seq 1 60); do vm "$PODMAN exec $SRCC pg_isready -U postgres -h 127.0.0.1" >/dev/null 2>&1 && break; sleep 2; done
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; vm "$PODMAN exec $SRCC psql -U postgres -q -c 'CREATE DATABASE $SRC_DB'" >/dev/null && echo "CREATE SCHEMA $SRC_DB;" | src >/dev/null \
-      && srcq < "$W/ddl.run" >/dev/null || { echo "PostgreSQL setup of $SRC_DB failed"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    [ "$EMPTY" = 1 ] || fill postgres 5432 postgres @file "$SRC_DB" || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    cdc_sql "$SRC_DB" "$i" | src >/dev/null || { echo "PostgreSQL change capture in $SRC_DB failed"; exit 2; }
-    # T: the slot's consistent point, an LSN (silver's sequence: every later change has a larger one). Nothing writes
-    # until the snapshot has been read, so the snapshot is the state there; PostgreSQL can't read as of an earlier
-    # point, so the rows at T for the history check are kept with it (snapT files)
-    lsn=$(echo "SELECT confirmed_flush_lsn::TEXT || ' ' || (confirmed_flush_lsn - '0/0'::pg_lsn)::BIGINT FROM pg_replication_slots WHERE slot_name = 'dbz_slot_$i';" | src | tail -1)
-    TNS[$i]=${lsn#* }; THLC[$i]="slot dbz_slot_$i at LSN ${lsn%% *}"
-    case ${TNS[$i]} in ''|*[!0-9]*) echo "no LSN for the slot dbz_slot_$i: $lsn"; exit 2;; esac
-  done
-  SRC_VERSION=$(echo 'SELECT version();' | src | tail -1 | cut -c1-80)
-  snap_select() { msel "$1" --side source --prefix "$MPFX"; }   # the rows now; at T they're in the snapT files
 else
-  # --secure: TLS (single node: yugabyted makes the certificates) and authentication, the yugabyte user's password
-  # from YSQL_PASSWORD. The password: a file on the host and the container's env, off every command line, as pg's
-  vm "umask 077; mkdir -p $RD && P=\$(head -c 18 /dev/urandom | base64 | tr -d '/+=') && echo \$P > $RD/src.pw && echo YSQL_PASSWORD=\$P > $RD/src.env \
-    && printf 'PGPASSWORD=%s\nPGSSLMODE=require\n' \$P > $RD/src.pgenv \
-    && $PODMAN network create $NET >/dev/null && $PODMAN run -d --name $SRCC --network $NET --network-alias yugabytedb --env-file $RD/src.env \
-    $([ "$SCHEMA_VIA" = connection ] && echo "-p $SRC_PORT:5433") $SRC_IMAGE bin/yugabyted start --background=false --secure --advertise_address=yugabytedb >/dev/null" || { echo "YugabyteDB start failed"; exit 2; }
-  for _ in $(seq 1 60); do vm "$PODMAN exec --env-file $RD/src.pgenv $SRCC bin/ysqlsh -h yugabytedb -U yugabyte -c 'SELECT 1'" >/dev/null 2>&1 && break; sleep 3; done
-  for i in $(seq 1 "$NSRC"); do use "$i"
-    T0=$SECONDS; vm "$PODMAN exec --env-file $RD/src.pgenv $SRCC bin/ysqlsh -h yugabytedb -U yugabyte -c 'CREATE DATABASE $SRC_DB'" >/dev/null && echo "CREATE SCHEMA $SRC_DB;" | src >/dev/null \
-      && srcq < "$W/ddl.run" >/dev/null || { echo "YugabyteDB setup of $SRC_DB failed"; exit 2; }
-    echo "$SRC_DB: $NT tables created in $((SECONDS - T0))s"
-    [ "$EMPTY" = 1 ] || fill yugabytedb 5433 yugabyte @file "$SRC_DB" || { echo "fill of $SRC_DB failed: $(tail -3 "$W/fill.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-    cdc_sql "$SRC_DB" "$i" | src >/dev/null || { echo "YugabyteDB setup of $SRC_DB failed"; exit 2; }
-    # T: the slot's consistent snapshot, a hybrid time (microseconds << 12). Debezium streams from the slot, with no
-    # snapshot of its own; the dump reads as of T with yb_read_time.
-    ht=$(echo "SELECT yb_restart_commit_ht FROM pg_replication_slots WHERE slot_name = 'dbz_slot_$i';" | src | tail -1)
-    TUS[$i]=$((ht >> 12)); TNS[$i]=$((TUS[i] * 1000)); THLC[$i]="slot dbz_slot_$i, hybrid time $ht (${TUS[$i]} us)"
-  done
-  SRC_VERSION=$(echo 'SELECT version();' | src | tail -1 | cut -c1-80)
-  snap_select() { printf 'SET yb_read_time TO %s;\n%s\nRESET yb_read_time;\n' "$T_US" "$(msel "$1" --side source --prefix "$SRC_DB")"; }
+  ENGINE=$(case $SOURCE in (pg) echo postgres;; (mssql) echo sqlserver;; (crdb) echo cockroachdb;; (yb) echo yugabytedb;; (*) echo "$SOURCE";; esac)
+  (cd "$HERE" && "$PY" -m zerobus_debezium.source --catalog "$CATALOG" --engine "$ENGINE" \
+    --model "$MODEL" --nsrc "$NSRC" --sf "$SF" $([ "$EMPTY" = 1 ] && echo --empty) --schema-via "$SCHEMA_VIA" --src-port "$SRC_PORT" \
+    --src-image "$SRC_IMAGE" --podman "$PODMAN" $([ -n "${LIMA:-}" ] && echo "--lima $LIMA" || echo "--vm-ip $VM_IP") --vm-user "${VM_USER:-azureuser}" \
+    --ssh-key "${SSH_KEY:-$HOME/.ssh/lfc_test_rsa}" --prefix "$PREFIX" --rounds "$ROUNDS" --sink "$SINK" --silver "$SILVER" --phase "$PHASE" \
+    --bronze "$BRONZE" --snap "$SNAP" --on-drift "$ON_DRIFT" --fks "$FKS" --epoch "$E" --model-yaml "$MODEL_YAML" --work "$W") || exit 2
+  # T per source, read by Python: its integers are exact (jq before 1.7 rounds those above 2^53: CockroachDB's ns)
+  while IFS=$'\x1f' read -r i tns thlc tus; do TNS[$i]=$tns; THLC[$i]=$thlc; TUS[$i]=$tus; done < <("$PY" -c 'import json, sys
+for d in json.load(open(sys.argv[1]))["dbs"]:
+    print(d["i"], "" if d["t_ns"] is None else d["t_ns"], d["t_hlc"], "" if d["t_us"] is None else d["t_us"], sep="\x1f")' "$W/run.json")   # not a tab: read merges empty fields
+  SRC_VERSION=$(jq -r '.version' "$W/run.json")
 fi
+NT=$(yq '.tables | length' "$MODEL_YAML")
+use 1
+# snap_select <table>: its rows at T in the current source, rendered as model-sql.py renders them (header row first)
+case $SOURCE in
+  # CockroachDB reads as of T (the clause in a variable: bash 5.2 doesn't expand $T_HLC inside quotes in a replacement)
+  crdb) snap_select() { local s a=" AS OF SYSTEM TIME '$T_HLC' ORDER BY "; s=$(msel "$1" --side source --prefix "$SRC_DB"); echo "${s/ ORDER BY /$a}"; };;
+  yb) snap_select() { printf 'SET yb_read_time TO %s;\n%s\nRESET yb_read_time;\n' "$T_US" "$(msel "$1" --side source --prefix "$SRC_DB")"; };;
+  mysql) ;;   # its snapshot comes after the producers start (take_snapshot, below)
+  *) snap_select() { msel "$1" --side source --prefix "$MPFX"; };;   # the rows now; at T they're in the snapT files
+esac
 FILLED=; for i in $(seq 1 "$NSRC"); do use "$i"; f=$(filled); FILLED="$FILLED${FILLED:+; }$SRC_DB: $f"
   [ "$(wc -l < "$W/counts-$i.tsv" | tr -d ' ')" = "$NT" ] || { claim model-fill FAIL "$SRC_DB: rows counted in $(wc -l < "$W/counts-$i.tsv" | tr -d ' ') of $NT tables"; exit 1; }
   [ "$EMPTY" = 1 ] && { awk -F'\t' '$2 != 0 {exit 1}' "$W/counts-$i.tsv" || { claim model-fill FAIL "EMPTY=1, but $SRC_DB has rows: $f"; exit 1; }; continue; }
@@ -665,11 +435,9 @@ use 1
 # the tables: every base table in the source schema (but the audit table, the history check's truth), so nothing below
 # names one; the model decides what they are (the same in every source). CockroachDB's client connects to defaultdb, so
 # it reads <db>.information_schema; YugabyteDB's connects to the model's database
-[ "$SOURCE" = oracle ] && TABLES=$(echo "SELECT table_name FROM user_tables WHERE table_name NOT LIKE 'LFC\\_%' ESCAPE '\\' ORDER BY 1;" | src | tail -n +2 | tr '\n' ' ' | sed 's/ $//')
-[ "$SOURCE" = db2 ] && TABLES=$(echo "SELECT tabname FROM syscat.tables WHERE tabschema = '$SRC_SCHEMA' AND type = 'T' AND tabname NOT LIKE 'LFC%' ORDER BY 1;" | src | tail -n +2 | tr '\n' ' ' | sed 's/ $//')
-[ "$SOURCE" = informix ] && TABLES=$(echo "SELECT tabname FROM systables WHERE tabid >= 100 AND tabtype = 'T' AND tabname NOT LIKE 'lfc%' ORDER BY 1;" | src | tail -n +2 | tr '\n' ' ' | sed 's/ $//')
-[ "$SOURCE" = oracle ] || [ "$SOURCE" = db2 ] || [ "$SOURCE" = informix ] || TABLES=$(echo "SELECT table_name FROM $([ "$SOURCE" = crdb ] && echo "$SRC_DB.")information_schema.tables WHERE table_schema = '$SRC_SCHEMA' AND table_type = 'BASE TABLE' AND table_name NOT IN ('audit', 'systranschemas') ORDER BY 1;" \
+if [ -n "$APP" ]; then TABLES=$(echo "SELECT table_name FROM information_schema.tables WHERE table_schema = '$SRC_SCHEMA' AND table_type = 'BASE TABLE' AND table_name NOT IN ('audit', 'systranschemas') ORDER BY 1;" \
   | src | tail -n +2 | tr '\n' ' ' | sed 's/ $//')
+else TABLES=$(jq -r '.tables | join(" ")' "$W/run.json"); fi
 [ -n "$TABLES" ] || { echo "no tables in $SRC_SCHEMA"; exit 2; }
 NODEDUP=$(fold "$NODEDUP")   # as the source names it (Oracle: upper case)
 # HS: the SCD type 2 tables' suffix, _history unless a source table has that name already (TPC-E's holding_history)
@@ -679,13 +447,13 @@ HS=$(echo "$TABLES" | tr ' A-Z' '\na-z' | awk '{t[$0]} END {for (x in t) if ((x 
 DS=${DBZ_SHARDS:-1}; [ "$DS" -gt 1 ] && { [ "$SOURCE" = crdb ] && [ "$SINK" = zerobus ] || { echo "DBZ_SHARDS: CockroachDB with Debezium Server only (YugabyteDB would need a slot per shard)"; exit 2; }; }
 if [ -n "$PLACEMENT" ]; then   # the placement's servers: table -> server index; every group's servers in one numbering
   echo "$TABLES" | tr ' ' '\n' > "$W/tables.txt"
-  python3 -I "$HERE/placement.py" "$PLACEMENT" "$W/tables.txt" > "$W/placement.tsv" || exit 2
+  "$PY" -I "$HERE/placement.py" "$PLACEMENT" "$W/tables.txt" > "$W/placement.tsv" || exit 2
   [ "$(awk -F'\t' '$4 == "pipeline" {g[$2]} END {print length(g)}' "$W/placement.tsv")" -le 1 ] \
     || { echo "PLACEMENT: one pipeline group so far (each pipeline would define schema_drift, and gold)"; exit 2; }
   cut -f1,5 "$W/placement.tsv" > "$W/dbz-shard.tsv"; DS=$(awk -F'\t' '$2 + 1 > n {n = $2 + 1} END {print n}' "$W/dbz-shard.tsv")
   [ "$DS" -gt 1 ] && { [ "$SOURCE" = crdb ] && [ "$SINK" = zerobus ] || { echo "PLACEMENT: several servers with CockroachDB and Debezium Server only"; exit 2; }; }
 else
-echo "$TABLES" | tr ' ' '\n' | python3 -I -c "import sys, zlib; [print(t + '\t' + str(zlib.crc32(t.encode()) % $DS)) for t in sys.stdin.read().split()]" > "$W/dbz-shard.tsv"
+echo "$TABLES" | tr ' ' '\n' | "$PY" -I -c "import sys, zlib; [print(t + '\t' + str(zlib.crc32(t.encode()) % $DS)) for t in sys.stdin.read().split()]" > "$W/dbz-shard.tsv"
 fi
 place() { awk -F'\t' -v t="$1" -v c="$2" '$1 == t {print $c; exit}' "$W/placement.tsv" 2>/dev/null; }   # place <table> <column>
 include() { awk -F'\t' -v k="${1:-}" -v s="$([ "$SOURCE" = informix ] && echo "$SRC_DB.")$SRC_SCHEMA" 'k == "" || $2 == k {printf "%s%s.%s", (n++ ? "," : ""), s, $1}' "$W/dbz-shard.tsv"; }   # Informix: database.owner.table
@@ -708,7 +476,7 @@ tsv_of() {
 # "PRIMARY KEY (id ASC)" or its typed literals ('none':::STRING), so the key order and the casts go; nor is
 # CockroachDB's hidden rowid, the key of a table without one, a column of the model (the snapshot leaves it out too).
 dump_schema() {
-  # MySQL with a model: the audit table the triggers write (sources/audit-triggers.py) is no table of the model
+  # MySQL with a model: the audit table the triggers write (zerobus_debezium.audit) is no table of the model
   [ "$SOURCE" = mysql ] && { collect_schema "$W/schema-$I.yaml" || { cp "$W/collect.err" "$W/schema.err"; return 1; }
     [ -z "$APP" ] && yq -i 'del(.tables[] | select(.name == "audit"))' "$W/schema-$I.yaml"; tsv_of "$W/schema-$I.yaml" > "$W/schema-$I.tsv"; return; }
   # SQL Server: the model it was made from (ddl.py's DDL, unchanged with ROUNDS=3), with DATETIME2's and TIME's default
@@ -799,7 +567,7 @@ schemas() {
   [ $ok = 0 ] || return 1
   rm -rf "${W:?}/changed"; : > "$W/changed.txt"
   [ "${1:-}" = evolve ] && { cp "$W/schema.yaml" "$W/schema-before.yaml"; cur="--current $W/schema-before.yaml --changed-dir $W/changed"; }
-  python3 -I "$HERE/schema-union.py" $(for i in $(seq 1 "$NSRC"); do echo "$W/schema-$i.yaml"; done) $cur > "$W/schema.yaml" 2>"$W/changed.txt" \
+  "$PY" -I "$HERE/schema-union.py" $(for i in $(seq 1 "$NSRC"); do echo "$W/schema-$i.yaml"; done) $cur > "$W/schema.yaml" 2>"$W/changed.txt" \
     || { cat "$W/changed.txt" > "$W/schema.err"; return 1; }
   tsv_of "$W/schema.yaml" > "$W/schema.tsv"
 }
@@ -1353,7 +1121,7 @@ if [ "$PHASE" -ge 2 ]; then
   PLAN=${PLAN:-$([ -n "$APP" ] && echo auto || echo none)}; PLANDIR=$HERE/../../cdc-table-plan
   case $PLAN in none) ;;
     auto) RV=$PLANDIR/truth/$MODEL.yaml; [ -f "$RV" ] || RV=schema
-          python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --review "$RV" > "$W/_plan.yaml" 2>"$W/plan.err" \
+          "$PY" -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --review "$RV" > "$W/_plan.yaml" 2>"$W/plan.err" \
             || { echo "classify.py failed: $(head -c 300 "$W/plan.err")"; exit 2; };;
     *) cp "$PLAN" "$W/_plan.yaml" || exit 2;; esac
   if [ "$PLAN" != none ]; then dbx fs cp "$W/_plan.yaml" "dbfs:$VOL/_plan.yaml" --overwrite >/dev/null || { echo "_plan.yaml upload failed"; exit 2; }
@@ -1390,7 +1158,7 @@ if [ "$PHASE" -ge 2 ]; then
          ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name AND k.column_name = c.column_name
        WHERE c.table_schema = '$SRC_SCHEMA' AND c.table_name <> 'audit'$([ "$SOURCE" = crdb ] && echo " AND c.is_hidden = 'NO'")\")
      ORDER BY 1, 2" > "$W/schema-$I.tsv" 2>"$W/schema.err" && [ -s "$W/schema-$I.tsv" ] \
-     && python3 -I "$HERE/schema-tsv-to-canonical.py" "$W/schema-$I.tsv" "$SRC_NAME $SRC_VERSION, $SRC_DB's information_schema through the UC connection $CONN" > "$W/schema-$I.yaml"; }
+     && "$PY" -I "$HERE/schema-tsv-to-canonical.py" "$W/schema-$I.tsv" "$SRC_NAME $SRC_VERSION, $SRC_DB's information_schema through the UC connection $CONN" > "$W/schema-$I.yaml"; }
   if schemas; then
     claim schema-from-connection PASS "remote_query on a POSTGRESQL connection, each source, then schema-union.py: $(brief)"
   else claim schema-from-connection FAIL "$(cut -c1-300 "$W/schema.err")"; exit 1; fi
@@ -1400,7 +1168,7 @@ if [ "$PHASE" -ge 2 ]; then
   if [ "$SNAP" = qbc ]; then T0=$SECONDS
     for i in $(seq 1 "$NSRC"); do use "$i"
       q "CREATE SCHEMA IF NOT EXISTS \`$CATALOG\`.${S}_snap$i COMMENT 'QBC snapshot of source $i (debezium-zerobus.sh run $E)'" >/dev/null || exit 2
-      python3 -I "$HERE/../../lfc-change-source/scripts/lfc_change_source/qbc.py" --profile "$PROFILE" --name "$PREFIX-$SOURCE-snap-$E-$i" \
+      "$PY" -I "$HERE/../../lfc-change-source/scripts/lfc_change_source/qbc.py" --profile "$PROFILE" --name "$PREFIX-$SOURCE-snap-$E-$i" \
         --connection "$CONN" --catalog "$CATALOG" --schema "${S}_snap$i" --source-catalog "$SRC_DB" --source-schema "$SRC_SCHEMA" \
         --schema-tsv "$W/schema-$i.tsv" > "$W/qbc-$i.json" 2>"$W/qbc-$i.err" \
         || { claim snapshot-qbc FAIL "source $i: $(cat "$W/qbc-$i.json" "$W/qbc-$i.err" | tail -3 | cut -c1-300)"; exit 1; }
@@ -1415,7 +1183,7 @@ if [ "$PHASE" -ge 2 ]; then
   for i in $(seq 1 "$NSRC"); do q "CREATE SCHEMA IF NOT EXISTS \`$CATALOG\`.${S}_snap$i COMMENT 'Snapshot of source $i (debezium-zerobus.sh run $E)'" >/dev/null || exit 2
     SNAP_SCHEMAS+=("${S}_snap$i"); SRCS+=(--source "${DESTP[$i]}=$CATALOG.${S}_snap$i=$W/schema-$i.yaml"); done
   CSVJ=$(case $SOURCE in (mysql) echo '{"nullValue": "\\N", "escape": "\\", "multiLine": "true"}';; (mssql|oracle|db2|informix) echo '{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}';; (*) echo '{}';; esac)
-  python3 -I "$HERE/snapshot-intake.py" --profile "$PROFILE" --warehouse "$WAREHOUSE" --mode "$([ "$SNAP" = qbc ] && echo table || echo files)" \
+  "$PY" -I "$HERE/snapshot-intake.py" --profile "$PROFILE" --warehouse "$WAREHOUSE" --mode "$([ "$SNAP" = qbc ] && echo table || echo files)" \
     --volume "$VOL" --format "$SNAP_FMT" --csv "$CSVJ" $([ "$SOURCE" = mysql ] && echo --binhex) ${SRCS[@]+"${SRCS[@]}"} --out "$W/_snapshot.tsv" \
     > "$W/intake.jsonl" 2>"$W/intake.err" && dbx fs cp "$W/_snapshot.tsv" "dbfs:$VOL/_snapshot.tsv" --overwrite >/dev/null \
     || { claim snapshot-contract FAIL "$(tail -3 "$W/intake.err" | cut -c1-300)"; exit 1; }
@@ -1546,7 +1314,7 @@ if [ "$PHASE" -ge 2 ]; then
   # what was created, drawn (lfc-pipeline-diagram): the model, the source and its capture, the producer, Zerobus and bronze;
   # to stderr and $W/diagram.md; it never fails the run (DIAGRAM=0 skips it)
   if [ "${DIAGRAM:-1}" = 1 ]; then
-    DG=(python3 "$HERE/../../lfc-pipeline-diagram/scripts/pipeline-diagram.py" --ingest zerobus
+    DG=("$PY" "$HERE/../../lfc-pipeline-diagram/scripts/pipeline-diagram.py" --ingest zerobus
       --engine "$(case $SOURCE in crdb) echo cockroachdb;; yb) echo yugabytedb;; pg) echo postgresql;; mssql) echo sqlserver;; *) echo "$SOURCE";; esac)"
       --bronze "$(for l in $LOGS; do printf '%s,' "$CATALOG.$S.$l"; done | sed 's/,$//')"
       --producer "$([ "$SINK" = kafka ] && echo 'Kafka Connect (Zerobus sink)' || echo 'Debezium Server (Zerobus sink)')"
@@ -1636,9 +1404,9 @@ if [ "$PHASE" -ge 2 ]; then
     local e p a=("$W/schema.yaml" --target "$CATALOG.$S" --history-suffix "$HS")
     [ -f "$W/_plan.yaml" ] && a+=(--plan "$W/_plan.yaml"); [ "$NSRC" -gt 1 ] && a+=(--source-key)
     for p in 1 2 3 4; do
-      e=$(q "$(python3 -I "$HERE/fk-actions.py" "${a[@]}" --count)" 2>>"$W/fk.err" | awk -F'\t' '$2 > 0 {printf "%s%s", (n++ ? "," : ""), $1}')
+      e=$(q "$("$PY" -I "$HERE/fk-actions.py" "${a[@]}" --count)" 2>>"$W/fk.err" | awk -F'\t' '$2 > 0 {printf "%s%s", (n++ ? "," : ""), $1}')
       [ -z "$e" ] && return 0
-      python3 -I "$HERE/fk-actions.py" "${a[@]}" --edges "$e" | while IFS= read -r x; do q "$x" >/dev/null 2>>"$W/fk.err" || echo "fk-actions: a statement failed: $(tail -c 200 "$W/fk.err")" >&2; done
+      "$PY" -I "$HERE/fk-actions.py" "${a[@]}" --edges "$e" | while IFS= read -r x; do q "$x" >/dev/null 2>>"$W/fk.err" || echo "fk-actions: a statement failed: $(tail -c 200 "$W/fk.err")" >&2; done
       echo "fk-actions pass $p: foreign keys $e had rows to change" | tee -a "$W/fk.log" >&2
     done; }
   # rows_src <table> / rows_dbx <table> [where]: the current source's rows of the table, on the source and in silver
@@ -1659,7 +1427,7 @@ if [ "$PHASE" -ge 2 ]; then
   cmp_hist() { # every version of one source's keys, against that source's own history from T (feed-<i>.tsv)
     if [ -f "$W/snapT-$I-$1.tsv" ]; then cp "$W/snapT-$I-$1.tsv" "$W/snap-$I-$1.tsv"; else snap_select "$1" | src > "$W/snap-$I-$1.tsv"; fi
     q "$(msel "$1" --side databricks --prefix "$T" --from "$2" --where "_source = '$DEST_PREFIX'" --order __START_AT)" > "$W/hist-$I-$2.tsv"
-    python3 -I "$CHECK" "$W/schema-$I.tsv" "$1" "$W/snap-$I-$1.tsv" "$W/feed-$I.tsv" "$W/hist-$I-$2.tsv" 2>&1; }
+    "$PY" -I "$CHECK" "$W/schema-$I.tsv" "$1" "$W/snap-$I-$1.tsv" "$W/feed-$I.tsv" "$W/hist-$I-$2.tsv" 2>&1; }
   history() { # history <table> <history table> <claim|observe>: every version, against the source's own history from T
     keyed "$1" || return 0
     if [ "$3" = observe ]; then use 1; observe "history-$2" "versions expected, in silver, keys that differ ($SRC_DB): $(cmp_hist "$1" "$2")"
@@ -1681,7 +1449,7 @@ if [ "$PHASE" -ge 2 ]; then
     # SILVER=merge keeps each row's sequence, _seq, in <t> (AUTO CDC keeps it hidden), and its event's, _idem, in the history
     awk -F'\t' -v hs="$HS" -v m="$SILVER" '{c[$1] = c[$1] "," tolower($3); if ($5 == 1) key[$1]} END {for (t in c) {print t "\t" substr(c[t], 2) ",_source" (m == "merge" && (t in key) ? ",_seq" : "");
       if (t in key) print t hs "\t" substr(c[t], 2) ",_source,__end_at,__start_at" (m == "merge" ? ",_idem" : "")}}' "$W/schema.tsv" \
-      | python3 -I -c 'import sys; [print(t.lower() + "\t" + ",".join(sorted(c.split(",")))) for t, c in (l.rstrip("\n").split("\t") for l in sys.stdin)]' | LC_ALL=C sort > "$W/want.tsv"
+      | "$PY" -I -c 'import sys; [print(t.lower() + "\t" + ",".join(sorted(c.split(",")))) for t, c in (l.rstrip("\n").split("\t") for l in sys.stdin)]' | LC_ALL=C sort > "$W/want.tsv"
     # silver's schemas: the run's, and with SPLIT=1 its <S>_s<k> (a table's name is unique across them; the state
     # tables, _cdc_*, are in each, and no check looks at them)
     local sch="table_schema RLIKE '^${S}(_s[0-9]+)?\$'"
@@ -1787,9 +1555,9 @@ if [ "$PHASE" -ge 2 ]; then
       for f in "$W"/dgq.*; do
         while [ "$(jobs -r | wc -l)" -ge 4 ]; do sleep 1; done
         ( a=$(awk -F'\t' '$2 != "scd2" {printf "%s%s", (n++ ? "," : ""), $1}' "$f"); h=$(awk -F'\t' '$2 == "scd2" {printf "%s%s", (n++ ? "," : ""), $1}' "$f")
-          { [ -n "$a" ] && python3 -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$a" --where "_source = '$DEST_PREFIX'"
+          { [ -n "$a" ] && "$PY" -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$a" --where "_source = '$DEST_PREFIX'"
             [ -n "$a" ] && [ -n "$h" ] && printf ' UNION ALL '
-            [ -n "$h" ] && python3 -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$h" --where "_source = '$DEST_PREFIX' AND __END_AT IS NULL"; } > "$f.sql"
+            [ -n "$h" ] && "$PY" -I "$HERE/model-sql.py" "$W/schema.yaml" digest --side databricks --prefix "$T" --dialect "$SQLD" --tables "$h" --where "_source = '$DEST_PREFIX' AND __END_AT IS NULL"; } > "$f.sql"
           Q=$(cat "$f.sql") sql > "$f.out" 2>"$f.err" ) &
       done; wait
       cat "$W"/dgq.*.err | grep -q . && { echo "silver digest failed: $(cat "$W"/dgq.*.err | head -c 300)"; return 1; }
@@ -1842,7 +1610,7 @@ if [ "$PHASE" -ge 2 ]; then
     [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] || { observe plan-diff "no table to edit: append ${a:-none}, dimension ${b:-none}, fact ${c:-none} (with rows)"; return; }
     A=$a B=$b C=$c yq -i '.tables[strenv(A)].silver = ["scd1"] | .tables[strenv(B)].silver = ["scd1"] | .tables[strenv(C)].silver = ["scd1", "scd2"]
       | .tables[strenv(A)].decided_by = "customer" | .tables[strenv(B)].decided_by = "customer" | .tables[strenv(C)].decided_by = "customer"' "$W/_plan.yaml"
-    dj=$(python3 -I "$PLANDIR/scripts/plan.py" diff "$W/plan-before.yaml" "$W/_plan.yaml" --schema "$W/schema.yaml" --json); rc=$?
+    dj=$("$PY" -I "$PLANDIR/scripts/plan.py" diff "$W/plan-before.yaml" "$W/_plan.yaml" --schema "$W/schema.yaml" --json); rc=$?
     observe plan-diff "edit: ${a:-?} append -> scd1, ${b:-?} scd2 dropped, ${c:-?} scd2 added; plan.py diff (exit $rc): $(echo "$dj" | yq -p json -r '.actions[] | .action + " " + .target' | paste -sd';' -)"
     rf=$(echo "$dj" | yq -p json -o json -I0 '.refresh')
     [ "$(echo "$dj" | yq -p json -r '[.actions[] | .action + " " + .target] | sort | join(",")')" = "$(printf '%s\n' "add $c$HS" "drop $b$HS" "rebuild $a" | sort | paste -sd, -)" ] \
@@ -1872,7 +1640,7 @@ if [ "$PHASE" -ge 2 ]; then
     { echo "SET @db='${SDB[1]}';"; cat "$SRC_CATALOG/collect-activity-mysql.sql"; } | vm "$PODMAN exec -i $SRCC sh -c 'MYSQL_PWD=\$MYSQL_ROOT_PASSWORD exec mysql -uroot -N -B -r'" > "$W/activity.json" 2>/dev/null
     TR=$PLANDIR/truth/$MODEL.yaml; [ -f "$TR" ] || TR=schema   # an app's checked tables, else the schema's role: lines
     if [ -s "$W/activity.json" ]; then
-      observe plan-with-activity "relations only: $(python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --truth "$TR" 2>&1 | tail -1); with this run's activity: $(python3 -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --activity "$W/activity.json" --truth "$TR" 2>&1 | tail -1)"
+      observe plan-with-activity "relations only: $("$PY" -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --truth "$TR" 2>&1 | tail -1); with this run's activity: $("$PY" -I "$PLANDIR/scripts/classify.py" "$MODEL_YAML" --model "$MODEL" --activity "$W/activity.json" --truth "$TR" 2>&1 | tail -1)"
     fi
   elif [ "$ROUNDS" = 0 ]; then
     [ "$st" = COMPLETED ] && claim silver-update-1 PASS "the first update of $PIPES $([ "$SILVER" = merge ] && echo 'merge-silver.py job(s)' || echo 'pipeline(s)') over $NT source table(s): ${U1_S}s ($(cat "$W/update_s"))" \
@@ -1925,15 +1693,15 @@ if [ "$PHASE" -ge 2 ]; then
       if [ "$SOURCE" = crdb ]; then
         echo "EXPERIMENTAL CHANGEFEED FOR $(for t in $TABLES; do printf '%s."%s", ' "$SRC_DB" "$t"; done | sed 's/, $//') WITH updated, cursor = '$T_HLC';" \
           | vm "timeout ${FEED_SECONDS:-30} $PODMAN exec -i $SRCC cockroach sql --insecure --format=tsv" > "$W/feed-$i.tsv" 2>/dev/null
-      elif [ "$SOURCE" = informix ]; then   # lfc_audit (sources/audit-triggers.py's triggers), as JSON text
+      elif [ "$SOURCE" = informix ]; then   # lfc_audit (zerobus_debezium.audit's triggers), as JSON text
         echo "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM lfc_audit ORDER BY seq;" | src > "$W/feed-$i.tsv"
-      elif [ "$SOURCE" = db2 ]; then   # LFC_AUDIT (sources/audit-triggers.py's triggers), as JSON text
+      elif [ "$SOURCE" = db2 ]; then   # LFC_AUDIT (zerobus_debezium.audit's triggers), as JSON text
         echo "SELECT TBL, '', '{\"after\":' || COALESCE(ROW_DATA, 'null') || ',\"updated\":\"' || SEQ || '\"}' FROM LFC_AUDIT ORDER BY SEQ;" | src > "$W/feed-$i.tsv"
-      elif [ "$SOURCE" = mysql ]; then   # the audit table (sources/audit-triggers.py's triggers), as JSON text
+      elif [ "$SOURCE" = mysql ]; then   # the audit table (zerobus_debezium.audit's triggers), as JSON text
         echo "SELECT tbl, '', CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, '\"}') FROM audit ORDER BY seq;" | src > "$W/feed-$i.tsv"
-      elif [ "$SOURCE" = oracle ]; then   # LFC_AUDIT (sources/oracle-cdc.sql's triggers), as JSON text
+      elif [ "$SOURCE" = oracle ]; then   # LFC_AUDIT (zerobus_debezium.audit's triggers), as JSON text
         echo "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM lfc_audit ORDER BY seq;" | src > "$W/feed-$i.tsv"
-      elif [ "$SOURCE" = mssql ]; then   # the audit table (sources/mssql-cdc.sql's triggers), as below
+      elif [ "$SOURCE" = mssql ]; then   # the audit table (zerobus_debezium.audit's triggers), as below
         # as JSON text, NVARCHAR(4000): sqlcmd shows only 256 characters of a MAX value
         echo "SELECT tbl, '', CAST(CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, '\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;" | src > "$W/feed-$i.tsv"
       else   # the audit table, in the changefeed's form: table, key, \x hex of {"after": row, "updated": commit order}
@@ -1966,7 +1734,7 @@ if [ "$PHASE" -ge 2 ]; then
     # audit_redo <table>: MySQL's audit triggers name each column, so after a schema change they're made again from the
     # table as it is (a trigger naming a dropped column fails every change to the table: round 5's UPDATE did)
     audit_redo() { [ "$SOURCE" = mysql ] && [ -z "$APP" ] || return 0
-      collect_schema "$W/schema-now.yaml" && python3 -I "$HERE/sources/audit-triggers.py" --dialect mysql "$W/schema-now.yaml" --only "$1" --replace | src >/dev/null \
+      collect_schema "$W/schema-now.yaml" && (cd "$HERE" && "$PY" -m zerobus_debezium.audit --engine mysql "$W/schema-now.yaml" --only "$1" --replace) | src >/dev/null \
         || observe "audit-triggers-$1" "the audit triggers of $1 couldn't be made again after the schema change: $(head -c 200 "$W/collect.err")"; }
     # round 4, schema drift on one host: a column added on source 1 only (model-sql.py: lfc_r4 on the first table with
     # a key), with a default, then a change that sets it. ROUNDS=3 stops before it

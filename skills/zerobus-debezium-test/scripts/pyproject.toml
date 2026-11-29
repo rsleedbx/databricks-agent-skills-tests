@@ -8,7 +8,10 @@ dependencies = [
   "lfc-log-silver",
   "lfc-rest",
   "lfc-routing",
+  "lfc-source-cloud-vm",
   "lfc-source-contract",
+  "lfc-statschema",
+  "pyyaml",
 ]
 
 [project.scripts]

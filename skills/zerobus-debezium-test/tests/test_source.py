@@ -1,0 +1,193 @@
+"""zerobus_debezium.source offline, on a recorded VM: each engine's container, databases, fill, audit triggers, capture
+and T, in the shell's order, with no password on a command line.
+
+    python3 -m unittest skills/zerobus-debezium-test/tests/test_source.py
+"""
+import base64
+import io
+import os
+import re
+import tarfile
+import tempfile
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+
+from zerobus_debezium import names, settings, source  # noqa: E402
+
+MODEL = os.path.join(HERE, "..", "models", "shop.yaml")
+E = 1764400000
+
+
+class VM:
+    """A recorded VM: every (command, input), and an answer by what the command or its input asks."""
+
+    def __init__(self, answers=()):
+        self.calls, self.answers = [], list(answers)
+
+    def __call__(self, cmd, input=None):
+        self.calls.append((cmd, input))
+        text = f"{cmd}\n{input or ''}"
+        for pat, out in self.answers:
+            if re.search(pat, text):
+                return out() if callable(out) else out
+        if "information_schema.tables" in text or "user_tables" in text or "syscat.tables" in text \
+                or "systables" in text:
+            return "table_name\ncustomers\norders\n"
+        return ""
+
+    def index(self, pat):
+        return next(k for k, (c, i) in enumerate(self.calls) if re.search(pat, f"{c}\n{i or ''}"))
+
+    def has(self, pat):
+        return any(re.search(pat, f"{c}\n{i or ''}") for c, i in self.calls)
+
+
+def run(engine, *args, answers=()):
+    s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", engine, *args])
+    vm = VM(answers)
+    src = source.start(vm, s, names.of("rlee", engine, "shop", E), "CREATE TABLE customers (id INT);\n", MODEL,
+                       log=lambda m: None, sleep=lambda s: None)
+    return src, vm
+
+
+class Start(unittest.TestCase):
+    def test_postgres_in_the_shells_order(self):
+        src, vm = run("postgres", answers=[(r"confirmed_flush_lsn", "lsn\n0/16B3D80 23805312\n"),
+                                           (r"SELECT version", "version\nPostgreSQL 16.4\n")])
+        start = vm.calls[0][0]
+        self.assertIn(f"network create rlee-pg-dbz-{E}", start)
+        self.assertIn(f"--network-alias postgres --env-file /tmp/dbz-rlee-pg-{E}/src.env -p 30026:5432 ", start)
+        self.assertIn("-c max_replication_slots=5", start)                       # nsrc + 4
+        order = [vm.index(p) for p in (r"pg_isready", r"CREATE DATABASE shop1", r"CREATE TABLE customers",
+                                       r"python /dg/fill.py pg shop1", r"CREATE TABLE shop1.audit",
+                                       r"CREATE PUBLICATION dbz_pub",
+                                       r"pg_create_logical_replication_slot\('dbz_slot_1'",
+                                       r"confirmed_flush_lsn")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("SET search_path TO shop1;", vm.calls[vm.index(r"CREATE TABLE customers")][1])   # srcq
+        db = src.dbs[0]
+        self.assertEqual((db.t_ns, db.t_hlc), (23805312, "slot dbz_slot_1 at LSN 0/16B3D80"))
+        self.assertEqual((src.tables, src.version), (["customers", "orders"], "PostgreSQL 16.4"))
+
+    def test_no_password_on_a_command_line(self):
+        _, vm = run("oracle", answers=[(r"^cat .*/src.pw", "Psecret1\n"), (r"current_scn", "CURRENT_SCN\n4242\n")])
+        for cmd, _ in vm.calls:
+            self.assertNotIn("Psecret1", cmd)
+        self.assertTrue(vm.has(r'IDENTIFIED BY "Psecret1"'))                     # on stdin
+        self.assertIn("cat > /tmp/dbz-rlee-oracle-", vm.calls[0][0])            # sq.sh on stdin, mounted at /lfc
+        self.assertIn("oracle-sq.sh", vm.calls[0][1] or "")
+
+    def test_oracle_restarts_once_then_captures_each_schema(self):
+        src, vm = run("oracle", "--nsrc", "2", answers=[(r"^cat .*/src.pw", "Pw\n"),
+                                                        (r"user_tables", "TABLE_NAME\nCUSTOMERS\nORDERS\n"),
+                                                        (r"current_scn", "CURRENT_SCN\n4242\n")])
+        self.assertEqual(sum("STARTUP MOUNT" in (i or "") for _, i in vm.calls), 1)
+        self.assertTrue(vm.has(r"ALTER TABLE SHOP2\.CUSTOMERS ADD SUPPLEMENTAL LOG DATA"))
+        self.assertEqual([d.t_hlc for d in src.dbs], ["SCN 4242", "SCN 4242"])
+
+    def test_cockroachdb_one_cluster_time_for_every_database(self):
+        hlc = "cluster_logical_timestamp\n1764400000123456789.0000000001\n"
+        src, vm = run("cockroachdb", "--nsrc", "2", answers=[(r"cluster_logical_timestamp", hlc)])
+        self.assertLess(vm.index(r"kv.rangefeed.enabled"), vm.index(r"CREATE DATABASE shop1"))
+        self.assertFalse(vm.has(r"CREATE TABLE \S*audit"))                      # AS OF SYSTEM TIME is its truth
+        self.assertEqual({(d.t_ns, d.t_hlc) for d in src.dbs},
+                         {(1764400000123456789, "1764400000123456789.0000000001")})
+        self.assertIn("-p 30026:26257 ", vm.calls[0][0])                       # schema through a UC connection
+
+    def test_yugabytedb_hybrid_time(self):
+        src, _ = run("yugabytedb", answers=[(r"yb_restart_commit_ht", "yb_restart_commit_ht\n7228437262942855168\n")])
+        self.assertEqual(src.dbs[0].t_us, 7228437262942855168 >> 12)
+        self.assertEqual(src.dbs[0].t_ns, (7228437262942855168 >> 12) * 1000)
+
+    def test_db2_reads_t_once_it_moved(self):
+        points = iter(["SP\n0000000000000000000000000001A0B0\n", "SP\n0000000000000000000000000001A0B0\n",
+                       "SP\n0000000000000000000000000001A0C8\n"])
+        src, vm = run("db2", "--nsrc", "2", answers=[(r"IBMSNAP_REGISTER", lambda: next(points))])
+        self.assertTrue(vm.has(r"DB2_4K_DEVICE_SUPPORT=ON"))
+        self.assertLess(vm.index(r"PCKCACHESZ 16384"), vm.index(r"fill.py db2 SHOP1"))   # the fill's settings first
+        self.assertLess(vm.index(r"sqllib/bin/asncap"), vm.index(r"ASNCDC.ADDTABLE\('SHOP1'"))
+        self.assertFalse(vm.has(r"GRANT DBADM ON DATABASE TO USER DB2INST1"))   # the owner: SQL0554N
+        self.assertEqual({d.t_ns for d in src.dbs}, {0x1A0C8})
+
+    def test_informix_starts_its_client_first_and_t_is_debeziums_start(self):
+        src, vm = run("informix")
+        self.assertLess(vm.index(rf"run -d --name rlee-sq-{E}"), vm.index(r"SELECT 1 AS ok FROM sysmaster"))
+        self.assertTrue(vm.has(r"CREATE DATABASE shop1 WITH LOG"))
+        self.assertTrue(vm.has(r"--sessions 1"))
+        self.assertEqual((src.dbs[0].t_ns, src.dbs[0].t_hlc), (0, "Debezium's start, after the snapshot"))
+
+    def test_mysql_no_t_yet_and_empty_skips_the_fill(self):
+        src, vm = run("mysql", "--empty")
+        self.assertIn("--gtid-mode=ON", vm.calls[0][0])
+        self.assertFalse(vm.has(r"fill\.py"))
+        copy = vm.calls[vm.index(r"base64 -d \| tar -xf -")][1]                  # the scripts are there for the export
+        names_in = tarfile.open(fileobj=io.BytesIO(base64.b64decode(copy))).getnames()
+        self.assertTrue({"fill.py", "sq.py", "export.py", "dbapi.py"} <= set(names_in))   # dbapi: fill's connect
+        self.assertIsNone(src.dbs[0].t_ns)
+
+    def test_sqlserver_capture_and_lsn_in_the_sources_database(self):
+        src, vm = run("sqlserver", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        self.assertTrue(vm.has(r"localhost/lfc-datagen-mssql"))
+        self.assertTrue(vm.has(r"sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'orders'"))
+        self.assertEqual(src.dbs[0].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
+
+    def test_a_failed_step_names_it(self):
+        def boom(cmd, input=None):
+            if "CREATE TABLE customers" in (input or ""):
+                raise RuntimeError("ERROR: syntax")
+            return VM()(cmd, input)
+        s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "postgres"])
+        with self.assertRaisesRegex(source.Failed, "postgres setup of shop1 failed"):
+            source.start(boom, s, names.of("rlee", "postgres", "shop", E), "CREATE TABLE customers (id INT);\n",
+                         MODEL, log=lambda m: None, sleep=lambda s: None)
+
+
+class Review(unittest.TestCase):
+    def test_client_status_not_trs(self):
+        _, vm = run("postgres", answers=[(r"confirmed_flush_lsn", "lsn\n0/1 1\n")])
+        self.assertTrue(vm.calls[vm.index(r"CREATE TABLE customers")][0].startswith("set -o pipefail; "))
+
+    def test_oracle_fails_without_the_all_columns_log_group(self):
+        _, vm = run("oracle", answers=[(r"^cat .*/src.pw", "Pw\n"), (r"user_tables", "TABLE_NAME\nCUSTOMERS\n"),
+                                       (r"current_scn", "CURRENT_SCN\n1\n")])
+        self.assertTrue(vm.has(r"table_name = 'CUSTOMERS' AND log_group_type = 'ALL COLUMN LOGGING'"))
+
+    def test_slot_oracle_setup_checks_log_groups_after_its_table(self):
+        from zerobus_debezium import engines
+        st = [t for _, t, *r in engines.get("oracle").setup({"password": "p", "user": "u"})]
+        table = next(k for k, t in enumerate(st) if "CREATE TABLE LFC_USER" in t)
+        self.assertTrue(all("ALL COLUMN LOGGING" not in t for t in st[:table]))
+        self.assertIn("ALL COLUMN LOGGING", st[-1])
+
+    def test_main_takes_model_and_prefix_whole(self):
+        seen = {}
+        def fake_start(go, s, n, ddl_run, model_yaml, **kw):
+            seen.update(model=s.model, prefix=s.prefix, source=n.source)
+            raise source.Failed("stop here")
+        old = source.start, source.model_ddl
+        source.start, source.model_ddl = fake_start, lambda *a, **k: ("", {}, "", "")
+        try:
+            with tempfile.TemporaryDirectory() as w:
+                rc = source.main(["--catalog", "c", "--engine", "postgres", "--vm-ip", "x", "--model", "tpch",
+                                  "--prefix", "rlee", "--epoch", "1", "--model-yaml", MODEL, "--work", w])
+        finally:
+            source.start, source.model_ddl = old
+        self.assertEqual((rc, seen), (2, {"model": "tpch", "prefix": "rlee", "source": "rlee-pg-1"}))
+
+
+class ModelDdl(unittest.TestCase):
+    def test_empty_drops_the_datagen_tags(self):
+        try:
+            shaped, expected, ddl, run_ = source.model_ddl(MODEL, 0.001, "postgres", empty=True)
+        except ImportError as x:
+            self.skipTest(f"statschema's dependencies: {x}")
+        self.assertIn("COMMENT ON", ddl)
+        self.assertNotIn("COMMENT ON", run_)
+        self.assertEqual([t["name"] for t in expected["tables"]], ["customers", "orders"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -62,8 +62,9 @@ def ssh_run(addr: str, key: str, user: str = "azureuser", sudo: bool = True, wai
         remote = f"{shell[0]}bash -s" if input is None else f"{shell[0]}bash -c {shlex.quote(cmd)}"
         p = run_retrying(run, ssh_argv(addr, key, user, remote, timeout_s=20), input=cmd if input is None else input,
                          waits=waits, sleep=sleep, text=True, capture_output=True)
-        if p.returncode:
-            raise RuntimeError(f"ssh_run: {cmd[:80]}: {(p.stderr or '').strip()[:300]}")
+        if p.returncode:   # the end of stderr: the error follows the warnings
+            err = (p.stderr or "").strip()
+            raise RuntimeError(f"ssh_run: {cmd[:80]}: {err if len(err) <= 600 else '... ' + err[-600:]}")
         return p.stdout
     return go
 
@@ -146,26 +147,32 @@ class Slot:
         return p.stdout
 
     def setup(self, steps: list, admin_key: str | None = None, owner: str | None = None, log=print) -> None:
-        """An engine's setup steps: ("sql", text[, database]), ("shell" | "shell_detached" | "shell_default", text) in
-        the container, ("sleep", seconds)."""
-        for kind, text, *where in steps:
-            log(f"setup {self.name}: {kind} {text.splitlines()[0][:100] if text else ''}")
-            if kind == "sql":
-                out = self.sql(text, where[0] if where and where[0] else None)
-                if out.strip():
-                    log("  " + out.strip().replace("\n", "\n  ")[-800:])
-            elif kind in ("shell", "shell_detached", "shell_default"):
-                if not admin_key or not owner:
-                    raise ValueError(f"{self.name}: a shell step needs the VM admin login (admin_key) and the owner")
-                out = self.container(text, admin_key, owner, detached=kind == "shell_detached",
-                                     root=kind != "shell_default")
-                if out.strip():
-                    log("  " + out.strip()[-800:])
-            elif kind == "sleep":
-                time.sleep(int(text))
-            else:
-                raise ValueError(f"unknown setup step {kind}")
+        """An engine's setup steps (run_steps) on this database: sql on its admin client, shell steps in its
+        container through the VM admin login."""
+        def shell(text, detached, root):
+            if not admin_key or not owner:
+                raise ValueError(f"{self.name}: a shell step needs the VM admin login (admin_key) and the owner")
+            return self.container(text, admin_key, owner, detached=detached, root=root)
+        run_steps(steps, lambda text, db: self.sql(text, db), shell, log=log, name=self.name)
 
+
+def run_steps(steps: list, sql, shell, log=print, sleep=None, name: str = "") -> None:
+    """An engine's setup steps, in order: ("sql", text[, database]) -> sql(text, database or None);
+    ("shell" | "shell_detached" | "shell_default", text) -> shell(text, detached, root) in the database's container
+    (shell_default: as the container's own user); ("sleep", seconds). Each step's output is logged."""
+    for kind, text, *where in steps:
+        first = text.splitlines()[0][:100] if text else ""
+        log(f"setup {name}: {kind} {first}" if name else f"setup: {kind} {first}")
+        if kind == "sql":
+            out = sql(text, where[0] if where and where[0] else None)
+        elif kind in ("shell", "shell_detached", "shell_default"):
+            out = shell(text, kind == "shell_detached", kind != "shell_default")
+        elif kind == "sleep":
+            out = (sleep or time.sleep)(int(text))
+        else:
+            raise ValueError(f"unknown setup step {kind}")
+        if out and out.strip():
+            log("  " + out.strip().replace("\n", "\n  ")[-800:])
 
 def from_env(name: str | None = None) -> Slot:
     """The Slot the SLOT_* settings name (the contract's sql_cmd sets them)."""
