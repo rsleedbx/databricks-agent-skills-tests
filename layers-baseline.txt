@@ -20,7 +20,7 @@ lfc-source-datagen -> lfc-source-setup: skills/lfc-source-datagen/references/app
 lfc-source-firewall -> bin/compute_report.py: skills/lfc-source-firewall/references/classic-egress.md:bin/compute_report.py
 lfc-source-firewall -> lfc-test-results: skills/lfc-source-firewall/references/private-paths.md:lfc-test-results/references/test-matrix.md
 lfc-source-gcp-cloudsql -> lfc-source-setup: skills/lfc-source-gcp-cloudsql/SKILL.md:lfc-source-setup/SKILL.md
-lfc-source-statschema -> lfc-source-sizing: skills/lfc-source-statschema/SKILL.md:lfc-source-sizing/references/workload-patterns.md
+lfc-source-catalog -> lfc-source-sizing: skills/lfc-source-catalog/SKILL.md:lfc-source-sizing/references/workload-patterns.md
 lfc-test-results -> bin/test_scripts.py: skills/lfc-test-results/SKILL.md:bin/test_scripts.py
 lfc-workspace-setup -> bin/run_batch.py: skills/lfc-workspace-setup/SKILL.md:bin/run_batch.py
 lfc-workspace-setup -> lfc-source-firewall: skills/lfc-workspace-setup/SKILL.md:lfc-source-firewall/SKILL.md

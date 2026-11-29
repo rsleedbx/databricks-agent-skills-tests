@@ -642,14 +642,16 @@ def main(argv: list[str]) -> int:
         s.check(f"classify.py {m}: every role as the schema's role: says",
                 ["uv", "run", "-q", SK / "cdc-table-plan/scripts/classify.py", SK / f"lfc-source-statschema/schemas/{m}.yaml",
                  "--truth", "schema"])
-    s.check("lfc_introspection: schema.yaml and stats.yaml from the catalog (three statements, types per engine, keys, sizes; fake session)",
+    s.check("lfc_source_catalog: schema.yaml and stats.yaml from the catalog (three statements, types per engine, keys, sizes; fake session)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
-             SK / "lfc-introspection/tests/test_introspect.py"])
-    s.check("lfc_introspection history: on demand, kept by run (rows, changes between runs, pending requests, a failed run recorded; fake session)",
-            ["python3", "-m", "unittest", "-q", SK / "lfc-introspection/tests/test_history.py"])
-    s.check("statschema canonical.convert: a collector's raw document as to-canonical.py wrote it",
+             SK / "lfc-source-catalog/tests/test_introspect.py"])
+    s.check("lfc_source_catalog history: on demand, kept by run (rows, changes between runs, pending requests, a failed run recorded; fake session)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-source-catalog/tests/test_history.py"])
+    s.check("statschema readers: a model's roles in build order, its signals, comments and parameters, the marked rate",
+            s.sh(f"uv run -q --no-project --with pyyaml --with sqlglot python -m unittest -q '{SK}/lfc-source-statschema/tests/test_readers.py' 2>&1"))
+    s.check("lfc_source_catalog canonical.convert: a collector's raw document as to-canonical.py wrote it",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
-             SK / "lfc-source-statschema/tests/test_canonical.py"])
+             SK / "lfc-source-catalog/tests/test_canonical.py"])
     s.check("lfc_change_source land filtered: LIST, read once a file and table (a table added to the filter read for), a file being written waits (fake session)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_land_filtered.py"])
     s.check("lfc_change_source moved: a moved table read as its old log up to the cut and its new one after it (the overlap once)",
@@ -675,10 +677,10 @@ def main(argv: list[str]) -> int:
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "python", "-m", "unittest", "-q", SK / "cdc-table-plan/tests/test_classify.py"])
     s.check("lfc_medallion: sources and tables found, one n:1 view per table, a table some sources lack (fake spark)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-medallion/tests/test_stack.py"])
-    s.check("lfc_medallion_pack: 20-70-10 tiers, pipelines within the table limit, render, the TPC-B marts against the model, timings and predict",
-            s.sh(f"PYTHONPATH='{SK}/lfc-medallion-pack/scripts:{SK}/lfc-medallion/scripts:{SK}/lfc-change-source/scripts:{DG}:{SS}:"
+    s.check("lfc_lakehouse_builder: 20-70-10 tiers, pipelines within the table limit, render, the TPC-B marts against the model, timings and predict",
+            s.sh(f"PYTHONPATH='{SK}/lfc-lakehouse-builder/scripts:{SK}/lfc-medallion/scripts:{SK}/lfc-change-source/scripts:{DG}:{SS}:"
                  f"{SK}/lfc-source-contract/scripts:{SK}/lfc-packages/scripts' uv run -q --no-project --with pyyaml --with sqlglot python -W ignore -m "
-                 f"unittest -q '{SK}/lfc-medallion-pack/tests/test_pack.py' 2>&1"))
+                 f"unittest -q '{SK}/lfc-lakehouse-builder/tests/test_pack.py' 2>&1"))
     s.check("history-snapshot-scd2.py: the guards (a reload not finished, an emptied table); with pyspark + Java 17/21 also their DataFrame form and versions",
             ["python3", "-m", "unittest", "-q", SK / "lfc-downstream-history/tests/test_history_snapshot_scd2.py"])
     s.check("medallion.py: layer counts, how each table is written; the medallion box and the Zerobus drawing",

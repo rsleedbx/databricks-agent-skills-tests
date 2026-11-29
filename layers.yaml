@@ -4,7 +4,7 @@
 # (bin/ and the contributor skills): it may use every layer, and no layer may use it.
 #
 #   shape: uses contract, common        contract: use common        sources: use shape, contract, common        lakeflow: uses contract, common
-#   packs: uses lakeflow, sources, shape, contract, common (model packs and their runner compose the others)
+#   builders: uses lakeflow, sources, shape, contract, common (the lakehouse builder composes the others)
 #
 # skills: skill folders in skills/ (contributor skills: .claude/skills/) in this layer.
 # pending: names that an open branch adds; classified here whether or not they're on main yet.
@@ -38,7 +38,7 @@ layers:
     skills:
       - lfc-source-statschema
       - lfc-source-datagen
-      - lfc-introspection
+      - lfc-source-catalog
 
   contract:
     may_use: [common]
@@ -60,10 +60,10 @@ layers:
       - lfc-source-firewall
       - lfc-source-eventhubs
 
-  packs:
+  builders:
     may_use: [lakeflow, sources, shape, contract, common]
     skills:
-      - lfc-medallion-pack
+      - lfc-lakehouse-builder
 
   lakeflow:
     may_use: [shape, contract, common]

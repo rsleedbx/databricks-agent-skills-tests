@@ -14,13 +14,13 @@ its members' rows.
 
 | Step | For each source | Across sources | Skill |
 |---|---|---|---|
-| Introspection | its tables, columns, keys, rows and bytes from its catalog, through a Unity Catalog JDBC connection, kept per run | | [lfc-introspection](../../skills/lfc-introspection/SKILL.md) |
+| Introspection | its tables, columns, keys, rows and bytes from its catalog, through a Unity Catalog JDBC connection, kept per run | | [lfc-source-catalog](../../skills/lfc-source-catalog/SKILL.md) |
 | Group | | tables grouped by name and column shape, so 10 shapes are decided instead of 10,000 tables; an Oracle `NUMBER` key groups with an integer | [lfc-routing](../../skills/lfc-routing/SKILL.md) |
 | Change capture | its Lakeflow Connect gateway, set up as the [connector docs](https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/cdc-overview) create it | | |
 | Land | the gateway's snapshots copied once, its change files landed into its own change log | | [lfc-change-source](../../skills/lfc-change-source/SKILL.md) |
 | Silver | as soon as its own tables are in, without waiting for the other sources | | [lfc-log-silver](../../skills/lfc-log-silver/SKILL.md) |
 | n:1 | | each group's members stacked with a `_source` column, types widened to one | [lfc-medallion](../../skills/lfc-medallion/SKILL.md) |
-| Gold | | marts on the n:1 tables | [lfc-medallion-pack](../../skills/lfc-medallion-pack/SKILL.md) |
+| Gold | | marts on the n:1 tables | [lfc-lakehouse-builder](../../skills/lfc-lakehouse-builder/SKILL.md) |
 
 Watch each gateway while it starts, and before reading what it captured:
 [lfc-pipeline-watch](../../skills/lfc-pipeline-watch/SKILL.md). Every workspace call goes through
@@ -53,7 +53,7 @@ come back. A table whose silver method changes between rounds (shared, merged, a
 
 ```python
 from lfc_rest import Rest, target_catalog
-from lfc_introspection import history
+from lfc_source_catalog import history
 from lfc_routing import rounds
 api = Rest.connect()                         # in a notebook; Rest.connect("<profile>") on a laptop
 catalog = target_catalog(api)                # the workspace's default catalog

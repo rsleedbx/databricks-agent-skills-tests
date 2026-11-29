@@ -12,12 +12,12 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for s in ("lfc-routing", "lfc-change-source", "lfc-introspection", "lfc-source-statschema", "lfc-source-contract"):
+for s in ("lfc-routing", "lfc-change-source", "lfc-source-catalog", "lfc-source-statschema", "lfc-source-contract"):
     sys.path.insert(0, os.path.join(HERE, "..", "..", s, "scripts"))
 from databricks.sdk import WorkspaceClient  # noqa: E402
 from lfc_change_source import producer  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_introspection import history  # noqa: E402
+from lfc_source_catalog import history  # noqa: E402
 from lfc_routing import provisional  # noqa: E402
 from lfc_source_contract import cdc, psql as psql_cursor  # noqa: E402
 

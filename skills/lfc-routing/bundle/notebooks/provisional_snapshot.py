@@ -39,7 +39,7 @@ dbutils.library.restartPython()
 import json
 
 from lfc_change_source import intake
-from lfc_introspection import history
+from lfc_source_catalog import history
 from lfc_routing import snapshots
 
 for k, v in {"jdbc_connection": "", "source": "", "routing_schema": "", "target_schema": "", "position_kind": "lsn",

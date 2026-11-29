@@ -1,6 +1,6 @@
 ---
 name: lfc-source-statschema
-description: "Build a Lakeflow Connect test source shaped like a customer's database, or like a TPC benchmark, from statschema's canonical schema.yaml and stats.yaml: collect a customer's schema, statistics, and top queries from the catalog (no table scans; data values only if they allow it), scale it down, write DDL for any engine (Postgres, MySQL, SQL Server, Oracle, Databricks, ...), fill it inside the database with lfc-source-datagen, check the copy's statistics against the source's, and replay the source's queries on the copy to compare plans. Ships statschema's TPC-B, TPC-C, TPC-H, TPC-DS, TPC-E, and TPC-DI schemas."
+description: "Build a Lakeflow Connect test source shaped like a customer's database, or like a TPC benchmark, from statschema's canonical schema.yaml and stats.yaml: from the schema, statistics and top queries lfc-source-catalog collects (or a TPC model), scale it down, write DDL for any engine (Postgres, MySQL, SQL Server, Oracle, Databricks, ...), fill it inside the database with lfc-source-datagen, check the copy's statistics against the source's, and replay the source's queries on the copy to compare plans. Ships statschema's TPC-B, TPC-C, TPC-H, TPC-DS, TPC-E, and TPC-DI schemas."
 parent: lfc-source-setup
 ---
 
@@ -10,43 +10,25 @@ Customers often say: *"I can't give you my data, but you can look at my schema a
 
 The format is [statschema](https://github.com/rsleedbx/statschema)'s: **`schema.yaml`** (tables, columns in canonical types, keys, foreign keys, generation rules) and **`stats.yaml`** (column, index, and foreign-key statistics), plus `queries.yaml` for the workload. Every step reads and writes these files, so a schema collected from Postgres can be built on MySQL, SQL Server, or Databricks. The parts of statschema this skill needs (its model and file I/O) are in `scripts/statschema/`; the rest of the pipeline was rewritten with newer techniques (below).
 
-**FIRST**: use **lfc-source-datagen** for the planners and `fill.sh`; this skill writes the tables and the formulas the planners fill them with.
+**FIRST**: use **lfc-source-catalog** to read the customer's database, and **lfc-source-datagen** for the planners and `fill.sh`; this skill writes the tables and the formulas the planners fill them with. No step here connects to a database.
 
 ## Pipeline
 
 | Step | Where | Script | Output |
 |---|---|---|---|
-| 1. Collect schema and statistics | the customer's database | [`collect-postgres.sql`](scripts/collect-postgres.sql), [`collect-mysql.sql`](scripts/collect-mysql.sql) + [`mysql-normalize.jq`](scripts/mysql-normalize.jq) | `raw.json` |
-| 1a. Collect each table's inserts, updates and deletes | the customer's database, after real traffic | [`collect-activity-postgres.sql`](scripts/collect-activity-postgres.sql), [`collect-activity-mysql.sql`](scripts/collect-activity-mysql.sql) | `activity.json` (for **cdc-table-plan**) |
-| 1b. When each table is busy: changes per table per hour | the customer's database, from its change journal | [`collect-activity-hourly-sqlserver.sql`](scripts/collect-activity-hourly-sqlserver.sql) (SQL Server, tables with change tracking or CDC); others below | `activity-hourly.psv` |
-| 2. To the canonical format | anywhere | [`to-canonical.py`](scripts/to-canonical.py) | `schema.yaml`, `stats.yaml` |
-| 2a. Or import existing DDL | anywhere | [`ddl-to-schema.py`](scripts/ddl-to-schema.py) `--dialect <source>` (any sqlglot dialect; keeps lfc tags in comments, and checks) | `schema.yaml` |
-| 3. Collect the top queries and their plans | the customer's database | [`collect-queries-postgres.sql`](scripts/collect-queries-postgres.sql), [`collect-queries-mysql.sql`](scripts/collect-queries-mysql.sql) | `queries.json` |
+| 1. The source's schema, statistics, activity and top queries | the customer's database | **lfc-source-catalog**: its collectors and `to-canonical.py`, or its reads through a UC connection | `schema.yaml`, `stats.yaml`, `queries.json` |
+| 2. Or import existing DDL | anywhere | [`ddl-to-schema.py`](scripts/ddl-to-schema.py) `--dialect <source>` (any sqlglot dialect; keeps lfc tags in comments, and checks) | `schema.yaml` |
 | 4. Shape: scale, and a formula per column | test side | [`shape.py`](scripts/shape.py) | `shaped.yaml` (still statschema's format), `expected.json` |
 | 5. DDL for the target engine | test side | [`ddl.py`](scripts/ddl.py) | `schema.sql` |
 | 6. Fill | the test database | **lfc-source-datagen** `scripts/fill.sh` | rows |
-| 7. Check the statistics | test side | the step 1 collector on the copy, then [`compare.sql`](scripts/compare.sql) (DuckDB) | what's off |
+| 7. Check the statistics | test side | lfc-source-catalog's collector on the copy, then [`compare.sql`](scripts/compare.sql) (DuckDB) | what's off |
 | 8. Replay the queries | the test database | [`replay.py`](scripts/replay.py) `explain`, then `compare` | plan differences |
 
 ### From Python (a notebook, job or pipeline)
 
 `ddl-to-schema.py`, `ddl.py` and `shape.py` are also the package `lfc-statschema`: `from statschema.tools import ddl, ddl_to_schema, shape, model` returns the same text as the command line (`shape(model("tpcc"), sf=0.01)` gives the shaped schema and its expected statistics; the models ship in the package). Install it in a notebook with `%pip install "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-statschema"`.
 
-## When each table is busy
-
-Step 1a gives totals; it doesn't say *when*. The busy tables change with the time of day: an OLTP database has its order and payment tables hot by day, and a nightly batch (aggregation, loads, purges) hits a different set. A change-capture test or sizing that assumes one busy set misses the other, so read the hours from the database's own change journal, over the window it still holds:
-
-| Source | Journal | How |
-|---|---|---|
-| SQL Server | change tracking, CDC | [`collect-activity-hourly-sqlserver.sql`](scripts/collect-activity-hourly-sqlserver.sql): change tracking per changed key (net: a key changed twice in an hour counts once) with `sys.dm_tran_commit_table` times; CDC per change with `cdc.lsn_time_mapping`. Needs `VIEW SERVER STATE`. Tested 2026-10-23 on SQL Server 2022 |
-| SQL Server, no CDC/CT | none kept | sample `sys.dm_db_index_usage_stats.user_updates` per table every hour and take the differences (cumulative since the last restart) |
-| MySQL | binary log | `mysqlbinlog --base64-output=DECODE-ROWS -v <binlog file>`: each event's `#yymmdd hh:mm:ss` line and its `Table_map: \`db\`.\`table\`` give changes per table per hour (not run yet) |
-| PostgreSQL | WAL | no per-table history is kept beyond the WAL; sample `pg_stat_user_tables` (`n_tup_ins`, `n_tup_upd`, `n_tup_del`) every hour with step 1a's collector and take the differences (not run yet) |
-| Oracle | redo | LogMiner `V$LOGMNR_CONTENTS` grouped by `SEG_NAME` and the hour of `TIMESTAMP` (not run yet) |
-
-Without the customer's database, the TPC workloads give the usual shapes: which tables each transaction writes, and which a batch maintains ([lfc-source-sizing references/workload-patterns.md](../lfc-source-sizing/references/workload-patterns.md)). Use both phases in a test: a few hot tables, then a different hot set (lfc-schema-change-test `sqlserver-ct-net-changes` `BUSY_PCT`).
-
-[`validate.py`](scripts/validate.py) loads any of the YAML files with statschema's own model, to confirm a file is still its format. For a TPC benchmark, skip steps 1–3 and start at step 4 with a schema from [`schemas/`](schemas/).
+[`validate.py`](scripts/validate.py) loads any of the YAML files with statschema's own model, to confirm a file is still its format. For a TPC benchmark, skip steps 1–2 and start at step 4 with a schema from [`schemas/`](schemas/).
 
 **Fact or dimension:** every TPC table in `schemas/` carries `role:` (dimension, lookup, bridge, fact, log, queue) from its specification. Dimension and lookup are dimensions; the others carry the events (the model's `kind`). [`describe.py`](scripts/describe.py) `schemas/<model>.yaml` lists the tables by kind and role, with their rows, and the model's `signals:`: patterns a model can learn that the source build writes over the spec's random values (TPC-H's lineitem lateness). A report on data built with a signal names it and its parameters.
 
@@ -54,36 +36,15 @@ Python steps run with `uv run scripts/<script>.py`: each script declares its pac
 
 ## Run
 
-The customer, on their database ([references/collect.md](references/collect.md) for privileges and fields):
+From `schema.yaml`, `stats.yaml` and `queries.json` (lfc-source-catalog collects them), on the test side ([references/shape.md](references/shape.md) for how each column is chosen, [references/replay.md](references/replay.md) for replay):
 
 ```bash
-psql -X -At -v schema=sales -v values=none -f collect-postgres.sql > raw.json                 # Postgres: catalog only
-psql -X -At -v top=50 -v search_path=sales -f collect-queries-postgres.sql > queries.json     # plans only, nothing runs
-# MySQL: the DBA builds histograms first (ANALYZE TABLE t UPDATE HISTOGRAM ON ...: samples each table once)
-mysql -N -B -r -e "SET @db='sales', @vals='none'; SOURCE collect-mysql.sql" sales | jq -f mysql-normalize.jq > raw.json
-mysql -N -B -r -e "SET @db='sales', @top=50; SOURCE collect-queries-mysql.sql" > queries.json
-```
-
-**Ask the customer which `values` level they accept** before they run it:
-
-| `values` | The file has | The copy gets |
-|---|---|---|
-| `none` (default) | No data values: names, types, keys, counts, null fractions, distinct counts, frequencies, widths | The shape, with stand-in values |
-| `ranges` | Also min, max, histograms, and most common values of numeric and date columns | Also real numeric and date ranges, peaks, and distributions |
-| `all` | Also the most common values of text columns, and MySQL's statement samples | The same as `ranges`: text values are never copied |
-
-Table and column names are in the files at every level; rename them consistently in the files if they are sensitive. The query texts have no literals (Postgres and MySQL replace them with `$1` / `?`).
-
-Then, on the test side ([references/shape.md](references/shape.md) for how each column is chosen, [references/replay.md](references/replay.md) for replay):
-
-```bash
-PY="uv run"; S=skills/lfc-source-statschema/scripts
-$PY $S/to-canonical.py raw.json schema.yaml stats.yaml
+PY="uv run"; S=skills/lfc-source-statschema/scripts; C=skills/lfc-source-catalog/scripts
 $PY $S/shape.py schema.yaml --stats stats.yaml --scale 0.01 > shaped.yaml                   # also writes expected.json
 $PY $S/ddl.py shaped.yaml --dialect postgres --source-dialect postgres > schema.sql          # or mysql, tsql, oracle, db2, informix, databricks
 psql -v ON_ERROR_STOP=1 -c "CREATE SCHEMA sales_s" -c "SET search_path = sales_s" -f schema.sql
 DIR=skills/lfc-source-datagen/scripts/postgres PSQL=psql python3 skills/lfc-source-datagen/scripts/python/fill.py pg sales_s
-psql -c ANALYZE && psql -X -At -v schema=sales_s -v values=ranges -f $S/collect-postgres.sql > got.json
+psql -c ANALYZE && psql -X -At -v schema=sales_s -v values=ranges -f $C/collect-postgres.sql > got.json
 duckdb -c "SET VARIABLE expected = 'expected.json'; SET VARIABLE actual = 'got.json';" -c ".read $S/compare.sql"
 $PY $S/replay.py explain queries.json --dialect postgres > explain.sql
 psql -X -At -c "SET search_path = sales_s" -f explain.sql > plans.json
@@ -139,8 +100,6 @@ A customer-shaped copy: TPC-H at SF 1 on Postgres as the "customer" (`values=ran
 
 ## Gotchas
 
-- **Statistics are estimates.** Postgres samples 30,000 rows per table (`default_statistics_target` 100); MySQL's row counts are InnoDB's estimates and its histograms are sampled. The copy reproduces what the statistics say. A flagged high-cardinality column on a MySQL copy is often MySQL's estimate: check it with `COUNT(DISTINCT)` on the copy (it's test data).
-- **MySQL caches row counts** in `information_schema` for up to a day: the collector sets `information_schema_stats_expiry = 0`; run `ANALYZE TABLE` on the copy before collecting from it.
 - **MySQL comments hold 1,024 characters**: longer formulas go to `lfc_seed.tags`, which `ddl.py` fills and the MySQL planners read.
 - **SQL Server and Oracle keep every tag in a side table** (`lfc_seed.tags` per schema; `LFC_TAGS` in the Oracle schema), which `ddl.py --dialect tsql` / `oracle` fills and their planners read: SQL Server has no comments, Oracle's hold 4,000 bytes. `ddl.py` also rewrites what sqlglot leaves MySQL-shaped (lfc-source-datagen's `references/sqlserver.md` and `oracle.md` list each): integer division, `LPAD`, `LEFT`, `CONCAT`, `ROUND`, `POWER`, `PI`, and on T-SQL a value list's nested CASE, which SQL Server can't compile at 150 values.
 - **Db2 and Informix** (`--dialect db2` / `informix`), which sqlglot doesn't know, are rendered as Postgres and rewritten. Every tag goes to a side table (`LFC_TAGS` in the Db2 schema, `lfc_tags` in the Informix database), which lfc-source-datagen's `scripts/python/fill.py` reads. Names are unquoted, so Db2 folds them to upper case and Informix to lower. The rewrites, each found by a failing fill:

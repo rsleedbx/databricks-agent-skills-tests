@@ -25,8 +25,9 @@ def catalog() -> dict:
 
 
 def resolve(name: str, cat: dict | None = None) -> str:
-    """A pip name from a pip name, a skill folder name or an import name."""
+    """A pip name from a pip name, a skill folder name or an import name (an extra, [name], dropped)."""
     cat = catalog() if cat is None else cat
+    name = name.split("[")[0]
     key = name.strip().lower().replace("_", "-")
     for pip, p in cat.items():
         if key in (pip, p["skill"]) or name in p["imports"]:
@@ -48,7 +49,14 @@ def closure(names, cat: dict | None = None) -> list:
             visit(dep, path + [pip])
         out.append(pip)
     for n in [names] if isinstance(names, str) else names:
-        visit(resolve(n, cat), [])
+        pip = resolve(n, cat)
+        extras = [e.strip() for e in n.split("[", 1)[1].rstrip("]").split(",")] if "[" in n else []
+        for e in extras:   # name[extra]: the extra's siblings too (lfc-lakehouse-builder[source])
+            if e not in (cat[pip].get("extras") or {}):
+                raise KeyError(f"{pip} has no extra {e!r}: {', '.join(cat[pip].get('extras') or {}) or 'none'}")
+            for dep in cat[pip]["extras"][e]:
+                visit(dep, [pip])
+        visit(pip, [])
     return out
 
 

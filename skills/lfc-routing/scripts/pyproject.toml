@@ -5,7 +5,7 @@ description = "FlowThrough's per-table decisions: class, change log, snapshot me
 requires-python = ">=3.10"
 dependencies = [
   "lfc-change-source",
-  "lfc-introspection",
+  "lfc-source-catalog",
   "lfc-medallion",
 ]
 

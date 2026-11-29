@@ -104,7 +104,7 @@ In the runs so far:
 
 ## How to use it
 
-- **Before a run** (the run gate in lfc-medallion-pack's SKILL.md), count its objects (sources, flows, statements,
+- **Before a run** (the run gate in lfc-lakehouse-builder's SKILL.md), count its objects (sources, flows, statements,
   commits) and its bytes (change rows × bytes a row). If objects × cost per object dominates, rows won't change the
   result: a bigger batch measures nothing new until its bytes ÷ rate approaches that.
 - **Which regime a run is in decides what to optimize:** remove objects in the per-object regime, bytes in the

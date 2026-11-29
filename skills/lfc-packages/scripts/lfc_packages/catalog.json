@@ -17,7 +17,8 @@
     "lfc_change_source": [
      "notebooks/*.py"
     ]
-   }
+   },
+   "extras": {}
   },
   "lfc-fanin": {
    "skill": "lfc-fanin",
@@ -36,24 +37,37 @@
     "pyyaml"
    ],
    "description": "Deploys a fan-in ingestion as a bundle, set up like an integrated CDC pipeline.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   },
-  "lfc-introspection": {
-   "skill": "lfc-introspection",
-   "layer": "shape",
-   "folder": "skills/lfc-introspection/scripts",
+  "lfc-lakehouse-builder": {
+   "skill": "lfc-lakehouse-builder",
+   "layer": "builders",
+   "folder": "skills/lfc-lakehouse-builder/scripts",
    "imports": [
-    "lfc_introspection"
+    "lfc_lakehouse_builder"
    ],
    "uses": [
+    "lfc-medallion",
+    "lfc-packages",
+    "lfc-source-contract",
     "lfc-statschema"
    ],
-   "requires": [],
-   "description": "Reads a live source's catalog (tables, columns, keys, rows, bytes) through a UC connection into the canonical files.",
+   "requires": [
+    "pyyaml>=6",
+    "sqlglot>=25"
+   ],
+   "description": "Builds a customer's own n:1 lakehouse from their schemas, one source or a module repeated across many LOBs.",
    "package_data": {
-    "lfc_introspection": [
-     "sql/*.sql",
-     "sql/size/*.sql"
+    "lfc_lakehouse_builder": [
+     "packs/*/*",
+     "templates/*",
+     "templates/*/*"
+    ]
+   },
+   "extras": {
+    "source": [
+     "lfc-source-datagen"
     ]
    }
   },
@@ -75,7 +89,8 @@
     "lfc_log_silver": [
      "lvdash/*.json"
     ]
-   }
+   },
+   "extras": {}
   },
   "lfc-medallion": {
    "skill": "lfc-medallion",
@@ -89,33 +104,8 @@
    ],
    "requires": [],
    "description": "n:1 stacking of many sources' tables, fact or dimension plans, and the merge route.",
-   "package_data": {}
-  },
-  "lfc-medallion-pack": {
-   "skill": "lfc-medallion-pack",
-   "layer": "packs",
-   "folder": "skills/lfc-medallion-pack/scripts",
-   "imports": [
-    "lfc_medallion_pack"
-   ],
-   "uses": [
-    "lfc-medallion",
-    "lfc-packages",
-    "lfc-source-contract",
-    "lfc-source-datagen"
-   ],
-   "requires": [
-    "pyyaml>=6",
-    "sqlglot>=25"
-   ],
-   "description": "Builds a customer's own n:1 lakehouse from their schemas, a module repeated across many LOBs.",
-   "package_data": {
-    "lfc_medallion_pack": [
-     "packs/*/*",
-     "templates/*",
-     "templates/*/*"
-    ]
-   }
+   "package_data": {},
+   "extras": {}
   },
   "lfc-packages": {
    "skill": "lfc-packages",
@@ -131,7 +121,8 @@
     "lfc_packages": [
      "catalog.json"
     ]
-   }
+   },
+   "extras": {}
   },
   "lfc-pipeline-watch": {
    "skill": "lfc-pipeline-watch",
@@ -145,7 +136,8 @@
    ],
    "requires": [],
    "description": "Where a gateway or ingestion pipeline stands (state, each table's flows, errors), once or until ready, failed or stalled.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   },
   "lfc-rest": {
    "skill": "lfc-rest",
@@ -159,7 +151,8 @@
     "databricks-sdk"
    ],
    "description": "The one way Python calls a Databricks workspace: REST paths through lfc_rest.Rest, with the SDK only signing in.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   },
   "lfc-routing": {
    "skill": "lfc-routing",
@@ -170,12 +163,13 @@
    ],
    "uses": [
     "lfc-change-source",
-    "lfc-introspection",
-    "lfc-medallion"
+    "lfc-medallion",
+    "lfc-source-catalog"
    ],
    "requires": [],
    "description": "FlowThrough's per-table decisions: class, change log, snapshot method and silver method, plus when to compact or checkpoint.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   },
   "lfc-saas-pipeline": {
    "skill": "lfc-saas-pipeline",
@@ -189,7 +183,28 @@
     "databricks-sdk"
    ],
    "description": "Creates a SaaS ingestion pipeline as a bundle or a small notebook.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
+  },
+  "lfc-source-catalog": {
+   "skill": "lfc-source-catalog",
+   "layer": "shape",
+   "folder": "skills/lfc-source-catalog/scripts",
+   "imports": [
+    "lfc_source_catalog"
+   ],
+   "uses": [
+    "lfc-statschema"
+   ],
+   "requires": [],
+   "description": "Reads a live source's catalog (tables, columns, keys, rows, bytes) through a UC connection into the canonical files.",
+   "package_data": {
+    "lfc_source_catalog": [
+     "sql/*.sql",
+     "sql/size/*.sql"
+    ]
+   },
+   "extras": {}
   },
   "lfc-source-cloud-vm": {
    "skill": "lfc-source-cloud-vm",
@@ -201,7 +216,8 @@
    "uses": [],
    "requires": [],
    "description": "Databases on Azure, AWS or GCP VMs (packages or Podman), including the shared slot VM.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   },
   "lfc-source-contract": {
    "skill": "lfc-source-contract",
@@ -216,7 +232,8 @@
     "psycopg[binary]>=3.2"
    ],
    "description": "One small JSON file saying where a test's source database is and how to log in, and the code that reads it.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   },
   "lfc-source-datagen": {
    "skill": "lfc-source-datagen",
@@ -238,7 +255,8 @@
     "lfc_source_datagen._tpc": [
      "*.sql"
     ]
-   }
+   },
+   "extras": {}
   },
   "lfc-statschema": {
    "skill": "lfc-source-statschema",
@@ -257,7 +275,8 @@
     "statschema._schemas": [
      "*.yaml"
     ]
-   }
+   },
+   "extras": {}
   },
   "zerobus-debezium": {
    "skill": "zerobus-debezium-test",
@@ -275,7 +294,8 @@
    ],
    "requires": [],
    "description": "Tests CDC through Debezium Server's Zerobus sink into one append-only log.",
-   "package_data": {}
+   "package_data": {},
+   "extras": {}
   }
  }
 }

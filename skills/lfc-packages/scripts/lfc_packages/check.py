@@ -1,6 +1,7 @@
 """check(root): every skill's package installs alone with pip, and each concern has one owner. From a checkout.
 
-  declared   each sibling package it imports is in its pyproject's dependencies, by the sibling's project name, bare:
+  declared   each sibling package it imports is in its pyproject's dependencies (or an extra's, for an optional part
+             whose import is guarded), by the sibling's project name, bare:
              a URL there would pin one archive, and an install from another branch or tag would get that archive's
              siblings, or fail on two URLs for one name
   packaged   a package that a packaged skill imports has a pyproject of its own
@@ -131,7 +132,7 @@ def check(root: Path) -> tuple:
             dep = repo.project(root, dst)
             if dep is None:
                 problems.append(f"packaged {skill} imports {dst} ({where}), which has no scripts/pyproject.toml: add one")
-            elif (ref := proj["requires"].get(dep["name"].lower())) is None:
+            elif (ref := proj["requires"].get(dep["name"].lower(), proj["optional"].get(dep["name"].lower()))) is None:
                 problems.append(f"declared: {skill} imports {dst} ({where}): add \"{dep['name']}\" to its pyproject's "
                                 "dependencies")
             elif "@" in ref:

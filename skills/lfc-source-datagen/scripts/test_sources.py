@@ -26,6 +26,7 @@ for p in (HERE, os.path.join(HERE, "..", "..", "lfc-source-statschema", "scripts
     sys.path.insert(0, p)
 from lfc_source_datagen import sources as src
 from lfc_source_datagen import signals as sg
+from statschema import signals as ss
 from lfc_source_datagen import tpch_sources as tp
 
 
@@ -482,7 +483,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(len(src.statements(sql)), 2)
 
     def test_expected_rate_renames_columns_and_formulas(self):
-        self.assertEqual(sg.expected_rate(self.RULE, {"k": "key_id"}),
+        self.assertEqual(ss.expected_rate(self.RULE, {"k": "key_id"}),
                          "(((:base) + CASE WHEN (key_id % :every = 0) THEN (:extra) ELSE 0 END) / 1000.0)")
 
     def test_tpcb_is_its_yaml(self):

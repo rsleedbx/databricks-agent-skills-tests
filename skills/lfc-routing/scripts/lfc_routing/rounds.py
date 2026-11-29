@@ -1,6 +1,6 @@
 """rounds: routing's step 4, a classify round from the tables (docs/design-intelligent.md, "The steps"). A person adds a
 row to routing_iteration (n + 1) when the decisions are done; a job with a table update trigger on it runs run_round():
-each source's latest introspection (lfc_introspection.history), what its change log showed since the last round
+each source's latest introspection (lfc_source_catalog.history), what its change log showed since the last round
 (counted by destination, kept in routing_observed), the overrides in routing_decisions, then classify with the
 repeating tables grouped (shapes.classify_many), appended to routing_plan as round n with the introspection runs it
 came from. Nothing is overwritten.
@@ -46,7 +46,7 @@ def _dicts(rs) -> list:
 def run_round(session, schema: str, sources: dict, n: int | None = None, now: float | None = None) -> dict:
     """Round n (routing_iteration's latest when None) for {source: {"log": quoted log, "prefix": its destinations'
     prefix (pg1.tpch1.)}}: returns the plan (with "groups" and "introspection_runs")."""
-    from lfc_introspection import history
+    from lfc_source_catalog import history
     now = now or time.time()
     if n is None:
         n = tables.latest_round(_dicts(session.sql(f"SELECT n FROM {schema}.routing_iteration").collect()))

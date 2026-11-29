@@ -69,7 +69,7 @@ FlowThrough meets every source at three contracts, staged in Delta, and the proc
 
 | Contract | What it holds | Staged as | Today |
 |---|---|---|---|
-| Plan | the source's schema and statistics, and each table's route | Delta tables | lfc-introspection's `introspection_schema` and `introspection_stats`; lfc-routing's `routing_decisions` |
+| Plan | the source's schema and statistics, and each table's route | Delta tables | lfc-source-catalog's `introspection_schema` and `introspection_stats`; lfc-routing's `routing_decisions` |
 | Snapshot | every table's rows once, after its log has started | a Delta or streaming table per source table | lfc-change-source `SNAPSHOTS` (`qbc`, `jdbc`), `intake` |
 | Append-only log | every table's changes, into one log or several | Delta tables, changes only | lfc-change-source's adapters (`cdc_log`, `gateway_log`, ...) |
 
@@ -129,7 +129,7 @@ changed). What it still keeps is the log, so it needs no source re-read and down
 | 3. Snapshot | every table's rows once, by the method routing chose (a direct JDBC read, QBC, a gateway's own, the customer's files), into a Delta table of its own, after its CDC has started | [design-no-full-refresh.md](design-no-full-refresh.md) | lfc-change-source (`qbc`, `jdbc_job`, `intake`) |
 | 4. Silver | combines them: the snapshot table and the log's changes after it, kept by the cell routing chose (view, shared group, MERGE, AUTO CDC) | [design-scale.md](design-scale.md) | lfc-log-silver `silver` |
 | 5. n:1 | many sources' tables into one | [design-fanin.md](design-fanin.md) | lfc-medallion |
-| 6. Gold | marts on the n:1 tables | [design-fanin.md](design-fanin.md) | lfc-medallion-pack |
+| 6. Gold | marts on the n:1 tables | [design-fanin.md](design-fanin.md) | lfc-lakehouse-builder |
 
 So the cases add up instead of multiplying: a new CDC source is one row in layer 2, a new snapshot source one row in
 layer 3, a new kind of table one cell in silver.
