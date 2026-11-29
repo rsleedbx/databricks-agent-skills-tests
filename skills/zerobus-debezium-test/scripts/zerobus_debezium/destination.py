@@ -51,13 +51,30 @@ def put_secret(api, scope: str, key: str, value: str) -> str:
     return f"{scope}/{key}"
 
 
-def service_principal(api, name: str, scope: str, key: str) -> dict:
-    """A new service principal and an OAuth secret, the secret put straight into scope/key and never returned.
-    {"id", "application_id", "name", "secret": "scope/key"}. (lfc-workspace-setup's check.py only looks principals
-    up; none creates one in Python.)"""
+def new_principal(api, name: str) -> tuple[dict, str]:
+    """A new service principal and an OAuth secret: ({"id", "application_id", "name"}, the secret). The caller puts
+    the secret where the producer reads it (a secret scope, a 0600 file on its host) and never prints it.
+    (lfc-workspace-setup's check.py only looks principals up; none creates one in Python.)"""
     sp = api.post("/api/2.0/preview/scim/v2/ServicePrincipals",
                   {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServicePrincipal"], "displayName": name,
                    "active": True})
     sec = api.post(f"/api/2.0/accounts/servicePrincipals/{sp['id']}/credentials/secrets", {})
-    ref = put_secret(api, scope, key, sec["secret"])
-    return {"id": sp["id"], "application_id": sp["applicationId"], "name": name, "secret": ref}
+    return {"id": sp["id"], "application_id": sp["applicationId"], "name": name}, sec["secret"]
+
+
+def find_principal(api, name: str) -> str | None:
+    """The id of the service principal named `name` (a run's own, to remove it by name), or None."""
+    got = api.get("/api/2.0/preview/scim/v2/ServicePrincipals", filter=f'displayName eq "{name}"')
+    rows = got.get("Resources") or []
+    return rows[0]["id"] if rows else None
+
+
+def delete_principal(api, sp_id: str) -> None:
+    api.delete(f"/api/2.0/preview/scim/v2/ServicePrincipals/{sp_id}")
+
+
+def service_principal(api, name: str, scope: str, key: str) -> dict:
+    """A new service principal and an OAuth secret, the secret put straight into scope/key and never returned.
+    {"id", "application_id", "name", "secret": "scope/key"}."""
+    sp, secret = new_principal(api, name)
+    return {**sp, "secret": put_secret(api, scope, key, secret)}

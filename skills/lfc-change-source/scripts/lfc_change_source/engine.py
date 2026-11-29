@@ -121,14 +121,17 @@ class Warehouse:
         with contextlib.suppress(Exception):
             self.api.post(f"/api/2.0/sql/statements/{sid}/cancel")
 
-    def sql(self, query: str, args: dict | None = None, raw: bool = False, timeout_s: float | None = None) -> _Result:
+    def sql(self, query: str, args: dict | None = None, raw: bool = False, timeout_s: float | None = None,
+            catalog: str | None = None, schema: str | None = None) -> _Result:
         """raw: each value as the API's text (None for NULL), not converted by its type. timeout_s: cancel it and raise
-        RuntimeError when it is still running after that long (None: wait as long as it takes)."""
+        RuntimeError when it is still running after that long (None: wait as long as it takes). catalog, schema: where
+        unqualified names resolve (a materialized view's query names its tables bare)."""
         params = [{"name": k, "value": None if v is None else str(v)} for k, v in (args or {}).items()] or None
         # wait_timeout 0s: the POST returns at once and the statement is polled; a POST held open longer than the
         # client's read timeout (60 s, a statement with a long plan) was retried, and a retried POST can start it again
         body = {"statement": query, "warehouse_id": self.id, "wait_timeout": "0s", "on_wait_timeout": "CONTINUE",
-                "disposition": "INLINE", "format": "JSON_ARRAY", **({"parameters": params} if params else {})}
+                "disposition": "INLINE", "format": "JSON_ARRAY", **({"parameters": params} if params else {}),
+                **({"catalog": catalog} if catalog else {}), **({"schema": schema} if schema else {})}
         r = self.api.post("/api/2.0/sql/statements", body)
         sid, end = r.get("statement_id"), None if timeout_s is None else time.time() + timeout_s
         try:

@@ -1,0 +1,148 @@
+"""zerobus_debezium.vm offline: what it refuses, the checks' schema.tsv, and the producer's secret step.
+
+    python -m pytest skills/zerobus-debezium-test/tests/test_vm.py
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+
+from zerobus_debezium import settings, vm  # noqa: E402
+from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
+
+
+def parse(*args):
+    return settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", *args])
+
+
+class Refuse(unittest.TestCase):
+    def test_crdb_merge_runs(self):
+        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge")), "")
+
+    def test_other_engines_and_modes_go_to_the_shell(self):
+        self.assertIn("cockroachdb only", vm.refuse(parse("--engine", "postgres", "--silver", "merge")))
+        self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
+        self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
+
+
+class TsvOf(unittest.TestCase):
+    def test_types_and_keys(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+            f.write("tables:\n- name: t\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
+                    "  - {name: amount, type: decimal, precision: 12, scale: 2}\n  - {name: note, type: varchar}\n")
+        self.assertEqual(vm.tsv_of(f.name), "t\t1\tid\tBIGINT\t1\nt\t2\tamount\tDECIMAL(12,2)\t0\nt\t3\tnote\tSTRING\t0\n")
+        os.unlink(f.name)
+
+
+class Secrets(unittest.TestCase):
+    def test_secret_replaced_on_the_host_and_ready_line(self):
+        calls = []
+
+        def run(cmd, input=None):
+            calls.append(cmd)
+            if cmd.startswith("cat /t"):
+                return ("debezium.source.table.include.list=public.a\ndebezium.sink.zerobus.table=c.s.l\n"
+                        "debezium.sink.zerobus.client.secret=@ZB_SECRET@\n")
+            if "logs" in cmd:
+                return "POLLING_TASKS\n"
+            return ""
+        d = DebeziumServer(Spec("dbz1", "c.s.l", ("public.a",)), run, "/h", "/t", "img", "net", podman="podman",
+                           sleep=lambda s: None, ready="POLLING_TASKS", secrets={"@ZB_SECRET@": "/h/zb.secret"})
+        d.start()
+        sed = next(c for c in calls if "sed -i" in c)
+        self.assertIn("$(cat /h/zb.secret)", sed)
+        self.assertIn("s|@ZB_SECRET@|$v|g", sed)
+        self.assertLess(calls.index(sed), next(k for k, c in enumerate(calls) if " run -d " in c))
+        with self.assertRaises(ValueError):
+            DebeziumServer(Spec("d", "c.s.l", ("public.a",)), run, "/h", "/t", "i", "n", sleep=lambda s: None,
+                           secrets={"bad": "/x"}).start()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+def fake_vm(work, nsrc=1):
+    """What the silver steps read of a run: its files, names, sources and a warehouse that records its SQL."""
+    from types import SimpleNamespace
+    from zerobus_debezium import names
+    with open(os.path.join(work, "schema.yaml"), "w") as f:
+        f.write("tables:\n- name: customers\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
+                "  - {name: tier, type: string}\n  - {name: lfc_r4, type: string, default: \"'none'\"}\n"
+                "- name: notes\n  columns:\n  - {name: text, type: string}\n")
+    with open(os.path.join(work, "_snapshot.tsv"), "w") as f:
+        f.write("customers\tcrdb1.public\ttable\t5\n")
+    seen = []
+    wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
+    v = SimpleNamespace(
+        s=parse("--engine", "cockroachdb", "--silver", "merge"), n=names.of("rlee", "cockroachdb", "shop", 1764400000),
+        destp={i: f"crdb{i}.public" for i in range(1, nsrc + 1)}, moved={}, view_cols=None, hs="_history",
+        log_table="`c`.rlee_crdb_shop_dbz_1764400000.cdc_log", T="`c`.rlee_crdb_shop_dbz_1764400000", wh=wh,
+        dbs=[SimpleNamespace(i=i, t_ns=1764400000123456789) for i in range(1, nsrc + 1)],
+        file=lambda n: os.path.join(work, n), read=lambda n: open(os.path.join(work, n)).read())
+    return v, seen
+
+
+class Silver(unittest.TestCase):
+    def test_sources_typed_by_the_union_with_defaults_drift_and_replays(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w)
+            c = vm.sources(v, 1)["customers"]
+            self.assertEqual((c.destination, c.keys, c.columns), ("crdb1.public.customers", ["id"],
+                             {"id": "BIGINT", "tier": "STRING", "lfc_r4": "STRING"}))
+            self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, vm.REPLAY_NS))
+            v.moved["customers"] = "`c`.s.cdc_log_customers"
+            self.assertEqual(vm.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
+            snap = vm.snapshots(v, 1)
+            self.assertEqual(snap["customers"]["snapshot_table"], "`c`.`rlee_crdb_shop_dbz_1764400000_snap1`.`customers`")
+            self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
+            self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
+
+    def test_views_with_source_made_once_for_the_same_columns(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2)
+            vm.union_views(v)
+            hist = next(q for q in seen if "`customers_history`" in q.split(" AS ")[0])
+            self.assertIn("__START_AT, __END_AT, 'crdb2.public' AS _source FROM "
+                          "`c`.`rlee_crdb_shop_dbz_1764400000_silver2`.`customers_history`", hist)
+            self.assertEqual(len(seen), 3)   # customers, its history, notes (keyless: no history)
+            vm.union_views(v)
+            self.assertEqual(len(seen), 3)
+
+
+class Cleanup(unittest.TestCase):
+    def test_cleanup_epoch_finds_the_runs_names(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import destination, names
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        cmds = []
+        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb"), api=None,
+                            go=lambda c, i=None: cmds.append(c) or "rlee-debezium-1764400000\n")
+        old = destination.find_principal
+        destination.find_principal = lambda api, name: f"id-of-{name}"
+        try:
+            vm.leftovers(v)
+        finally:
+            destination.find_principal = old
+        self.assertIn("^rlee-debezium[0-9]*-1764400000(-s[0-9]+)?$", cmds[0])
+        self.assertEqual((v.producers, v.sp_id, v.conn, v.snap_schemas),
+                         (["rlee-debezium-1764400000"], f"id-of-{n.principal}", n.connection,
+                          ["rlee_crdb_shop_dbz_1764400000_snap1"]))
+
+
+class FeedMoved(unittest.TestCase):
+    def test_copies_what_it_lacks_up_to_the_rounds_position(self):   # review: no event lost to a late landing
+        from lfc_change_source.contract import Position
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w)
+            v.moved["customers"] = "`c`.s.cdc_log_customers"
+            v.last_to = {1: Position("ts_ns", "1764400000500")}   # a checkpoint's trim at or before it stays
+            vm.feed_moved(v, {1: Position("ts_ns", "1764400000999")})
+            q = seen[0]
+            self.assertIn("l.value:ts_ns::BIGINT > 1764400000500", q)
+            self.assertIn("LEFT ANTI JOIN `c`.s.cdc_log_customers o", q)
+            self.assertIn("l.value:ts_ns::BIGINT <= 1764400000999", q)
+            self.assertIn(f"- {vm.REPLAY_NS}", q)

@@ -31,6 +31,7 @@ The workload, generic over keys and foreign keys:
     round 1: insert keys 1, 2, 3, update the table's first row, delete key 3
     round 2: two updates of the first row, delete and reinsert key 1, reinsert key 3 (deleted in round 1)
     round 3: insert key 4, two updates of key 2; --part after (once the producer is restarted): update key 4
+    round 6 (after a checkpoint, on the model's columns rounds 4 and 5 leave alone): update key 2, delete key 4
   - a table whose key is all foreign keys gets the updates only; a table without a key gets inserts only (append-only).
   Round 4 adds lfc_r4 (VARCHAR(20) NOT NULL DEFAULT 'none') to the first table with a key, then sets it on one row.
   Round 5 retypes the first non-key decimal column (two more digits; else an integer becomes BIGINT, but not on
@@ -272,7 +273,7 @@ class Rounds:
             upd = bool(d["keys"]) and d["upd"] is not None
             s = []
             if not d["keys"]:   # append-only
-                s = {1: [1, 2], 2: [3], 3: [4] if part == "before" else []}[rnd]
+                s = {1: [1, 2], 2: [3], 3: [4] if part == "before" else [], 6: [5]}[rnd]
                 out += [(t, self.insert(t, n, rnd), "create") for n in s]
                 continue
             if rnd == 1:
@@ -282,6 +283,9 @@ class Rounds:
             elif rnd == 2:
                 s = [("update", "first"), ("update", "first")] if upd else []
                 s += [("delete", 1), ("create", 1), ("create", 3)] if ins else []
+            elif rnd == 6:
+                s = [("update", 2)] if ins and upd else []
+                s += [("delete", 4)] if ins else []
             elif part == "before":
                 s = [("create", 4)] if ins else []
                 s += [("update", 2), ("update", 2)] if ins and upd else []
@@ -303,8 +307,8 @@ class Rounds:
         for t in m.order:
             d = m.t[t]
             if d["keys"] and d["free"] and d["upd"] and all(ctype(m.col(t, k)) in INTS for k in d["free"]):
-                n = {1: 2, 2: 3, 3: 2 if part == "before" else 4}[rnd]
-                op = "update" if (rnd, part) in ((3, "before"), (3, "after")) else "create"
+                n = {1: 2, 2: 3, 3: 2 if part == "before" else 4, 6: 4}[rnd]
+                op = "update" if rnd == 3 else "delete" if rnd == 6 else "create"
                 cond = " AND ".join(f"{vpath('key', fold(k))}::STRING = '{self.keylit(t, k, n)}'" for k in d["free"])
                 return f"destination LIKE '%.{fold(t)}' AND operation = '{op}' AND {cond}"
         return "true"
@@ -327,9 +331,9 @@ def add(a, b):
 def cmd_round(m, a):
     r = Rounds(m, a.prefix, a.state)
     exp = {}
-    for n in range(1, a.n + 1):
+    for n in (x for x in (1, 2, 3, 6) if x <= a.n):   # rounds 4 and 5 are alter's
         add(exp, count(r.plan(n, "before")))
-        if n == 3 and a.part == "after":
+        if n == 3 and (a.part == "after" or a.n > 3):
             add(exp, count(r.plan(n, "after")))
     steps = r.plan(a.n, a.part)
     print("\n".join(s for _, s, _ in steps))
