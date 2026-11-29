@@ -129,8 +129,10 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
     method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them)."""
+    from lfc_change_source import tracing
     from lfc_routing import routing
-    now, prev, got, rates = measure(session, schema, sources, now)
+    with tracing.span("measure"):
+        now, prev, got, rates = measure(session, schema, sources, now)
     routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
     first = not prev
@@ -235,8 +237,9 @@ def since(session, sources: dict, prev: dict, names: list, threads: int = 16, ex
             if snap.get("snapshot_table") else 0
         st = sources[n].stats(session, snap.get("position"))
         return n, (rows, st.change_rows or 0, st.changed_keys)
+    from lfc_change_source import tracing
     with ThreadPoolExecutor(threads) as pool:
-        return dict(pool.map(one, names))
+        return dict(pool.map(tracing.child(one), names))
 
 
 def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: int = 16,

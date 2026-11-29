@@ -241,8 +241,9 @@ def _each(session, statements: dict, threads: int) -> dict:
         except Exception:  # noqa: BLE001  a statement or session that returns no counts
             pass
         return name, (n, time.time() - t0)
+    from lfc_change_source import tracing  # each statement's span under the caller's
     with ThreadPoolExecutor(threads) as pool:
-        return dict(pool.map(one, statements.items()))
+        return dict(pool.map(tracing.child(one), statements.items()))
 
 
 def views(session, tables: dict, schema: str, threads: int = 16, to=None) -> dict:
@@ -648,8 +649,10 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     a group after it; views created on the first round (and again after a schema change); merged tables built on the
     first round, merged after it (only_changed: only those with events past their position; rebuilt from the log
     after a schema change or a newer snapshot); auto_cdc tables left to their pipelines. {method: {"tables": n, "done": n, "seconds": s}} (shared: "done" counts groups)."""
+    from lfc_change_source import tracing
     ensure_state(session, schema)
-    record_drift(session, {n: t for n, t in tables.items() if t.method != "auto_cdc"}, schema, to, threads)   # kept positions
+    with tracing.span("drift"):
+        record_drift(session, {n: t for n, t in tables.items() if t.method != "auto_cdc"}, schema, to, threads)
     by = {m: {n: t for n, t in tables.items() if t.method == m} for m in METHODS}
     moved = [] if first else schema_changed(session, {n: t for n, t in tables.items() if t.method != "auto_cdc"}, schema)
     reshaped = list(moved)   # their history too is rebuilt: its MERGE would name columns the table lacks
@@ -683,8 +686,9 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     if remerge:   # moved here from another method: built from its snapshot and the log, as a first round would
         build(session, remerge, schema, to, threads)
     rest = {n: t for n, t in by["merge"].items() if n not in remerge}
-    done = (build(session, rest, schema, to, threads) if first else
-            apply(session, rest, schema, to, threads, [n for n in moved if n in rest])) if rest else {}
+    with tracing.span("merge", tables=len(rest)):
+        done = (build(session, rest, schema, to, threads) if first else
+                apply(session, rest, schema, to, threads, [n for n in moved if n in rest])) if rest else {}
     out["merge"] = {"tables": len(by["merge"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
     t0 = time.time()
     reapp = {n: by["append"][n] for n in changed.get("append", [])}
@@ -697,6 +701,7 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     t0 = time.time()
     hist = {n: t for n, t in tables.items() if t.history and t.method != "auto_cdc"}   # AUTO CDC keeps its own
     from . import history
-    done = history.run(session, hist, schema, to, threads, first, rebuild=reshaped) if hist else {}
+    with tracing.span("history", tables=len(hist)):
+        done = history.run(session, hist, schema, to, threads, first, rebuild=reshaped) if hist else {}
     out["history"] = {"tables": len(hist), "done": len(done), "seconds": round(time.time() - t0, 1)}
     return out
