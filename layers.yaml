@@ -156,6 +156,10 @@ owners:
     match: networking/v1/ip-ranges
     owners: [lfc_source_firewall.egress]
     why: Databricks' published serverless egress ranges, downloaded and read for one cloud and region
+  row-checksum:
+    match: substr\(md5\(
+    owners: [lfc_medallion.checksum]
+    why: a table's rows as one count and digest, the same on any engine, so a copy compares with its source
   identity-api:
     match: /api/2\.0/preview/scim/v2/Me
     owners: [lfc_rest]
