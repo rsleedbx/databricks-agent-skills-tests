@@ -13,7 +13,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _siblings():
     """lfc_rest and the owners, imported at the first API call (a run from saved JSON needs none of them): installed,
-    else beside this skill in a checkout. Missing is an ApiError."""
+    else beside this skill in a checkout. Missing is an ImportError that stops the run (not an ApiError, which
+    the callers draw as an unreadable part)."""
     for sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
         p = os.path.join(_HERE, "..", "..", sib, "scripts")
         if p not in sys.path:
@@ -23,7 +24,7 @@ def _siblings():
         from lfc_rest import Rest
         from lfc_watch import core
     except ImportError as e:
-        raise ApiError(f"{e.name or e}: install the lfc-rest, lfc-change-source and lfc-pipeline-watch skills") from e
+        raise ImportError(f"{e.name or e}: install the lfc-rest, lfc-change-source and lfc-pipeline-watch skills") from e
     return Rest, pipeline, core
 
 
