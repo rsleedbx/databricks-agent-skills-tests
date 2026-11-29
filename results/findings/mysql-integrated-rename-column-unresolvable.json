@@ -21,7 +21,7 @@
     "date": "2026-10-26",
     "by": "2026-10-26 test round: MySQL 8.4.13, integrated CDC, two fresh tables"
   },
-  "symptom": "After RENAME COLUMN, the ingestion update FAILED at analysis with \"Failed to resolve flow\" for the table's applier flows. The destination kept the old name, and no new row arrived in 20 minutes.",
+  "symptom": "After RENAME COLUMN, the ingestion update FAILED at analysis with \"Failed to resolve flow\" for the table's applier flows. The destination kept the old name, and no new row arrived.",
   "cause": "Not established.",
   "effect": "The table stops updating, and the rename never reaches the destination.",
   "fix": "Not tested: a full refresh or a new pipeline after the rename.",

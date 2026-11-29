@@ -35,5 +35,5 @@
   "refs": [
     "https://docs.databricks.com/aws/en/resources/limits"
   ],
-  "notes": "RETRY_ON_FAILURE retried the same analysis error four more times over about 20 minutes, so a deterministic quota error doesn't clear by itself. The 999-object pipeline passed analysis and its snapshots were scheduled; it was stopped before any table started (one run)."
+  "notes": "RETRY_ON_FAILURE retried the same analysis error several more times, so a deterministic quota error doesn't clear by itself. The 999-object pipeline passed analysis and its snapshots were scheduled; it was stopped before any table started (one run)."
 }

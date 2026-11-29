@@ -119,7 +119,7 @@ src_util() {
 # All tables in one setup call (a comma list), then one query lists the ones not tracked (sys.tables.is_tracked_by_cdc,
 # sys.change_tracking_tables), which are set up again, up to 3 times: enabling CDC in several databases at once
 # (parallel runs) can fail, and a table left untracked fails the run later with INGESTION_GATEWAY_CDC_NOT_ENABLED,
-# which looks like a product result. One call per table made ~3 SSH calls a table and lost one of 200 (2026-10-23).
+# which looks like a product result. One call per table made several SSH calls a table and lost one of many (2026-10-23).
 track() {
   local kind=$1 n left proc=lakeflowSetupChangeDataCapture tv="(SELECT object_id FROM sys.tables WHERE is_tracked_by_cdc = 1)"; shift
   local ddl=""
@@ -212,7 +212,7 @@ stg_cdc() {
 # seen on integrated CDC after an added column, 2026-10-20), and while that one runs start-update is refused. So the
 # wait follows the chain: STATE is the last update's state, ERRS the error classes of every update in it, CHAIN the
 # cause and state of each.
-# Integrated CDC keeps an update running until its smart closure (20 minutes or more) even when nothing is left to do.
+# Integrated CDC keeps an update running until its smart closure, a long time, even when nothing is left to do.
 # So in that mode (unless EARLY_STOP=0) an update that has run 3 minutes is stopped once fp() is unchanged for 3 polls;
 # EARLY=1 then, and ok_state accepts it in place of COMPLETED.
 fp() { q "SELECT $(for t in $FP_TABLES "__${AP//-/_}_cdc_staging_table"; do printf '(SELECT COUNT(*) FROM %s.%s),' "$T" "$t"; done)

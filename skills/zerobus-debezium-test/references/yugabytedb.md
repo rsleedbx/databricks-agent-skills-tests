@@ -1,6 +1,6 @@
 # YugabyteDB
 
-`SOURCE=yb` runs the same test on YugabyteDB 2026.1.2.0 (`yugabytedb/yugabyte:2026.1.2.0-b137`), tables in a schema named `shop`. All 30 claims passed on 2026-10-21 (run 1792582605, commit `96c5547`, from `run-all.sh`).
+`SOURCE=yb` runs the same test on YugabyteDB 2026.1.2.0 (`yugabytedb/yugabyte:2026.1.2.0-b137`), tables in a schema named `shop`. Every claim passed on 2026-10-21 (run and commit: internal notes; the run is `run-all.sh`).
 
 **What works:**
 
@@ -35,6 +35,6 @@
   - the operation comes from `value:op`;
   - a delete's key comes from `before`, because its `after` is a JSON null, which `COALESCE` keeps;
   - the sequence is `source.lsn`. It follows commit order, and the snapshot is sequence 0. That's better than CockroachDB, whose connector drops the commit time.
-- **No replays after a restart:** 5 changes, 5 rows. Kafka Connect resumed from the slot's confirmed position. SCD type 2 without deduplication matched the history exactly (15 of 15).
+- **No replays after a restart:** each change arrived once. Kafka Connect resumed from the slot's confirmed position. SCD type 2 without deduplication matched the history exactly.
 - **An added column isn't resent** (PostgreSQL protocol). Rows from the snapshot, and changes made before the `ALTER`, have no field. Silver uses the column's default, read through the connection, when the field is missing, but keeps an explicit JSON null as NULL.
-- **Event size:** about 690 B per event, with `before`, `source` and `transaction` still in. Kafka Connect has no `DROP_FIELDS` here yet.
+- **Event size:** the event keeps `before`, `source` and `transaction` (sizes: internal notes). Kafka Connect has no `DROP_FIELDS` here yet.

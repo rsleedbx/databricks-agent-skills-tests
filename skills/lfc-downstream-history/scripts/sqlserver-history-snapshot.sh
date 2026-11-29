@@ -10,7 +10,7 @@
 #   workspace path of history-snapshot.py imported as a notebook (databricks workspace import <path> --file
 #   history-snapshot.py --format SOURCE --language PYTHON). SRC_DB: an existing source database for the test table
 #   instead of a fresh one (the table is dropped at the end). MODE=integrated for a source without a gateway route.
-#   Takes about 1.5 hours with integrated CDC: its full refresh is two updates, both run to the end.
+#   With integrated CDC, its full refresh is two updates, both run to the end.
 set -uo pipefail
 . "$(dirname "$0")/../../lfc-schema-change-test/scripts/lib.sh"
 : "${HISTORY_NB:?}"

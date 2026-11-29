@@ -1,6 +1,6 @@
 {
   "id": "mysql-keyless-snapshot-short-after-complete",
-  "title": "MySQL keyless table: the update COMPLETED with 2,512,013 of 10,000,000 rows",
+  "title": "MySQL keyless table: the update COMPLETED with fewer rows than the source",
   "kind": "connector-behavior",
   "status": "open",
   "applies": {
@@ -21,8 +21,8 @@
     "date": "2026-10-25",
     "by": "expected-entry test round 2026-10-25: MySQL 8.4.13, keyless 10M-row table, one run"
   },
-  "symptom": "The update COMPLETED with the destination at 2,512,013 of 10,000,000 rows, in a regular gap pattern in each block of 10,000. The gateway had staged all 10,000,000 ids. Two full refreshes kept the same count.",
-  "cause": "Not isolated. That run had a server max_execution_time set; another run without it reached 10,000,000 on a plain second update.",
+  "symptom": "The update COMPLETED with the destination short of the source's rows, in a regular gap pattern in each block. The gateway had staged all the ids. Two full refreshes kept the same count.",
+  "cause": "Not isolated. That run had a server max_execution_time set; another run without it reached the full count on a plain second update.",
   "effect": "A silently partial table.",
   "fix": "Count after the SNAPSHOT_COMPLETED event; rerun without the server timeout; record the counts with the gateway's events.",
   "versions": [

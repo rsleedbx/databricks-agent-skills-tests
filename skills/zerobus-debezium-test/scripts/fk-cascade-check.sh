@@ -22,7 +22,7 @@
 # Results (2026-10-27, shared test VM): cockroachdb: complete record (c delete 2, n update 1, p delete 1, p update 1, u update 1;
 # the insert shows after the wait). yugabytedb: cascade effects right (c 1 row, n 1 null, u pk 21); log not read. informix:
 # cascade on c right (1 row left); ON DELETE SET NULL is a syntax error there, so no n table; log not read. db2: the throwaway
-# container didn't create LFCDB within 30 minutes (two runs), so no result yet; log not read in any case.
+# container didn't create LFCDB within the wait allowed (two runs), so no result yet; log not read in any case.
 set -uo pipefail
 : "${VM_IP:?VM_IP}"
 WAIT=${WAIT:-60}

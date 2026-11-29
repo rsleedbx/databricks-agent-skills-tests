@@ -10,7 +10,7 @@
 #   audit-history.py imported as a notebook (databricks workspace import <path> --file audit-history.py --format SOURCE
 #   --language PYTHON). SRC_DB: an existing source database for the test table instead of a fresh one (the table is
 #   dropped at the end, the database kept). MODE=integrated for a source without a gateway route.
-#   Takes about 1.5 hours: an integrated CDC full refresh is two updates, both run to the end (no early stop).
+#   An integrated CDC full refresh is two updates, both run to the end (no early stop).
 #
 #   Two recovery pipelines: b backfills from the broken pipeline a, as a customer would (a's failed run after the
 #   refresh may already have written some of the gap's events to its log); c backfills from a copy of a's log taken

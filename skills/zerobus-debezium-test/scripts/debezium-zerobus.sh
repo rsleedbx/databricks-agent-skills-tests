@@ -41,7 +41,7 @@
 #   from it, so nothing below names a table or a column. Gold: models/<MODEL>-gold.sql when there is one.
 # MIX=N: N tables from copies of the TPC models (mix-models.py: tpcb001_branch ... tpcdi085_DimMessage), MODEL mix<N>;
 #   for tests of how many tables it takes. EMPTY=1 creates the tables empty (no fill.py; datagen's tags left out of
-#   the DDL); FKS=0 leaves foreign keys out (CockroachDB adds one in about 0.2 s, a table in about 0.015 s).
+#   the DDL); FKS=0 leaves foreign keys out (a foreign key or a table adds little time on CockroachDB; measured: internal notes).
 # ROUNDS=0: no changes at all; the run stops after the snapshot and silver's first update, and checks every silver
 #   table at once (columns and row counts against the source), in place of rounds 1 to 5. PIPES=K (ROUNDS=0 only so
 #   far) spreads silver over K pipelines, each building the tables with crc32(name) % K == its index (cdc.shard).
@@ -490,7 +490,7 @@ elif [ "$SOURCE" = informix ]; then
   snap_select() { msel "$1" --side source --prefix "$MPFX"; }   # the rows now; at T they're in the snapT files
 elif [ "$SOURCE" = db2 ]; then
   # Db2 Community: one database, LFCDB, with archive logging (ASN capture reads the logs). The image makes the
-  # instance (about 6 minutes), not the database: on a disk of 4096-byte logical sectors (the shared VM's) CREATE
+  # instance (a few minutes; measured: internal notes), not the database: on a disk of 4096-byte logical sectors (the shared VM's) CREATE
   # DATABASE fails with SQL0293N unless DB2_4K_DEVICE_SUPPORT=ON is set first (lfc-source-cloud-vm slot.sh db2_db,
   # references/disk-setup.md). The instance user's password: a file on the host and the container's env
   vm "umask 077; mkdir -p $RD && P=P\$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9') && echo \$P > $RD/src.pw \
@@ -1049,7 +1049,7 @@ vm "$PODMAN run -d --name ${DBZC[$i]}$PK --network $NET -v $RD/src$i$PK/applicat
   -v $RD/src$i$PK/data:/debezium/data:U $DBZ_IMAGE >/dev/null" || { echo "Debezium start for $SRC_DB$PK failed"; exit 2; }
 # DBZ_SHARDS=K: one server at a time. Each must start its task within the engine's 40 s (an open question upstream
 # aside, the CockroachDB connector reads each table's metadata in that time); K JVMs starting at once on a small VM
-# took about 100 s each to start, and then too long to connect. So wait for this one to poll (or fail, or
+# took a long time each to start, and then too long to connect. So wait for this one to poll (or fail, or
 # DBZ_START_WAIT seconds, default 300) before starting the next.
 if [ "$DS" -gt 1 ]; then t0=$SECONDS
   until vm "$PODMAN logs ${DBZC[$i]}$PK 2>&1 | grep -q -E \"to 'POLLING_TASKS'|Engine has failed\""; do

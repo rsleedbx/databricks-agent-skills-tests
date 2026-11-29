@@ -1,6 +1,6 @@
 # Oracle
 
-**Status: the fill planners are tested** (Oracle Database 23ai Free, `gvenzl/oracle-free`, 2 CPUs, on an Azure VM in Podman): [`scripts/oracle/`](../scripts/oracle/) `cast.sql` (the shared PL/SQL declarations), `plan-insert.sql`, `plan-status.sql`, `skipped.sql`, run by `fill.py ora` (client mode). TPC-B filled in 4 s and TPC-H SF 1 (8,660,030 rows, foreign keys enforced) in 585 s; on a MacBook in Lima on arm64 (**lfc-source-podman**), 320 s, every table at its target. Tested types: `NUMBER`, `VARCHAR2`, `CHAR`, `DATE`, `TIMESTAMP`; the other casts below are in `cast.sql` but not run yet, nor are the delete, DDL, and audit planners (not ported).
+**Status: the fill planners are tested** (Oracle Database 23ai Free, `gvenzl/oracle-free`, 2 CPUs, on an Azure VM in Podman): [`scripts/oracle/`](../scripts/oracle/) `cast.sql` (the shared PL/SQL declarations), `plan-insert.sql`, `plan-status.sql`, `skipped.sql`, run by `fill.py ora` (client mode). TPC-B filled quickly and TPC-H SF 1 (8,660,030 rows, foreign keys enforced) filled with every table at its target; on a MacBook in Lima on arm64 (**lfc-source-podman**) it filled too. The fill times are in internal notes. Tested types: `NUMBER`, `VARCHAR2`, `CHAR`, `DATE`, `TIMESTAMP`; the other casts below are in `cast.sql` but not run yet, nor are the delete, DDL, and audit planners (not ported).
 
 ## Fill (tested)
 
@@ -13,7 +13,7 @@ chmod 700 sq
 ORACLE=./sq python3 scripts/python/fill.py ora tpch        # the schema (user) whose tables to fill
 ```
 
-- Rows come from `INSERT /*+ APPEND */ ... SELECT ... FROM (...) b, (SELECT LEVEL AS i FROM DUAL CONNECT BY LEVEL <= <rows>) g WHERE g.i <= b.need`: 1M rows in 5.3 s (a seed-table cross join took 6.1 s). Each statement commits (`SET AUTOCOMMIT ON`): a session must commit a direct-path insert before it reads the table again.
+- Rows come from `INSERT /*+ APPEND */ ... SELECT ... FROM (...) b, (SELECT LEVEL AS i FROM DUAL CONNECT BY LEVEL <= <rows>) g WHERE g.i <= b.need`: 1M rows load in seconds (a seed-table cross join took a little longer). Each statement commits (`SET AUTOCOMMIT ON`): a session must commit a direct-path insert before it reads the table again.
 - The lfc tags live in `LFC_TAGS (tbl, col, tag CLOB)` in the schema (`col` is `-` for the table's own tags), which statschema's `ddl.py --dialect oracle` fills: a comment holds 4,000 bytes and TPC tags reach 14 KB.
 - The planners print with `DBMS_OUTPUT`, a statement over several lines broken at spaces outside string literals: SQL*Plus reads lines of at most 2,499 characters (4,999 in 23ai). `fill.py` (client mode) treats a statement as a record from its `/* lfc level N */` line to the next.
 

@@ -46,11 +46,11 @@ A typical request: *"Create 100 tables, rows uniformly distributed up to 1 milli
 | Long values | `varchar(L)`, `char(L)`, `binary(L)` are filled to their full length L; unbounded types (`text`, `bytea`, blobs) to `lob_len` = 100 | Any `lob_len` up to the type's maximum, to test how long values survive the pipeline |
 | Column data | `scramble`, with every 4th block of 1,000 keys plain (`plain_every=4`, `block=1000`): no visible sequence, reproducible, and a quarter of the rows auditable | `seq`: every row plain and auditable; `random`: per-row random, different on every run; any `plain_every` (0 = no plain blocks) |
 
-1. **Estimate the size and check the disk first.** Plan on about **400 bytes per row** for 12 columns of the default menu (measured: 50.5M rows took 20 GB on Postgres; 300 to 570 bytes per row on MySQL), plus the same again for WAL or binlog if logs are kept for CDC. 100 tables up to 1M rows (`even`) is 50.5M rows, about 20 GB of table data. **Stop and say so if that's more than about 70% of the free disk** — a full disk crashed MySQL in testing.
+1. **Estimate the size and check the disk first.** Estimate the bytes per row with a short test load on the actual engine (the default menu's measured sizes are in internal notes), then plan for the table data plus the same again for WAL or binlog if logs are kept for CDC. **Stop and say so if that's more than about 70% of the free disk** — a full disk crashed MySQL in testing.
 2. **Show the plan and wait for a yes:** tables, total rows, size estimate, and where it will be created.
 3. **Create the tables** with the engine's `make-dataset` query.
 4. **Build the seed table** once (any table above 10,000 rows needs it on MySQL; on Postgres it's optional).
-5. **Fill:** plan with `mode=fill` (and the key order and column data asked for), then **run the levels in order**, each split across the calibrated number of sessions (4 on Postgres, 2 on MySQL, for 4 vCPUs), and **rerun until status shows every table at its target.** Measured on 4 vCPUs: 50.5M rows in 2 min 48 s on Postgres.
+5. **Fill:** plan with `mode=fill` (and the key order and column data asked for), then **run the levels in order**, each split across the calibrated number of sessions (4 on Postgres, 2 on MySQL, for 4 vCPUs), and **rerun until status shows every table at its target.** Measured on 4 vCPUs: a 50M-row load on Postgres finished in minutes (figures in internal notes).
 6. **Report** the status: each table's min, max, rows, and the total. Run the **audit** on the source too: it should show 0 bad rows.
 7. **After the pipeline has run** (snapshot and CDC), audit the target the same way: decode each plain-block column from the key. The checks are in each engine's `cast` file (`lfc_check` / `chk`); the target's Databricks SQL forms depend on how Lakeflow Connect maps each type and aren't written yet.
 
@@ -123,7 +123,7 @@ Limits per engine (columns, row size, rows per statement, identifiers, row gener
 | 100,000 and more | `INSERT ... SELECT` from a seed table of keys `1..N` (`lfc_seed.seed`), built once per database | SQL Server and Oracle can run this in parallel |
 | More than the seed holds | Rerun: each run continues from the new max | `fill` mode does this by itself |
 
-**On Postgres and MySQL one INSERT runs on one core** whichever source you use (1M rows: about 3 s on Postgres, 5.5 s on MySQL, either way). Speed comes from **loading several tables at once**, up to a limit: past it, bulk inserts only flood the CPU or the disk.
+**On Postgres and MySQL one INSERT runs on one core** whichever source you use (1M rows load in seconds on Postgres and MySQL alike, figures in internal notes). Speed comes from **loading several tables at once**, up to a limit: past it, bulk inserts only flood the CPU or the disk.
 
 **Calibrate before a big load** (about 100M rows or more): sweep the statement size, then the session count, on the actual server, watching the run queue and disk await, and use the winners for the whole load. The best size differs a lot by engine: **1M–2M rows per statement and 4 sessions on Postgres 16, 100k rows and 1–2 sessions on MySQL 8.4 (more sessions only raised iowait)** (4 vCPUs). See [references/calibrate.md](references/calibrate.md) for the script and the results.
 
@@ -144,8 +144,8 @@ Limits per engine (columns, row size, rows per statement, identifiers, row gener
 |---|---|---|
 | PostgreSQL | [references/postgres.md](references/postgres.md) | Tested on 16: every type family, 10,000 tables, 50.5M-row dataset |
 | MySQL | [references/mysql.md](references/mysql.md) | Tested on 8.4: every type, 10,000 tables, interrupt and resume. MariaDB 11.4: the same planners, all six TPC masters at SF 1 (**lfc-source-cloud-vm** `references/engine-masters.md`) |
-| SQL Server | [references/sqlserver.md](references/sqlserver.md) | Fill planners tested on SQL Server 2022 (`GENERATE_SERIES`): TPC-H SF 1 in 179 s; delete, DDL, and audit planners not ported |
-| Oracle | [references/oracle.md](references/oracle.md) | Fill planners tested on 23ai Free (`CONNECT BY LEVEL`): TPC-H SF 1 in 585 s; delete, DDL, and audit planners not ported |
+| SQL Server | [references/sqlserver.md](references/sqlserver.md) | Fill planners tested on SQL Server 2022 (`GENERATE_SERIES`): TPC-H SF 1 filled (times in internal notes); delete, DDL, and audit planners not ported |
+| Oracle | [references/oracle.md](references/oracle.md) | Fill planners tested on 23ai Free (`CONNECT BY LEVEL`): TPC-H SF 1 filled (times in internal notes); delete, DDL, and audit planners not ported |
 | Db2 | [references/python-drivers.md](references/python-drivers.md) | Python fill only (`fill.py`, recursive CTE), tested on 11.5: all six TPC workloads at SF 0.1; needs a larger package cache and log (the reference) |
 | Informix | [references/python-drivers.md](references/python-drivers.md) | Python fill only (`fill.py`, `CONNECT BY LEVEL`), tested on 14.10: all six TPC workloads at SF 0.1; no random order or `data=random`, no MD5 filler |
 | CockroachDB | [references/python-drivers.md](references/python-drivers.md) | `fill.py postgres` (the rows from `generate_series`; the psql planner's `pg_temp` functions are refused), tested on v25.4: all six TPC workloads at SF 1 |

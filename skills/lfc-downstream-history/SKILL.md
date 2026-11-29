@@ -13,8 +13,8 @@ Some connectors write only SCD type 1 or append-only tables (SharePoint files: `
 |---|---|---|---|---|---|
 | 1 | The connector's own SCD type 2 | One setting | None | The connector's documented behavior | Per connector: check its docs |
 | 2 | Append-only table (structured files) | None | None | History lost | Docs |
-| 3 | [AUTO CDC FROM SNAPSHOT](#3-auto-cdc-from-snapshot) | One pipeline, 5 lines | Full scan per run | Keeps working, nothing to do | Yes: 6 of 6 claims |
-| 4 | [Change feed → log + AUTO CDC](#4-change-feed-into-a-log-and-auto-cdc) | One pipeline, ~60 lines | Recovery pipeline after a refresh | Breaks the reader; recover | Yes: 6 of 6 claims |
+| 3 | [AUTO CDC FROM SNAPSHOT](#3-auto-cdc-from-snapshot) | One pipeline, 5 lines | Full scan per run | Keeps working, nothing to do | Yes: claims passed |
+| 4 | [Change feed → log + AUTO CDC](#4-change-feed-into-a-log-and-auto-cdc) | One pipeline, ~60 lines | Recovery pipeline after a refresh | Breaks the reader; recover | Yes: claims passed |
 | 5 | MERGE written by hand | Most code | You own ordering, deletes, replays | Your code decides | Debezium silver (below) |
 | 6 | Delta time travel | None | Within the retention window | Versions kept until vacuum | Docs |
 
@@ -52,11 +52,11 @@ A pipeline of its own reads the whole destination table on each update and compa
 - Harness: [scripts/sqlserver-history-snapshot.sh](scripts/sqlserver-history-snapshot.sh), the same lifecycle and expected history as route 4's, plus history runs while the full refresh is applied and the row count a snapshot would read at each version of the refresh.
 - Costs: each run scans the whole table; edits between two runs collapse into one version; a delete is a row missing from the snapshot.
 
-Result, through the same lifecycle and expected history as route 4 (6 of 6 claims):
+Result, through the same lifecycle and expected history as route 4 (claims passed):
 
 - Load and a normal sync: the update, the delete and the insert each open or close a version.
 - A gap (changes ingested while the history pipeline doesn't run): picked up at the next run, as the state then.
-- Full refresh of the table, with 17 history runs back to back while it was applied: every run completed, and the history after it is exactly the expected one, with no spurious versions and no recovery. One run fell in a moment when the table had no schema (a query on it failed with `UNRESOLVED_COLUMN`); it did no harm.
+- Full refresh of the table, with history runs back to back while it was applied: every run completed, and the history after it is exactly the expected one, with no spurious versions and no recovery. One run fell in a moment when the table had no schema (a query on it failed with `UNRESOLVED_COLUMN`); it did no harm.
 - The next change: a new version. A run with nothing new: no change.
 - Reading the table `VERSION AS OF` the refresh's versions fails with `STREAMING_TABLE_NEEDS_REFRESH`, so the runs during the refresh are the evidence, not a time-travel probe.
 
@@ -76,10 +76,10 @@ A full refresh reloads an SCD type 2 table with one row per live key: its older 
   - A key loaded by the first snapshot whose value goes away and comes back (d1, d2, d1), then a full refresh: the reload has the first-load row's key and data, so that row is updated in place, its end is lost and it reads as open (an expected-failure test holds the right answer; inferred from AUTO CDC's rules, not run).
 - Harness: [scripts/sqlserver-scd2-history-snapshot.sh](scripts/sqlserver-scd2-history-snapshot.sh), the lifecycle and expected history above with an SCD type 2 destination (the source table on CDC: SCD type 2 needs CDC on SQL Server), and a claim that no run during the refresh closed every version.
 
-Result, integrated CDC, SQL Server 2022, one workspace (7 of 7 claims):
+Result, integrated CDC, SQL Server 2022, one workspace (claims passed):
 
 - Load and a normal sync: each update, delete and insert opens or closes a version, as in the destination.
-- A gap, then a full refresh of the destination (one row per live key afterwards) with 30 history runs back to back while it was applied: the guard stopped the 28 that ran after `DLT REFRESH` until the ingestion update logged the end of the reload; none closed every version. After it, `versions` holds every version seen before the refresh, deleted keys closed, and each unchanged key as one version.
+- A gap, then a full refresh of the destination (one row per live key afterwards) with history runs back to back while it was applied: the guard stopped the runs that ran after `DLT REFRESH` until the ingestion update logged the end of the reload; none closed every version. After it, `versions` holds every version seen before the refresh, deleted keys closed, and each unchanged key as one version.
 - The end-of-reload event comes when the ingestion update finishes, not when the rows are written: history runs wait for the whole update. With an ingestion pipeline in continuous mode this wasn't tested.
 - A 2,000,000-row table's full refresh reloaded in one commit; several commits weren't seen.
 - The next change: a new version. A run with nothing new: no change.
@@ -130,20 +130,20 @@ Also seen in every run:
 - **`__cdc_timestamp_value` is a `TIMESTAMP`.**
 
 - Harness: [scripts/sqlserver-scd2-refresh-probe.sh](scripts/sqlserver-scd2-refresh-probe.sh). Its settings: `MODE`, `GAP=long`, `DDL=add-column|drop-column|int-to-bigint|int-to-string`, `REFRESHES=2`, `BULK_ROWS=<n>`, `CONT=1`.
-- Results: SQL Server 2022 CDC, one AWS workspace (us-west-2), DBR 18.3 (dp-20261106), 2026-11-22. All 11 runs passed (85 claims).
+- Results: SQL Server 2022 CDC, one AWS workspace (us-west-2), DBR 18.3 (dp-20261106), 2026-11-22. All runs passed (counts: internal notes).
 
-| Run | Claims | What it adds |
+| Run | Result | What it adds |
 |---|---|---|
-| standard CDC, base | 7/7 | the reads above |
-| long gap | 7/7 | 19 versions over 14 commits; inserts and deletes of keys; a deleted key inserted again |
-| `ADD COLUMN` in the gap (standard; integrated) | 8/8; 8/8 | a change-feed range across the schema change reads, before and after the refresh |
-| `DROP COLUMN` in the gap | 8/8 | the same |
-| `INT` to `NVARCHAR` in the gap | 9/9 | the table stops (`UNSUPPORTED_DATA_TYPE_CHANGE`); the refresh fixes it; the reload brings the stopped change |
-| `INT` to `BIGINT` in the gap | 8/8 | on this SCD type 2 destination it **stopped** the table too (`UNSUPPORTED_DATA_TYPE_CHANGE`); lfc-schema-change-test's DDL matrix saw it applied (dp-20261015) |
-| two refreshes, a change between | 10/10 | the range before each refresh, and between the reloads, reads after the second |
-| 1,000,000 more rows, 100,000 updated in the gap | 7/7 | 1,100,006 versions read the same before and after |
-| integrated CDC | 7/7 | the same reads; a `CLUSTER BY` commit comes just before `DLT REFRESH` |
-| continuous ingestion pipeline | 7/7 | the same reads. A refresh of one table is refused ("Refresh selection is not supported for the continuous mode"): a full refresh is of the whole pipeline, every table's history in bronze. |
+| standard CDC, base | passed | the reads above |
+| long gap | passed | several versions over many commits; inserts and deletes of keys; a deleted key inserted again |
+| `ADD COLUMN` in the gap (standard; integrated) | passed | a change-feed range across the schema change reads, before and after the refresh |
+| `DROP COLUMN` in the gap | passed | the same |
+| `INT` to `NVARCHAR` in the gap | passed | the table stops (`UNSUPPORTED_DATA_TYPE_CHANGE`); the refresh fixes it; the reload brings the stopped change |
+| `INT` to `BIGINT` in the gap | passed | on this SCD type 2 destination it **stopped** the table too (`UNSUPPORTED_DATA_TYPE_CHANGE`); lfc-schema-change-test's DDL matrix saw it applied (dp-20261015) |
+| two refreshes, a change between | passed | the range before each refresh, and between the reloads, reads after the second |
+| 1,000,000 more rows, 100,000 updated in the gap | passed | the same versions read before and after the change |
+| integrated CDC | passed | the same reads; a `CLUSTER BY` commit comes just before `DLT REFRESH` |
+| continuous ingestion pipeline | passed | the same reads. A refresh of one table is refused ("Refresh selection is not supported for the continuous mode"): a full refresh is of the whole pipeline, every table's history in bronze. |
 
 A column rename and a primary key drop can't happen in a gap: SQL Server refuses both on a CDC table (DDL matrix).
 

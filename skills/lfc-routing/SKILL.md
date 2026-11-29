@@ -49,7 +49,7 @@ runs it ([docs/design.md](../../docs/design.md#where-flowthrough-fits-poorly): w
 the overrides in `routing_decisions`, classify with the repeating tables grouped, appended to `routing_plan` with the
 introspection runs it came from. The [bundle](bundle/databricks.yml) has it and the provisional snapshot (step 3) as
 generic notebooks; run a triggered job once by hand after a deploy (its trigger fired only after that). Live
-(2026-11-26, a kept PostgreSQL run): round 3 ran 106 s after its row, 9 plan rows (TPC-H's dimensions, facts, a
+(2026-11-26, a kept PostgreSQL run): round 3 ran shortly after its row, with the plan rows (TPC-H's dimensions, facts, a
 bridge; an override kept).
 
 **The dashboard.** [scripts/dashboard.py](scripts/dashboard.py) deploys [dashboard/routing.lvdash.json](dashboard/routing.lvdash.json)

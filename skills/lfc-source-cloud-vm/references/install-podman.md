@@ -90,7 +90,7 @@ unset SQLCMDPASSWORD
 ### Oracle 23ai
 
 ```bash
-# Large image (~5 GB); may take time to pull
+# Large image (several GB); may take time to pull
 sudo podman pull container-registry.oracle.com/database/free:latest
 
 sudo podman run -d \
@@ -101,7 +101,7 @@ sudo podman run -d \
   -v oracle-data:/opt/oracle/oradata \
   container-registry.oracle.com/database/free:latest
 
-# Monitor startup (Oracle is slow, ~2-3 minutes)
+# Monitor startup (Oracle is slow to start; watch the logs until it answers)
 sudo podman logs -f jane-doe-ora-23ai-oci-remote-1779207800
 # Wait for "DATABASE IS READY TO USE!"
 

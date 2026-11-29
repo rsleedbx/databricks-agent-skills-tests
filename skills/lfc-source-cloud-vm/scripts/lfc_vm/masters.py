@@ -606,7 +606,7 @@ class Build:
         return load, finish
 
     def informix(self, w):
-        """One database per workload in a dbspace of its own (the image's root dbspace is 1.6 GB)."""
+        """One database per workload in a dbspace of its own (the image's root dbspace is small)."""
         os.makedirs(f"{self.m}/cfg", exist_ok=True)
         pw = self.password_file("INFORMIX_PASSWORD", w)
         self.run_db("--env-file", self.env, "-v", f"{self.m}:/opt/ibm/data:U,Z", "-v", f"{self.m}/cfg:/opt/ibm/config:U,Z",

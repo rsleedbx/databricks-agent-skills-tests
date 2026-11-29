@@ -112,7 +112,7 @@ Tested: every type above at `n` = 1, 2, 1,000,003, 1,000,000,000,039, 2⁶², an
 | Row size | Must fit an 8 KB page: 8,160 bytes in-row (tested: 1,600 `bigint` columns create, but a full row fails with "row is too big: size 12824, maximum size 8160"). Long variable-length values move out of row (TOAST) | [limits](https://www.postgresql.org/docs/current/limits.html) |
 | Field size | 1 GB | [limits](https://www.postgresql.org/docs/current/limits.html) |
 | Table size | 32 TB (8 KB blocks) | [limits](https://www.postgresql.org/docs/current/limits.html) |
-| Rows in one `VALUES` list | No fixed limit (tested: 1,000,000 rows, 8.9 MB of SQL) | [INSERT](https://www.postgresql.org/docs/current/sql-insert.html) |
+| Rows in one `VALUES` list | No fixed limit (tested with 1,000,000 rows) | [INSERT](https://www.postgresql.org/docs/current/sql-insert.html) |
 | Bind parameters per statement | 65,535 | [limits](https://www.postgresql.org/docs/current/limits.html) |
 | Identifier length | 63 bytes (longer names are truncated silently) | [lexical structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html) |
 | Columns per index | 32 | [limits](https://www.postgresql.org/docs/current/limits.html) |
@@ -120,17 +120,13 @@ Tested: every type above at `n` = 1, 2, 1,000,003, 1,000,000,000,039, 2⁶², an
 
 ## Measured (Podman machine, 4 vCPU, XFS)
 
-| Step | Time |
-|---|---|
-| 100-table dataset, even spread up to 1M rows (50.5M rows, 20 GB), 4 sessions | 2 min 48 s |
-| Create 10,000 tables | 9.3 s |
-| Plan inserts for 10,000 tables | 0.4 s |
-| Insert 100 rows into each of 10,000 tables (1M rows) | 8.6 s |
-| Status of 10,000 tables (20,000 index probes) | 6.2 s (plan 0.4 s) |
-| 1M rows into one table, `generate_series` / seed table | 3.1 s / 3.0 s |
-| 8 tables × 500,000 rows, 1 session / 4 sessions | 11.3 s / 7.0 s |
-| 1M rows into one table: keys in order / shuffled / in order with `data=random` | 2.8 s / 4.3 s / 3.1 s (key index 21 MB / 30 MB) |
-| Key order per 8,000-key batch: `random` / `asc` / `desc` | 3,982 down and 4,017 up / all up / all down |
+Measured on a 4 vCPU Podman machine with XFS. The timings, sizes and counts of each step are in internal notes. What they showed:
+
+- A 100-table dataset with a spread up to 1M rows per table, filled over 4 sessions, took minutes; the bulk of its rows is the first thing to plan around.
+- Creating and planning the inserts for 10,000 tables is quick; the status check over them is slower than the plan, since it probes every index.
+- One table of 1M rows loads in seconds whether it comes from `generate_series` or from the seed table.
+- Shuffled keys cost more than keys in order, and `data=random` costs about the same as in-order keys. The key index is bigger when keys are shuffled.
+- `random` key order per batch splits the batch between down and up runs; `asc` and `desc` keep each batch in one direction.
 
 **Foreign keys, tested** (two dimensions, one with a `varchar` key; a fact referencing both; a table referencing the fact; a self-referencing table): fill in level order with every foreign key enforced, facts spread over all 1,000 and 200 dimension keys; 150 keys deleted from every head and then every tail with 4 re-point UPDATEs and no violations, every key range still contiguous and the facts pointing only into the dimensions' remaining ranges; a refill continues above the max and the new facts reference the new dimension keys; a table with fewer rows than the delete count is left alone. A 12-table dataset with `dims=3, fks=2` filled level by level to exactly its targets and audited with 0 bad rows.
 

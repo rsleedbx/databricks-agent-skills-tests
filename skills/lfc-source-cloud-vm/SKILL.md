@@ -106,7 +106,7 @@ az vm disk attach --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GRO
   --lun 0 --caching None          # LUN 0: /dev/disk/azure/scsi1/lun0; v2 takes no host caching
 ```
 
-**The data disk is Premium SSD v2** by default: its IOPS and throughput are set apart from its size, so a 128 GiB disk gets the 3,000 IOPS / 125 MB/s an AWS gp3 has, with no burst credits to mislead a short test. Premium SSD v1 at the same size (a P10) has 500 IOPS: the TPC SF 1 builds took up to 5.8 times as long on it ([disk-io-limits.md](references/disk-io-limits.md)). Raise IOPS or MB/s later without detaching (`az disk update --disk-iops-read-write 6000`). If `az vm disk attach` fails with `InvalidApiVersionParameter`, attach through `az rest` as [disk-setup.md](references/disk-setup.md) shows. A VM created without a zone can't take a v2 disk; it keeps Premium SSD v1, and a P30 (1 TiB, 5,000 IOPS) is the v1 size that doesn't stall a load.
+**The data disk is Premium SSD v2** by default: its IOPS and throughput are set apart from its size, so a 128 GiB disk gets the 3,000 IOPS / 125 MB/s an AWS gp3 has, with no burst credits to mislead a short test. Premium SSD v1 at the same size (a P10) has 500 IOPS: the TPC SF 1 builds took several times as long on it ([disk-io-limits.md](references/disk-io-limits.md)). Raise IOPS or MB/s later without detaching (`az disk update --disk-iops-read-write 6000`). If `az vm disk attach` fails with `InvalidApiVersionParameter`, attach through `az rest` as [disk-setup.md](references/disk-setup.md) shows. A VM created without a zone can't take a v2 disk; it keeps Premium SSD v1, and a P30 (1 TiB, 5,000 IOPS) is the v1 size that doesn't stall a load.
 
 ### AWS
 
@@ -283,7 +283,7 @@ Builds, fills, uploads and benchmarks take minutes to hours. Run each as a syste
 
 2. **Database port not reachable from Databricks**: Verify database is running, bind address is `0.0.0.0`, and firewall/NSG allows workspace serverless CIDR. See `references/troubleshooting.md`.
 
-3. **Podman image pull timeout**: Large images (Oracle ~5 GB) may timeout on slow networks. Increase timeout or use a mirror.
+3. **Podman image pull timeout**: Large images (Oracle is several GB) may timeout on slow networks. Increase timeout or use a mirror.
 
 4. **Podman data not on XFS**: format the data disk by its stable path (`/dev/disk/azure/scsi1/lun0`, `/dev/disk/by-id/google-data`), never `/dev/sdb`, and check `findmnt -no FSTYPE /var/lib/containers` says `xfs` before installing Podman. See `references/disk-setup.md`.
 

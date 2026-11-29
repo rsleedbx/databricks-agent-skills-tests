@@ -1,6 +1,6 @@
 # SQL Server
 
-**Status: the fill planners are tested** (SQL Server 2022 CU, compatibility level 160, on an Azure VM in Podman): [`scripts/sqlserver/`](../scripts/sqlserver/) `cast.sql`, `plan-insert.sql`, `plan-status.sql`, `skipped.sql`, run by `fill.py ms` (client mode). TPC-B filled in 6 s and TPC-H SF 1 (8,660,030 rows, every foreign key enforced) in 179 s; on a MacBook in Lima under Rosetta (**lfc-source-podman**), 202 s, 4 sessions, 1M rows per statement, every table at its target. Tested types: the integer, `numeric`, `varchar`, `char`, `date`, `datetime2` casts the TPC schemas use; the other casts below are in `cast.sql` but not run yet, nor are the delete, DDL, and audit planners (not ported).
+**Status: the fill planners are tested** (SQL Server 2022 CU, compatibility level 160, on an Azure VM in Podman): [`scripts/sqlserver/`](../scripts/sqlserver/) `cast.sql`, `plan-insert.sql`, `plan-status.sql`, `skipped.sql`, run by `fill.py ms` (client mode). TPC-B filled quickly and TPC-H SF 1 (8,660,030 rows, every foreign key enforced) filled with every table at its target; on a MacBook in Lima under Rosetta (**lfc-source-podman**) it filled too, with 4 sessions and 1M rows per statement. The fill times are in internal notes. Tested types: the integer, `numeric`, `varchar`, `char`, `date`, `datetime2` casts the TPC schemas use; the other casts below are in `cast.sql` but not run yet, nor are the delete, DDL, and audit planners (not ported).
 
 ## Fill (tested)
 

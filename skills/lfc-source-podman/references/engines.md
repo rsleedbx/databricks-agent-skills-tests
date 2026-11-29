@@ -98,14 +98,14 @@ podman run -d \
 Keep `mssql.env`: it's how you (and scripts) get the password later, without it ever appearing on a command line.
 
 **Readiness timing:**
-- Native amd64 Linux: ~4 s first start, ~90 s timeout
-- Rosetta2 (macOS, Lima): 7 s from start to answering a query (tested: 2022 CU27, 16.0.4305.5, `x86_64` inside); the first pull of the 1.7 GB image took 111 s; ~300 s timeout
+- Native amd64 Linux: a quick first start, ~90 s timeout
+- Rosetta2 (macOS, Lima): slower to answer a query than native (tested: 2022 CU27, 16.0.4305.5, `x86_64` inside); the first pull of the large image is slow; ~300 s timeout (timings in internal notes)
 
 **SQL Server Always On Availability Groups (Podman only):** Setup involves three containers on a shared Podman network: two replicas (primary + secondary) and a Linux-based load-balancer sidecar. Requires network creation, multi-node cluster configuration, and T-SQL setup for availability group membership. Consult the Lakeflow Connect database connectors reference for current support.
 
 ## Oracle (18c, 19c, 21c, 23ai, 26ai)
 
-> **Unverified:** Container arch varies by source. First-run database creation can take 5–60 min depending on edition and VM.
+> **Unverified:** Container arch varies by source. First-run database creation can take many minutes, depending on edition and VM.
 
 **Image source options:**
 
@@ -115,7 +115,7 @@ Keep `mssql.env`: it's how you (and scripts) get the password later, without it 
 
 - **oci:** Official Oracle Enterprise/Standard (login required: `podman login container-registry.oracle.com`)
   - Most versions are x86_64-only; 19c Enterprise is ARM64-only
-  - First run: 20–60 min (DBCA creates database from scratch)
+  - First run: many minutes (DBCA creates database from scratch)
 
 **CDB or non-CDB:**
 - `gvenzl/oracle-free` (23ai/26ai) and `gvenzl/oracle-xe:18` / `:21` are CDB-only: the CDB plus one PDB (`FREEPDB1` / `XEPDB1`), and `ORACLE_DATABASE` adds more PDBs, never a non-CDB.
@@ -159,9 +159,9 @@ podman run -d \
 ```
 
 **Readiness:**
-- Fresh start, gvenzl Free: the image ships a created database, so 15 s from start to `DATABASE IS READY TO USE` (tested: `oracle-free:23-slim` on arm64 in Lima, which now reports `26ai Free Release 23.26.3`; the 0.9 GB pull took 23 s)
-- Fresh start, Enterprise or XE under Rosetta: 5–60 min (DBCA creates the database)
-- Restart from snapshot: ~30 s
+- Fresh start, gvenzl Free: the image ships a created database, so it's ready within a short wait after start (tested: `oracle-free:23-slim` on arm64 in Lima, which now reports `26ai Free Release 23.26.3`; timings in internal notes)
+- Fresh start, Enterprise or XE under Rosetta: many minutes (DBCA creates the database)
+- Restart from snapshot: well under a minute
 
 **PDB/CDB names (for UC connection):**
 - gvenzl 26ai Free: CDB=`FREE`, PDB=`FREEPDB1`
@@ -250,7 +250,7 @@ podman run -d \
   docker.io/ibmcom/db2:11.5.8.0
 ```
 
-**Readiness:** `(*) Setup has completed.` in the log: 295 s at first start (Lima, Rosetta, 2 CPUs), and it answers 231 s after a restart (setup rechecks everything). Watch the log for `Failed to`: setup keeps going after an error and the container stays up.
+**Readiness:** `(*) Setup has completed.` in the log: several minutes at first start (Lima, Rosetta, 2 CPUs), and a few minutes after a restart too (setup rechecks everything; figures in internal notes). Watch the log for `Failed to`: setup keeps going after an error and the container stays up.
 
 **A disk with 4096-byte logical sectors** (`blockdev --getss <device>`; the cloud VM's XFS container disk, Azure Premium SSD v2's default): the image's `CREATE DATABASE` fails with `SQL0293N Error accessing a table space container.`, and setup still ends with `(*) Setup has completed.`, so a script that waits only for that line waits on a database that isn't there. Start without `DBNAME`, then, as `db2inst1`: `db2set DB2_4K_DEVICE_SUPPORT=ON`, `db2stop force; db2start`, `db2 create database LFCDB` (archive logging, if change capture needs it, is then yours to set: `db2 update db cfg for LFCDB using LOGARCHMETH1 DISK:<folder>`, a folder `db2inst1` can write: its home, not `/database`; the database is then backup pending, SQL1116N, until `db2 backup db LFCDB to /dev/null`). Check `db2 connect to LFCDB` before going on. lfc-source-cloud-vm's `slot.sh` (`db2_db`) and zerobus-debezium-test do this; details in lfc-source-cloud-vm `references/disk-setup.md`.
 
@@ -262,14 +262,14 @@ podman exec <name> bash -c 'su - db2inst1 -c "printf \"CONNECT TO lfcdb;\nVALUES
 
 ## Informix (14.10)
 
-> **Tested on macOS** (Apple Silicon, Lima, Rosetta): `docker.io/ibmcom/informix-developer-database:14.10.FC7W1DE` as x86_64: On-Line in 40 s at first start and in 22 s when recreated on its volumes, queried with `dbaccess`, port reachable from the Mac.
+> **Tested on macOS** (Apple Silicon, Lima, Rosetta): `docker.io/ibmcom/informix-developer-database:14.10.FC7W1DE` as x86_64: On-Line within a short wait at first start, and again quicker when recreated on its volumes, queried with `dbaccess`, port reachable from the Mac.
 
 **Image:** `icr.io/informix/informix-developer-database:latest` (current) or `docker.io/ibmcom/informix-developer-database:14.10.FC7W1DE` (the last on Docker Hub, 2022); `icr.io` as for Db2.
 
 **Environment:**
 - `LICENSE=accept` (required)
 
-**Volume paths:** **`/opt/ibm/data`** (the dbspaces: `rootdbs.000` and the rest) and `/opt/ibm/config`, the image's declared volumes, mounted with **`:U`** (a new named volume is owned by root and the server runs as `informix`: without it, `init_status.log: Permission denied` and the server stays offline). Not `/opt/informix/data`: nothing is written there, so with only that mounted the data sits in anonymous volumes and is gone with the container. Tested: a table written, the container removed and run again on the same volumes, On-Line in 22 s with the row there.
+**Volume paths:** **`/opt/ibm/data`** (the dbspaces: `rootdbs.000` and the rest) and `/opt/ibm/config`, the image's declared volumes, mounted with **`:U`** (a new named volume is owned by root and the server runs as `informix`: without it, `init_status.log: Permission denied` and the server stays offline). Not `/opt/informix/data`: nothing is written there, so with only that mounted the data sits in anonymous volumes and is gone with the container. Tested: a table written, the container removed and run again on the same volumes, On-Line again with the row there.
 
 **CPU/Memory:** 2 CPUs, 2 GiB minimum
 
@@ -313,9 +313,9 @@ podman run -d \
 podman exec -i jane-doe-crdb-25-dockerhub-host-local-812 ./cockroach sql --insecure <<< "SELECT 1"
 ```
 
-**Readiness:** about 3 s.
+**Readiness:** quick after start.
 
-**Stop:** `podman exec <name> ./cockroach node drain --self --insecure --shutdown`, then `podman stop`. A plain SIGTERM after a large load can take over 120 s and end in SIGKILL.
+**Stop:** `podman exec <name> ./cockroach node drain --self --insecure --shutdown`, then `podman stop`. A plain SIGTERM after a large load can take longer than the stop timeout and end in SIGKILL.
 
 **Loading:** insert in batches (for example 250,000 rows per `INSERT ... SELECT ... FROM generate_series(...)`); one huge transaction is slow.
 
@@ -349,4 +349,4 @@ podman exec -i jane-doe-yb-2025-dockerhub-host-local-812 bin/ysqlsh -h 127.0.0.1
 - With loopback advertised, YSQL listens on `127.0.0.1` only, so the published port is refused: `pgsql_proxy_bind_address=0.0.0.0:5433` binds it to every interface (lfc-source-cloud-vm `references/engine-masters.md`, "YugabyteDB's start flags").
 - The data directory holds **symlinks** (`data/pg_data`, the log directories); anything that copies it must keep them.
 
-**Readiness:** about 15 s first start, about 6 s restart.
+**Readiness:** quick at first start and quicker on restart (figures in internal notes).

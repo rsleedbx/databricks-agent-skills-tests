@@ -97,9 +97,9 @@ What came up in the example run, and what was changed so the next run doesn't hi
 | The broker script would have run `az group create` on the user's existing group, which replaces its tags | the script now needs an existing group, never creates, re-tags or deletes one, and deletes only the namespace it tagged ([lfc-source-eventhubs](skills/lfc-source-eventhubs/SKILL.md)) |
 | The workspace had no SQL warehouse for the freshness probe | a small serverless one, created for the run and deleted after |
 | The diagram drew the Kafka connection as a SaaS API | Kafka added to the diagram (broker, topic, consumer) |
-| 330 more rows landed than were sent | the producer now counts the duplicates it sends on purpose, so the report shows lost events and extra copies apart |
+| More rows landed than were sent | the producer now counts the duplicates it sends on purpose, so the report shows lost events and extra copies apart |
 
-The result: the 10x burst reached 29,938 events/s; freshness p50 3.9 s, p90 5.3 s; recorded with `record.py`, and everything the run made removed.
+The result: the 10x burst ran close to its target rate, and freshness was recorded before, during and after it with `record.py` (figures: internal notes). Everything the run made was removed.
 
 How these compare with other tools, and their limits: [docs/what-is-unique.md](docs/what-is-unique.md).
 
@@ -115,7 +115,7 @@ The test space is large: where the source runs, the database and version, the in
 ## More
 
 - [A skill for each step of the test and validation journey](docs/test-and-validation-journey.md): sources on every cloud or a laptop, the firewall, the four ingestion modes, data at size, database copies in seconds, changes, schema changes, Zerobus, and the runtime each test ran on.
-- [Numbers from the tests](docs/numbers-from-the-tests.md): branch and read/write times, 110M rows generated inside the database, change events half the size, how long the schema-change tests take.
+- [Results from the tests](docs/numbers-from-the-tests.md): what the runs showed for branches, reads and writes, data generated inside the database, event sizes and schema-change tests. The figures are in the internal notes.
 - [docs/lakeflow-connect-zerobus.md](docs/lakeflow-connect-zerobus.md): Lakeflow Connect Zerobus, tested end to end by database, with every successful run.
 - [docs/zerobus-debezium.md](docs/zerobus-debezium.md): database changes through Debezium and Zerobus into bronze, silver and gold, what was checked, and the prompts to run it again.
 - [docs/lakeflow-connect-database.md](docs/lakeflow-connect-database.md): the prompts that reproduce each cell of the table, and what they create, in order.

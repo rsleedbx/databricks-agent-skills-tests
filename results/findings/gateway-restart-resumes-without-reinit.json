@@ -21,7 +21,7 @@
     "date": "2026-10-26",
     "by": "2026-10-26 rerun: SQL Server 2022 CU27-GDR, CDC, an update and an insert every 2 s for 12 minutes; the gateway pipeline stopped for 5 minutes, then started"
   },
-  "symptom": "After the restart the gateway's only flow events are REALTIME_STARTED for each table's CDC flow, with the first run's snapshot_request_timestamp; no snapshot flow starts. The destination history shows one MERGE with the 360 rows written meanwhile, and counts match the source.",
+  "symptom": "After the restart the gateway's only flow events are REALTIME_STARTED for each table's CDC flow, with the first run's snapshot_request_timestamp; no snapshot flow starts. The destination history shows one MERGE with the rows written meanwhile, and counts match the source.",
   "cause": "The gateway keeps its position and resumes from it.",
   "effect": "A gateway can be stopped (for maintenance, a connection change) without a full refresh, as long as the source keeps the changes.",
   "fix": "None needed. RESETTING appears in every gateway update's phases, including the first; it isn't a reinit.",

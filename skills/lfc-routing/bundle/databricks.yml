@@ -6,8 +6,7 @@
 #   databricks bundle run provisional_snapshot_job -p <profile>
 # sources (JSON, with commas) goes in BUNDLE_VAR_sources: --var cannot carry a comma.
 # After a deploy, run each triggered job once by hand: a table update trigger didn't fire for a change made before
-# the job's first run (2026-11-26: a routing_iteration row waited 20 minutes; after one run by hand, the next fired in
-# 106 s).
+# the job's first run (2026-11-26: a routing_iteration row waited a long time; after one run by hand, the next fired promptly).
 bundle:
   name: lfc_routing
 

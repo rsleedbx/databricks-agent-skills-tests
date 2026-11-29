@@ -23,7 +23,7 @@
   },
   "symptom": "PIPELINE_NON_RETRYABLE_ANALYSIS_INTERNAL_ERROR; GENERIC_SNAPSHOT_FAILURE; STREAM_FAILED: \"VIEW DATABASE PERFORMANCE STATE permission denied in database <database>\" (SQLSTATE XXKST). \"A new pipeline update will not be created.\"",
   "cause": "The setup utility's permission grant doesn't include it.",
-  "effect": "The first update fails; 14 tables were named.",
+  "effect": "The first update fails; the tables it names are listed.",
   "fix": "GRANT VIEW DATABASE PERFORMANCE STATE to the ingestion user, then start a new update.",
   "versions": [
     "SQL Server 2022 CU27"
@@ -31,5 +31,5 @@
   "where": [
     "skills/lfc-source-setup/references/engine-sqlserver.md"
   ],
-  "notes": "A 20-row table ran without it. Not compared at 10 and 450 tables. VIEW DATABASE STATE implies VIEW DATABASE PERFORMANCE STATE: with the first held, revoking the second alone changed nothing (it still appeared in fn_my_permissions and changes kept applying); revoking VIEW DATABASE STATE removed both (tested 2026-10-26)."
+  "notes": "A small table ran without it. Not compared at 10 and 450 tables. VIEW DATABASE STATE implies VIEW DATABASE PERFORMANCE STATE: with the first held, revoking the second alone changed nothing (it still appeared in fn_my_permissions and changes kept applying); revoking VIEW DATABASE STATE removed both (tested 2026-10-26)."
 }

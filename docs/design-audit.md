@@ -11,10 +11,10 @@ what has been tested, and where it falls short. When a gap closes, its row goes 
 | One gateway, 100 to 5,000 tables | lfc_applier `scale` (internal) |
 | Every silver cell | shaped rounds on 500 tables, each class's tables equal to the source |
 | n:1 merges | lfc-medallion's tests and scale runs |
-| PostgreSQL through Debezium and Zerobus, QBC snapshot after CDC | zerobus-debezium-test `SNAP=qbc`: the marker in the log 20 s after Debezium streamed, the QBC snapshot in 64 s, every table equal to the source in both rounds |
-| Observe, then pin | on that run: 8 views over the log, recreated over the snapshot tables (6.6 s), two pinned to MERGE; every table equal to the run's silver |
+| PostgreSQL through Debezium and Zerobus, QBC snapshot after CDC | zerobus-debezium-test `SNAP=qbc`: the marker in the log shortly after Debezium streamed, the QBC snapshot after it, every table equal to the source in both rounds (timings: internal notes) |
+| Observe, then pin | on that run: 8 views over the log, recreated over the snapshot tables, two pinned to MERGE; every table equal to the run's silver |
 | A shared group from snapshot tables | on that run: 8 tables, one group of 29 changed rows, every table equal |
-| Checkpoint and log trim | on a copy of that run's log: 8 tables in 21 s, the log trimmed to empty, then 4 new changes through one round, every table equal to the untrimmed log over the original snapshot |
+| Checkpoint and log trim | on a copy of that run's log: 8 tables (timings: internal notes), the log trimmed to empty, then 4 new changes through one round, every table equal to the untrimmed log over the original snapshot |
 | A QBC read of chosen columns and rows | `table_configuration` with `include_columns` and `row_filter` (the SDK's classes lack `row_filter`; the API keeps it): `nation`, 2 columns and the 5 rows asked for |
 | The dashboard | rendered with a signed-in session: links to raw CDC, raw snapshot and silver; the Snapshot and Snapshot + log pages for a chosen table |
 

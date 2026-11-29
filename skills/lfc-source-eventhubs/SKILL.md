@@ -27,7 +27,7 @@ description: "Provision an Azure Event Hubs namespace as a Kafka source for a te
 
 ## Sizing
 
-About 1 throughput unit per 1,000 events/s or 1 MB/s of ingress: `--tu 4 --max-tu 40` carried a 30,000 events/s burst;
+About 1 throughput unit per 1,000 events/s or 1 MB/s of ingress: `--tu 4 --max-tu 40` carried a burst at the scale of tens of thousands of events/s (measured: internal notes);
 the default 2-20 is short of it. Partitions spread the load across consumers (`--partitions`, 32 by default).
 
 ## Use

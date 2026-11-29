@@ -4,7 +4,7 @@
 -- automatic statistics run); bytes from SHOW RANGES, the ranges' sizes (approximate_disk_bytes is in span_stats).
 -- A range can hold several tables and their indexes: the bytes count once, for the table the range starts in, so the
 -- per-table figures are approximate (a range that holds two tables, as a small database's one range does, is all
--- the first one's: the test had orders 24 MB and items 0); the database total (sum of the ranges) is exact.
+-- the first one's: in the test, the first table took every byte and the other got none); the database total (sum of the ranges) is exact.
 -- Catalog and range metadata only; tested as the connection's user (lfc_user) through remote_query.
 WITH rg AS (
   SELECT substring(start_key FROM '/Table/([0-9]+)')::INT AS tid, range_size::FLOAT AS sz

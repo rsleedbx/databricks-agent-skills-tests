@@ -22,7 +22,7 @@
     "date": "2026-10-25",
     "by": "expected-entry test round 2026-10-25: SQL Server 2022 CU27 Developer, scaled-down limits"
   },
-  "symptom": "Query governor cost limit: error 8649 at compile on the full read; nothing ran. Resource Governor REQUEST_MAX_CPU_TIME_SEC = 1: the keyless snapshot reported COMPLETED with 3,574,695 of 10,000,000 rows and no error event.",
+  "symptom": "Query governor cost limit: error 8649 at compile on the full read; nothing ran. Resource Governor REQUEST_MAX_CPU_TIME_SEC = 1: the keyless snapshot reported COMPLETED with fewer rows than the source and no error event.",
   "cause": "The governors limit compile cost and CPU time, not elapsed time.",
   "effect": "A silently short snapshot.",
   "fix": "Remove or raise the limits for the gateway's login; count after SNAPSHOT_COMPLETED.",

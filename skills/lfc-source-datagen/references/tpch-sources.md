@@ -37,7 +37,7 @@ cdc.slot(connect().cursor(), "orders_slot")      # after the gateway and ingesti
 
 From the laptop: `connector("orders", lakebase="<project>", profile="<profile>")` (you, the project owner) or `connector("orders", host=..., password=...)` in place of `connect`. Or the commands: `lfc-tpch-sources --lakebase <project> --profile <profile> [--login R] [--labels anonymous] orders express:0.05:1,0,1,1,5,0,0,1,2 ...`, `lfc-tpcc-sources ... orders local:1:3,0,2,5,2,1,2,12,3,2 ...`, `lfc-tpcds-sources ... retail mass:1:40,80,40,15,1,30/6,1,3,2,5,3,80,2,3 ...`, `lfc-sources --model tpcds ...`, and `--slot <slot> [--drop]` for the slot. As a job: a `python_wheel_task` with those entry points and the archive URL in the environment's dependencies.
 
-**In a notebook or Genie Code, the same commands** for a Lakebase project in that workspace: call each one's `main()` with its arguments in the notebook's own process. The SDK has the notebook's login there; a `!` or `%sh` subprocess has none. You are the project owner, so no JDBC connection is needed. Tested on serverless, 5 s each: a new project, then TPC-B at SF 1, 200,011 rows and the publication.
+**In a notebook or Genie Code, the same commands** for a Lakebase project in that workspace: call each one's `main()` with its arguments in the notebook's own process. The SDK has the notebook's login there; a `!` or `%sh` subprocess has none. You are the project owner, so no JDBC connection is needed. Tested on serverless, each step quick: a new project, then TPC-B at SF 1, 200,011 rows and the publication.
 
 ```python
 %pip install "lfc-source-datagen @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip#subdirectory=skills/lfc-source-datagen/scripts"
@@ -74,15 +74,15 @@ The spec draws a line's dates apart: commit 30 to 90 days after the order, recei
 
 The values are deterministic (from the keys). The spec's date rules no longer hold afterwards, so the script checks them before. The order of the nine numbers in `<name>:<sf>:<lead times>` is `commit,handle_min,handle_span,slow_nation,slow_every,air,truck,sea,jitter`.
 
-Three profiles, measured as % of lines late:
+Three profiles (the lead-time numbers are their parameters):
 
-| Source | Lead times | Slow nations vs other | AIR / TRUCK / SHIP |
-|---|---|---|---|
-| express (next-day) | `1,0,1,1,5,0,0,1,2` | 64.2 vs 14.2 | 20.8 / 20.7 / 70.8 |
-| grocery (a month) | `30,2,20,10,5,1,3,9,5` | 36.2 vs 2.8 | 8.4 / 12.5 / 30.1 |
-| aerospace (a year) | `365,60,260,90,5,3,14,45,30` | 30.1 vs 1.4 | 9.9 / 11.8 / 19.6 |
+| Source | Lead times | What shows |
+|---|---|---|
+| express (next-day) | `1,0,1,1,5,0,0,1,2` | the most late lines; slow nations far more often than others |
+| grocery (a month) | `30,2,20,10,5,1,3,9,5` | fewer late lines; slow nations still clearly later |
+| aerospace (a year) | `365,60,260,90,5,3,14,45,30` | the fewest late lines; slow nations still stand out |
 
-These numbers were measured on Lakebase (PostgreSQL 17) on 2026-11-14 at scale factors 0.05, 0.1 and 0.03. A rerun on PostgreSQL 14 at 0.03 on 2026-11-15 gave express 64.5 vs 14.4 and grocery 37.6 vs 2.5. A source without lead times keeps the spec's dates: 62.6% late, at random.
+In all three, slow nations run later than the rest, and SHIP is the most late ship mode. These were measured on Lakebase (PostgreSQL 17) on 2026-11-14 at three scale factors, and rechecked on PostgreSQL 14 on 2026-11-15; the figures are in internal notes. A source without lead times keeps the spec's dates, and its late share is the spec's random one.
 
 ## TPC-C delivery times
 
@@ -99,15 +99,17 @@ In the spec a delivered line's `ol_delivery_d` is its order's `o_entry_d`: nothi
 
 An order is late when its delivery is more than `promise` days after its entry. Orders still in `new_order` stay open (no carrier, no delivery), as in the spec. The values come from the keys, so a rerun gives the same dates. With no promise column, `order_line`'s comment keeps the signal and its parameters (`lfc:signal=<JSON>`): the summary reads the promise from it, and a report can name the signal from the data. The order of the ten numbers in `<name>:<sf>:<delivery>` is `promise,handle_min,handle_span,slow_every,slow_district,carrier_step,credit_hold,low_stock,backorder,jitter`.
 
-Three profiles, as % of delivered orders late (21,000 per source at scale factor 1):
+Three profiles (the delivery numbers are their parameters):
 
-| Source | Delivery | All | Slow district vs other | Carrier tier 0 / 1 / 2 | Bad credit vs good | Backorder vs none |
-|---|---|---|---|---|---|---|
-| local (next day) | `3,0,2,5,2,1,2,12,3,2` | 39.9 | 74.5 vs 31.2 | 24.1 / 30.4 / 70.3 | 77.1 vs 35.7 | 85.8 vs 29.7 |
-| regional (a week) | `7,1,4,5,4,2,5,12,6,3` | 47.6 | 84.0 vs 38.5 | 31.4 / 45.2 / 71.5 | 94.7 vs 42.3 | 97.6 vs 36.5 |
-| national (three weeks) | `21,3,10,5,10,5,10,12,14,5` | 38.5 | 78.0 vs 28.6 | 22.9 / 37.3 / 60.5 | 76.7 vs 34.2 | 90.8 vs 27.0 |
+| Source | Delivery |
+|---|---|
+| local (next day) | `3,0,2,5,2,1,2,12,3,2` |
+| regional (a week) | `7,1,4,5,4,2,5,12,6,3` |
+| national (three weeks) | `21,3,10,5,10,5,10,12,14,5` |
 
-Measured on PostgreSQL 14 on 2026-11-20. These numbers needed `order_line.ol_i_id` to point at an item (`fk_order_line_item` in statschema's `tpcc.yaml`); before it, the fill drew any integer there and only 25,007 of 300,000 lines had stock to check.
+In all three, a large share of delivered orders is late, and the late share is much higher in slow districts, for bad-credit customers and for backordered lines; the higher carrier tiers are later than tier 0.
+
+Measured on PostgreSQL 14 on 2026-11-20. These results needed `order_line.ol_i_id` to point at an item (`fk_order_line_item` in statschema's `tpcc.yaml`); before it, the fill drew any integer there and most lines had no stock to check.
 
 ## TPC-DS returns and ship dates
 
@@ -143,17 +145,21 @@ Whether a line comes back is a draw, so a model learns the rate per category, pr
 
 Three sources at scale factor 0.1, each with 288,040 store lines and 71,938 web lines:
 
-| Source | Returns | Returned: all | Fit vs other | Promotion vs none | Income tier 0 → 3 |
-|---|---|---|---|---|---|
-| mass | `40,80,40,15,1,30` | 9.8 | 16.2 vs 8.3 | 11.8 vs 7.9 | 7.7 → 12.0 |
-| fashion | `60,250,60,30,1,30` | 18.5 | 38.5 vs 13.5 | 21.3 vs 15.6 | 14.2 → 22.8 |
-| hardlines | `20,30,20,5,1,14` | 4.4 | 6.8 vs 3.8 | 5.3 vs 3.4 | 3.6 → 5.1 |
+| Source | Returns |
+|---|---|
+| mass | `40,80,40,15,1,30` |
+| fashion | `60,250,60,30,1,30` |
+| hardlines | `20,30,20,5,1,14` |
 
-| Source | Ship | Late: all | Mode tier 0 / 1 / 2 | Slow warehouse vs other | Bulk vs other |
-|---|---|---|---|---|---|
-| mass (standard) | `6,1,3,2,5,3,80,2,3` | 40.8 | 10.8 / 35.2 / 79.0 | 75.0 vs 32.2 | 63.8 vs 34.6 |
-| fashion (express) | `2,0,2,1,5,2,80,1,2` | 49.7 | 20.2 / 48.5 / 84.2 | 91.9 vs 39.1 | 71.0 vs 44.0 |
-| hardlines (marketplace) | `12,2,6,3,5,5,60,4,5` | 44.5 | 17.8 / 44.3 / 75.1 | 79.5 vs 35.7 | 66.1 vs 29.5 |
+In each, returns follow the fit and the promotion, and the higher income tiers return more. The figures are in internal notes.
+
+| Source | Ship |
+|---|---|
+| mass (standard) | `6,1,3,2,5,3,80,2,3` |
+| fashion (express) | `2,0,2,1,5,2,80,1,2` |
+| hardlines (marketplace) | `12,2,6,3,5,5,60,4,5` |
+
+In each, lines from the slow warehouse and the bulk orders are later than the rest, and the higher ship-mode tiers are later than tier 0.
 
 Measured on PostgreSQL 14 on 2026-11-20. Every return names its sale, comes on or after it and is no larger; no web line ships before it sold.
 
@@ -185,13 +191,15 @@ The fill gives every trade status CMPT and draws its bid and history times on it
 - `holding` and `holding_history` drop the rows of cancelled trades (a cancelled trade opens no holding and changes none), and `cash_transaction` keeps only completed cash trades, as the settlement's cash type says.
 - The thirteen numbers, in order: `promise,handle_min,handle_span,limit_wait,slow_every,slow_broker,tier_step,margin,jitter,spread,far,cancel_far,cancel_base`.
 
-Three sources at scale factor 0.05 (166,938 trades each), `lfc-sources --model tpce`, as % of trades failed:
+Three sources at scale factor 0.05, `lfc-sources --model tpce`, with the share of failed trades measured in internal notes (the numbers are their parameters):
 
-| Source | Numbers | All | Cancelled | Limit far / near / market | Slow broker vs other | Tier 1 / 2 / 3 | Margin vs cash |
-|---|---|---|---|---|---|---|---|
-| online (8 min) | `8,0,3,3,5,4,1,2,3,50,30,60,5` | 25.0 | 9.9 | 74.5 / 34.6 / 8.2 | 61.1 vs 16.0 | 18.3 / 24.1 / 32.7 | 32.3 vs 17.7 |
-| full_service (26 min) | `26,2,10,8,5,15,4,6,5,80,40,50,3` | 33.4 | 10.1 | 72.0 / 44.1 / 17.1 | 85.4 vs 20.4 | 23.4 / 31.9 / 44.8 | 41.3 vs 25.5 |
-| institutional (75 min) | `75,5,30,20,5,40,10,15,10,100,50,40,2` | 26.6 | 8.1 | 60.1 / 33.2 / 13.4 | 77.8 vs 13.8 | 18.3 / 26.6 / 35.0 | 32.8 vs 20.5 |
+| Source | Numbers |
+|---|---|
+| online (8 min) | `8,0,3,3,5,4,1,2,3,50,30,60,5` |
+| full_service (26 min) | `26,2,10,8,5,15,4,6,5,80,40,50,3` |
+| institutional (75 min) | `75,5,30,20,5,40,10,15,10,100,50,40,2` |
+
+In each, far limit orders and slow brokers fail more often than the rest, and margin trades fail more than cash trades.
 
 Measured on PostgreSQL 14 on 2026-11-20. In each source no history row comes before its trade, no cancelled trade keeps a settlement, every completed one has one, and every settlement's cash type matches `t_is_cash`.
 
@@ -212,15 +220,17 @@ The fill's `h_delta` is the row number, so no amount means anything. The signal 
 - `history` has no key. The planner reads its row number from `h_time` (one second per row), and the step reads it there too, so the amounts can be rewritten and a later append still works.
 - The eleven numbers, in order: `base,teller_every,teller,account_every,account,night_from,night_to,night,normal_max,big_min,big_span`.
 
-Three sources at scale factor 1 (100,000 history rows each), `lfc-sources --model tpcb`, as % of rows unusual:
+Three sources at scale factor 1 (100,000 history rows each), `lfc-sources --model tpcb`, with the share of unusual rows measured in internal notes (the numbers are their parameters):
 
-| Source | Numbers | All | Risky teller vs other | Watched account vs other | Night vs day | None of the three |
-|---|---|---|---|---|---|---|
-| retail | `5,5,60,50,150,22,6,40,500,5000,20000` | 3.0 | 9.0 vs 2.2 | 20.6 vs 2.9 | 5.5 vs 1.2 | 0.5 |
-| cash_heavy | `10,5,120,20,100,20,4,60,2000,10000,40000` | 5.2 | 18.0 vs 3.5 | 22.9 vs 4.7 | 9.8 vs 1.8 | 1.0 |
-| online | `2,5,10,100,300,0,5,30,300,3000,10000` | 1.2 | 2.5 vs 1.0 | 30.6 vs 1.1 | 3.3 vs 0.5 | 0.2 |
+| Source | Numbers |
+|---|---|
+| retail | `5,5,60,50,150,22,6,40,500,5000,20000` |
+| cash_heavy | `10,5,120,20,100,20,4,60,2000,10000,40000` |
+| online | `2,5,10,100,300,0,5,30,300,3000,10000` |
 
-Measured on PostgreSQL 14 on 2026-11-20. In each source the account, teller and branch sums equal the history's, and no normal row is larger than `normal_max`. An append fill after the signal added 1,000 history rows that continue the row numbers.
+In each, rows of risky tellers, watched accounts and night-time history stand out clearly from the rest, and the three together are a small share of all rows.
+
+Measured on PostgreSQL 14 on 2026-11-20. In each source the account, teller and branch sums equal the history's, and no normal row is larger than `normal_max`. An append fill after the signal added history rows that continue the row numbers.
 
 ## TPC-DI account closings
 
@@ -240,15 +250,17 @@ The fill draws an account's `Status` (6% Inactive) and every cash balance on its
 - A closing changes `Status` in place; it doesn't add an SCD version.
 - The seven numbers, in order: `base,tier_step,broker_every,broker,falling,drift_span,fall_at`.
 
-Three sources at scale factor 5 (7,500 accounts each), `lfc-sources --model tpcdi`, as % of accounts closed:
+Three sources at scale factor 5, `lfc-sources --model tpcdi`, with the share of accounts closed measured in internal notes (the numbers are their parameters):
 
-| Source | Numbers | All | Tier 1 / 2 / 3 | Slow broker vs other | Falling vs other | Falling |
-|---|---|---|---|---|---|---|
-| retail | `20,30,10,120,250,500,200` | 13.5 | 10.6 / 12.6 / 16.4 | 25.5 vs 12.7 | 31.2 vs 5.9 | 30.0 |
-| wealth | `8,15,10,60,150,500,250` | 6.5 | 5.2 / 6.2 / 7.9 | 12.5 vs 6.2 | 17.9 vs 2.8 | 24.9 |
-| discount | `40,40,5,100,300,300,100` | 19.8 | 16.3 / 19.1 / 23.3 | 25.2 vs 19.0 | 40.5 vs 9.6 | 33.3 |
+| Source | Numbers |
+|---|---|
+| retail | `20,30,10,120,250,500,200` |
+| wealth | `8,15,10,60,150,500,250` |
+| discount | `40,40,5,100,300,300,100` |
 
-Measured on PostgreSQL 14 on 2026-11-20. The closing draw has its own hash, so the cash shows nothing of it: in `retail` the closed rate is 13.1 to 13.9% in every quintile of the first balance. `DimAccount`'s comment keeps its fill tags with the signal after them, and an append fill after the signal added 100 accounts.
+In each, closings rise with the customer's tier, and falling accounts and slow brokers close far more often than the rest.
+
+Measured on PostgreSQL 14 on 2026-11-20. The closing draw has its own hash, so the cash shows nothing of it: the closed rate is flat across the quintiles of the first balance. `DimAccount`'s comment keeps its fill tags with the signal after them, and an append fill after the signal added accounts.
 
 ## Appending to a source
 
@@ -264,7 +276,7 @@ Measured on PostgreSQL 14 on 2026-11-20. The closing draw has its own hash, so t
 
 Each step changes only rows whose value differs, using `IS DISTINCT FROM`, deleting unwanted rows and inserting missing ones. On unchanged rows it changes none, so under CDC an append shows the new rows and what they change. The summary row starts with the number of rows the signals changed.
 
-Measured on PostgreSQL 14 on 2026-11-20, one source per model. In each, the append ran without errors, the fixed-size tables kept their rows, the signals' rates held, and a rerun (`--append 0`) changed 0 rows.
+Measured on PostgreSQL 14 on 2026-11-20, one source per model. In each, the append ran without errors, the fixed-size tables kept their rows, the signals' rates held, and a rerun (`--append 0`) changed no rows.
 
 | Model (built at) | --append | Grew | Fixed, unchanged |
 |---|---|---|---|
@@ -272,7 +284,7 @@ Measured on PostgreSQL 14 on 2026-11-20, one source per model. In each, the appe
 | TPC-B (1) | 1 | one more branch, its 10 tellers, 100,000 accounts and 100,000 history rows (0.01 is refused) | — |
 | TPC-H (0.05) | 0.01 | supplier, part, partsupp, customer, orders, lineitem by 20% | `nation`, `region` |
 | TPC-DS (0.02) | 0.01 | the sales, returns, `inventory`, `item`, `customer` and the other scaling tables by 50% | 11 tables: `date_dim`, `time_dim`, the demographics, `income_band`, `reason`, `ship_mode`, `store`, `warehouse`, `call_center`, `web_site` |
-| TPC-E (0.01) | 0.005 | 22 tables by 50%, `trade` 33,388 → 50,082 | 9 tables: `zip_code`, `taxrate`, the code tables, `industry`, `commission_rate` |
+| TPC-E (0.01) | 0.005 | 22 tables by 50%, `trade` by 50% too | 9 tables: `zip_code`, `taxrate`, the code tables, `industry`, `commission_rate` |
 | TPC-DI (1) | 0.5 | 13 tables by 50% | `DimDate`, `DimTime`, `Industry`, `TaxRate`, `StatusType`, `TradeType` |
 
 **Other engines.** On 2026-11-21 the same checks ran on MySQL 8.4, SQL Server 2022, Oracle Free 23, Db2 11.5.9 and Informix 14.10, in test databases on the shared VM (MySQL in a local container):

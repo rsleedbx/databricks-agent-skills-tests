@@ -18,16 +18,16 @@ Serverless jobs, Debezium Server 3.7.0.Final, one slot database per engine on an
 
 | Check | SQL Server 2022 | MySQL 8.4 | Oracle 23 Free | Db2 11.5.9 | PostgreSQL 16 |
 |---|---|---|---|---|---|
-| Streaming after submit | ✅ 46-77 s | ✅ 62 s | ✅ 46-62 s | ✅ 61-107 s | ✅ 62 s |
+| Streaming after submit (timings: internal notes) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | First start: no row from before it | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Inserts, an update, a delete while streaming | ✅ | ✅ | ✅ | ✅ | ✅ |
 | STOP file: offsets flushed, run `SUCCESS` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Changes while stopped, then a restart | ✅ | ✅ | ✅ | ✅ | ✅ |
 | A rerun of the same producer resumes from its offsets | ✅ | ✅ | ✅ | ✅ | ✅ (the earlier notebook) |
 | Every change once, in order | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Snapshot after round 1, this run's rows as the source holds them | ✅ QBC 46 s | ✅ QBC 47 s | ✅ QBC 62 s | ✅ Spark jdbc 112-122 s | ✅ QBC 46 s |
+| Snapshot after round 1, this run's rows as the source holds them (timings: internal notes) | ✅ QBC | ✅ QBC | ✅ QBC | ✅ Spark jdbc | ✅ QBC |
 | Silver (FlowThrough `flowthrough.step` over the log and the snapshot), after round 1 and round 3 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| The whole silver table equals a new snapshot of the source | ✅ 0 of 10 differ | ✅ 0 of 11 | ✅ 0 of 16 | ✅ 0 of 14 | ✅ 0 of 6 |
+| The whole silver table equals a new snapshot of the source | ✅ no rows differ | ✅ no rows differ | ✅ no rows differ | ✅ no rows differ | ✅ no rows differ |
 
 The snapshot (FlowThrough's layer 3, [docs/design.md](../../../docs/design.md)) is taken by the method lfc-routing's `snapshot_method` picks for the engine, from `lfc_change_source.SNAPSHOTS`: `qbc`, a query-based pipeline through a UC connection of the database's own type, where Lakeflow Connect has a query-based connector; else `jdbc`, Spark's jdbc read (`SELECT *`) in a serverless job through a TYPE JDBC connection. Both run after Debezium has landed round 1, so the log holds every change from before the snapshot on, and nothing leaves Databricks or the source as a file. The Oracle snapshot reads as LogMiner's common user through the CDB's service, with the PDB as `source_catalog`; Db2's server listens without TLS, so its JDBC URL can't ask for it.
 
@@ -37,7 +37,7 @@ What each engine needs (all in `engines`): SQL Server CDC on the database and th
 - **The schema history can't live in a Volume.** MySQL writes several records at its first start, and Debezium's `FileSchemaHistory` reopens the file to append: `Unable to create writer for history file /Volumes/...: Illegal seek`, retried without end. One record (SQL Server, Oracle, Db2 here) went through. The notebook keeps the history on local disk, restores it from the Volume before a start, and copies it back whenever it changes. Offsets are rewritten whole, so they stay in the Volume.
 - **Db2 is the slowest to deliver.** ASN capture commits its change tables on an interval (30 s by default), and Debezium polls them. A stop within that window leaves the last change for the next run: in one run, a delete arrived one run late. It was carried, not lost. The rounds wait 90 s for Db2, 30 s for the others.
 - **A producer that ran before isn't a first start.** A row written while it was stopped is a change it must carry, and it does. The rounds check that (`resume`) instead of `no-snapshot` when the producer's folder has offsets.
-- **Cancel is the fallback, the STOP file the stop.** Cancelling the serverless run ended it and Debezium in about 40 s (no binlog connection left on MySQL), but the notebook's cleanup didn't run: `status.json` kept `streaming`, and `application.properties` (with both secrets) stays on that compute's local disk until it's recycled. Offsets are flushed every second, so a restart replays at most that. The rounds cancel only to clean up after a failed round.
+- **Cancel is the fallback, the STOP file the stop.** Cancelling the serverless run ended it and Debezium quickly (no binlog connection left on MySQL), but the notebook's cleanup didn't run: `status.json` kept `streaming`, and `application.properties` (with both secrets) stays on that compute's local disk until it's recycled. Offsets are flushed every second, so a restart replays at most that. The rounds cancel only to clean up after a failed round.
 - **A connector that can't start retries without end.** Debezium Server stays up and logs `Failed with retriable exception ... attempt #N out of infinity`. The notebook gives up after `start_timeout_sec` (600 s) and writes Debezium's last errors to `status.json`.
 
 ## PostgreSQL in detail

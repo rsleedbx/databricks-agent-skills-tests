@@ -81,9 +81,11 @@ Then the engine's audit (`plan-audit` with `plain_every=4`) checks every column 
 
 ## Measured (4 vCPUs, Podman VM, Postgres 16 and MySQL 8.4, one engine at a time)
 
-| Workload | Rows | Postgres fill | MySQL fill | Checks |
-|---|---|---|---|---|
-| TPC-B, scale 10 | 2,000,110 | 23 s | 1 min 25 s | 10 tellers and 100,000 accounts per branch; every history row's branch is its teller's; `history` has no primary key (Postgres: replica identity FULL); audit 0 bad on both |
-| TPC-H, SF 1 | 8,660,030 | 3 min 39 s | 38 min 30 s | Exact row counts; region and nation keys 0 … 4 and 0 … 24 with the spec's nation-to-region map; sparse order keys; `o_custkey % 3 <> 0`; 4 distinct suppliers per part; every line's (part, supplier) in `partsupp`; `l_extendedprice = l_quantity × p_retailprice`; the spec's retail price formula; quantity, discount, and tax ranges; ship, commit, and receipt dates within the spec's days of the order date; audit 0 bad, on both engines |
+The fill times of each workload are in internal notes. The checks each workload passed are below; the row counts are the spec's for the scale factor.
 
-Postgres ran 1M-row statements and MySQL 100k (see [calibrate.md](calibrate.md)). Lineitem dominates: one table, so one session, with five foreign keys and a composite key checked per row. MySQL took 10 times as long, waiting on the disk; InnoDB stores rows in key order, so `order=random` (the default) splits pages across lineitem's whole clustered key. Try `ORDER=asc` for a large MySQL load (not measured yet).
+| Workload | Rows | Checks |
+|---|---|---|
+| TPC-B, scale 10 | 2,000,110 | 10 tellers and 100,000 accounts per branch; every history row's branch is its teller's; `history` has no primary key (Postgres: replica identity FULL); audit 0 bad on both |
+| TPC-H, SF 1 | 8,660,030 | Exact row counts; region and nation keys 0 … 4 and 0 … 24 with the spec's nation-to-region map; sparse order keys; `o_custkey % 3 <> 0`; 4 distinct suppliers per part; every line's (part, supplier) in `partsupp`; `l_extendedprice = l_quantity × p_retailprice`; the spec's retail price formula; quantity, discount, and tax ranges; ship, commit, and receipt dates within the spec's days of the order date; audit 0 bad, on both engines |
+
+Postgres ran 1M-row statements and MySQL 100k (see [calibrate.md](calibrate.md)). Lineitem dominates: one table, so one session, with five foreign keys and a composite key checked per row. MySQL was much slower on TPC-H, waiting on the disk; InnoDB stores rows in key order, so `order=random` (the default) splits pages across lineitem's whole clustered key. Try `ORDER=asc` for a large MySQL load (not measured yet).

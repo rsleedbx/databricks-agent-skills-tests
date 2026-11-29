@@ -820,7 +820,7 @@ def _merge_table(spark, catalog, prefix, target, table, out_name, tgt, names, he
                                   f"copied (change feed unreadable: {str(e).splitlines()[0][:100]})")
                     return _saved(i)
                 # the target is partitioned by source, so one source's MERGE doesn't conflict with another's: 16 at
-                # once, not one a source in turn (126 sources one by one took about 1,000 s)
+                # once, not one a source in turn (one source at a time was much slower)
                 with ThreadPoolExecutor(max_workers=max(1, min(16, len(part)))) as ex:
                     saves.extend(ex.map(alone, part))
                 continue

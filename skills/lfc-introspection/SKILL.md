@@ -37,7 +37,7 @@ runs [`history.run_pending`](scripts/lfc_introspection/history.py) through the r
 error, the documents classify reads, what changed since that source's previous run: tables and columns added or
 dropped, a type or key changed, rows grown), `introspection_schema` (columns) and `introspection_stats` (rows, bytes).
 `history.latest(session, schema, source)` gives a source's last documents. Live (2026-11-26): a row added, the
-triggered run 76 s later; a bad connection recorded as a failed run.
+triggered run a short time later; a bad connection recorded as a failed run.
 
 ## Checks
 

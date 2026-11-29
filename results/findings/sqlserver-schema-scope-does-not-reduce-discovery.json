@@ -23,7 +23,7 @@
     "date": "2026-10-25",
     "by": "expected-entry test round 2026-10-25: SQL Server 2022 CU27, three schemas of 100 tables, one run"
   },
-  "symptom": "Schema Exploration says \"Found 300 table(s) in the connection\" with the pipeline scoped to one 100-table schema. The same catalog statements ran per pass at 300 tables and at 100.",
+  "symptom": "Schema Exploration reports the count for the whole connection (\"Found N table(s) in the connection\") while the pipeline is scoped to one schema. The same catalog statements ran per pass at both sizes.",
   "cause": "Discovery reads the whole connection; the scope applies to the ingestion reads.",
   "effect": "The discovery count doesn't show the scope.",
   "fix": "Expect discovery to count the whole connection; the scope cuts the ingestion reads.",
@@ -33,5 +33,5 @@
   "where": [
     "skills/lfc-source-setup/references/engine-sqlserver.md"
   ],
-  "notes": "The optimized metadata path wasn't tested. Discovery also counts every database the login can see in the container: with two pipeline databases of two and three tables, it reported 5 (tested 2026-10-26)."
+  "notes": "The optimized metadata path wasn't tested. Discovery also counts every database the login can see in the container: with two pipeline databases of two and three tables, it reported the total for all of them (tested 2026-10-26)."
 }

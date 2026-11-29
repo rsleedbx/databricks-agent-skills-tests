@@ -4,12 +4,12 @@ Azure serverless-only workspace (centralus). Sources in Podman on an Azure VM in
 
 | Engine | Source setup | UC connection | Query-based | Integrated CDC | Standard CDC |
 |---|---|---|---|---|---|
-| MySQL 8.4 | ✅ | ✅ | ✅ 10/10, then 15 (3 updated) / 16 | ✅ 10/10, then 11/11 | ⛔ not enabled on the workspace |
+| MySQL 8.4 | ✅ | ✅ | ✅ snapshot and later changes arrived | ✅ snapshot and all changes arrived | ⛔ not enabled on the workspace |
 | PostgreSQL 16 | ✅ | ✅ | ✅ same | — no integrated mode | ⛔ not enabled on the workspace |
 | SQL Server 2022 | ✅ | ✅ | ✅ same | ✅ change tracking + CDC tables | ✅ serverless gateway + applier |
 | Oracle 23ai Free | ✅ | ✅ | ✅ same | ✅ after the workspace enabled it | — no standard mode |
 
-Query-based: `intpk` SCD_TYPE_1 (key `pk`, cursor `dt`), `dtix` (no key) APPEND_ONLY; between runs 5 inserts into each, 3 updates of `intpk`, 1 of `dtix`. CDC: both tables SCD_TYPE_1; after the snapshot 3 inserts, 2 updates, 2 deletes in each, all applied, including the table without a primary key.
+Query-based: `intpk` SCD_TYPE_1 (key `pk`, cursor `dt`), `dtix` (no key) APPEND_ONLY; between runs 5 inserts into each, 3 updates of `intpk`, 1 of `dtix`. CDC: both tables SCD_TYPE_1; after the snapshot 3 inserts, 2 updates, 2 deletes in each, all applied, including the table without a primary key. Row counts per run: measured results, internal notes.
 
 ## How it was run
 

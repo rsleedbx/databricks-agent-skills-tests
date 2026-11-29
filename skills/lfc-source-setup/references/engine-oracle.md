@@ -429,7 +429,7 @@ ALTER SYSTEM SET db_flashback_retention_target = 2880 SCOPE=BOTH;
 
 ### Recovery Area Full
 
-**Symptom:** `ORA-19809: limit exceeded for recovery files`, then `ORA-00257: archiver error`; the extractor stops and its lag grows (tested 2026-10-26, Oracle Free 23.26.3, 10G area, about 20 tables changed and refreshed).
+**Symptom:** `ORA-19809: limit exceeded for recovery files`, then `ORA-00257: archiver error`; the extractor stops and its lag grows (tested 2026-10-26, Oracle Free 23.26.3, 10G area, several tables changed and refreshed).
 
 **Fix:** `ALTER SYSTEM SET db_recovery_file_dest_size = 50G SCOPE=BOTH;` (the archiver resumes by itself), then check the extractor catches up.
 
@@ -452,13 +452,13 @@ None of the three reaches the missing-privilege list.
 
 ### Restricted User Finds No Tables
 
-**Symptom:** A user with `SELECT` on ten tables only: Schema Exploration says "Found 0 table(s)", and the update stays `INITIALIZING` with every snapshot `SCHEDULED` for more than 10 minutes and no error event. The same database's all-visible user found 4,500 tables in 6.95 s. The restricted user lacked about 45 view grants (tested 2026-10-25, Oracle Free 23.26.3).
+**Symptom:** A user with `SELECT` on ten tables only: Schema Exploration says "Found 0 table(s)", and the update stays `INITIALIZING` with every snapshot `SCHEDULED` for a long time and no error event. The same database's all-visible user found all its tables promptly. The restricted user lacked about 45 view grants (tested 2026-10-25, Oracle Free 23.26.3).
 
 **Fix:** Apply the full grant list, then check that exploration finds the tables before starting the update.
 
 ### Triggered Update Stays RUNNING
 
-**Symptom:** A triggered integrated update ran 23 minutes without a `COMPLETED` event. Its lag grew from 232 s at 5 minutes to 1,258 s at 23 minutes with no source changes after one probe row; the progress text said "Will stop once the lag converges" (tested 2026-10-25, Oracle Free 23.26.3, one run).
+**Symptom:** A triggered integrated update ran a long time without a `COMPLETED` event. Its lag kept growing with no source changes after one probe row; the progress text said "Will stop once the lag converges" (tested 2026-10-25, Oracle Free 23.26.3, one run).
 
 **Fix:** Watch a longer run with a steady trickle of changes, and record the lag over time before stopping it.
 
@@ -470,7 +470,7 @@ None of the three reaches the missing-privilege list.
 
 ### XMLTYPE Column Skips the Table
 
-**Symptom:** The gateway's flow reported `TABLE_SKIPPED_DUE_TO_UNSUPPORTED_COLUMN_DATA_TYPE`: "Table contains unsupported column types: XMLTYPE. Oracle LogMiner skips the entire table when any column has these types". The table got no snapshot, and the ingestion update stayed `RUNNING` with its snapshot `SCHEDULED` for about 20 minutes, until the table was removed. A companion table without the column ran normally (tested 2026-10-26, Oracle Free 23.26.3, one run).
+**Symptom:** The gateway's flow reported `TABLE_SKIPPED_DUE_TO_UNSUPPORTED_COLUMN_DATA_TYPE`: "Table contains unsupported column types: XMLTYPE. Oracle LogMiner skips the entire table when any column has these types". The table got no snapshot, and the ingestion update stayed `RUNNING` with its snapshot `SCHEDULED` until the table was removed. A companion table without the column ran normally (tested 2026-10-26, Oracle Free 23.26.3, one run).
 
 **Fix:** Remove the table from the pipeline (tested). Keeping the XML in a table of its own wasn't tested.
 

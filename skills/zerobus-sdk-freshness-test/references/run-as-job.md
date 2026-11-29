@@ -38,5 +38,5 @@ task's library.
 - **The run's progress lines** are in the task's output (`databricks jobs get-run-output <task run id>`).
 - **Cluster start takes minutes.** Start the probe once the run is `RUNNING`, or give it `--seconds` for the start-up
   as well; samples before the first event are null.
-- **Node size:** one Python process builds and sends every event. At 30,000 events/s over 10 streams, an 8-core node
+- **Node size:** one Python process builds and sends every event. At the target rate over 10 streams, a node sized like the test one
   kept up; a smaller one may not, and the producer's progress lines show it.

@@ -3,10 +3,10 @@
 # last from 38 characters) with MD5 filler (HASH(..., 0)) between, n's 8 bytes first (and last from 16) in binaries, days
 # or seconds from 1970 for dates and times. Col.ty is SYSCAT.COLUMNS.TYPENAME; Col.length its LENGTH (bytes; the
 # precision for DECIMAL). The schema is upper case, as Db2 stores unquoted names.
-# Rows come from a recursive common table expression (1M rows in 0.5 s), so no seed table is needed; random key order
+# Rows come from a recursive common table expression (fast, no seed table needed); random key order
 # sorts by a hash of n (RAND() isn't allowed there). Each INSERT is one transaction: the default log (LOGFILSIZ 1024 x
-# (16 + 22) files of 4 KB pages, 150 MB) holds about 100,000 rows of a wide table, the default --rows (512,000 BIGINT
-# rows with their index filled it); raise LOGFILSIZ / LOGSECOND for more per statement.
+# (16 + 22) files of 4 KB pages, 150 MB) holds only a limited number of rows of a wide table, so a large --rows can
+# fill it; raise LOGFILSIZ / LOGSECOND for more per statement.
 import math, re
 from planner import Col, Table, P
 

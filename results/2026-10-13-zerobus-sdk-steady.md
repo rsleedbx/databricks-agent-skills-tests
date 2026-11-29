@@ -8,14 +8,10 @@ node in the same region, the Python SDK (`databricks-zerobus-ingest-sdk` >= 1.10
 `ingest_records_nowait`. Every event was also written to Event Hubs by the same process. **Workload:** 200 assets x 15 tags
 x 1 Hz, 0.1% duplicates. **Tooling:** an earlier version of [zerobus-sdk-freshness-test](../skills/zerobus-sdk-freshness-test/SKILL.md)
 (a notebook producer with the same event shape); landed rows, the rate and the commits were read again from the table
-with `report.py --window` on 2026-10-29.
+with `report.py --window`.
 
-| Measure | Value |
-|---|---|
-| Rows landed | 5,403,122 over 30 min (15:36:15 to 16:06:14 UTC) |
-| Rate in the data | median 3,003/s, peak 3,010/s |
-| Write commits | 360, 4 to 6 s apart (p50 5 s); 1 OPTIMIZE in the window |
-| Freshness | p50 3.4 s, p90 5.3 s |
+**Results:** the rate in the data held at the producer's target for the whole window, the write commits came a few
+seconds apart, and freshness stayed within seconds (measured results: internal notes).
 
 **Partial:** the producer's sent count and the raw freshness samples weren't kept. Sent vs landed can't be checked,
 and freshness has only the p50 and p90 noted at the time.

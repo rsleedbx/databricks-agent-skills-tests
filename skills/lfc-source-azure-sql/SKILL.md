@@ -78,7 +78,7 @@ python3 $S/sqldb.py status            # Online, Paused or Resuming
 
 ### Option B: SQL Managed Instance (production-like)
 
-**Warning:** First MI in a new subnet can take **4–6 hours** to provision (one General Purpose 4-vCore instance took 2 hours on 2026-10-26); later ones 30–60 minutes.
+**Warning:** First MI in a new subnet can take **4–6 hours** to provision; later ones take less (measured timings: internal notes).
 
 [`scripts/mi.py`](scripts/mi.py) does every step. It puts the instance in its own `/27` subnet in an existing VNet, delegated to `Microsoft.Sql/managedInstances`, with the subnet's own NSG (`<subnet>-nsg`) and route table (`0.0.0.0/0` to Internet), which MI needs before it's created. MI adds its own management rules to that NSG; don't attach the shared VM NSG to the subnet. The NSG starts with no rule for the public data endpoint (port 3342), so the instance is closed to everything outside the VNet until **lfc-source-firewall** syncs the laptop and Databricks egress ranges into `<subnet>-nsg`: the same list as every other source.
 

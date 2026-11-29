@@ -9,7 +9,7 @@ podman machine stop && podman machine rm          # or: limactl stop lfc-test-po
 df -h /                                            # the space is back once the VM process has exited
 ```
 
-**Never delete those folders while the VM runs.** A running VM keeps its disk file open: deleting it doesn't free the space, the VM goes on writing to it, and no folder shows it any more, so the disk fills while `du` finds nothing big. Seen in practice: `rm -rf ~/.local/share/containers` with the machine running left a 50 GB image held open by Apple's virtualization service; the laptop ran out of space repeatedly over a day, and stopping the VM gave back about 55 GB. With the files gone, `podman machine stop` can't reach the VM (`failed to read identity ... machine: no such file or directory`), so find it and stop its processes:
+**Never delete those folders while the VM runs.** A running VM keeps its disk file open: deleting it doesn't free the space, the VM goes on writing to it, and no folder shows it any more, so the disk fills while `du` finds nothing big. Seen in practice: `rm -rf ~/.local/share/containers` with the machine running left a large image held open by Apple's virtualization service; the laptop ran out of space repeatedly over a day, and stopping the VM gave back most of it. With the files gone, `podman machine stop` can't reach the VM (`failed to read identity ... machine: no such file or directory`), so find it and stop its processes:
 
 ```bash
 lsof +L1 -nP 2>/dev/null | grep -iE '\.raw|\.img|podman|lima'                 # deleted files still open, with the pid

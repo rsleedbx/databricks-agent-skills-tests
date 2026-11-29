@@ -60,7 +60,7 @@ D=lfc                                                                          #
 # A dataset: 100 tables, even spread up to 1M rows, 12 columns each; the 10 smallest are dimensions, the rest have 2 FKs each
 { echo "SET @db='$D', @tables=100, @max_rows=1000000, @cols=12, @dist='even', @dims=10, @fks=2;"; cat $P/make-dataset.sql; } | $SQL | $SQL
 { echo "SET @db='$D';"; cat $P/skipped.sql; } | $SQL                              # should print nothing
-# Seed table: one 1,000-row VALUES list, then each INSERT ... SELECT doubles it (about 7 KB of SQL for 1,024,000 keys)
+# Seed table: one 1,000-row VALUES list, then each INSERT ... SELECT doubles it (a seed table of about a million keys takes few statements)
 want=1000000
 { echo "CREATE DATABASE IF NOT EXISTS lfc_seed; DROP TABLE IF EXISTS lfc_seed.seed; CREATE TABLE lfc_seed.seed (i bigint PRIMARY KEY);"
   echo "INSERT INTO lfc_seed.seed (i) VALUES $(printf '(%s),' $(seq 1 1000) | sed 's/,$//');"
@@ -114,7 +114,7 @@ Tested: every type above at `n` = 1, 2, 1,000,003, 1,000,000,000,039, 2⁶², an
 |---|---|---|
 | Columns per table | 1,017 with InnoDB (tested: 1,018 fails "Too many columns"); the server's 4,096 is unreachable with InnoDB | [column count limit](https://dev.mysql.com/doc/refman/8.4/en/column-count-limit.html) |
 | Row size | 65,535 bytes declared, BLOB/TEXT counting 9–12 bytes (tested: 1,017 `varchar(100)` fails); about 8,126 bytes in a 16 KB page (tested: a full row of 1,017 `bigint` fails "Row size too large (> 8126)") | [InnoDB limits](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html) |
-| Rows in one `INSERT ... VALUES` | Bounded by `max_allowed_packet`: 64 MB default in 8.0 and 8.4 (tested), 1 GB max. Tested: 1,000,000 rows (8.9 MB) | [system variables](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html) |
+| Rows in one `INSERT ... VALUES` | Bounded by `max_allowed_packet`: 64 MB default in 8.0 and 8.4 (tested), 1 GB max. Tested: 1,000,000 rows | [system variables](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html) |
 | Placeholders per prepared statement | 65,535 | |
 | Recursive CTE depth | `cte_max_recursion_depth`, default 1,000 (the insert planner raises it per statement) | [WITH](https://dev.mysql.com/doc/refman/8.4/en/with.html) |
 | `group_concat_max_len` | default 1,024 bytes (the planners raise it) | [system variables](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html) |
@@ -124,15 +124,11 @@ Tested: every type above at `n` = 1, 2, 1,000,003, 1,000,000,000,039, 2⁶², an
 
 ## Measured (Podman machine, 4 vCPU, XFS)
 
-| Step | Time |
-|---|---|
-| 100-table dataset, even spread up to 200,000 rows (10.1M rows), 4 sessions | 21 s to finish after an interrupt at 4.7M rows; a third run added nothing |
-| Create 10,000 tables | 40 s |
-| Plan inserts for 10,000 tables | 1.0 s |
-| Insert 100 rows into each of 10,000 tables (1M rows) | 18 s |
-| Status of 10,000 tables | 5.1 s (plan 0.5 s) |
-| 1M rows into one table, recursive CTE / seed table | 5.5 s / 5.7 s |
-| Seed table of 1,024,000 keys (VALUES + 10 doublings) | 2.1 s |
+Measured on a 4 vCPU Podman machine with XFS. The timings and counts of each step are in internal notes. What they showed:
+
+- A 100-table dataset filled over 4 sessions finished quickly, and an interrupted run resumed without adding rows on a further run.
+- Creating 10,000 tables is the slowest setup step; planning their inserts and checking their status are quick, the status check a little slower than the plan.
+- One table of 1M rows loads in seconds, with a recursive CTE or with the seed table; building the seed table by doubling is quick.
 
 **Foreign keys, tested** with the same star schema as Postgres (a `varchar`-keyed dimension, a fact referencing a fact, a self-referencing table): fill in level order, head and tail deletes with re-pointing and no violations, contiguous key ranges, a refill onto new dimension keys, and a 12-table `@dims=3, @fks=2` dataset filled to its targets with 0 bad rows in the audit.
 

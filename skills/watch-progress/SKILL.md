@@ -8,7 +8,7 @@ description: "Wait on a long-running job (benchmark, data load, database fill, b
 Waiting is the expensive part of a long job, and both easy ways to wait are wrong:
 
 - **A fixed timeout** kills a benchmark that was slow but healthy, and the run is wasted.
-- **A blind wait** sits for 20 minutes on a job that died, hung, or finished its useful work in the first two.
+- **A blind wait** sits on a job that died, hung, or finished its useful work in the first two.
 
 Instead, **decide from progress, not from elapsed time.** Check often at the start, when most failures happen, and back off once the job has shown it works. It works whether or not the job writes a log: when it doesn't, read progress from the system.
 
@@ -87,8 +87,8 @@ A benchmark sweep doesn't have to finish to be useful. If the first points alrea
 
 ## Pitfalls seen in practice
 
-- **Bare `wait` waits for every child**, including background monitors (`vmstat 5 &`, `tail -f &`) that never exit: a script hung 24 minutes after its work was done. Collect the job PIDs and `wait $pids`; kill monitors explicitly.
-- **Polling something that already exited**: a readiness loop waited 10 minutes for a container that crashed on start. Every check includes liveness.
+- **Bare `wait` waits for every child**, including background monitors (`vmstat 5 &`, `tail -f &`) that never exit: a script hung long after its work was done. Collect the job PIDs and `wait $pids`; kill monitors explicitly.
+- **Polling something that already exited**: a readiness loop waited a long time for a container that crashed on start. Every check includes liveness.
 - **`pkill -f name`** matches the shell or `ssh` command that's running it, killing the caller. Kill by PID, or match something only the target has.
 - **"Busy" isn't progress**: 100% CPU or a long-running statement can be a lock wait, a retry loop, or a plan gone wrong. Only the progress number counts.
 - **Silence isn't failure**: a single huge statement shows no row-count change until it commits. Watch its age and resource use in the session list, and bytes on disk, instead of rows.

@@ -273,7 +273,7 @@ def wizard(r: Run, src: dict, name: str, mode: str = "qbc", max_wait: int = 600)
         validate = p.get_by_role("button", name="Validate", exact=True)
         r.shot("database_setup", validate)
         validate.click()
-        p.wait_for_function("() => !/Pending validation|Validating/.test(document.querySelector('main')?.innerText || '')", timeout=600_000)  # MySQL: over 3 minutes
+        p.wait_for_function("() => !/Pending validation|Validating/.test(document.querySelector('main')?.innerText || '')", timeout=600_000)  # MySQL validation can be slow (timings: internal notes)
         nxt = p.locator("button:not([data-component-id*=pagination])", has_text=re.compile("^Next$"))
         r.shot("database_validated", p.locator("main table").last, nxt)
         nxt.click()

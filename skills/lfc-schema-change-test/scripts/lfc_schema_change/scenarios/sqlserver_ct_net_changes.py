@@ -213,7 +213,7 @@ def _measure(r, db, t, cts, all_t, busy, busy_cts, b1, n_all, n_busy, burst_n, g
         r.claim("ct-scd1-final-values", "FAIL", f"ct1 (SCD type 1) has {v1} / {v2}, the source {last} / f5")
 
     # what the gateway captured: its staging files, per table: updates staged, the reads (distinct read times), the gap
-    # between reads and the values (with 202 tables one table was read far less often than the rest)
+    # between reads and the values (with many tables one table was read far less often than the rest)
     volume = _staging_cdc(r)
     slow = ""
     gmax = ""
