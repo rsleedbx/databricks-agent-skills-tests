@@ -67,7 +67,7 @@ ssh vm 'cd run && tar xzf datagen.tgz && MSSQL=$PWD/sq nohup python3 copies.py m
 ssh vm 'tail -1 run/build.log'                # "all done", or "finished with failures"
 ```
 
-`copies.py` prints `done <schema> <seconds>s` per copy, and reuses a schema that has its tables, so a rerun continues. SQL Server only for now; lfc-schema-change-test `sqlserver-scale.sh` uses it.
+`copies.py` prints `done <schema> <seconds>s` per copy, and reuses a schema that has its tables, so a rerun continues. SQL Server only for now; lfc-schema-change-test `sqlserver-scale` uses it.
 
 ### Fill level by level
 

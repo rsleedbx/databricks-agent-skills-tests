@@ -239,6 +239,17 @@ class Updates(unittest.TestCase):
         self.assertEqual(r.expect("2", "SELECT x"), "2")
         self.assertEqual((r.last_events, r.errs, r.state, r.early), (["kept"], ["X.PRIMARY_KEY_CHANGE"], "RUNNING", True))
 
+    def test_a_failure_retried_again_and_again_is_followed_once_then_stopped(self):
+        api = Api(updates={"u1": ["FAILED"], "u2": ["FAILED"], "u3": ["FAILED"], "u4": ["FAILED"]},
+                  follow={"u1": "u2", "u2": "u3", "u3": "u4"})
+        r = run_of(api)
+        r.ap = "ap1"
+        with mock.patch.object(r, "stopped", return_value="CANCELED"):
+            r.update()
+        self.assertEqual(r.chain, "API_CALL FAILED -> RETRY_ON_FAILURE FAILED -> RETRY_ON_FAILURE stopped (more than 1 "
+                         "retries followed)")
+        self.assertTrue(any(p.endswith("/stop") for _, p, _, _ in api.calls))
+
     def test_refused_start_with_nothing_running_is_the_result(self):
         api = Api(updates={"u1": ["COMPLETED"]}, refuse_start=True)
         api.current = "u1"                       # the newest is finished: not this step's update
@@ -295,6 +306,23 @@ class Kept(unittest.TestCase):
         self.assertEqual(line["db"], "me_addcol_1790000000")
         self.assertEqual(rec["src_sql"], "fake")
         self.assertFalse(os.path.exists(self.path + ".lock"))
+
+    def test_a_fixed_name_source_with_keep_source_0_is_dropped_now_not_recorded(self):
+        src = Src(["", "", "0"])
+        r = run_of(Api(), src=src)
+        r.ap = "ap1"
+        r.db = scenario.sqlserver.Database(src, "me_scale_tpch_x10_sf1", "lfc_user", log=lambda *a: None,
+                                           sleep=lambda s: None)
+        r.owns_source, r.keep_source = True, False
+        rec = kept.keep(r, 14, self.path, log=lambda *a: None)
+        self.assertTrue(any("DROP DATABASE" in q for _, q in src.sql))
+        self.assertEqual(rec["db"], "")
+        src2 = Src(["", "", "1", "", "", "1", "", "", "1"])     # the drop doesn't take: a warning, no record
+        r.db = scenario.sqlserver.Database(src2, "me_scale_tpch_x10_sf1", "lfc_user", log=lambda *a: None,
+                                           sleep=lambda s: None)
+        said = []
+        self.assertEqual(kept.keep(r, 14, self.path, log=said.append)["db"], "")   # never for the sweep
+        self.assertTrue(any("WARNING" in x and "drop it by hand" in x for x in said))
 
     def test_a_failed_stop_is_recorded(self):
         api = Api()

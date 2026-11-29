@@ -64,7 +64,19 @@ def keep(run, days: int, path: str = KEPT, log=print) -> dict:
         except Exception:  # noqa: BLE001  said, and recorded as stopped: false
             stopped = False
             log(f"WARNING: could not stop pipeline {p}: it may still be running")
+    # a source database named without the run's epoch (sqlserver-scale's, reused across runs) is never left for the
+    # sweep: with KEEP_SOURCE=0 it goes now, and it isn't in the record (a later run may be reusing the name)
+    fixed_name = getattr(run, "owns_source", False) and not run.db.name.endswith(f"_{run.epoch}")
+    dropped = False
+    if fixed_name and not run.keep_source:
+        left = run.drop_source()
+        dropped = left == 0
+        log(f"source database {run.db.name} dropped (KEEP_SOURCE=0)" if dropped else
+            f"WARNING: source database {run.db.name} not dropped after 3 tries (left: {left}): drop it by hand; it isn't "
+            "recorded, since a later run may reuse the name and the sweep would delete that build")
     rec = record(run, stopped, run.drop_slot_for_keep(), days)
+    if fixed_name:   # never for the sweep: a later run may be reusing the name
+        rec["db"] = ""
     with lock(path), open(path, "a") as f:
         f.write(json.dumps(rec, separators=(",", ":")) + "\n")
     extra = f" {' '.join(run.extra_schemas)}" if run.extra_schemas else ""

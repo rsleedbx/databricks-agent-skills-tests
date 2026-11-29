@@ -4,7 +4,7 @@
 #          connection and SRC_SQL come from the file; a database of yours on a source VM: the file lfc-source-cloud-vm
 #          slot-source.sh writes) or "CONNECTION MSSQL_CONTAINER" (a SQL Server container on the test VM, through
 #          vm-mssql.sh and the VM admin login). At most half as many as the VM's vCPUs.
-#   jobs:  one line per run, "<name> <script> [VAR=value ...]", e.g. "ct200 sqlserver-ct-net-changes.sh TABLES_N=200";
+#   jobs:  one line per run, "<name> <script> [VAR=value ...]", e.g. "ct200 sqlserver-ct-net-changes TABLES_N=200";
 #          a Python scenario by its name, without .sh (e.g. "addcol sqlserver-add-column MODE=integrated").
 #   Each job runs from its own copy of the scripts in $RUNS/<name>/ (bash reads a script while it runs), with the slot's
 #   CONNECTION, MSSQL_CONTAINER and SRC_SQL, OUT=$RUNS/<name>/result.md, SCENARIO, LFC_RECORD and LFC_RUNTIME set; the
