@@ -406,9 +406,10 @@ else
     --src-image "$SRC_IMAGE" --podman "$PODMAN" $([ -n "${LIMA:-}" ] && echo "--lima $LIMA" || echo "--vm-ip $VM_IP") --vm-user "${VM_USER:-azureuser}" \
     --ssh-key "${SSH_KEY:-$HOME/.ssh/lfc_test_rsa}" --prefix "$PREFIX" --rounds "$ROUNDS" --sink "$SINK" --silver "$SILVER" --phase "$PHASE" \
     --bronze "$BRONZE" --snap "$SNAP" --on-drift "$ON_DRIFT" --fks "$FKS" --epoch "$E" --model-yaml "$MODEL_YAML" --work "$W") || exit 2
-  for i in $(seq 1 "$NSRC"); do
-    TNS[$i]=$(jq -r ".dbs[$((i - 1))].t_ns // empty" "$W/run.json"); THLC[$i]=$(jq -r ".dbs[$((i - 1))].t_hlc" "$W/run.json")
-    TUS[$i]=$(jq -r ".dbs[$((i - 1))].t_us // empty" "$W/run.json"); done
+  # T per source, read by Python: its integers are exact (jq before 1.7 rounds those above 2^53: CockroachDB's ns)
+  while IFS=$'\x1f' read -r i tns thlc tus; do TNS[$i]=$tns; THLC[$i]=$thlc; TUS[$i]=$tus; done < <("$PY" -c 'import json, sys
+for d in json.load(open(sys.argv[1]))["dbs"]:
+    print(d["i"], "" if d["t_ns"] is None else d["t_ns"], d["t_hlc"], "" if d["t_us"] is None else d["t_us"], sep="\x1f")' "$W/run.json")   # not a tab: read merges empty fields
   SRC_VERSION=$(jq -r '.version' "$W/run.json")
 fi
 NT=$(yq '.tables | length' "$MODEL_YAML")
