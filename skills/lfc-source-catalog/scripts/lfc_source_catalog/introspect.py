@@ -92,8 +92,8 @@ def raw(columns: list, keys: list, sizes: list, engine: str, schema: str) -> dic
     return {"source_dialect": ENGINES[engine][2], "values": "none", "tables": [tables[n] for n in sorted(tables)]}
 
 
-REFUSED = ("permission denied", "permission was denied", "does not have permission", "ORA-00942", "ORA-01031",
-           "access denied", "insufficient privilege", "command denied")   # SQL Server says it both ways
+REFUSED = ("permission denied", "permission was denied", "does not have", "only users with", "ORA-00942", "ORA-01031",
+           "access denied", "insufficient privilege", "command denied")   # SQL Server's two wordings, CockroachDB's
 
 
 _REFUSED_SIZE: set = set()   # (connection, engine) whose full size query was refused: the catalog one first next time

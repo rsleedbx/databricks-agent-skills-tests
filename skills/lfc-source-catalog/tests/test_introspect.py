@@ -174,6 +174,10 @@ class Activity(unittest.TestCase):
         self.assertEqual(s.queries, ["dm_db_partition_stats", "sqlserver-catalog"])
         intro.sizes(lambda f: s.sql(f or "dm_db_partition_stats").collect(), "sqlserver", "ms")
         self.assertEqual(s.queries[-1], "sqlserver-catalog")   # refused once: straight to the catalog query
+        intro._REFUSED_SIZE.discard(("cr", "cockroachdb"))
+        c = self.Spark(refuse="SHOW RANGES")
+        intro.sizes(lambda f: c.sql(f or "SHOW RANGES").collect(), "cockroachdb", "cr")
+        self.assertEqual(c.queries, ["SHOW RANGES", "cockroachdb-catalog"])   # CockroachDB has its catalog query
 
 
 if __name__ == "__main__":
