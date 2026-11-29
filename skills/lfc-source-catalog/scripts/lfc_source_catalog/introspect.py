@@ -15,12 +15,11 @@ all_tab_columns, all_constraints; pass service, the PDB). Db2 and Informix have 
 from __future__ import annotations
 
 import os
-import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 from .canonical import convert  # noqa: E402
-from .catalog import remote_query  # noqa: E402
+from .catalog import REFUSED, _REFUSED_SIZE, refused, remote_query, sizes  # noqa: E402,F401
 
 SQL = os.path.join(HERE, "sql")
 # engine -> (its columns query, its keys query (sql/<name>.sql), sqlglot's dialect for its type names)
@@ -90,33 +89,6 @@ def raw(columns: list, keys: list, sizes: list, engine: str, schema: str) -> dic
         if size:
             t["size_bytes"] = size
     return {"source_dialect": ENGINES[engine][2], "values": "none", "tables": [tables[n] for n in sorted(tables)]}
-
-
-REFUSED = ("permission denied", "permission was denied", "does not have", "only users with", "ORA-00942", "ORA-01031",
-           "access denied", "insufficient privilege", "command denied")   # SQL Server's two wordings, CockroachDB's
-
-
-_REFUSED_SIZE: set = set()   # (connection, engine) whose full size query was refused: the catalog one first next time
-
-
-def sizes(read, engine: str, connection: str = "") -> list:
-    """The size query's rows, read(file) running sql/size/<file>.sql (None: the engine's own); a login that may not
-    read the full query's views (a UC JDBC connection's read/write user, or a standard one without VIEW DATABASE
-    STATE: SQL Server's dm_db_partition_stats, Oracle's DBA_ views, MySQL's innodb_table_stats) gets
-    size/<engine>-catalog.sql, the same columns from views it can read (fewer of them filled). A connection refused
-    once goes straight to it after (no wasted round trip)."""
-    from .catalog import HERE
-    alt = f"{engine}-catalog"
-    has_alt = os.path.isfile(os.path.join(HERE, alt + ".sql"))
-    if has_alt and (connection, engine) in _REFUSED_SIZE:
-        return read(alt)
-    try:
-        return read(None)
-    except Exception as e:  # noqa: BLE001  only a refused view falls back
-        if not any(x.lower() in str(e).lower() for x in REFUSED) or not has_alt:
-            raise
-        _REFUSED_SIZE.add((connection, engine))
-        return read(alt)
 
 
 def sizes_jdbc(rd, engine: str, database: str | None, fill: dict | None = None, connection: str = "") -> list:

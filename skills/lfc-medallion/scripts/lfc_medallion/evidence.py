@@ -60,10 +60,10 @@ def _rows(spark, query):
 # schema, and the change counters); this only names the connection's type in its engine words.
 
 ENGINE_OF = {"POSTGRESQL": "postgres", "MYSQL": "mysql", "SQLSERVER": "sqlserver"}   # connection type -> its engine
-ENGINES = tuple(ENGINE_OF)
+CONNECTION_TYPES = tuple(ENGINE_OF)
 
 
-def connection_engine(connection: str, workspace=None) -> str:
+def connection_type_of(connection: str, workspace=None) -> str:
     """The connection's type (POSTGRESQL, SQLSERVER, MYSQL, ...), from the Unity Catalog API."""
     if workspace is None:
         from databricks.sdk import WorkspaceClient
@@ -72,7 +72,7 @@ def connection_engine(connection: str, workspace=None) -> str:
     return str(getattr(t, "value", t)).upper()
 
 
-def connection_schema(spark, connection: str, database: str, schema: str, engine: str = "POSTGRESQL") -> dict:
+def connection_schema(spark, connection: str, database: str, schema: str, connection_type: str = "POSTGRESQL") -> dict:
     """Columns, keys, foreign keys, row counts and activity of one schema, read through the connection by
     lfc-source-catalog (introspect for statschema's schema, activity for the counters; pip install
     'lfc-medallion[catalog]')."""
@@ -81,12 +81,12 @@ def connection_schema(spark, connection: str, database: str, schema: str, engine
     except ImportError as e:
         raise ImportError(f"{e.name or e}: the source's catalog is read by lfc-source-catalog: "
                           "pip install 'lfc-medallion[catalog]' (lfc_packages.install(['lfc-medallion[catalog]']))") from e
-    eng = ENGINE_OF[engine]
+    eng = ENGINE_OF[connection_type]
     if eng == "postgres":   # the connection's type: PostgreSQL, CockroachDB or YugabyteDB, each its catalog's reads
         eng = flavor(spark, connection, database)
     doc, _ = introspect(spark, connection, eng, database=database, schema=schema, via="remote_query")
     act, note = activity(spark, connection, eng, database=database, schema=schema)
-    kind = engine if eng in ("postgres", "mysql", "sqlserver") else f"{engine}: {eng}"
+    kind = connection_type if eng in ("postgres", "mysql", "sqlserver") else f"{connection_type}: {eng}"
     return {"tables": doc["tables"], "activity": act, "evidence": f"connection {connection} ({kind}){note}"}
 
 
@@ -277,23 +277,23 @@ def apply_hints(p: dict, hints: dict | None) -> dict:
 
 def table_plan(spark, catalog: str, schema: str, connection: str | None = None, database: str | None = None,
                source_schema: str | None = None, hints: dict | None = None, routes: dict | None = None,
-               workspace=None, engine: str | None = None, count_rows: bool = True,
+               workspace=None, connection_type: str | None = None, count_rows: bool = True,
                busy_changes: int = 1000, busy_per_row: float = 2) -> dict:
     """Each table's role, silver and route, with its evidence: from the source through `connection` (database and
-    source_schema name it there; MySQL: the database is the schema) when its engine has catalog queries (ENGINES;
-    `engine` overrides the connection's type), else from bronze `catalog.schema`; then the hints."""
+    source_schema name it there; MySQL: the database is the schema) when its connection type has catalog queries
+    (CONNECTION_TYPES; `connection_type` overrides the connection's own), else from bronze `catalog.schema`; then the hints."""
     fallback = ""
     if connection:
-        engine = (engine or connection_engine(connection, workspace)).upper()
-        if engine not in ENGINES:
-            fallback, connection = f" (connection type {engine}: no catalog queries for it, bronze used)", None
+        connection_type = (connection_type or connection_type_of(connection, workspace)).upper()
+        if connection_type not in CONNECTION_TYPES:
+            fallback, connection = f" (connection type {connection_type}: no catalog queries for it, bronze used)", None
     if connection:
         # MySQL: the database is the schema; elsewhere the source schema defaults to the bronze one's name
-        source = source_schema or (database if engine == "MYSQL" and database else schema)
-        s = connection_schema(spark, connection, database or source, source, engine)
+        source = source_schema or (database if connection_type == "MYSQL" and database else schema)
+        s = connection_schema(spark, connection, database or source, source, connection_type)
         if not s["tables"]:
-            raise ValueError(f"connection {connection} ({engine}): no tables in database {database or source}, "
-                             f"schema {source} (check database and source_schema)")
+            raise ValueError(f"connection {connection} ({connection_type}): no tables in database "
+                             f"{database or source}, schema {source} (check database and source_schema)")
     else:
         s = bronze_schema(spark, catalog, schema, workspace, count_rows)
     s["evidence"] += fallback

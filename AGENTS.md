@@ -12,6 +12,11 @@ to plugin users).
   `--profile <name>` picks the workspace on the laptop and is never chosen for the user; in a workspace leave it out,
   and `Rest.connect()` signs in as the workspace's own identity. Each script has `main(argv)`, so a notebook or Genie
   Code calls `main([...])` without a shell.
+- **A function's contract before its code, in the glossary's words.** Each skill that has a `contracts.txt` gives every
+  function one line: `module.function: what it does in one sentence | inputs -> outputs` (`[x]`: an outside read or
+  write; `-`: no repo data). The nouns are [glossary.txt](glossary.txt)'s, one meaning per word (a connection type
+  isn't an `engine`); a new word goes there first. The same output made in two modules from the same input is a copy:
+  call the one that exists.
 - **Ask each setup question once.** Before asking which cloud account, subscription, region, resource group,
   workspace, catalog or source host to use, read the user's saved answers:
   `eval "$(python3 skills/lfc-test-settings/scripts/settings.py env)"`. `settings.py require <keys>` prints only the keys

@@ -68,7 +68,7 @@ p["tables"]["lineitem"]   # role, silver (scd1, scd2, append), route (pipeline, 
 
 | Evidence, in order | What it gives |
 |---|---|
-| The source through its UC connection, read by lfc-source-catalog (`remote_query`; install `lfc-medallion[catalog]`), the engine from the connection's type (`engine` overrides) | declared primary and foreign keys, row counts, inserts / updates / deletes from the engine's counters (without the privilege: none) |
+| The source through its UC connection, read by lfc-source-catalog (`remote_query`; install `lfc-medallion[catalog]`), its engine from the connection's type (`connection_type` overrides) | declared primary and foreign keys, row counts, inserts / updates / deletes from the engine's counters (without the privilege: none) |
 | Bronze: when there's no connection, or its engine has no catalog queries here (the plan's `evidence` says so) | the key Lakeflow Connect records (table property `spark.internal.streaming_table.apply_changes.keys`, internal and undocumented), row counts (`count_rows=False` skips them), each write's inserts / updates / deletes after the snapshot (table history), foreign keys inferred from names |
 | `hints` | `{table: role}` or `{table: {role, silver}}`; they win (`decided_by: hint`, the guess kept in `guessed`) |
 

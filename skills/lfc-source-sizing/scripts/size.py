@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))   # size_query.py beside this file (it finds lfc-source-catalog's statements)
 from size_query import SizeQueryError, remote_query
+from lfc_source_catalog.catalog import sizes  # noqa: E402  (size_query put lfc-source-catalog on the path)
 
 try:   # installed (pip install the lfc-rest skill's scripts), else beside this skill in a checkout
     from lfc_rest import Rest
@@ -39,7 +40,6 @@ except ImportError:
     sys.path.insert(0, str(HERE.parents[1] / "lfc-change-source" / "scripts"))
     from lfc_change_source.engine import Warehouse
 
-NO_ROWS = "no rows"
 USAGE = ("usage: size.py <profile> <connection> <postgres|mysql|mariadb|sqlserver|oracle|cockroachdb|yugabytedb> "
          "[--database D | --service S] [--out DIR] [--top N]")
 
@@ -80,22 +80,14 @@ def cell(v) -> str:
     return str(v)
 
 
-def query_to_csv(api, statement: str, path: str) -> str | None:
-    """Runs the statement on a warehouse and writes its rows (with a header) to path. None when it worked, else the
-    error's text (NO_ROWS when the answer is empty: nothing to write)."""
-    try:
-        rows = Warehouse.pick(api).sql(statement).collect()
-    except Exception as e:  # noqa: BLE001  any failure is "query failed", as the CLI's was
-        return str(e)
-    if not rows:
-        return NO_ROWS
+def rows_to_csv(rows: list, path: str) -> None:
+    """The rows (with a header) written to path."""
     names = type(rows[0])._fields
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(names)
         for r in rows:
             w.writerow([cell(v) for v in r])
-    return None
 
 
 def sql_quote(s: str) -> str:
@@ -133,27 +125,32 @@ def main(argv: list[str]) -> int:
     api = Rest.connect(profile)
     sql_path, csv_path = os.path.join(out, "size.sql"), os.path.join(out, "tables.csv")
 
-    def run(file: str | None) -> str | None:
-        """The engine's query (file: another one, mysql-process) to tables.csv, and the query to size.sql; None when
-        it worked, else the error's text."""
+    wh = Warehouse.pick(api)
+
+    def read(file: str | None) -> list:
+        """One size query's rows (file: another one, mysql-process or <engine>-catalog), its text saved to size.sql."""
         text = remote_query(conn, engine, db, svc, file)
         with open(sql_path, "w") as f:
             f.write(text + "\n")
-        return query_to_csv(api, text, csv_path)
+        return wh.sql(text).collect()
 
-    err = run("mysql-process" if engine == "mysql" else None)
-    if engine == "mysql" and err is None:
+    tried: list = []   # the size query and its fallbacks: lfc-source-catalog's sizes(), as introspect reads them
+    try:
+        rows = sizes(read, engine, conn, first="mysql-process" if engine == "mysql" else None, tried=tried)
+    except Exception as e:  # noqa: BLE001  any failure is "query failed", as the CLI's was
+        print(f"query failed: {str(e)[:400]}")
+        return 1
+    used = next(f for f, err in tried if err is None)
+    if used == "mysql-process":
         print("(MySQL: with current tablespace file sizes)")
-    elif engine == "mysql" and err and "PROCESS" in err:
-        err = run(None)   # no PROCESS privilege: the information_schema estimates
-        if err is None:
-            print("(MySQL: no PROCESS privilege, so no current file sizes: rows and bytes are information_schema estimates; GRANT PROCESS ON *.* adds them)")
-    if err == NO_ROWS:
+    elif engine == "mysql" and any(f == "mysql-process" for f, _ in tried):
+        print("(MySQL: no PROCESS privilege, so no current file sizes: rows and bytes are information_schema estimates; GRANT PROCESS ON *.* adds them)")
+    if used.endswith("-catalog"):
+        print(f"(the login may not read {engine}'s full size query: {used}.sql, from views it can read; fewer columns filled)")
+    if not rows:
         print(f"no tables in the catalog's answer for {db or svc or conn}: nothing to size")
         return 1
-    if err is not None:
-        print(f"query failed: {err[:400]}")
-        return 1
+    rows_to_csv(rows, csv_path)
 
     report = REPORT_SQL.replace("__CSV__", sql_quote(csv_path)).replace("__TOP__", str(int(top)))
     try:

@@ -1,0 +1,35 @@
+# glossary.txt: one meaning per word, for code, contracts.txt lines and docs. "(not: x)" lists words not to use for
+# it; "(generic)": every reader takes it, so it links no functions. seams' iograph.py reads it with the contracts.txt
+# files; its hook flags a parameter named with a "not" word.
+source: the customer's database a pipeline reads: a server and a database on it (generic)
+connection: a Unity Catalog connection's name, through which a source is reached (generic)
+connection type: UC's type of a connection: POSTGRESQL, MYSQL, SQLSERVER, ORACLE, ... (not: engine)
+engine: the database software whose SQL we run: postgres, cockroachdb, yugabytedb, mysql, mariadb, sqlserver, oracle, db2, informix (generic) (not: kind)
+flavor: the engine behind a connection type that covers several (POSTGRESQL: postgres, cockroachdb or yugabytedb), read from the source's version()
+dialect: sqlglot's name for an engine's SQL (postgres, tsql, mysql, oracle): only to parse or render SQL (not: engine)
+session: anything with .sql(text).collect(): a Spark session or an lfc_change_source Warehouse (generic)
+via: how a session reaches the source: jdbc (Spark's jdbc source, a JDBC connection) or remote_query (a standard connection) (not: route)
+route: where a table is built: pipeline or merge (lfc-medallion) (not: via)
+catalog query: a SQL file that reads a source's catalog, never its rows: columns, keys, size, activity, version
+size rows: a size query's rows: per table its row estimates (rows_est, rows_alt, rows_size) and bytes
+column rows: a columns catalog query's rows: per column its table, position, name and type pieces
+key rows: a keys catalog query's rows: per primary or foreign key column, its constraint and the referenced table
+raw document: a collector's output before conversion: tables with native types, keys, row counts
+schema document: statschema's schema.yaml: tables, columns with canonical types, keys, row_count
+stats document: statschema's stats.yaml: per column null_fraction, n_distinct, widths, ...
+native type: a column's type as its engine spells it (varchar(20), numeric(15,2))
+canonical type: statschema's name for a type: integer, long, decimal, string, timestamp, ...
+activity: per table the inserts, updates and deletes the source counted (not its load)
+note: a short text saying what a reading couldn't do (no counters, no statistics) (generic)
+sql text: the text of one statement, ready to run (generic)
+request: a row of introspection_request: a source to introspect
+run: a row of introspection_runs: one introspection of a source, with what changed
+history tables: introspection_request, _runs, _schema, _stats: the runs kept in Unity Catalog
+history rows: the rows of the history tables for one run
+changes: what differs between two runs' documents: tables and columns added or dropped, a type or key changed
+role: what a table is by how it changes: fact, dimension, lookup, bridge, log, queue
+plan: per table its role, silver and route, with the evidence and why
+bronze: the tables Lakeflow Connect writes, one schema per source
+hints: roles someone who knows the data gives, which win over the evidence
+history: a Delta table's write history (DESCRIBE HISTORY)
+files: files written on the machine that runs it (generic)
