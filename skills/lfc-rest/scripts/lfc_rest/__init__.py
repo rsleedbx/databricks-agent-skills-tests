@@ -98,6 +98,10 @@ class Rest:
         """Delete a file (Files API)."""
         self._do("DELETE", f"/api/2.0/fs/files{quote(path)}", None, None)
 
+    def mkdir(self, directory: str) -> None:
+        """Make a directory and its parents (Files API); one that exists is left as it is."""
+        self._do("PUT", f"/api/2.0/fs/directories{quote(directory)}", None, None)
+
     def rmdir(self, directory: str) -> None:
         """Delete an empty directory (Files API)."""
         self._do("DELETE", f"/api/2.0/fs/directories{quote(directory)}", None, None)

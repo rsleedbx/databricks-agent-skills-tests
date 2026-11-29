@@ -76,9 +76,15 @@ def wait(api, run_id: int, timeout_s: int = 3600, sleep=time.sleep) -> dict:
 
 
 def output(api, task_run_id: int) -> dict:
-    """The notebook's exit value and error, if any: {"notebook_output", "error", "error_trace"}."""
+    """The task's exit value, error and log tail, if any: {"notebook_output", "error", "error_trace", "logs"}."""
     o = api.get("/api/2.1/jobs/runs/get-output", run_id=task_run_id)
-    return {k: o.get(k) for k in ("notebook_output", "error", "error_trace") if o.get(k)}
+    return {k: o.get(k) for k in ("notebook_output", "error", "error_trace", "logs") if o.get(k)}
+
+
+def run_now(api, job_id: int, python_params: list | None = None) -> int:
+    """A run of the job (python_params: its spark_python_task's parameters for this run); its run id."""
+    body = {"job_id": int(job_id), **({"python_params": python_params} if python_params is not None else {})}
+    return api.post("/api/2.1/jobs/run-now", body)["run_id"]
 
 
 def upload_notebook(api, path: str, source: str) -> str:
@@ -89,3 +95,19 @@ def upload_notebook(api, path: str, source: str) -> str:
     api.post("/api/2.0/workspace/import", {"path": path, "format": "SOURCE", "language": "PYTHON", "overwrite": True,
                                            "content": base64.b64encode(source.encode()).decode()})
     return path
+
+
+def upload_file(api, path: str, data: bytes) -> str:
+    """A workspace file (not a notebook: a job's python_file, a module it imports) at path, the folder made. path."""
+    import base64
+    import posixpath
+    api.post("/api/2.0/workspace/mkdirs", {"path": posixpath.dirname(path)})
+    api.post("/api/2.0/workspace/import", {"path": path, "format": "RAW", "overwrite": True,
+                                           "content": base64.b64encode(data).decode()})
+    return path
+
+
+
+def delete_folder(api, path: str) -> None:
+    """A workspace folder and everything in it."""
+    api.post("/api/2.0/workspace/delete", {"path": path, "recursive": True})

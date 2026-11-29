@@ -136,8 +136,14 @@ class DebeziumServer:
     def __init__(self, spec: Spec, run: Callable, home: str, template: str, image: str, network: str,
                  slot: str | None = None, position_fn: Callable | None = None, podman: str = "sudo podman",
                  wait_s: int = 300, sleep: Callable | None = None, folder: str | None = None,
-                 prepare: Callable | None = None, seq: str = "lsn"):
+                 prepare: Callable | None = None, seq: str = "lsn", ready: str | None = None,
+                 secrets: dict | None = None):
         self.name, self.log, self.tables = spec.name, spec.log, tuple(spec.tables)
+        # ready: the log line that says it streams (the connector's own: CockroachDB's reaches the engine's
+        # POLLING_TASKS, it logs no "Starting streaming"); secrets: {placeholder: file on the host}, each placeholder in
+        # the properties replaced on the host from its file, so a secret never passes through this process or a
+        # command line (the template keeps the placeholder)
+        self.ready, self.secrets = ready or self.READY, dict(secrets or {})
         self.run, self.home, self.template, self.image, self.network = run, home, template, image, network
         self.slot, self.position_fn, self.podman, self.wait_s = slot, position_fn, podman, wait_s
         self.seq = seq   # its log's position kind (cdc_log SEQUENCES): how a reader finds a position in its events
@@ -166,14 +172,19 @@ class DebeziumServer:
             self.prepare(self.tables)
         f = self.folder
         self.run(f"umask 077; mkdir -p {f}/data && cat > {f}/application.properties <<'LFC_PROPS'\n{text}LFC_PROPS")
+        for ph, src in self.secrets.items():   # the value read on the host; sed's specials refused there
+            if not re.fullmatch(r"@[A-Z_]+@", ph):
+                raise ValueError(f"{self.name}: a secret placeholder is @NAME@: {ph}")
+            self.run(f"v=$(cat {shlex.quote(src)}) && case $v in *[\\\\'|&']*) exit 3;; esac && "
+                     f"sed -i \"s|{ph}|$v|g\" {f}/application.properties")
         self.run(f"{self.podman} rm -f --ignore {shlex.quote(self.name)} >/dev/null")
         self.run(f"{self.podman} run -d --name {shlex.quote(self.name)} --network {self.network} "
                  f"-v {f}/application.properties:/debezium/config/application.properties:ro,U "
                  f"-v {f}/data:/debezium/data:U {self.image} >/dev/null")
         for _ in range(max(1, self.wait_s // 5)):
             logs = self.run(f"{self.podman} logs {shlex.quote(self.name)} 2>&1 | grep -o -E "
-                            f"'{self.READY}|{self.FAILED}' | tail -1 || true").strip()
-            if logs == self.READY:
+                            f"'{self.ready}|{self.FAILED}' | tail -1 || true").strip()
+            if logs == self.ready:
                 return
             if logs == self.FAILED:
                 raise RuntimeError(f"{self.name}: {self.FAILED}")
