@@ -19,8 +19,8 @@ def q(*parts: str) -> str:
 def endpoint(api) -> str:
     """The workspace's Zerobus endpoint: https://<workspace id>.zerobus.<region>.<cloud domain>. (No other module
     reads the metastore's region and cloud for an endpoint.)"""
-    ws = api.get("/api/2.1/unity-catalog/current-metastore-assignment")["workspace_id"]
-    ms = api.get("/api/2.1/unity-catalog/metastore_summary")
+    from lfc_rest import uc
+    ws, ms = uc.workspace_id(api), uc.metastore_summary(api)
     domain = {"azure": "azuredatabricks.net", "aws": "cloud.databricks.com", "gcp": "gcp.databricks.com"}[ms["cloud"]]
     return f"https://{ws}.zerobus.{ms['region']}.{domain}"
 

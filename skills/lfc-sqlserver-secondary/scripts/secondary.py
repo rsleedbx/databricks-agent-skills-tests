@@ -57,13 +57,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 try:   # installed (pip install the skills' scripts), else beside this skill in a checkout
     from lfc_change_source import pipeline as pl
-    from lfc_rest import Rest
+    from lfc_rest import Rest, uc
     from lfc_watch.core import events as pipeline_events
 except ImportError:
     for _sib in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
         sys.path.insert(0, str(HERE.parents[1] / _sib / "scripts"))
     from lfc_change_source import pipeline as pl
-    from lfc_rest import Rest
+    from lfc_rest import Rest, uc
     from lfc_watch.core import events as pipeline_events
 
 RUNNING_STATES = ("RUNNING", "INITIALIZING", "SETTING_UP_TABLES", "WAITING_FOR_RESOURCES", "QUEUED", "CREATED", "RESETTING")
@@ -300,11 +300,11 @@ class Reader:
             die("switch primary|secondary", 2)
         self.need("CONNECTION", "RUN", "SQL_USER", "SQL_PASSWORD")
         host, port = hp.rsplit(",", 1) if "," in hp else (hp, hp)
-        url = f"/api/2.1/unity-catalog/connections/{self.v['CONNECTION']}"
         # keep the connection's other options (trustServerCertificate, ...); the API never returns the password
-        opts = {k: v for k, v in ((self.api.get(url).get("options") or {}).items()) if "password" not in k.lower()}
+        have = uc.connection(self.api, self.v["CONNECTION"]).get("options") or {}
+        opts = {k: v for k, v in have.items() if "password" not in k.lower()}
         opts.update(host=host, port=port, user=self.v["SQL_USER"], password=self.v["SQL_PASSWORD"])
-        self.api.patch(url, {"options": opts})
+        uc.update_connection(self.api, self.v["CONNECTION"], opts)
         self.log(f"connection {self.v['CONNECTION']} -> {node} ({host}:{port})")
         self.gw_stop()
         if not nostart:
@@ -427,7 +427,7 @@ def run(argv: list[str]) -> int:
         r.log_delivery()
     elif cmd == "where":
         r.need("CONNECTION", "RUN", "DATABASE")
-        conn = r.api.get(f"/api/2.1/unity-catalog/connections/{r.v['CONNECTION']}")
+        conn = uc.connection(r.api, r.v["CONNECTION"])
         opts = conn.get("options") or {}
         print(f"connection {jqs(conn.get('name'))}: {jqs(opts.get('host'))}:{jqs(opts.get('port'))}")
         print(f"{r.kind}: {r.gw_state()}")

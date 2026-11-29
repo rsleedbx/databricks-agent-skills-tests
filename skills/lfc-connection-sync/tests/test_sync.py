@@ -76,7 +76,7 @@ class SyncTest(unittest.TestCase):
         out = sync.sync_row(api, self.row())
         self.assertEqual(out.splitlines()[0], "ws conn1: created")
         self.assertIn("  kept catalog", out)
-        self.assertEqual(api._do.writes[0][:2], ("POST", sync.CONNECTIONS))
+        self.assertEqual(api._do.writes[0][:2], ("POST", "/api/2.1/unity-catalog/connections"))
 
     def test_existing_connection_is_updated(self):
         api = Rest(Fake(exists=True))

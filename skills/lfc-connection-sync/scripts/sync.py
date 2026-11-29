@@ -20,11 +20,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 for rel in ("../../lfc-rest/scripts", "../../secret-handling/scripts"):
     sys.path.insert(0, os.path.join(HERE, rel))
-from lfc_rest import Rest, not_found
+from lfc_rest import Rest, not_found, uc
 from pw import read_ref
 
 KEEP_CATALOGS = os.path.join(HERE, "..", "..", "lfc-workspace-setup", "scripts", "keep_catalogs.py")
-CONNECTIONS = "/api/2.1/unity-catalog/connections"
 
 
 def failure_class(text: str) -> str:
@@ -77,9 +76,8 @@ def sync_row(api: Rest, row: dict) -> str:
     except json.JSONDecodeError as e:   # one bad row fails alone: the others still sync
         return f"{row['profile']} {row['name']}: FAILED bad_extra: the extra column isn't JSON ({e.msg})"
     del password
-    path = f"{CONNECTIONS}/{row['name']}"
     try:
-        api.get(path)
+        uc.connection(api, row["name"])
         exists = True
     except Exception as e:  # noqa: BLE001
         if not not_found(e):   # auth, network, server: the real error, not a create of an existing connection
@@ -88,11 +86,11 @@ def sync_row(api: Rest, row: dict) -> str:
         exists = False
     try:
         if exists:
-            api.patch(path, {"options": body_options})
+            uc.update_connection(api, row["name"], body_options)
             op = "updated"
         else:
-            api.post(CONNECTIONS, {"name": row["name"], "connection_type": row["connection_type"],
-                                   "options": body_options})
+            uc.create_connection(api, {"name": row["name"], "connection_type": row["connection_type"],
+                                          "options": body_options})
             op = "created"
     except Exception as e:  # noqa: BLE001
         text = str(e)

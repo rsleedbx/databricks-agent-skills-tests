@@ -27,6 +27,7 @@ from lfc_meta_ads import (
     number,
     parser,
     run_main,
+    uc,
     uuid_arg,
 )
 
@@ -78,7 +79,7 @@ def _main(argv, api):
               f"  x30 billed_usd={jqnum(jq_round(number(usd) / n * 30))}")
     print()
 
-    wsid = str(api.get("/api/2.1/unity-catalog/current-metastore-assignment").get("workspace_id") or "")
+    wsid = uc.workspace_id(api)
     if not re.fullmatch(r"[0-9]+", wsid):
         print("can't read the workspace id")
         return 0

@@ -13,12 +13,10 @@ import argparse
 import json
 import os
 import sys
-from urllib.parse import quote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest
+from lfc_rest import Rest, uc
 
-UC = "/api/2.1/unity-catalog"
 
 
 class Report:
@@ -44,8 +42,13 @@ class Report:
 
 def _get(api: Rest, path: str, **q) -> dict:
     """GET's answer, or {} when it's refused or missing (a check reads what it may)."""
+    return _try(api.get, path, **q)
+
+
+def _try(call, *args, **kw) -> dict:
+    """call's answer (a uc call), or {} when it's refused or missing."""
     try:
-        return api.get(path, **q)
+        return call(*args, **kw)
     except Exception:  # noqa: BLE001  not visible to this caller: the row says so
         return {}
 
@@ -56,7 +59,7 @@ def setting(api: Rest, name: str):
 
 
 def privileges(api: Rest, kind: str, name: str, who: str) -> set:
-    v = _get(api, f"{UC}/effective-permissions/{kind}/{quote(name, safe='')}", principal=who)
+    v = _try(uc.effective_permissions, api, kind, name, who)
     return {p.get("privilege") for a in v.get("privilege_assignments") or [] for p in a.get("privileges") or []}
 
 
@@ -96,7 +99,7 @@ def check(api, who: str, catalog: str = "", connection: str = "", modes: str = "
     r.row("PASS", f"principal exists in the account ({kind})", f"id {pid}")
 
     # workspace: Unity Catalog, connector previews
-    ms = _get(api, f"{UC}/current-metastore-assignment")
+    ms = _try(uc.assignment, api)
     msid, wsid = ms.get("metastore_id") or "", str(ms.get("workspace_id") or "")
     if msid:
         r.row("PASS", "Unity Catalog metastore assigned")
@@ -183,7 +186,7 @@ def check(api, who: str, catalog: str = "", connection: str = "", modes: str = "
 
     # Unity Catalog: metastore, connection, catalog
     m = privileges(api, "metastore", msid, who) if msid else set()
-    msown = _get(api, f"{UC}/metastores/{msid}").get("owner") or "" if msid else ""
+    msown = _try(uc.metastore, api, msid).get("owner") or "" if msid else ""
     if mine(msown):
         m.add("ALL_PRIVILEGES")
     if has(m, "CREATE_CONNECTION"):
@@ -199,7 +202,7 @@ def check(api, who: str, catalog: str = "", connection: str = "", modes: str = "
                   f"GRANT CREATE CATALOG ON METASTORE TO `{who}`, or GRANT USE CATALOG on an existing foreign catalog")
     if connection:
         c = privileges(api, "connection", connection, who)
-        own = _get(api, f"{UC}/connections/{quote(connection, safe='')}").get("owner") or ""
+        own = _try(uc.connection, api, connection).get("owner") or ""
         if mine(own) or has(c, "USE_CONNECTION"):
             r.row("PASS", f"USE CONNECTION on {connection}", f"owner {own}" if own else "")
         else:
@@ -211,7 +214,7 @@ def check(api, who: str, catalog: str = "", connection: str = "", modes: str = "
                 r.row("FAIL", f"CREATE FOREIGN CATALOG on {connection}", "no",
                       f"GRANT CREATE FOREIGN CATALOG ON CONNECTION `{connection}` TO `{who}`")
     if catalog:
-        cat = _get(api, f"{UC}/catalogs/{quote(catalog, safe='')}")
+        cat = _try(uc.catalog, api, catalog)
         k = privileges(api, "catalog", catalog, who) | ({"ALL_PRIVILEGES"} if mine(cat.get("owner") or "") else set())
         # a schema of its own (CREATE SCHEMA) is owned, so it carries USE SCHEMA, CREATE TABLE and CREATE VOLUME in it
         own_schema = has(k, "CREATE_SCHEMA")
@@ -229,14 +232,14 @@ def check(api, who: str, catalog: str = "", connection: str = "", modes: str = "
             else:
                 r.row("FAIL", f"CREATE VOLUME on {catalog} (CDC staging)", "no", f"GRANT CREATE VOLUME ON CATALOG `{catalog}` TO `{who}`")
             root = cat.get("storage_root") or ""
-            ds = _get(api, f"{UC}/external-locations/__databricks_managed_storage_location").get("url") or ""
+            ds = _try(uc.external_location, api, uc.MANAGED).get("url") or ""
             if ds and root.startswith(ds):
                 r.row("FAIL", f"{catalog} not on Default Storage (CDC)", "it is", "use a catalog with its own managed location")
             else:
                 r.row("PASS", f"{catalog} not on Default Storage (CDC)")
         iso = cat.get("isolation_mode") or ""
         if iso == "ISOLATED":
-            b = _get(api, f"{UC}/workspace-bindings/catalogs/{quote(catalog, safe='')}")
+            b = _try(uc.catalog_bindings, api, catalog)
             if wsid in {str(x) for x in b.get("workspaces") or []}:
                 r.row("PASS", f"{catalog} visible here (ISOLATED, bound to this workspace)")
             else:

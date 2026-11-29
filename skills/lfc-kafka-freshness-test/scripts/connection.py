@@ -16,14 +16,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest, not_found
+from lfc_rest import Rest, not_found, uc
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import json
 
 from kafka_source import ContractError, read
-
-UC_CONNECTIONS = "/api/2.1/unity-catalog/connections"
 
 
 def main(argv=None, api=None) -> int:
@@ -57,7 +55,7 @@ def main(argv=None, api=None) -> int:
         return 2
     api = Rest.of(api) if api is not None else Rest.connect(a.profile or os.environ.get("PROFILE") or None)
     try:
-        have = api.get(f"{UC_CONNECTIONS}/{a.name}")
+        have = uc.connection(api, a.name)
     except Exception as e:
         if not not_found(e):
             raise
@@ -76,7 +74,7 @@ def main(argv=None, api=None) -> int:
     body = {"name": a.name, "connection_type": "KAFKA", "comment": "Lakeflow Connect Kafka test",
             "options": {"bootstrap_servers": boot, "sasl_mechanism": "PLAIN", "user": user, "password": password}}
     try:
-        made = api.post(UC_CONNECTIONS, body)
+        made = uc.create_connection(api, body)
     except Exception as e:  # noqa: BLE001  the API's own error, shown
         print(f"connection create refused: {str(e).strip().splitlines()[0][:200] if str(e).strip() else ''}")
         return 1

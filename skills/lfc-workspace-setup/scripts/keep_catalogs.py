@@ -19,12 +19,10 @@ import datetime as dt
 import os
 import re
 import sys
-from urllib.parse import quote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-rest", "scripts"))
-from lfc_rest import Rest, not_found
+from lfc_rest import Rest, not_found, uc
 
-TAGS = "/api/2.1/unity-catalog/entity-tag-assignments"
 KEY = "RemoveAfter"
 
 
@@ -53,7 +51,7 @@ def keep(api, catalogs=(), connections=(), until: str = "", out=None) -> int:
     todo = [("catalogs", c) for c in catalogs]
     if connections:
         try:
-            listed = list(api.pages("/api/2.1/unity-catalog/catalogs", "catalogs"))
+            listed = list(uc.catalogs(api))
         except Exception as e:  # noqa: BLE001  the named catalogs are still tagged
             print(f"failed  catalogs list: {str(e)[:200]}", file=out)
             bad, listed = bad + 1, None
@@ -67,9 +65,8 @@ def keep(api, catalogs=(), connections=(), until: str = "", out=None) -> int:
             todo += [("catalogs", n) for n in found]
     for ty, name in todo:
         label = f"connection {name}" if ty == "connections" else name
-        path = f"{TAGS}/{ty}/{quote(name, safe='')}/tags/{KEY}"
         try:
-            cur = api.get(path).get("tag_value") or ""
+            cur = uc.tag(api, ty, name, KEY)
         except Exception as e:  # noqa: BLE001
             if not not_found(e):
                 print(f"failed  {label}: {str(e)[:200]}", file=out)
@@ -79,12 +76,8 @@ def keep(api, catalogs=(), connections=(), until: str = "", out=None) -> int:
         if cur and cur >= until:
             print(f"kept    {label} {KEY}={cur}", file=out)
             continue
-        body = {"entity_type": ty, "entity_name": name, "tag_key": KEY, "tag_value": until}
         try:
-            if cur:
-                api.patch(path, body, update_mask="tag_value")
-            else:
-                api.post(TAGS, body)
+            uc.set_tag(api, ty, name, KEY, until, exists=bool(cur))
         except Exception as e:  # noqa: BLE001  the API's error, and the others still run
             print(f"failed  {label}: {str(e)[:200]}", file=out)
             bad += 1

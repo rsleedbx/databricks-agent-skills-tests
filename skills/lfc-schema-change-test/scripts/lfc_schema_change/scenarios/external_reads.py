@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from lfc_change_source import pipeline
+from lfc_rest import uc
 
 from ._shell import cut_f, head1, output_of
 
@@ -61,7 +62,7 @@ def run(r) -> None:
     r.cleanup = nothing_to_clean
 
     try:
-        tbl = r.api.get(f"/api/2.1/unity-catalog/tables/{table}")
+        tbl = uc.table(r.api, table)
     except Exception as e:  # noqa: BLE001
         raise r.Setup(f"table {table} not found: {head1(output_of(e), 160)}")
     ap = tbl.get("pipeline_id") or ""
@@ -180,15 +181,15 @@ def _cases(r, w: Path, table: str, parts: tuple, ft: str, tid: str, ds: str, sha
             break
 
     # credential vending, the Iceberg REST catalog, Delta Sharing
-    ms = r.api.get("/api/2.1/unity-catalog/metastore_summary")
+    ms = uc.metastore_summary(r.api)
     r.observe("metastore-external-access", f"external_access_enabled: {json.dumps(ms.get('external_access_enabled'))}")
     try:
-        out = r.api.post("/api/2.1/unity-catalog/temporary-table-credentials", {"table_id": tid, "operation": "READ"})
+        out = uc.table_credentials(r.api, tid)
         r.observe("vending", f"credentials issued ({','.join(sorted(out))}); not printed")
     except Exception as e:  # noqa: BLE001
         r.observe("vending", f"refused: {head1(str(e), 260)}")
     try:
-        out = r.api.get(f"/api/2.1/unity-catalog/iceberg-rest/v1/catalogs/{tc}/namespaces/{ts}/tables/{tt}")
+        out = uc.iceberg_table(r.api, tc, ts, tt)
         loc = str(out.get("metadata-location") or "none")
         r.observe("iceberg-rest", f"loadTable answered: metadata-location {loc.rsplit('/', 1)[-1]}")
     except Exception as e:  # noqa: BLE001
