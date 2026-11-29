@@ -94,7 +94,7 @@ class Silver(unittest.TestCase):
             self.assertEqual((c.destination, c.keys, c.columns), ("crdb1.public.customers", ["id"],
                              {"id": "BIGINT", "tier": "STRING", "lfc_r4": "STRING"}))
             self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, vm.REPLAY_NS))
-            v.moved["customers"] = ("`c`.s.cdc_log_customers", 0)
+            v.moved["customers"] = "`c`.s.cdc_log_customers"
             self.assertEqual(vm.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
             snap = vm.snapshots(v, 1)
             self.assertEqual(snap["customers"]["snapshot_table"], "`c`.`rlee_crdb_shop_dbz_1764400000_snap1`.`customers`")
@@ -131,3 +131,16 @@ class Cleanup(unittest.TestCase):
         self.assertEqual((v.producers, v.sp_id, v.conn, v.snap_schemas),
                          (["rlee-debezium-1764400000"], f"id-of-{n.principal}", n.connection,
                           ["rlee_crdb_shop_dbz_1764400000_snap1"]))
+
+
+class FeedMoved(unittest.TestCase):
+    def test_copies_what_it_lacks_up_to_the_rounds_position(self):   # review: no event lost to a late landing
+        from lfc_change_source.contract import Position
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w)
+            v.moved["customers"] = "`c`.s.cdc_log_customers"
+            vm.feed_moved(v, {1: Position("ts_ns", "1764400000999")})
+            q = seen[0]
+            self.assertIn("LEFT ANTI JOIN `c`.s.cdc_log_customers o", q)
+            self.assertIn("l.value:ts_ns::BIGINT <= 1764400000999", q)
+            self.assertIn(f"- {vm.REPLAY_NS}", q)

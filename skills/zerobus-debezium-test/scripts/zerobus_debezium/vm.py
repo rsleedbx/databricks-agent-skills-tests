@@ -164,7 +164,7 @@ class Vm:
         self.destp = {i: f"{names.SHORT[s.engine]}{i}.public" for i in range(1, s.nsrc + 1)}
         self.sp_id = self.conn = self.view_cols = None
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
-        self.moved, self.extra, self.last_to = {}, {}, {}   # {table: (its own log, copied up to)}; per source
+        self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
 
     # --- the record ----------------------------------------------------------------------------------------------
     def _stamp(self) -> str:
@@ -664,7 +664,7 @@ def sources(v: Vm, i: int) -> dict:
     for t in schema_tables(v):
         cols = {c["name"]: db_type(c) for c in t["columns"]}
         out[t["name"]] = CdcLog(
-            v.destp[i], v.moved.get(t["name"], (v.log_table,))[0], t["name"], f"{v.destp[i]}.{t['name']}",
+            v.destp[i], v.moved.get(t["name"], v.log_table), t["name"], f"{v.destp[i]}.{t['name']}",
             keys=[c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq="ts_ns",
             kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
@@ -695,14 +695,18 @@ def upto(v: Vm, i: int) -> Position:
     return Position("ts_ns", str(got if got is not None else v.dbs[i - 1].t_ns))
 
 
-def feed_moved(v: Vm) -> None:
-    """A moved table's own log gets the shared log's events for it since the last copy (one statement a table, only
-    when a table has moved)."""
-    for t, (fq, hw) in list(v.moved.items()):
-        v.wh.sql(f"INSERT INTO {fq} SELECT * FROM {v.log_table} WHERE substring_index(destination, '.', -1) = '{t}' "
-                 f"AND value:ts_ns::BIGINT > {hw}")
-        top = v.one(f"SELECT max(value:ts_ns::BIGINT) FROM {fq}")
-        v.moved[t] = (fq, int(top) if top is not None else hw)
+def feed_moved(v: Vm, tos: dict) -> None:
+    """A moved table's own log gets the shared log's events for it up to each source's round position (tos) that it
+    lacks (the same destination, ts_ns and idempotency key), looking back REPLAY_NS from its newest: an event that
+    lands late, below one copied already, still comes. One statement a table and source, only once a table moved."""
+    for t, fq in v.moved.items():
+        for db in v.dbs:
+            d, to = f"{v.destp[db.i]}.{t}", tos[db.i].value
+            v.wh.sql(f"INSERT INTO {fq} SELECT l.* FROM {v.log_table} l LEFT ANTI JOIN {fq} o ON o.destination = "
+                     f"l.destination AND o.value:ts_ns::BIGINT = l.value:ts_ns::BIGINT AND o.idempotency_key <=> "
+                     f"l.idempotency_key WHERE l.destination = '{d}' AND l.value:ts_ns::BIGINT <= {to} AND "
+                     f"l.value:ts_ns::BIGINT > (SELECT coalesce(max(value:ts_ns::BIGINT), 0) FROM {fq} WHERE "
+                     f"destination = '{d}') - {REPLAY_NS}")
 
 
 def union_views(v: Vm) -> None:
@@ -728,9 +732,10 @@ def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
     then the run's views and gold: (COMPLETED or FAILED, the error)."""
     t0 = time.time()
     try:
-        feed_moved(v)
+        tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
+        feed_moved(v, tos)
         for db in v.dbs:
-            sch, srcs, to = silver_of(v, db.i), sources(v, db.i), upto(v, db.i)
+            sch, srcs, to = silver_of(v, db.i), sources(v, db.i), tos[db.i]
             v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
                      f"zerobus_debezium.vm run {v.n.epoch})'")
             v.ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
@@ -968,8 +973,7 @@ def move(v: Vm) -> None:
     try:
         v.wh.sql(f"CREATE TABLE {fq} AS SELECT * FROM {v.log_table} WHERE substring_index(destination, '.', -1) = "
                  f"'{mv}'")
-        top = v.one(f"SELECT max(value:ts_ns::BIGINT) FROM {fq}")
-        v.moved[mv] = (fq, int(top or 0))
+        v.moved[mv] = fq
     except (RuntimeError, OSError) as x:
         v.claim(f"move-{mv}", False, f"the table's own log not made: {str(x)[:200]}")
         return
