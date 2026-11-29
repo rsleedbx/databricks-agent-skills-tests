@@ -15,4 +15,4 @@ build-backend = "setuptools.build_meta"
 packages = ["lfc_source_catalog"]
 
 [tool.setuptools.package-data]
-lfc_source_catalog = ["sql/*.sql", "sql/size/*.sql"]
+lfc_source_catalog = ["sql/*.sql", "sql/size/*.sql", "sql/activity/*.sql"]

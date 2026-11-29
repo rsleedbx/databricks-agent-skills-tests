@@ -111,7 +111,11 @@
    "requires": [],
    "description": "n:1 stacking of many sources' tables, fact or dimension plans, and the merge route.",
    "package_data": {},
-   "extras": {},
+   "extras": {
+    "catalog": [
+     "lfc-source-catalog"
+    ]
+   },
    "extra_requires": {}
   },
   "lfc-packages": {
@@ -213,7 +217,8 @@
    "package_data": {
     "lfc_source_catalog": [
      "sql/*.sql",
-     "sql/size/*.sql"
+     "sql/size/*.sql",
+     "sql/activity/*.sql"
     ]
    },
    "extras": {},

@@ -68,13 +68,13 @@ p["tables"]["lineitem"]   # role, silver (scd1, scd2, append), route (pipeline, 
 
 | Evidence, in order | What it gives |
 |---|---|
-| The source through its Unity Catalog connection (`remote_query`), the engine read from the connection's type (`engine` overrides) | declared primary and foreign keys, row counts, inserts / updates / deletes from the engine's counters (optional: without the privilege, row counts only) |
+| The source through its UC connection, read by lfc-source-catalog (`remote_query`; install `lfc-medallion[catalog]`), the engine from the connection's type (`engine` overrides) | declared primary and foreign keys, row counts, inserts / updates / deletes from the engine's counters (without the privilege: none) |
 | Bronze: when there's no connection, or its engine has no catalog queries here (the plan's `evidence` says so) | the key Lakeflow Connect records (table property `spark.internal.streaming_table.apply_changes.keys`, internal and undocumented), row counts (`count_rows=False` skips them), each write's inserts / updates / deletes after the snapshot (table history), foreign keys inferred from names |
 | `hints` | `{table: role}` or `{table: {role, silver}}`; they win (`decided_by: hint`, the guess kept in `guessed`) |
 
 | Engine (connection type) | Keys | Counters |
 |---|---|---|
-| `POSTGRESQL` | `pg_catalog` (a SELECT-only login doesn't see constraints in `information_schema`) | `pg_stat_user_tables` |
+| `POSTGRESQL` (CockroachDB, YugabyteDB: from `version()`) | `pg_catalog` (a SELECT-only login doesn't see constraints in `information_schema`) | `pg_stat_user_tables` |
 | `MYSQL` | `information_schema.key_column_usage` | `performance_schema` (needs SELECT on it) |
 | `SQLSERVER` | `sys.indexes`, `sys.foreign_keys` | `sys.dm_db_index_operational_stats` (needs `VIEW SERVER STATE`) |
 | any other | bronze | bronze |

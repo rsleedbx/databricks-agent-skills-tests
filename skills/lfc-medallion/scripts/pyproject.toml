@@ -7,6 +7,9 @@ dependencies = [
   "lfc-change-source",
 ]
 
+[project.optional-dependencies]
+catalog = ["lfc-source-catalog"]   # table_plan through a connection: the source's own catalog
+
 [project.scripts]
 lfc-medallion-merge = "lfc_medallion.route:main"
 
