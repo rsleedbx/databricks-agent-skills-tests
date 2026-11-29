@@ -4,7 +4,7 @@
 #   the run's epoch, so the sweep finds them by name:
 #   (<src>: crdb, yb, pg, mysql, mssql, oracle, db2, informix)
 #     host (VM_IP over SSH, or LIMA):  containers <prefix>-{<src>,debezium,debezium<i>,sq,mautic-web<i>}-<E>,
-#                                      networks <src>-dbz-<E>, /tmp/dbz-*-<E>
+#                                      networks <prefix>-<src>-dbz-<E>, /tmp/dbz-<prefix>-<src>-<E>
 #     workspace (PROFILE, CATALOG):    pipelines <prefix>-<src>[-<model>]-dbz-silver-<E>, connections <prefix>-<src>-dbz-<E>,
 #                                      fan-out jobs <prefix>-<src>-<model>-dbz-fanout-<E>,
 #                                      service principals <prefix>-zerobus-dbz-<E>, folders /Users/<me>/<src>_dbz_<E>,
@@ -35,9 +35,9 @@ epoch() { echo "$1" | grep -o -E '[0-9]{10}' | tail -1; }
 
 for c in $(host "$PODMAN ps -a --format '{{.Names}}'" 2>/dev/null | grep -E "^$PREFIX-($SRC|debezium[0-9]*|sq|mautic-web[0-9]+)-[0-9]{10}\$"); do
   old "$(epoch "$c")" && act "container $c" host "$PODMAN rm -f --ignore $c"; done
-for x in $(host "$PODMAN network ls --format '{{.Name}}'" 2>/dev/null | grep -E "^$SRC-dbz-[0-9]{10}\$"); do
+for x in $(host "$PODMAN network ls --format '{{.Name}}'" 2>/dev/null | grep -E "^$PREFIX-$SRC-dbz-[0-9]{10}\$"); do
   old "$(epoch "$x")" && act "network $x" host "$PODMAN network rm $x"; done
-for d in $(host "ls -d /tmp/dbz-* 2>/dev/null"); do e=$(epoch "$d"); [ -n "$e" ] && old "$e" && act "host dir $d" host "$(rmc $d)"; done
+for d in $(host "ls -d /tmp/dbz-$PREFIX-$SRC-* 2>/dev/null"); do e=$(epoch "$d"); [ -n "$e" ] && old "$e" && act "host dir $d" host "$(rmc $d)"; done
 
 for p in $(dbx pipelines list-pipelines -o json | yq -r ".[] | select(.name | test(\"^$PREFIX-$SRC(-[a-z0-9]+)?-dbz-silver-[0-9]{10}\$\")) | .name + \"|\" + .pipeline_id"); do
   old "$(epoch "${p%%|*}")" && act "pipeline ${p%%|*}" dbx pipelines delete "${p##*|}"; done
