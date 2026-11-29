@@ -696,17 +696,19 @@ def upto(v: Vm, i: int) -> Position:
 
 
 def feed_moved(v: Vm, tos: dict) -> None:
-    """A moved table's own log gets the shared log's events for it up to each source's round position (tos) that it
-    lacks (the same destination, ts_ns and idempotency key), looking back REPLAY_NS from its newest: an event that
-    lands late, below one copied already, still comes. One statement a table and source, only once a table moved."""
+    """A moved table's own log gets the shared log's events for it after the source's last round position and up to
+    this one's (tos) that it lacks (the same destination, ts_ns and idempotency key), looking back REPLAY_NS from its
+    newest: an event that lands late, below one copied already, still comes, and a checkpoint's trim (at or before the
+    last position) stays. One statement a table and source, only once a table moved."""
     for t, fq in v.moved.items():
         for db in v.dbs:
             d, to = f"{v.destp[db.i]}.{t}", tos[db.i].value
+            lo = f" AND l.value:ts_ns::BIGINT > {v.last_to[db.i].value}" if db.i in v.last_to else ""
             v.wh.sql(f"INSERT INTO {fq} SELECT l.* FROM {v.log_table} l LEFT ANTI JOIN {fq} o ON o.destination = "
                      f"l.destination AND o.value:ts_ns::BIGINT = l.value:ts_ns::BIGINT AND o.idempotency_key <=> "
                      f"l.idempotency_key WHERE l.destination = '{d}' AND l.value:ts_ns::BIGINT <= {to} AND "
                      f"l.value:ts_ns::BIGINT > (SELECT coalesce(max(value:ts_ns::BIGINT), 0) FROM {fq} WHERE "
-                     f"destination = '{d}') - {REPLAY_NS}")
+                     f"destination = '{d}') - {REPLAY_NS}{lo}")
 
 
 def union_views(v: Vm) -> None:

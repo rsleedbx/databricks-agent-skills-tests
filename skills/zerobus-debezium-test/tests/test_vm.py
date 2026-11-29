@@ -139,8 +139,10 @@ class FeedMoved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
+            v.last_to = {1: Position("ts_ns", "1764400000500")}   # a checkpoint's trim at or before it stays
             vm.feed_moved(v, {1: Position("ts_ns", "1764400000999")})
             q = seen[0]
+            self.assertIn("l.value:ts_ns::BIGINT > 1764400000500", q)
             self.assertIn("LEFT ANTI JOIN `c`.s.cdc_log_customers o", q)
             self.assertIn("l.value:ts_ns::BIGINT <= 1764400000999", q)
             self.assertIn(f"- {vm.REPLAY_NS}", q)

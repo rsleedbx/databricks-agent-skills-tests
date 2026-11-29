@@ -31,23 +31,25 @@ def _points(t, events: str) -> str:
             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {keys}, {SEQ}.v, {OP} = '{DELETE}' ORDER BY {SEQ}.o DESC) = 1")
 
 
-def unreplayed(t, events: str, prior: str = "") -> str:
+def unreplayed(t, events: str, prior: str = "", opened: str = "") -> str:
     """events (columns, _op, _seq) without a producer's replays, for a source whose positions are when it sent each
     event (src.replays_ns > 0: a restart re-sends the events after its offset, in order, under new positions within
     that many): a delete whose key had a delete in the window before it (in events or prior, the key's events before
     them, for context only), then a version the same row as its key's point before it with no delete between (a
     restart's copy, or an update that changed nothing: one version). A second real delete of a key within the window
     is taken for a replay too, and so is a version back to an earlier row of its key within the window (A, B, A),
-    as merge-silver.py's rule. events as they are when replays_ns is 0."""
+    as merge-silver.py's rule. opened (a merge's open versions) is always kept and only orders the others. events as
+    they are (opened added) when replays_ns is 0."""
     from lfc_change_source.contract import DELETE, OP, SEQ
     w = int(getattr(t.src, "replays_ns", 0) or 0)
     if not w:
-        return events
+        return f"{opened} UNION ALL {events}" if opened else events
     keys = ", ".join(_q(k) for k in t.src.keys)
     cols = ", ".join(_q(c) for c in t.src.columns)
     order = f"PARTITION BY {keys} ORDER BY {SEQ}.v, {SEQ}.o"
     both = f"SELECT {cols}, {OP}, {SEQ}, 0 AS _ctx FROM ({events})" + (
-        f" UNION ALL SELECT {cols}, {OP}, {SEQ}, 1 AS _ctx FROM ({prior})" if prior else "")
+        f" UNION ALL SELECT {cols}, {OP}, {SEQ}, 1 AS _ctx FROM ({prior})" if prior else "") + (
+        f" UNION ALL SELECT {cols}, {OP}, {SEQ}, 2 AS _ctx FROM ({opened})" if opened else "")
     dels = (f"SELECT * FROM (SELECT *, max(CASE WHEN {OP} = '{DELETE}' THEN {SEQ}.v END) OVER ({order} ROWS BETWEEN "
             f"UNBOUNDED PRECEDING AND 1 PRECEDING) AS _pd FROM ({both})) WHERE NOT ({OP} = '{DELETE}' "
             f"AND _pd IS NOT NULL AND _pd >= {SEQ}.v - {w})")
@@ -55,7 +57,7 @@ def unreplayed(t, events: str, prior: str = "") -> str:
     same = (f"PARTITION BY {keys}, {OP} = '{DELETE}', {img} ORDER BY {SEQ}.v, {SEQ}.o ROWS BETWEEN UNBOUNDED "
             "PRECEDING AND 1 PRECEDING")
     return (f"SELECT {cols}, {OP}, {SEQ} FROM (SELECT *, LAG({OP}) OVER ({order}) AS _lo, max({SEQ}.v) OVER ({same}) "
-            f"AS _pi FROM ({dels})) WHERE _ctx = 0 AND NOT ({OP} <> '{DELETE}' AND _lo IS NOT NULL AND _lo <> '{DELETE}' "
+            f"AS _pi FROM ({dels})) WHERE _ctx = 2 OR _ctx = 0 AND NOT ({OP} <> '{DELETE}' AND _lo IS NOT NULL AND _lo <> '{DELETE}' "
             f"AND _pi IS NOT NULL AND _pi < {SEQ}.v AND _pi >= {SEQ}.v - {w})")
 
 
@@ -100,7 +102,7 @@ def merge_sql(t, target: str, after, to) -> str:
         lo = Position(after.kind, str(int(after.value) - w))
         prior = (f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(lo, after)}) c LEFT SEMI JOIN ({touched}) k ON "
                  f"{' AND '.join(f'c.{k} <=> k.{k}' for k in keys)}")
-    s = _ended(t, _points(t, unreplayed(t, f"{opened} UNION ALL {new}", prior)))
+    s = _ended(t, _points(t, unreplayed(t, new, prior, opened)))
     on = " AND ".join(f"h.{k} <=> s.{k}" for k in keys)
     return (f"MERGE INTO {target} h USING ({s}) s ON {on} AND h.__START_AT = s.p "
             "WHEN MATCHED AND NOT (h.__END_AT <=> s.e) THEN UPDATE SET h.__END_AT = s.e "
