@@ -48,7 +48,7 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(c.exact_status, "no")   # probed: CockroachDB's AS OF SYSTEM TIME can't go through remote_query
         row = next(x for x in snapshot.design().splitlines() if x.startswith("| `remote_query` |"))
         self.assertEqual(row.split("|")[2].strip(), "replay")
-        self.assertEqual(snapshot.read("remote_query", "cockroachdb"), "")   # nothing built for it yet
+        self.assertEqual(snapshot.read("remote_query", "cockroachdb"), "replay")   # zerobus_debezium.vm --snap remote_query
 
     def test_table_has_a_row_a_method(self):
         t = snapshot.table()

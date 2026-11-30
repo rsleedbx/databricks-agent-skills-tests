@@ -194,6 +194,23 @@ class ObjectStore(unittest.TestCase):
         vm.export_snapshot(v)   # read later through the connection
         self.assertEqual(v.snap_s, 0)
 
+    def test_replay_history_is_observed_with_its_limit_not_claimed(self):
+        from types import SimpleNamespace
+        seen, old = [], vm.cmp_hist
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query"),
+                            keyed={"customers"}, hs="_history", dbs=[SimpleNamespace(i=1, database="shop1")],
+                            use=lambda i: None, observe=lambda n, t: seen.append(("observe", n, t)),
+                            claim=lambda n, ok, t: seen.append(("claim", n, ok)))
+        vm.cmp_hist = lambda v, t, ht: (False, "17 16 1")
+        try:
+            vm.history(v, "customers")
+            vm.history(v, "audit")   # keyless here: no history
+        finally:
+            vm.cmp_hist = old
+        self.assertEqual([x[:2] for x in seen], [("observe", "history-customers_history")])
+        self.assertIn("differs (a replay snapshot", seen[0][2])
+        self.assertIn("known limit", seen[0][2])
+
     def test_export_goes_to_the_store_in_silvers_layout(self):
         from types import SimpleNamespace
         from zerobus_debezium import names

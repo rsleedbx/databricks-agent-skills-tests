@@ -1011,10 +1011,27 @@ def cmp_hist(v: Vm, t: str, ht: str) -> tuple[bool, str]:
     return p.returncode == 0, (p.stdout + p.stderr).strip()
 
 
+# a replay snapshot (read after T) holds a key changed since T at its later value, and its update events carry no
+# before image (include.diff=false, before dropped): that key's version at T is in neither, so history starts later
+REPLAY_HISTORY = ("a replay snapshot: a key changed between T and the read has no version at T in history (the read "
+                  "holds its later value, and its events carry no before image), a known limit")
+
+
 def history(v: Vm, t: str) -> None:
-    if t in v.keyed:
-        each(v, f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that "
-                                       "differ)", cmp_hist, t, f"{t}{v.hs}")
+    if t not in v.keyed:
+        return
+    name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
+    if v.s.snap != "remote_query":
+        each(v, name, what, cmp_hist, t, f"{t}{v.hs}")
+        return
+    for db in v.dbs:   # observed, not claimed: the versions at T can differ by the limit; history-current-* is claimed
+        v.use(db.i)
+        try:
+            ok, r = cmp_hist(v, t, f"{t}{v.hs}")
+        except (RuntimeError, OSError) as x:
+            ok, r = False, f"the check's query failed: {str(x)[:300]}"
+        v.observe(name, f"{db.database}: {'equal' if ok else 'differs'} ({REPLAY_HISTORY}): {r}")
+    v.use(1)
 
 
 def drift_rows(v: Vm, t: str, i: int) -> list[str]:

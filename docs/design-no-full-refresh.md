@@ -21,6 +21,14 @@ needs no replay, but it costs the source for as long as the read runs: versions 
 extract that is the cost to avoid, so exact is an option a table can be given, never the default. A gateway's own
 snapshot is replay too (SQL Server: READ COMMITTED, no snapshot isolation).
 
+Replay's limit is SCD2 history. A key changed after the capture starts but before the snapshot reads it arrives at its
+later value. Its version before that change is in neither the snapshot nor the log, unless the log's events carry a
+before image (CockroachDB's changefeed sends none without `diff`, and the runs here drop Debezium's `before`). So that
+key's history starts at its first change after the capture started, while silver's current state is still right. A
+table whose history must start at T takes an exact read, or a log with before images. Seen live: `zerobus_debezium.vm
+--snap remote_query` (CockroachDB, 5 rounds) matched the source on every current-state claim, but each history table
+lacked key 1's version at T.
+
 ## The contract: a snapshot is a Delta table
 
 A snapshot is a Delta table (a streaming table too) with the source's column names and types. Views and MERGE read it
@@ -92,7 +100,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - cockroachdb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
   - yugabytedb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
 - `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.
-  - cockroachdb: a POSTGRESQL connection (probed: it reads CockroachDB started --insecure, and a CREATE TABLE AS keeps DECIMAL(p,s) and TIMESTAMPTZ as timestamp)
+  - cockroachdb: a POSTGRESQL connection (CockroachDB started --insecure), read after round 1 (intake.remote_query); silver's current state equals the source, SCD2 history starts at the read (the replay limit, module doc)
   - yugabytedb: a POSTGRESQL connection
   - postgres: a POSTGRESQL connection
   - mysql: a MYSQL connection

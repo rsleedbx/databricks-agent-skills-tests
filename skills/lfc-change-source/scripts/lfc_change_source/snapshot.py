@@ -9,6 +9,11 @@ long transaction. The log's changes from that start replay over the snapshot, an
 log carries whole rows, so a change the snapshot already holds replays to the same row and one it missed is applied.
 A table with no key is keyed by all its columns (lfc_routing.classify.keys).
 
+The replay limit: SCD2 history. A key changed between the change capture's start and the read has its later value in
+the snapshot, and its version before that change is in neither the snapshot nor the log while events carry no before
+image (CockroachDB's changefeed without diff; Debezium's before dropped). Silver's current state is right; that key's
+history starts at its first change after the capture started. An exact read, or before images in the log, keep it.
+
 exact is an option where the engine can read as of a position T (the log's changes after T apply). It costs the
 source for as long as the read runs (versions or undo kept from T), so it's never the default; `exact` says how and
 what it costs.
@@ -104,8 +109,9 @@ METHODS = {m.name: m for m in (
                           "(lfc_source_contract.jdbc.MAVEN)") for e in ("cockroachdb", "yugabytedb")}}),
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",
            "lfc_change_source.remote_query", {
-               "cockroachdb": Cell("to_build", "a POSTGRESQL connection (probed: it reads CockroachDB started "
-                                   "--insecure, and a CREATE TABLE AS keeps DECIMAL(p,s) and TIMESTAMPTZ as timestamp)",
+               "cockroachdb": Cell("tested", "a POSTGRESQL connection (CockroachDB started --insecure), read after "
+                                   "round 1 (intake.remote_query); silver's current state equals the source, SCD2 "
+                                   "history starts at the read (the replay limit, module doc)", _VM,
                                    exact="no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS "
                                          "OF SYSTEM TIME only on a top-level statement, and remote_query refuses "
                                          "prepareQuery; use volume or object_store",
