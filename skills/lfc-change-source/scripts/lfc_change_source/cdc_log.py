@@ -196,12 +196,13 @@ class CdcLog:
     def rows_sql(self, after: Position | None, to: Position | None) -> str:
         """A keyless table's events after `after` up to `to` as changes of whole rows (lfc_change_source.by_row): an
         insert's row upserted, a delete's row before it deleted, an update both, the delete first at its position (a
-        no-op update leaves its row). Needs before images (`before`): without one an update or delete can't name its
+        no-op update leaves its row); an event with no row after (a truncate) upserts nothing. Needs before images (`before`): without one an update or delete can't name its
         row, so none is given for it. changes_sql's columns."""
         seq = SEQUENCES[self.seq]
         where = self._where(after, to)
         return (f"SELECT {self._cols()}, '{UPSERT}' AS {OP}, named_struct('v', {seq}, 'o', 1) AS {SEQ} FROM {self.fq} "
-                f"WHERE {where} AND operation <> 'delete' UNION ALL SELECT {self._before_cols()}, '{DELETE}' AS {OP}, "
+                f"WHERE {where} AND operation <> 'delete' AND {self.ROW} IS NOT NULL AND NOT is_variant_null({self.ROW}) "
+                f"UNION ALL SELECT {self._before_cols()}, '{DELETE}' AS {OP}, "
                 f"named_struct('v', {seq}, 'o', 0) AS {SEQ} FROM {self.fq} WHERE {where} AND operation <> 'create' AND "
                 "value:before IS NOT NULL AND NOT is_variant_null(value:before)")
 

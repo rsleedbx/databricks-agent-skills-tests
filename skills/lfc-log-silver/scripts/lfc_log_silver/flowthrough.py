@@ -292,10 +292,10 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         history = (policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
                    or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
-        if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
-            skipped[n] = f"compaction due ({why}), but it reads several logs"
-        elif what == "compact" and getattr(sources[n], "whole_row", False):   # no key to keep a last of: its log
+        if what == "compact" and getattr(sources[n], "whole_row", False):   # no key to keep a last of: its log
             due["checkpoint"][n] = f"compaction due ({why}); keyed by its whole row, so a checkpoint (the log trimmed)"
+        elif what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
+            skipped[n] = f"compaction due ({why}), but it reads several logs"
         elif what:
             due[what][n] = why
     compacted = 0

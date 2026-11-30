@@ -110,8 +110,8 @@ def method_of(src, silver_name: str) -> tuple:
     method, only = FROM_ROUTE[silver_name]
     if method == "shared" and not getattr(src, "shareable", True):   # a moved table reads two logs; a group scans one
         return "merge", False
-    if method == "auto_cdc" and getattr(src, "whole_row", False):
-        return "merge", False
+    if method in ("shared", "auto_cdc") and getattr(src, "whole_row", False):   # a slow table's route: skip idle rounds
+        return "merge", True
     return method, only
 
 
