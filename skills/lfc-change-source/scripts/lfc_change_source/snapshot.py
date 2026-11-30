@@ -124,7 +124,9 @@ METHODS = {m.name: m for m in (
                "postgres": Cell("tested", "a POSTGRESQL connection, read after round 1 (intake.remote_query); "
                                 "silver's current state equals the source, and SCD2 history keeps each key's version "
                                 "at T from the events' before images (every table REPLICA IDENTITY FULL)", _VM),
-               "mysql": Cell("to_build", "a MYSQL connection"),
+               "mysql": Cell("tested", "a MYSQL connection, read after round 1 (intake.remote_query); silver's "
+                             "current state equals the source, and SCD2 history keeps each key's version at T from "
+                             "the binlog's full row images", _VM),
                "sqlserver": Cell("to_build", "a SQLSERVER connection"),
                "oracle": Cell("to_build", "an ORACLE connection", exact=f"SELECT ... {_SCN}", exact_status="to_build"),
            }, _NO_FED),

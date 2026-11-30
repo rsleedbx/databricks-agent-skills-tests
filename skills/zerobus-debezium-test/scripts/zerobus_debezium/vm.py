@@ -1,9 +1,10 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB, PostgreSQL (--snap remote_query) and Informix (--snap files,
-ROUNDS=3) with SILVER=merge so far; the other engines and modes still run through the shell.
+the shell's claims, round by round. CockroachDB, PostgreSQL and MySQL (--snap remote_query) and Informix
+(--snap files, ROUNDS=3) with SILVER=merge so far; the other engines and modes still run through the shell.
 
-    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres --silver merge \\
+    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql \\
+        --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
         [--snap remote_query [--no-before]]
@@ -37,6 +38,12 @@ names (lower case) and its snapshot export.py's CSV files (lfc-source-datagen, t
 Debezium streams; T is 0, so every change Debezium sends replays over the snapshot (each key's last wins). Its events
 are ordered by source.change_lsn; Debezium Server gets the Informix JDBC driver and change-stream client (an image
 built once per host); lfc_audit (zerobus_debezium.audit's triggers) is the history check's truth.
+
+MySQL (--snap remote_query only): the binlog in row format with full row images (before images on by default), the
+events ordered by binlog file, position and row, T the binlog position read once each producer streams (nothing
+written since its start: snapshot.mode=no_data starts it at the position then), its rows at T read before round 1,
+the schema and the read through a MYSQL connection, its audit table the history check's truth, its triggers made
+again after each schema change.
 
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
@@ -75,13 +82,13 @@ from lfc_log_silver import flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
 
-from zerobus_debezium import destination, engines, names, settings, source  # noqa: E402
+from zerobus_debezium import audit, destination, engines, names, settings, source  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
-SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix"}   # model-sql.py's dialect
-LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix"}
-QUOTE = {"informix": ""}   # how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT)
+SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix", "mysql": "mysql"}   # model-sql.py's dialect
+LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix", "mysql": "MySQL"}
+QUOTE = {"informix": "", "mysql": "`"}   # how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT)
 SCHEMA_MODEL = ("informix",)   # no UC connection type reads it: its schema is the model, in its names
 # Debezium Server's login per engine (CockroachDB's is set in start_producers): user, port; the password from src.pw
 LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088)}
@@ -113,6 +120,24 @@ FETCH = """SELECT table_name, ordinal_position, column_name,
         AND k.column_name = c.column_name
        WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}")
      ORDER BY 1, 2"""
+FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
+       CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'int' THEN 'INT' WHEN 'mediumint' THEN 'INT'
+         WHEN 'smallint' THEN 'SMALLINT' WHEN 'tinyint' THEN IF(column_type = 'tinyint(1)', 'BOOLEAN', 'SMALLINT')
+         WHEN 'decimal' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')')
+         WHEN 'double' THEN 'DOUBLE' WHEN 'float' THEN 'FLOAT' WHEN 'date' THEN 'DATE'
+         WHEN 'datetime' THEN 'TIMESTAMP_NTZ' WHEN 'timestamp' THEN 'TIMESTAMP' WHEN 'time' THEN 'TIME'
+         WHEN 'char' THEN 'CHAR' WHEN 'binary' THEN 'BINARY' WHEN 'varbinary' THEN 'BINARY' WHEN 'blob' THEN 'BINARY'
+         ELSE 'STRING' END, in_pk, COALESCE(dflt, '')
+     FROM remote_query('{conn}', database => '{db}', query => "
+       SELECT table_name AS table_name, ordinal_position AS ordinal_position, column_name AS column_name,
+              data_type AS data_type, column_type AS column_type, numeric_precision AS numeric_precision,
+              numeric_scale AS numeric_scale, IF(column_key = 'PRI', 1, 0) AS in_pk,
+              CASE WHEN column_default IS NULL OR extra LIKE '%DEFAULT_GENERATED%' THEN NULL
+                   WHEN data_type IN ('bigint', 'int', 'mediumint', 'smallint', 'tinyint', 'decimal', 'double', 'float')
+                   THEN column_default ELSE CONCAT(CHAR(39), REPLACE(column_default, CHAR(39), CONCAT(CHAR(39),
+                   CHAR(39))), CHAR(39)) END AS dflt
+       FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name <> 'audit'")
+     ORDER BY 1, 2"""
 REFRESH_SQL = """SELECT CONCAT(details:planning_information:incrementalization_status::STRING, ' ', CONCAT_WS(',',
     TRANSFORM(FILTER(FROM_JSON(details:planning_information:technique_information::STRING,
     'ARRAY<STRUCT<maintenance_type STRING, is_chosen BOOLEAN>>'), x -> x.is_chosen), x -> x.maintenance_type)))
@@ -134,7 +159,7 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine == "postgres" and s.snap != "remote_query":
+    if s.engine in ("postgres", "mysql") and s.snap != "remote_query":
         return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
@@ -503,6 +528,9 @@ def start_producers(v: Vm, client_id: str) -> None:
             conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
                     "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
                     "diff": s.before}
+        elif s.engine == "mysql":   # a server id of its own a source (a binlog client each)
+            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 3306, "user": "root", "password": "@SRC_PW@",
+                    "server_id": 5400 + db.i}
         else:
             user, port = LOGIN[s.engine]
             conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@"}
@@ -532,6 +560,12 @@ def start_producers(v: Vm, client_id: str) -> None:
             d.start()
         except (RuntimeError, TimeoutError) as x:
             raise Stop(f"Debezium start for {db.database} failed: {x}") from None
+    if s.engine == "mysql":   # T: the binlog position now, at or after where each began; nothing written since
+        for db in v.dbs:
+            try:
+                v.r.position(db)
+            except source.Failed as x:
+                raise Stop(str(x)) from None
 
 
 def informix_image(v: Vm) -> None:
@@ -660,7 +694,8 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
         if v.s.engine in SCHEMA_MODEL:
             model_schema(v, db.i)
             continue
-        rows = v.q(FETCH.format(conn=v.conn, db=db.database, schema=db.schema,
+        rows = v.q(FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema) if v.s.engine == "mysql" else
+                   FETCH.format(conn=v.conn, db=db.database, schema=db.schema,
                                 hidden=" AND c.is_hidden = 'NO'" if v.s.engine == "cockroachdb" else ""))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
@@ -790,9 +825,10 @@ def connection_schemas(v: Vm) -> None:
     # the schema: each source's information_schema through a POSTGRESQL connection (CockroachDB runs --insecure;
     # PostgreSQL's password read from the source's file on the VM, as the shell does, and kept in the connection only)
     v.conn = n.connection
+    ctype = "MYSQL" if s.engine == "mysql" else "POSTGRESQL"
     user, pw = (("root", "unused-insecure-node") if s.engine == "cockroachdb" else
-                ("postgres", v.go(f"cat {v.rd}/src.pw").strip()))
-    uc.create_connection(v.api, {"name": v.conn, "connection_type": "POSTGRESQL", "options": {
+                ("root" if s.engine == "mysql" else "postgres", v.go(f"cat {v.rd}/src.pw").strip()))
+    uc.create_connection(v.api, {"name": v.conn, "connection_type": ctype, "options": {
         "host": s.vm_ip, "port": str(s.src_port), "user": user, "password": pw, "trustServerCertificate": "true"}})
     v.link(f"connection {v.conn}", f"{v.api.host}/explore/connections/{v.conn}")
     try:
@@ -800,7 +836,7 @@ def connection_schemas(v: Vm) -> None:
     except (RuntimeError, OSError) as x:
         v.claim("schema-from-connection", False, str(x)[:300])
         raise Stop("schema-from-connection", 1) from None
-    v.claim("schema-from-connection", True, f"remote_query on a POSTGRESQL connection, each source, then "
+    v.claim("schema-from-connection", True, f"remote_query on a {ctype} connection, each source, then "
                                             f"schema-union.py: {brief(v)}")
 
 
@@ -818,7 +854,8 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
         if rq:
             args[-1] += f"={db.database}.{db.schema}"
-    how = (("--mode", "remote_query", "--connection", v.conn) if rq else
+    how = (("--mode", "remote_query", "--connection", v.conn,
+            *(("--quote", "backtick") if s.engine == "mysql" else ())) if rq else
            ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV) if s.engine in EXPORT_CSV else
            ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
@@ -919,7 +956,7 @@ def sources(v: Vm, i: int) -> dict:
             kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=v.replay, before=v.s.before)
+            replays_ns=v.replay, before=v.s.before, binhex=v.s.engine == "mysql")
     return out
 
 
@@ -1138,6 +1175,11 @@ def feeds(v: Vm) -> None:
             v.write(f"feed-{db.i}.tsv", v.r.sql(
                 "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
                 "lfc_audit ORDER BY seq;", db.database, db.schema))
+            continue
+        if v.s.engine == "mysql":   # the audit table as JSON text (the shell's), on this thread's v.r.sql too
+            v.write(f"feed-{db.i}.tsv", v.r.sql(
+                "SELECT tbl, '', CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, '\"}') "
+                "FROM audit ORDER BY seq;", db.database, db.schema))
             continue
         if v.s.engine != "cockroachdb":   # on a thread of its own: v.r.sql, the current source (v.use) left alone
             v.write(f"feed-{db.i}.tsv", v.r.sql(
@@ -1384,6 +1426,21 @@ def checkpoint(v: Vm) -> None:
     gold(v, "refresh")
 
 
+def audit_redo(v: Vm, t: str) -> None:
+    """MySQL's audit triggers name each column: after a schema change, t's are made again from its columns now (a
+    trigger naming a dropped column fails every change to the table)."""
+    if v.s.engine != "mysql":
+        return
+    try:
+        out = v.src(f"SELECT column_name, IF(column_type = 'tinyint(1)', 'boolean', data_type) FROM "
+                    f"information_schema.columns WHERE table_schema = '{v.db.schema}' AND table_name = '{t}' "
+                    "ORDER BY ordinal_position;")
+        cols = [{"name": c, "type": ty} for c, ty in (x.split("\t") for x in out.splitlines()[1:] if x.strip())]
+        v.src(audit.triggers("mysql", [{"name": t, "columns": cols}], only=t, replace=True))
+    except (RuntimeError, OSError, ValueError) as x:
+        v.observe(f"audit-triggers-{t}", f"the audit triggers of {t} couldn't be made again: {str(x)[:200]}")
+
+
 def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
     args = ["alter", str(n), "--part", part, "--state", v.file(f"state-{v.i}.tsv")]
     args += ["--manifest", v.file(man)] if man else []
@@ -1403,6 +1460,7 @@ def round4(v: Vm) -> None:
         a4 = json.load(f)
     t, c, d = a4["table"], a4["column"], a4["default"]
     pre = v.destp[1]
+    audit_redo(v, t)
     try:
         v.src(alter(v, 4, "after"))
     except (RuntimeError, OSError) as x:
@@ -1442,6 +1500,7 @@ def round5(v: Vm) -> None:
     with open(v.file("a5.json")) as f:
         a5 = json.load(f)
     t, x5, p5 = a5["table"], a5.get("drop") or "", a5["probe"]
+    audit_redo(v, t)
     c5 = (a5.get("retype") or {}).get("column") or ""
     try:
         v.src(alter(v, 5, "after"))
@@ -1531,6 +1590,7 @@ def report(v: Vm) -> str:
     lab = LABEL[s.engine]
     feed = ("CockroachDB connector, sinkless changefeed" if s.engine == "cockroachdb" else
             "Informix connector, the CDC API (with the Informix JDBC and change-stream jars)" if s.engine == "informix"
+            else "MySQL connector, the binlog (row format, full row images, GTIDs)" if s.engine == "mysql"
             else f"PostgreSQL connector, pgoutput, a slot a source"
                  f"{', every table REPLICA IDENTITY FULL' if s.before else ''}")
     lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",

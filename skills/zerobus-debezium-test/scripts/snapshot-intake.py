@@ -52,6 +52,8 @@ def main(argv=None) -> None:
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--mode", choices=["table", "files", "remote_query"], required=True)
     ap.add_argument("--connection", help="remote_query: the UC connection to the source")
+    ap.add_argument("--quote", choices=["double", "backtick"], default="double",
+                    help="remote_query: how the source quotes a name (MySQL: backtick)")
     ap.add_argument("--volume", help="files: the Volume with <table>/<prefix>/")
     ap.add_argument("--format", default="parquet", help="files: parquet or csv")
     ap.add_argument("--csv", default="{}", help="files: read_files options for CSV, JSON")
@@ -79,7 +81,8 @@ def main(argv=None) -> None:
             if a.mode == "table":
                 got = intake.table(wh, name)
             elif a.mode == "remote_query":
-                got = intake.remote_query(wh, a.connection, database, f'{ident(src_schema)}.{ident(t)}', name,
+                qi = ident if a.quote == "double" else (lambda x: "`" + str(x).replace("`", "``") + "`")
+                got = intake.remote_query(wh, a.connection, database, f'{qi(src_schema)}.{qi(t)}', name,
                                           columns(cols))
             else:
                 got = intake.files(wh, f"{a.volume}/{t}/{prefix}", a.format, name, columns(cols), opts, a.binhex)
