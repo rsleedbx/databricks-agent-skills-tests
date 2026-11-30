@@ -175,7 +175,8 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(vm.refuse(parse(*OBJ)), "")
         for bad in (("--snap-store-file", "azure-blob://c/p?AZURE_ACCOUNT_KEY=k"), ("--snap-store-file", "snap.uri"),
                     ("--snap-store-file", "/h/a b"), ("--snap-location", "/Volumes/c/s/v"),
-                    ("--snap-location", "abfss://c@a.dfs.core.windows.net?s")):
+                    ("--snap-location", "abfss://c@a.dfs.core.windows.net?s"),
+                    ("--snap-location", "abfss://c@a.dfs.core.windows.net/a'b"), ("--snap-location", "s3://b/a b")):
             args = list(OBJ)
             args[args.index(bad[0]) + 1] = bad[1]
             self.assertIn("SNAP=object_store", settings.check(parse(*args)), bad)
@@ -197,7 +198,7 @@ class ObjectStore(unittest.TestCase):
         self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT id, amount"
                       f"::STRING AS amount FROM db1.\"items\" AS OF SYSTEM TIME '1764400000.0';", sent[1])
         self.assertEqual(len(went), 1)   # the connection made from the file on the VM; nothing copied off it
-        self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; tr -d \"\\n'\" < /home/u/snap.uri", went[0])
+        self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; head -n1 /home/u/snap.uri | tr -d '\\r\\n'", went[0])
         self.assertNotIn("AZURE", went[0])
         self.assertEqual(vm.snap_location(v), f"abfss://c@acct.dfs.core.windows.net/lfc/{n.schema}")
 
@@ -206,7 +207,7 @@ class ObjectStore(unittest.TestCase):
         from zerobus_debezium import names
         from lfc_rest import uc
         n, done, logs = names.of("rlee", "cockroachdb", "shop", 1764400000), [], []
-        api = SimpleNamespace(rm_tree=lambda p: done.append(("rm_tree", p)) or 3)
+        api = SimpleNamespace(rm_tree=lambda p, keep=False: done.append(("rm_tree", p, keep)) or 3)
         v = SimpleNamespace(s=parse(*OBJ), n=n, P="podman", rd="/h", producers=[], sp_id=None, conn=None,
                             snap_schemas=[], ext_vol=True, vol=f"/Volumes/c/{n.schema}/snapshot", api=api,
                             go=lambda *a: "0", log=logs.append)
@@ -216,7 +217,7 @@ class ObjectStore(unittest.TestCase):
             vm.cleanup(v)
         finally:
             uc.delete_schema = old
-        self.assertEqual(done[0], ("rm_tree", v.vol))
+        self.assertEqual(done[0], ("rm_tree", v.vol, True))   # the volume's root goes with its schema
         self.assertEqual(done[1][0], "schema")
         self.assertTrue(any("3 snapshot file(s) removed" in x for x in logs))
 

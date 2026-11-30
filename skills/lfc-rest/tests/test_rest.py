@@ -48,6 +48,20 @@ def test_rm_tree_files_then_directories_deepest_first():
     assert api.rm_tree("/V/gone") == 0
 
 
+
+def test_files_at_any_depth_and_none_when_missing():
+    tree = {"/V": [{"path": "/V/t/", "is_directory": True}, {"path": "/V/_s.yaml", "is_directory": False}],
+            "/V/t": [{"path": "/V/t/p", "is_directory": True}], "/V/t/p": [{"path": "/V/t/p/a.parquet"}]}
+
+    def do(m, p, q, b, **kw):
+        path = p[len("/api/2.0/fs/directories"):]
+        if path not in tree:
+            raise RuntimeError("404 NOT_FOUND")
+        return {"contents": tree[path]}
+    assert [e["path"] for e in Rest(do).files("/V")] == ["/V/t/p/a.parquet", "/V/_s.yaml"]
+    assert list(Rest(do).files("/gone")) == []
+
+
 def test_poll_until():
     t, n = [0.0], iter([1, 2, 3])
     assert Rest.poll_until(lambda: next(n), lambda r: r == 2, sleep=lambda s: None) == 2

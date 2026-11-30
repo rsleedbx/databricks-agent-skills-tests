@@ -110,6 +110,20 @@ class Rest:
         """A Files API directory's entries (one level): {"path", "is_directory", "file_size", "last_modified", "name"}."""
         return self.pages(f"/api/2.0/fs/directories{quote(directory)}", "contents", limit)
 
+    def files(self, directory: str):
+        """Each file under a directory, at any depth (Files API entries); none when it isn't there."""
+        try:
+            entries = list(self.ls(directory))
+        except Exception as e:   # a missing directory holds no files; any other error is raised
+            if not_found(e):
+                return
+            raise
+        for e in entries:
+            if e.get("is_directory"):
+                yield from self.files(e["path"].rstrip("/"))
+            else:
+                yield e
+
     def rm_tree(self, directory: str, keep: bool = False) -> int:
         """Delete a directory with its files and subdirectories (Files API: each file, then each directory, deepest
         first); keep: only what is in it (a scratch folder a rerun starts empty in). How many files; a directory that

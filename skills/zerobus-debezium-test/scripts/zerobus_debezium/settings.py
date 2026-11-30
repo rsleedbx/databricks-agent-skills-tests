@@ -187,7 +187,7 @@ def check(s: Settings) -> str:
         if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or ""):
             return ("SNAP=object_store: --snap-store-file /<path on the VM>, a 0600 file with the bucket's URI and "
                     "its credential (azure-blob://, s3:// or gs://), made into the source's external connection there")
-        if not re.match(r"(abfss|s3|gs)://[^/?]+", s.snap_location or "") or "?" in s.snap_location:
+        if not re.fullmatch(r"(abfss|s3|gs)://[\w.@-]+(/[\w.@/-]*)?", s.snap_location or ""):
             return ("SNAP=object_store: --snap-location abfss:// | s3:// | gs://, the same folder as Databricks "
                     "reads it, under a UC external location the run's user can make an external volume on")
     elif s.snap_store_file or s.snap_location:

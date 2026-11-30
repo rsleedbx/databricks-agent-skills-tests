@@ -364,11 +364,24 @@ def make_store(v: Vm) -> None:
     f = shlex.quote(v.s.snap_store_file)
     try:
         v.go(f"set -o pipefail; test -r {f} || {{ echo 'no readable {v.s.snap_store_file} on the VM' >&2; exit 3; }}; "
-             f"grep -qE '^(azure-blob|azure|s3|gs)://' {f} || {{ echo 'not an azure-blob://, s3:// or gs:// URI' >&2; "
-             f"exit 3; }}; {{ printf \"CREATE EXTERNAL CONNECTION {STORE} AS '\"; tr -d \"\\n'\" < {f}; "
+             f"[ \"$(grep -c . {f})\" = 1 ] && head -n1 {f} | grep -qE \"^(azure-blob|azure|s3|gs)://[^' ]+\\r?$\" "
+             f"|| {{ echo 'not one line holding an azure-blob://, s3:// or gs:// URI (no quotes or spaces)' >&2; "
+             f"exit 3; }}; {{ printf \"CREATE EXTERNAL CONNECTION {STORE} AS '\"; head -n1 {f} | tr -d '\\r\\n'; "
              f"printf \"';\\n\"; }} | {v.r.client()} 2>&1 | sed -E 's/[?][^ ]*/?.../g' >&2")
     except (RuntimeError, OSError) as x:
         raise Stop(f"--snap-store-file: {str(x)[:300]}") from None
+
+
+def has_volume(v: Vm) -> bool:
+    """The run's snapshot volume is there (UC)."""
+    from lfc_rest import not_found
+    try:
+        v.api.get(f"/api/2.1/unity-catalog/volumes/{v.s.catalog}.{v.n.schema}.{v.n.volume}")
+        return True
+    except Exception as x:   # any error but a missing volume is raised
+        if not_found(x):
+            return False
+        raise
 
 
 def snap_location(v: Vm) -> str:
@@ -590,11 +603,11 @@ def snapshot_phase(v: Vm) -> None:
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}" + (f" (external: {snap_location(v)})" if store else ""),
            f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
     t0, local = time.time(), {}
-    if store:   # CockroachDB wrote them there: counted where Databricks reads them
-        for r in v.q(f"SELECT path FROM read_files('{v.vol}', format => 'binaryFile', recursiveFileLookup => true, "
-                     f"pathGlobFilter => '*.parquet')"):
-            k = "/".join(str(r[0]).rstrip("/").split("/")[-3:-1])
-            local[k] = local.get(k, 0) + 1
+    if store:   # CockroachDB wrote them there: listed through the Files API, then read_files counts them below
+        for e in v.api.files(v.vol):
+            if e["path"].endswith(".parquet"):
+                k = "/".join(e["path"][len(v.vol) + 1:].split("/")[:2])
+                local[k] = local.get(k, 0) + 1
     snap = v.file("snap")
     for root, _, files in os.walk(snap):
         for f in files:
@@ -1292,8 +1305,9 @@ def cleanup(v: Vm) -> None:
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
-                     ("snapshot files", lambda: v.ext_vol and v.log(f"cleanup: {v.api.rm_tree(v.vol)} snapshot "
-                                                                    f"file(s) removed from {snap_location(v)}")),
+                     ("snapshot files", lambda: v.ext_vol and v.log(f"cleanup: {v.api.rm_tree(v.vol, keep=True)} "
+                                                                    f"snapshot file(s) removed from "
+                                                                    f"{snap_location(v)}")),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
                      ("schemas", lambda: [uc.delete_schema(v.api, f"{v.s.catalog}.{x}") for x in
                                           [n.schema, *v.snap_schemas, *(n.silver_schema(i)
@@ -1354,7 +1368,7 @@ def leftovers(v: Vm) -> None:
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
     v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
-    v.ext_vol = v.s.snap == "object_store"   # its files, through the volume (none there: 0 removed)
+    v.ext_vol = bool(object_store(v)) and has_volume(v)   # its files, through the volume, when it was made
 
 
 def main(argv: list[str] | None = None) -> int:
