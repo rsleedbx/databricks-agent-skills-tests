@@ -38,9 +38,16 @@ def ensure_state(session, schema: str) -> None:
 
 
 def load(session, schema: str) -> dict:
-    """{name: (route, events, at)} from the last round."""
-    return {r[0]: (json.loads(r[1]), int(r[2] or 0), float(r[3] or 0)) for r in
-            session.sql(f"SELECT name, route, events, at FROM {schema}.{STATE}").collect()}
+    """{name: (route, events, at)} from the last round; the state table made if it is missing (no CREATE a round)."""
+    q = f"SELECT name, route, events, at FROM {schema}.{STATE}"
+    try:
+        rows = session.sql(q).collect()
+    except Exception as e:   # Spark's AnalysisException or the warehouse's RuntimeError
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e):
+            raise
+        ensure_state(session, schema)
+        rows = []
+    return {r[0]: (json.loads(r[1]), int(r[2] or 0), float(r[3] or 0)) for r in rows}
 
 
 def save(session, schema: str, routes: dict, counts: dict, at: float) -> None:
@@ -80,9 +87,8 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
 def measure(session, schema: str, sources: dict, now: float | None = None) -> tuple:
     """(now, the last round's state, each table's events in its log, each table's events a second since the last
     round): the first round has no rate yet (0). observed() is the same as a document."""
-    ensure_state(session, schema)
     now = now or time.time()
-    prev = load(session, schema)
+    prev = load(session, schema)   # makes the state table on the first round
     got = counts(session, sources)
     from lfc_routing.rounds import observed   # routing's input, built from flowthrough's counts
     doc = observed(prev, {n: got.get(n, 0) for n in sources}, now, {n: s.fq for n, s in sources.items()})

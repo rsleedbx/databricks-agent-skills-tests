@@ -775,11 +775,12 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
     if v.gold and with_gold:
-        def refresh_gold():
-            t = time.time()
-            v.wh.sql(v.gold_sql, catalog=v.s.catalog, schema=v.n.schema)
-            return time.time() - t
-        v.pending = {"future": v.bg.submit(tracing.child(tracing.traced("gold-refresh")(refresh_gold))),
+        def refresh_gold(rname):   # a trace of its own: it can outlast its round's
+            with tracing.root("gold-refresh", session=[rname]):
+                t = time.time()
+                v.wh.sql(v.gold_sql, catalog=v.s.catalog, schema=v.n.schema)
+                return time.time() - t
+        v.pending = {"future": v.bg.submit(refresh_gold, getattr(v, "rname", "")),
                      "silver_s": v.update_s}
     return "COMPLETED", ""
 
@@ -961,8 +962,25 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
 
 
 def silver_rounds(v: Vm) -> None:
-    """Silver's first run, then rounds 2 to 5 with their checks (the shell's order)."""
-    s = v.s
+    """Silver's first run, then rounds 2 to 5 with their checks (the shell's order), a trace each (--trace)."""
+    steps = [("round-1", silver_round1), ("round-2", silver_round2), ("round-3", silver_round3)]
+    steps += [("move", move)] if v.s.move else []
+    steps += [("round-4", round4), ("round-5", round5), ("checkpoint-6", lambda v: getattr(v, "round5_done", False) and checkpoint(v))] \
+        if v.s.rounds == "5" else []
+    for name, fn in steps:
+        with round_trace(v, name):
+            fn(v)
+    with round_trace(v, "end"):
+        settle(v)   # the last gold check
+
+
+def round_trace(v: Vm, name: str):
+    """A trace of its own for one round (--trace): session [engine, run-<epoch>, name]."""
+    v.rname = name
+    return tracing.root(name, session=[name], engine=v.s.engine, run=v.n.epoch)
+
+
+def silver_round1(v: Vm) -> None:
     t0 = time.time()
     st, err = run_silver(v)
     v.u1_s = int(time.time() - t0)
@@ -971,7 +989,10 @@ def silver_rounds(v: Vm) -> None:
     for t in v.tables:
         same(v, t, 1)
     gold(v, 1, observe=True)
-    # round 2: two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1
+
+
+def silver_round2(v: Vm) -> None:
+    """Two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1."""
     round_(v, 2)
     changes_claim(v, 2, expect(v, "2before"), "2before", "round 2's changes in the log (within {s}s): {e}")
     st, _ = run_silver(v)
@@ -980,7 +1001,11 @@ def silver_rounds(v: Vm) -> None:
     for t in v.tables:
         same(v, t, 2)
     gold(v, 2, observe=True)
-    # round 3, retries: changes, every producer killed (SIGKILL, no offset flush) and started again, one more change
+
+
+def silver_round3(v: Vm) -> None:
+    """Retries: changes, every producer killed (SIGKILL, no offset flush) and started again, one more change."""
+    s = v.s
     n0 = int(v.one(f"SELECT COUNT(*) FROM {v.LOGQ}") or 0)
     round_(v, 3)
     r = expect(v, "3before")
@@ -1016,11 +1041,6 @@ def silver_rounds(v: Vm) -> None:
     for t in v.tables:
         history(v, t)
         same_hist(v, t, 3)
-    if s.move:
-        move(v)
-    if s.rounds == "5":
-        round4(v)
-        round5(v)
 
 
 @tracing.traced()
@@ -1181,7 +1201,7 @@ def round5(v: Vm) -> None:
         same(v, x, 5)
         same_hist(v, x, 5)
     gold(v, 5)
-    checkpoint(v)
+    v.round5_done = True   # the checkpoint follows only a whole round 5
 
 
 # --- the run ---------------------------------------------------------------------------------------------------------
@@ -1244,19 +1264,19 @@ def report(v: Vm) -> str:
 
 
 def run(v: Vm) -> None:
-    v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
-    free_port(v)
-    make_source(v)
-    export_snapshot(v)
-    client = make_destination(v)
-    start_producers(v, client)
-    round1(v)
-    snapshot_phase(v)
-    v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
-    prepare_gold(v)
-    trace(v, "1-at-T")
+    with round_trace(v, "setup"):
+        v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
+        free_port(v)
+        make_source(v)
+        export_snapshot(v)
+        client = make_destination(v)
+        start_producers(v, client)
+        round1(v)
+        snapshot_phase(v)
+        v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
+        prepare_gold(v)
+        trace(v, "1-at-T")
     silver_rounds(v)
-    settle(v)   # the last gold check
 
 
 def stopped(signum, frame):
@@ -1312,12 +1332,11 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(sig, stopped)
     if s.trace:   # every step and statement a span, kept in the experiment after the cleanup
         exp = tracing.start(s.profile, f"/Users/{me}/zerobus-debezium-vm", [s.engine, f"run-{n.epoch}"],
-                            ["engine", "run"])
+                            ["engine", "run", "round"])
         v.link("trace (kept: MLflow experiment)", tracing.trace_url(api.host, exp))
     rc = 0
     try:
-        with tracing.root("vm-run", engine=s.engine, run=n.epoch, rounds=s.rounds, nsrc=s.nsrc):
-            run(v)
+        run(v)   # a trace a round (--trace)
     except Stop as x:
         print(f"stopped: {x}", file=sys.stderr)
         rc = x.rc

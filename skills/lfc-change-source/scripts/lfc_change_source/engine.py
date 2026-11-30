@@ -126,11 +126,9 @@ class Warehouse:
         """raw: each value as the API's text (None for NULL), not converted by its type. timeout_s: cancel it and raise
         RuntimeError when it is still running after that long (None: wait as long as it takes). catalog, schema: where
         unqualified names resolve (a materialized view's query names its tables bare)."""
+        # off unless tracing.start(): a slow statement a span, a batch's counted on its span
         from . import tracing
-        with tracing.span("sql", "RETRIEVER", sql=query[:4000]):   # a no-op unless tracing.start()
-            r = self._sql(query, args, raw, timeout_s, catalog, schema)
-            tracing.note(statement_id=r.statement_id, rows=len(r._rows))
-            return r
+        return tracing.statement(query, lambda: self._sql(query, args, raw, timeout_s, catalog, schema))
 
     def _sql(self, query, args, raw, timeout_s, catalog, schema) -> _Result:
         params = [{"name": k, "value": None if v is None else str(v)} for k, v in (args or {}).items()] or None

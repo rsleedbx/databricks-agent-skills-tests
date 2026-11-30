@@ -139,14 +139,28 @@ def ensure_state(session, schema: str) -> None:
 
 
 
-def positions(session, schema: str) -> dict:
-    """{target: (kind, position)} kept for each silver table."""
-    return {r[0]: (r[1], r[2]) for r in session.sql(f"SELECT target, kind, position FROM {schema}.{STATE}").collect()}
+def state(session, schema: str) -> dict:
+    """{target: (kind, position, snapshot table)} kept for each silver table, in one read; a state table that is
+    missing, or from before the snapshot_table column, made first (no CREATE or DESCRIBE a round)."""
+    q = f"SELECT target, kind, position, snapshot_table FROM {schema}.{STATE}"
+    try:
+        rows = session.sql(q).collect()
+    except Exception as e:   # Spark's AnalysisException or the warehouse's RuntimeError
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e) and "UNRESOLVED_COLUMN" not in str(e):
+            raise
+        ensure_state(session, schema)
+        rows = session.sql(q).collect()
+    return {r[0]: (r[1], r[2], r[3] if len(r) > 3 else None) for r in rows}
 
 
-def snapshots(session, schema: str) -> dict:
-    """{target: the snapshot table it was built from} (None: none, its snapshot was in the log)."""
-    return {r[1]: r[0] for r in session.sql(f"SELECT snapshot_table, target FROM {schema}.{STATE}").collect()}
+def positions(session, schema: str, st: dict | None = None) -> dict:
+    """{target: (kind, position)} kept for each silver table (st: state() read already, else read now)."""
+    return {k: (v[0], v[1]) for k, v in (st if st is not None else state(session, schema)).items()}
+
+
+def snapshots(session, schema: str, st: dict | None = None) -> dict:
+    """{target: the snapshot table it was built from} (None: none, its snapshot was in the log; st: state())."""
+    return {k: v[2] for k, v in (st if st is not None else state(session, schema)).items()}
 
 
 
@@ -241,8 +255,9 @@ def _each(session, statements: dict, threads: int) -> dict:
         except Exception:  # noqa: BLE001  a statement or session that returns no counts
             pass
         return name, (n, time.time() - t0)
-    from lfc_change_source import tracing  # each statement's span under the caller's
-    with ThreadPoolExecutor(threads) as pool:
+    from lfc_change_source import tracing
+    # the statements: one span for all, never a span each
+    with tracing.batch("statements", count=len(statements)), ThreadPoolExecutor(threads) as pool:
         return dict(pool.map(tracing.child(one), statements.items()))
 
 
@@ -272,20 +287,30 @@ def _norm_type(t: str) -> str:
 
 
 def silver_columns(session, schema: str) -> dict:
-    """{table: {column: type}} of every table and view in the silver schema (information_schema, one query)."""
+    """{table: {column: type}} of every table and view in the silver schema (objects(), one query)."""
+    return {n: o["columns"] for n, o in objects(session, schema).items()}
+
+
+def objects(session, schema: str) -> dict:
+    """{name (lower-case): {"kind": "VIEW" | "TABLE", "columns": {column: type}}} of every table and view in the
+    silver schema, one information_schema query: what schema_changed and method_changed compare, and whether the
+    state tables are there."""
     cat, sch = [x.strip("`").replace("``", "`") for x in schema.split("`.`")]
-    rows = session.sql(f"SELECT table_name, column_name, full_data_type FROM {_q(cat)}.information_schema.columns "
-                       f"WHERE table_schema = {_lit(sch)}").collect()
+    rows = session.sql(f"SELECT c.table_name, c.column_name, c.full_data_type, t.table_type FROM "
+                       f"{_q(cat)}.information_schema.columns c JOIN {_q(cat)}.information_schema.tables t ON "
+                       f"t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE c.table_schema = "
+                       f"{_lit(sch)}").collect()
     out: dict = {}
     for r in rows:
-        out.setdefault(r[0], {})[r[1].lower()] = _norm_type(r[2])
+        o = out.setdefault(r[0].lower(), {"kind": "VIEW" if r[3] == "VIEW" else "TABLE", "columns": {}})
+        o["columns"][r[1].lower()] = _norm_type(r[2])
     return out
 
 
-def schema_changed(session, tables: dict, schema: str) -> list:
+def schema_changed(session, tables: dict, schema: str, objs: dict | None = None) -> list:
     """The silver tables whose columns (names or types) differ from their source's now (a table not built yet left
-    out): its view is recreated, its MERGE table rebuilt from the log."""
-    have = silver_columns(session, schema)
+    out): its view is recreated, its MERGE table rebuilt from the log. objs: objects() read already."""
+    have = {n: o["columns"] for n, o in objs.items()} if objs is not None else silver_columns(session, schema)
     out = []
     for n, t in tables.items():
         cur = have.get(n.lower())
@@ -302,14 +327,14 @@ def renewed(tables: dict, kept_snap: dict) -> list:
 
 
 
-def changed(session, tables: dict, schema: str, to) -> list:
+def changed(session, tables: dict, schema: str, to, kept: dict | None = None) -> list:
     """The tables with a change event after their kept position, up to `to`: one grouped query a log (each table's
     newest position against its kept one), so a table on a log of its own is seen too. A table never built counts as
     changed."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT
     if not tables:
         return []
-    kept = positions(session, schema)
+    kept = kept if kept is not None else positions(session, schema)
     by_log: dict = {}
     for n, t in tables.items():
         by_log.setdefault((t.src.fq, t.src.seq), {})[t.src.destination] = n
@@ -330,12 +355,22 @@ def changed(session, tables: dict, schema: str, to) -> list:
 def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_schema: list | None = None) -> dict:
     """Each table: one MERGE of its changes after its kept position up to `to`; a table with only_changed and no
     event past its position is skipped. {name: (rows, seconds)} for the tables merged."""
+    done = _each(session, apply_statements(session, tables, schema, to, changed_schema), threads)
+    _save(session, schema, [(n, to.kind, to.value, r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])
+    return done
+
+
+def apply_statements(session, tables: dict, schema: str, to, changed_schema: list | None = None,
+                     st: dict | None = None) -> dict:
+    """apply()'s statements, {name: SQL}, not run (st: state() read already): run() runs them with the round's
+    others."""
     from lfc_change_source.contract import Position
+    st = st if st is not None else state(session, schema)
     skip_ok = {n: t for n, t in tables.items() if t.only_changed}
     todo = {n: t for n, t in tables.items() if not t.only_changed}
-    todo.update({n: skip_ok[n] for n in changed(session, skip_ok, schema, to)})
-    kept = positions(session, schema)
-    redo = set(renewed(tables, snapshots(session, schema)))          # a new snapshot table: rebuilt from it and the log
+    kept = positions(session, schema, st)
+    todo.update({n: skip_ok[n] for n in changed(session, skip_ok, schema, to, kept)})
+    redo = set(renewed(tables, snapshots(session, schema, st)))      # a new snapshot table: rebuilt from it and the log
     redo |= set(changed_schema or ()) & set(tables)                    # a schema change: rebuilt from the log too
 
     def after(n):
@@ -344,9 +379,7 @@ def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_sch
     rebuilt = aligned(session, {n: tables[n] for n in redo})
     stmts = {n: build_sql(rebuilt[n], _target(schema, n), to) for n in redo}
     stmts.update({n: merge_sql(t.src, _target(schema, n), after(n), to) for n, t in todo.items() if n not in redo})
-    done = _each(session, stmts, threads)
-    _save(session, schema, [(n, to.kind, to.value, r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])
-    return done
+    return stmts
 
 
 def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> str:
@@ -439,13 +472,14 @@ def _shared_views(session, schema: str, names: list) -> set:
     return {r[0].lower() for r in rows if "_shared_" in str(r[1] or "")}
 
 
-def method_changed(session, tables: dict, schema: str) -> dict:
+def method_changed(session, tables: dict, schema: str, objs: dict | None = None) -> dict:
     """{method: [names]} of the tables whose object here is another method's (the plan moved them): a view or a
     shared member's view now merged; a merged table now a view or a shared member; a plain view now a shared member
     or the other way (both views: told apart by what the view reads). Each is rebuilt in its new form, never MERGEd
     into or left reading the old source. (merge and append are both tables; a table moves between them only when its
     key changes, rebuilt as a schema change.)"""
-    have = kinds(session, schema, list(tables))
+    have = ({n: o["kind"] for n, o in objs.items() if n in {x.lower() for x in tables}} if objs is not None else
+            kinds(session, schema, list(tables)))
     want = {"shared": "VIEW", "view": "VIEW", "merge": "TABLE", "append": "TABLE"}
     views = [n for n, t in tables.items() if have.get(n.lower()) == "VIEW" and t.method in ("shared", "view")]
     shared_now = _shared_views(session, schema, views)
@@ -624,14 +658,26 @@ def record_drift(session, tables: dict, schema: str, to, threads: int = 16) -> d
     """Each table's drift (a change source with cast TRY_CAST: lfc_change_source CdcLog.drift_sql) after its kept
     position up to `to`, into <schema>.schema_drift: one row a table, source, kind and column, with the last position
     and a sample. What an evolution resolves (a table's new schema, then its rebuild). {name: (rows, seconds)}."""
+    stmts = drift_statements(session, tables, schema, to)
+    if not stmts:
+        return {}
+    ensure_drift(session, schema)
+    return _each(session, stmts, threads)
+
+
+def ensure_drift(session, schema: str) -> None:
+    session.sql(f"CREATE TABLE IF NOT EXISTS {schema}.{DRIFT} (tbl STRING, _source STRING, kind STRING, col STRING, "
+                "_seq STRING, sample STRING) COMMENT 'lfc_log_silver: what the change log holds that a table''s "
+                "columns don''t, one row a table, source, kind and column'").collect()
+
+
+def drift_statements(session, tables: dict, schema: str, to, kept: dict | None = None) -> dict:
+    """record_drift()'s MERGEs, {name: SQL}, not run (kept: positions() read already); {} with no TRY_CAST table."""
     from lfc_change_source.contract import Position
     mine = {n: t for n, t in tables.items() if getattr(t.src, "cast", "CAST") == "TRY_CAST"}
     if not mine:
         return {}
-    session.sql(f"CREATE TABLE IF NOT EXISTS {schema}.{DRIFT} (tbl STRING, _source STRING, kind STRING, col STRING, "
-                "_seq STRING, sample STRING) COMMENT 'lfc_log_silver: what the change log holds that a table''s "
-                "columns don''t, one row a table, source, kind and column'").collect()
-    kept = positions(session, schema)
+    kept = kept if kept is not None else positions(session, schema)
 
     def stmt(n, t):
         kind, pos = kept.get(n, (to.kind, None))
@@ -641,7 +687,7 @@ def record_drift(session, tables: dict, schema: str, to, threads: int = 16) -> d
         return (f"MERGE INTO {schema}.{DRIFT} d USING ({found}) f ON d.tbl = f.tbl AND d._source = f._source AND "
                 "d.kind = f.kind AND d.col = f.col WHEN MATCHED THEN UPDATE SET d._seq = f._seq, d.sample = f.sample "
                 "WHEN NOT MATCHED THEN INSERT *")
-    return _each(session, {n: stmt(n, t) for n, t in mine.items()}, threads)
+    return {n: stmt(n, t) for n, t in mine.items()}
 
 
 def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False) -> dict:
@@ -650,17 +696,27 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     first round, merged after it (only_changed: only those with events past their position; rebuilt from the log
     after a schema change or a newer snapshot); auto_cdc tables left to their pipelines. {method: {"tables": n, "done": n, "seconds": s}} (shared: "done" counts groups)."""
     from lfc_change_source import tracing
-    ensure_state(session, schema)
-    with tracing.span("drift"):
-        record_drift(session, {n: t for n, t in tables.items() if t.method != "auto_cdc"}, schema, to, threads)
+    objs = objects(session, schema)   # one query: silver's columns and kinds, and the state tables'
+    if STATE.lower() not in objs or "snapshot_table" not in objs[STATE.lower()]["columns"]:
+        ensure_state(session, schema)
+    st = state(session, schema)       # one read a round: every kept position and snapshot table
+    kept = positions(session, schema, st)
+    mine = {n: t for n, t in tables.items() if t.method != "auto_cdc"}
+    drift = drift_statements(session, mine, schema, to, kept)   # kept positions: before this round's
+    if drift and DRIFT not in objs:
+        ensure_drift(session, schema)
+    if first and drift:
+        with tracing.span("drift"):
+            _each(session, drift, threads)
+        drift = {}
     by = {m: {n: t for n, t in tables.items() if t.method == m} for m in METHODS}
-    moved = [] if first else schema_changed(session, {n: t for n, t in tables.items() if t.method != "auto_cdc"}, schema)
+    moved = [] if first else schema_changed(session, mine, schema, objs)
     reshaped = list(moved)   # their history too is rebuilt: its MERGE would name columns the table lacks
     bad = [n for n, t in tables.items() if t.method not in METHODS]
     if bad:
         raise ValueError(f"tables with no method here: {bad[:5]} (one of {', '.join(METHODS)})")
     out = {}
-    changed = {} if first else method_changed(session, tables, schema)
+    changed = {} if first else method_changed(session, tables, schema, objs)
     if changed.get("merge") or changed.get("append"):   # were views: dropped, built as tables below
         _drop_kind(session, schema, changed.get("merge", []) + changed.get("append", []), view=True)
     if changed.get("view") or changed.get("shared"):     # were tables (dropped) or the other kind of view: made below
@@ -677,7 +733,7 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
                      "done": len(done), "seconds": round(time.time() - t0, 1)}
     t0 = time.time()
     if by["view"] and not first:
-        moved = list(dict.fromkeys(moved + renewed(by["view"], snapshots(session, schema))))
+        moved = list(dict.fromkeys(moved + renewed(by["view"], snapshots(session, schema, st))))
     done = views(session, by["view"] if first else {n: by["view"][n] for n in moved if n in by["view"]}, schema,
                  threads, to) if by["view"] else {}
     out["view"] = {"tables": len(by["view"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
@@ -685,23 +741,40 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     remerge = {n: by["merge"][n] for n in changed.get("merge", [])}
     if remerge:   # moved here from another method: built from its snapshot and the log, as a first round would
         build(session, remerge, schema, to, threads)
-    rest = {n: t for n, t in by["merge"].items() if n not in remerge}
-    with tracing.span("merge", tables=len(rest)):
-        done = (build(session, rest, schema, to, threads) if first else
-                apply(session, rest, schema, to, threads, [n for n in moved if n in rest])) if rest else {}
-    out["merge"] = {"tables": len(by["merge"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
-    t0 = time.time()
+    merged = {n: t for n, t in by["merge"].items() if n not in remerge}
+    t1 = time.time()
     reapp = {n: by["append"][n] for n in changed.get("append", [])}
     if reapp:   # moved here from another method: built, then appended to from the next round
         appended(session, reapp, schema, to, threads, True)
     rest = {n: t for n, t in by["append"].items() if n not in reapp}
     done = appended(session, rest, schema, to, threads, first) if rest else {}
-    out["append"] = {"tables": len(by["append"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
+    out["append"] = {"tables": len(by["append"]), "done": len(done), "seconds": round(time.time() - t1, 1)}
     out["auto_cdc"] = {"tables": len(by["auto_cdc"]), "done": 0, "seconds": 0.0}
-    t0 = time.time()
     hist = {n: t for n, t in tables.items() if t.history and t.method != "auto_cdc"}   # AUTO CDC keeps its own
     from . import history
-    with tracing.span("history", tables=len(hist)):
-        done = history.run(session, hist, schema, to, threads, first, rebuild=reshaped) if hist else {}
-    out["history"] = {"tables": len(hist), "done": len(done), "seconds": round(time.time() - t0, 1)}
+    t1 = time.time()
+    if first:   # built: the merged tables, then their history
+        with tracing.span("merge", tables=len(merged)):
+            done = build(session, merged, schema, to, threads) if merged else {}
+        out["merge"] = {"tables": len(by["merge"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
+        t1 = time.time()
+        with tracing.span("history", tables=len(hist)):
+            hd = history.run(session, hist, schema, to, threads, True, rebuild=reshaped) if hist else {}
+        out["history"] = {"tables": len(hist), "done": len(hd), "seconds": round(time.time() - t1, 1)}
+        return out
+    # after the first round: every table's MERGE, its history's and its drift's at once (each reads the log, from
+    # the positions kept before this round, and writes its own table), then one save of the kept positions
+    stmts = {("merge", n): q for n, q in (apply_statements(session, merged, schema, to, [n for n in moved if n in merged],
+                                                           st) if merged else {}).items()}
+    stmts.update({("history", n): q for n, q in (history.statements(session, hist, schema, to, False, reshaped, kept)
+                                                 if hist else {}).items()})
+    stmts.update({("drift", n): q for n, q in drift.items()})
+    with tracing.span("merge+history+drift", tables=len(merged), history=len(hist), drift=len(drift)):
+        done = _each(session, stmts, threads) if stmts else {}
+        _save(session, schema, [(n, to.kind, to.value, r, s, merged[n].snapshot_table)
+                                for (k, n), (r, s) in done.items() if k == "merge"]
+              + [(n, to.kind, to.value, r, s) for (k, n), (r, s) in done.items() if k == "history"])
+    took = round(time.time() - t1, 1)
+    out["merge"] = {"tables": len(by["merge"]), "done": sum(k == "merge" for k, _ in done), "seconds": took}
+    out["history"] = {"tables": len(hist), "done": sum(k == "history" for k, _ in done), "seconds": took}
     return out
