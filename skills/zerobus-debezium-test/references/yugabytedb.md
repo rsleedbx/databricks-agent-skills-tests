@@ -41,11 +41,11 @@
 
 ## Debezium Server, through `zerobus_debezium.vm`
 
-`python -m zerobus_debezium.vm --engine yugabytedb --silver merge --snap remote_query --sink zerobus` runs Debezium's PostgreSQL connector in Debezium Server 3.7.0.Final on the YugabyteDB slot. It passed every claim of the vm route on 2026-11-30: 57 PASS, 0 FAIL, ROUNDS=5, `--model shopnokey`.
+`python -m zerobus_debezium.vm --engine yugabytedb --silver merge --snap remote_query --sink zerobus` runs Debezium's PostgreSQL connector in Debezium Server 3.7.0.Final on the YugabyteDB slot. It passed every claim of the vm route on 2026-11-30, twice: 57 PASS, 0 FAIL, ROUNDS=5, `--model shopnokey`.
 
 | Problem | What the run does |
 |---|---|
-| YSQL has no `pg_current_wal_lsn()` ([yugabyte-db#30243](https://github.com/yugabyte/yugabyte-db/issues/30243)). The connector reads it at its start | The capture makes a function of that name in schema `lfc_yb`. It returns the newest `confirmed_flush_lsn` of the database's slots. The connector's connections set `search_path=lfc_yb,pg_catalog` (`driver.options`), so they call it in place of the missing one. Nothing else calls it |
+| YSQL has no `pg_current_wal_lsn()` ([yugabyte-db#30243](https://github.com/yugabyte/yugabyte-db/issues/30243)). The connector reads it at its start | The capture makes a function of that name in schema `lfc_yb`. It returns the `confirmed_flush_lsn` of the connector's slot (`0/0` before the slot exists; the slot's own position wins then). The connector's connections set `search_path=lfc_yb,pg_catalog,public` (`driver.options`), so they call it in place of the missing one. Nothing else calls it |
 | `pgoutput` refuses YugabyteDB's default replica identity, `CHANGE`. A slot keeps the identity its tables had when it was made | Every table gets `REPLICA IDENTITY FULL` before the slot is made. Each update and delete then carries its whole row before, which history at T and the keyless table need |
 | With `--secure` and `YSQL_PASSWORD`, yugabyted 2026.1.2 logs in with the new password in order to set it. That fails for 60 s, and yugabyted stops | The container starts without `YSQL_PASSWORD`. The ready check logs in once with yugabyted's own password (`var/data/yugabyted_credentials.txt`) and sets the run's password, sent on stdin |
 
