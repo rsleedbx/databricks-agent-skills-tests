@@ -47,7 +47,7 @@ class Rest:
     # A dropped connection (RemoteDisconnected, reset) is retried for these methods, which are safe to repeat; a POST
     # isn't (a create could run twice), so it raises. Waits between tries, in seconds.
     IDEMPOTENT = frozenset({"GET", "PUT", "PATCH", "DELETE"})
-    CONNECTION_WAITS = (2, 5, 15, 30)
+    CONNECTION_WAITS = (2, 5, 15, 30, 60, 60, 120)   # about 5 minutes: a laptop waking, a VPN reconnecting
 
     def call(self, method: str, path: str, body=None, **query):
         """The JSON answer. When the SDK gave up retrying, its last answer is raised (the API's own error), not its
