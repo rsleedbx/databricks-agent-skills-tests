@@ -4,10 +4,11 @@ a method by name (--snap); an engine a method can't serve is refused with the re
 Whatever the method, a snapshot ends as the contract (docs/design-no-full-refresh.md): a Delta table with the source's
 column names and types, and its position. So silver's rules don't depend on the method:
 - exact: the snapshot is the source as of a position T it reads with it; the log's changes after T apply.
-- marker: no position (None). The change capture runs first and a change of its own has landed in the log, then the
-  snapshot is read; each key's later change wins (the log carries whole rows, so a replay is harmless). A table with
-  no key needs no writes between the marker and the snapshot.
-- quiet: exact only while nothing writes between reading T and the end of the export.
+- replay: the change capture is running before the snapshot starts (a change of its own landed in the log, or a
+  position read before the export), and the source may change while it's read. The log's changes from that start
+  replay over the snapshot, and each key's last change wins: the log carries whole rows, so a change the snapshot
+  already holds replays to the same row, and one it missed is applied. A table with no key can't tell a replay from a
+  new row: it needs no writes while its snapshot is read.
 
     from lfc_change_source import snapshot
     snapshot.check("qbc", "db2")         # "qbc: db2: no query-based connector ..." ("" when it serves it)
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 STATUS = ("tested", "built", "to_build", "no")
-POSITIONS = ("exact", "quiet", "marker")
+POSITIONS = ("exact", "replay")
 
 
 @dataclass(frozen=True)
@@ -53,35 +54,36 @@ METHODS = {m.name: m for m in (
            "(intake.files)", "lfc_change_source.intake.files", {
                "cockroachdb": Cell("tested", "exact", "EXPORT INTO PARQUET ... AS OF SYSTEM TIME T", f"{_SHELL}, {_VM}"),
                "yugabytedb": Cell("tested", "exact", "COPY ... CSV under yb_read_time T", _SHELL),
-               "postgres": Cell("tested", "quiet", "COPY ... CSV at the slot's LSN", _SHELL),
+               "postgres": Cell("tested", "replay", "COPY ... CSV at the slot's LSN", _SHELL),
                "mysql": Cell("tested", "exact", "START TRANSACTION WITH CONSISTENT SNAPSHOT at the binlog position, "
                              "SELECT ... INTO OUTFILE", _SHELL),
-               "sqlserver": Cell("tested", "quiet", "export.py (mssql-python) at the log's last LSN", _SHELL),
-               "oracle": Cell("tested", "quiet", "export.py (python-oracledb) at the SCN", _SHELL),
-               "db2": Cell("tested", "quiet", "export.py (ibm-db) at the ASN capture's synch point", _SHELL),
-               "informix": Cell("tested", "quiet", "export.py (informix driver) before Debezium starts: T is 0",
+               "sqlserver": Cell("tested", "replay", "export.py (mssql-python) at the log's last LSN", _SHELL),
+               "oracle": Cell("tested", "replay", "export.py (python-oracledb) at the SCN", _SHELL),
+               "db2": Cell("tested", "replay", "export.py (ibm-db) at the ASN capture's synch point", _SHELL),
+               "informix": Cell("tested", "replay", "export.py (informix driver); the shell starts Debezium after it (T is "
+                                "0), so no writes during the export until the capture starts first",
                                 _SHELL)}),
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
-               e: Cell("tested", "marker", "a pipeline through the engine's own connection type",
+               e: Cell("tested", "replay", "a pipeline through the engine's own connection type",
                        f"{_RUN}" + (f", {_SHELL}" if e == "postgres" else ""))
                for e in ("postgres", "mysql", "sqlserver", "oracle")}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {
-               "db2": Cell("tested", "marker", "the JCC driver", _RUN),
-               "informix": Cell("built", "marker", "the Informix JDBC driver"),
-               "postgres": Cell("built", "marker", "the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)"),
-               **{e: Cell("built", "marker", "the engine's driver") for e in ("mysql", "sqlserver", "oracle")},
-               **{e: Cell("to_build", "marker", "the PostgreSQL driver speaks its protocol; no driver entry for it "
+               "db2": Cell("tested", "replay", "the JCC driver", _RUN),
+               "informix": Cell("built", "replay", "the Informix JDBC driver"),
+               "postgres": Cell("built", "replay", "the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)"),
+               **{e: Cell("built", "replay", "the engine's driver") for e in ("mysql", "sqlserver", "oracle")},
+               **{e: Cell("to_build", "replay", "the PostgreSQL driver speaks its protocol; no driver entry for it "
                           "(lfc_source_contract.jdbc.MAVEN)") for e in ("cockroachdb", "yugabytedb")}}),
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",
            "lfc_change_source.remote_query", {
                "cockroachdb": Cell("to_build", "exact", "a POSTGRESQL connection; SELECT ... AS OF SYSTEM TIME T"),
-               "yugabytedb": Cell("to_build", "marker", "a POSTGRESQL connection (yb_read_time is a session "
+               "yugabytedb": Cell("to_build", "replay", "a POSTGRESQL connection (yb_read_time is a session "
                                   "setting remote_query can't set)"),
-               "postgres": Cell("to_build", "marker", "a POSTGRESQL connection"),
-               "mysql": Cell("to_build", "marker", "a MYSQL connection"),
-               "sqlserver": Cell("to_build", "marker", "a SQLSERVER connection"),
+               "postgres": Cell("to_build", "replay", "a POSTGRESQL connection"),
+               "mysql": Cell("to_build", "replay", "a MYSQL connection"),
+               "sqlserver": Cell("to_build", "replay", "a SQLSERVER connection"),
                "oracle": Cell("to_build", "exact", "an ORACLE connection; SELECT ... AS OF SCN T"),
            }, _NO_FED),
     Method("transport", "the transport's own snapshot: a gateway's, in its staging (intake.gateway)",
