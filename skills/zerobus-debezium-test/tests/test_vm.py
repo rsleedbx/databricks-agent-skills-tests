@@ -185,6 +185,47 @@ class ObjectStore(unittest.TestCase):
         self.assertIn("SNAP:", settings.check(parse("--snap", "parquet")))
         self.assertIn("CockroachDB only", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
 
+    def test_remote_query_is_cockroachdb_only_and_exports_nothing(self):
+        from types import SimpleNamespace
+        rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
+        self.assertEqual(settings.check(parse(*rq)), "")
+        self.assertIn("CockroachDB only", settings.check(parse(*rq[2:], "--engine", "postgres")))
+        v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
+        vm.export_snapshot(v)   # read later through the connection
+        self.assertEqual(v.snap_s, 0)
+
+    def test_snapshot_intake_source_specs(self):
+        import runpy
+        si = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "scripts", "snapshot-intake.py"))
+        src = si["source_of"]
+        self.assertEqual(src("crdb1.public=c.s_snap1=/t/a=b/schema-1.yaml", rq=False),
+                         ("crdb1.public", "c.s_snap1", "/t/a=b/schema-1.yaml", ()))   # files: a path may hold "="
+        self.assertEqual(src("p=c.s=/t/a=b/x.yaml=shop.1.public"),
+                         ("p", "c.s", "/t/a=b/x.yaml", ("shop.1", "public")))          # the last dot splits db.schema
+        self.assertEqual(src("p=c.s=/t/a=b/x.yaml"), ("p", "c.s", "/t/a=b/x.yaml", ()))   # a path's "=", no db part
+        for bad in ("p=c.s=/t/x.yaml", "p=c.s=/t/x.yaml=shop", "p=c.s=/t/x.yaml=.public", "p=c.s=/t/x.yaml=shop."):
+            self.assertEqual(src(bad)[3], (), bad)
+        with self.assertRaises(SystemExit):
+            si["main"](["--profile", "p", "--warehouse", "w", "--mode", "remote_query", "--connection", "c",
+                        "--source", "p=c.s=/t/x.yaml", "--out", "/dev/null"])
+
+    def test_replay_history_is_observed_with_its_limit_not_claimed(self):
+        from types import SimpleNamespace
+        seen, old = [], vm.cmp_hist
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query"),
+                            keyed={"customers"}, hs="_history", dbs=[SimpleNamespace(i=1, database="shop1")],
+                            use=lambda i: None, observe=lambda n, t: seen.append(("observe", n, t)),
+                            claim=lambda n, ok, t: seen.append(("claim", n, ok)))
+        vm.cmp_hist = lambda v, t, ht: (False, "17 16 1")
+        try:
+            vm.history(v, "customers")
+            vm.history(v, "audit")   # keyless here: no history
+        finally:
+            vm.cmp_hist = old
+        self.assertEqual([x[:2] for x in seen], [("observe", "history-customers_history")])
+        self.assertIn("differs (a replay snapshot", seen[0][2])
+        self.assertIn("known limit", seen[0][2])
+
     def test_export_goes_to_the_store_in_silvers_layout(self):
         from types import SimpleNamespace
         from zerobus_debezium import names

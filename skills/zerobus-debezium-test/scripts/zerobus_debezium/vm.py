@@ -6,12 +6,14 @@ the shell.
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
+        [--snap remote_query]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
 Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
 of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME; --snap files: on the node, copied off the VM into a Volume; --snap
 object_store: to cloud storage through a CockroachDB external connection made from a file on the VM, read through an
-external volume on the same folder); bronze (cdc_log), a service principal and its grants
+external volume on the same folder; --snap remote_query: none here, each table read later through the UC
+connection, after round 1, the log replaying over it); bronze (cdc_log), a service principal and its grants
 (zerobus_debezium.destination); a Debezium Server per source from T (lfc_change_source.producer.DebeziumServer, the
 OAuth secret written on the VM from a 0600 file there); round 1; the snapshot in a Volume, the schema through a UC
 connection, the snapshot contract (snapshot-intake.py); silver a schema a source (flowthrough.step: MERGE and
@@ -309,6 +311,9 @@ def export_snapshot(v: Vm) -> None:
     schema>/ (the external connection's bucket; the Volume over it comes later). DECIMAL goes out as STRING: v25.4.13
     writes DECIMAL as BYTE_ARRAY filled with the number's text."""
     t0, store = time.time(), object_store(v)
+    if v.s.snap == "remote_query":   # read later through the connection, after the change capture runs (replay)
+        v.snap_s = 0
+        return
     if store:
         make_store(v)
     for db in v.dbs:
@@ -597,12 +602,22 @@ def brief(v: Vm) -> str:
 @tracing.traced()
 def snapshot_phase(v: Vm) -> None:
     s, n = v.s, v.n
-    store = object_store(v)
+    store, rq = object_store(v), s.snap == "remote_query"
     v.wh.sql(f"CREATE {'EXTERNAL ' if store else ''}VOLUME {v.T}.{n.volume}"
              + (f" LOCATION '{snap_location(v)}'" if store else "")
-             + " COMMENT 'Snapshot as of T, one folder per source table, then one per source'")
+             + (" COMMENT 'Snapshot lists of the run (_sources.yaml, _snapshot.tsv)'" if rq else
+                " COMMENT 'Snapshot as of T, one folder per source table, then one per source'"))
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}" + (f" (external: {snap_location(v)})" if store else ""),
            f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
+    if not rq:
+        snapshot_files(v, store)
+    contract(v, rq)
+
+
+def snapshot_files(v: Vm, store: str) -> None:
+    """The export's Parquet files in the run's volume (copied there, or listed where the source wrote them), counted
+    against the tables with rows: snapshot-in-volume."""
+    s = v.s
     t0, local = time.time(), {}
     if store:   # CockroachDB wrote them there: listed through the Files API, then read_files counts them below
         for e in v.api.files(v.vol):
@@ -634,6 +649,12 @@ def snapshot_phase(v: Vm) -> None:
             f"tables with rows but no parquet file: {' '.join(nofiles[:5]) or 'none'}; files here {nlocal}, "
             f"in the volume {nvol}" + (f" (--snap-store and --snap-location the same folder? {store} read as "
                                       f"{snap_location(v)})" if store else ""))
+
+
+def contract(v: Vm, rq: bool) -> None:
+    """The connection, each source's schema through it, then the snapshot contract: a Delta table a source table in
+    <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's remote_query."""
+    s, n = v.s, v.n
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
                    f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}"}}\n' for db in v.dbs)
     v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
@@ -652,7 +673,8 @@ def snapshot_phase(v: Vm) -> None:
         raise Stop("schema-from-connection", 1) from None
     v.claim("schema-from-connection", True, f"remote_query on a POSTGRESQL connection, each source, then "
                                             f"schema-union.py: {brief(v)}")
-    # the snapshot contract: every source's files copied once into <schema>_snap<i>, typed by its schema
+    # the snapshot contract: every source's files copied once into <schema>_snap<i>, typed by its schema (rq: each
+    # table read through the connection instead)
     t0, args = time.time(), []
     for db in v.dbs:
         sch = n.snapshot_schema(db.i)
@@ -660,8 +682,12 @@ def snapshot_phase(v: Vm) -> None:
                  f"(zerobus_debezium.vm run {n.epoch})'")
         v.snap_schemas.append(sch)
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
-    p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, "--mode", "files", "--volume", v.vol,
-             "--format", "parquet", "--csv", "{}", *args, "--out", v.file("_snapshot.tsv"), check=False)
+        if rq:
+            args[-1] += f"={db.database}.{db.schema}"
+    how = (("--mode", "remote_query", "--connection", v.conn) if rq else
+           ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
+    p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
+             "--out", v.file("_snapshot.tsv"), check=False)
     if p.returncode:
         v.claim("snapshot-contract", False, p.stderr.strip()[-300:])
         raise Stop("snapshot-contract", 1)
@@ -985,10 +1011,27 @@ def cmp_hist(v: Vm, t: str, ht: str) -> tuple[bool, str]:
     return p.returncode == 0, (p.stdout + p.stderr).strip()
 
 
+# a replay snapshot (read after T) holds a key changed since T at its later value, and its update events carry no
+# before image (include.diff=false, before dropped): that key's version at T is in neither, so history starts later
+REPLAY_HISTORY = ("a replay snapshot: a key changed between T and the read has no version at T in history (the read "
+                  "holds its later value, and its events carry no before image), a known limit")
+
+
 def history(v: Vm, t: str) -> None:
-    if t in v.keyed:
-        each(v, f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that "
-                                       "differ)", cmp_hist, t, f"{t}{v.hs}")
+    if t not in v.keyed:
+        return
+    name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
+    if v.s.snap != "remote_query":
+        each(v, name, what, cmp_hist, t, f"{t}{v.hs}")
+        return
+    for db in v.dbs:   # observed, not claimed: the versions at T can differ by the limit; history-current-* is claimed
+        v.use(db.i)
+        try:
+            ok, r = cmp_hist(v, t, f"{t}{v.hs}")
+        except (RuntimeError, OSError) as x:
+            ok, r = False, f"the check's query failed: {str(x)[:300]}"
+        v.observe(name, f"{db.database}: {'equal' if ok else 'differs'} ({REPLAY_HISTORY}): {r}")
+    v.use(1)
 
 
 def drift_rows(v: Vm, t: str, i: int) -> list[str]:

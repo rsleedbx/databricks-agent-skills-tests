@@ -30,7 +30,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 | `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
 | `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 | `jdbc` | ○ | ○ | ◐ | ◐ | ◐ | ◐ | ✅ | ◐ |
-| `remote_query` | ○ (exact —) | ○ | ○ | ○ | ○ | ○ (exact ○) | — | — |
+| `remote_query` | ✅ (exact —) | ○ | ○ | ○ | ○ | ○ (exact ○) | — | — |
 | `transport` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 
 ✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); (exact …): the opt-in read as of T
@@ -45,6 +45,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `qbc` sqlserver: zerobus_debezium.run
 - `qbc` oracle: zerobus_debezium.run
 - `jdbc` db2: zerobus_debezium.run
+- `remote_query` cockroachdb: zerobus_debezium.vm
 - `transport` postgres: a gateway n:1 run (internal notes)
 - `transport` mysql: a gateway n:1 run (internal notes)
 - `transport` oracle: a gateway n:1 run (internal notes)

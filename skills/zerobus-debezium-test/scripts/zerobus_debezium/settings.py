@@ -30,8 +30,9 @@ DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence
 DBZ_IMAGE = "quay.io/debezium/server:3.7.0.Final"
 IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # files: the source's export uploaded to the run's Volume; object_store: written by the source to cloud storage, read
-# through an external volume (lfc_change_source.snapshot: volume and object_store); qbc: the workspace route
-SNAPS = ("files", "object_store", "qbc")
+# through an external volume (lfc_change_source.snapshot: volume and object_store); remote_query: each table read once
+# through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
+SNAPS = ("files", "object_store", "remote_query", "qbc")
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
 
 
@@ -183,6 +184,8 @@ def check(s: Settings) -> str:
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
+    if s.snap == "remote_query" and s.engine != "cockroachdb":
+        return "SNAP=remote_query: CockroachDB only so far (python -m zerobus_debezium.vm)"
     if s.snap == "object_store":
         if s.engine != "cockroachdb":
             return "SNAP=object_store: CockroachDB only so far (python -m zerobus_debezium.vm)"

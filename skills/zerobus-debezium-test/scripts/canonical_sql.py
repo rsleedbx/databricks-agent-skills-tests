@@ -17,8 +17,9 @@ import yaml
 # ctype and spark_type: lfc_medallion's (lfc-medallion/scripts in a checkout; on a workspace lfc_medallion/ is uploaded
 # next to this file), so the n:1 layer and this skill name types the same way
 # and Debezium's value encodings: lfc_change_source.debezium (lfc-change-source/scripts in a checkout; on a workspace
-# lfc_change_source/ is uploaded next to this file too), the one copy cdc_log's columns use as well
-for _skill in ("lfc-medallion", "lfc-change-source"):
+# lfc_change_source/ is uploaded next to this file too), the one copy cdc_log's columns use as well; identifiers
+# quoted for a source: lfc_source_contract.jdbc.ident (snapshot-intake.py's remote_query)
+for _skill in ("lfc-medallion", "lfc-change-source", "lfc-source-contract"):
     _PKG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", _skill, "scripts")
     if os.path.isdir(_PKG):
         sys.path.insert(0, _PKG)

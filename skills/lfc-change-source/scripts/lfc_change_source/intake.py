@@ -11,6 +11,9 @@ text decoding, no folder listing. One function a kind of arrival; each returns {
                               lfc_change_source.debezium): an export in a Volume, a changefeed's initial scan
   gateway(staging, ...)       a gateway's snapshot in its staging (columns by id) copied once into a table by name,
                               with its position (the gateway's cursor at the snapshot: changes after it apply)
+  remote_query(session, conn, ...) a source table read once through a UC connection's remote_query on the SQL
+                              warehouse, typed as files() types (CockroachDB, PostgreSQL, ... : engines with a UC
+                              connection type)
   jdbc(spark, connection, ...) our own read of a source table through a Unity Catalog JDBC connection (Spark's jdbc
                               source; the connection holds the login), after the source's position is read the same
                               way: the routing's provisional snapshot of a small table, kept as its real one
@@ -79,10 +82,21 @@ def _reader(path: str, fmt: str, options: dict | None) -> str:
     return f"read_files({_lit(path)}, format => {_lit(fmt)}, recursiveFileLookup => 'true'{opts})"
 
 
-def file_columns(session, path: str, fmt: str, options: dict | None = None) -> set:
-    """The columns the files hold (DESCRIBE QUERY: no data read)."""
-    return {r[0] for r in session.sql(f"DESCRIBE QUERY SELECT * FROM {_reader(path, fmt, options)}").collect()
+def _columns_of(session, reader: str) -> set:
+    """The columns a reader gives (DESCRIBE QUERY: no data read)."""
+    return {r[0] for r in session.sql(f"DESCRIBE QUERY SELECT * FROM {reader}").collect()
             if r[0] and not str(r[0]).startswith("#")}
+
+
+def file_columns(session, path: str, fmt: str, options: dict | None = None) -> set:
+    """The columns the files hold."""
+    return _columns_of(session, _reader(path, fmt, options))
+
+
+def _copy(session, reader: str, have: set, target: str, columns: list, binhex: bool = False) -> None:
+    """A reader's rows copied once into `target`, each column typed as the source's (value_sql)."""
+    sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
+    session.sql(f"CREATE OR REPLACE TABLE {target} AS SELECT {sel} FROM {reader}").collect()
 
 
 def files(session, path: str, fmt: str, target: str, columns: list, options: dict | None = None,
@@ -97,9 +111,21 @@ def files(session, path: str, fmt: str, target: str, columns: list, options: dic
             raise
         session.sql(f"CREATE OR REPLACE TABLE {target} ({cols})").collect()
         return _done(session, target, t0, f"no {fmt} files: empty")
-    sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
-    session.sql(f"CREATE OR REPLACE TABLE {target} AS SELECT {sel} FROM {_reader(path, fmt, options)}").collect()
+    _copy(session, _reader(path, fmt, options), have, target, columns, binhex)
     return _done(session, target, t0, f"{fmt} files copied")
+
+
+def remote_query(session, connection: str, database: str, source_table: str, target: str, columns: list) -> dict:
+    """A source table read once through a UC connection's remote_query (SELECT * of it, on the session's SQL
+    warehouse) into `target`, typed as the source's like files(): the source's values arrive typed, and a temporal
+    one goes through its text (a TIME arrives as a timestamp on 1970-01-01: its time of day). source_table: as the
+    source names it, quoted ("public"."orders"). A replay read: no position of its own (the change capture runs
+    first, and its log replays over the rows read)."""
+    t0, target = time.time(), quoted(target)
+    reader = (f"remote_query({_lit(connection)}, database => {_lit(database)}, "
+              f"query => {_lit(f'SELECT * FROM {source_table}')})")
+    _copy(session, reader, _columns_of(session, reader), target, columns)
+    return _done(session, target, t0, f"remote_query through {connection}")
 
 
 def parquet_in_place(session, path: str, target: str) -> dict:
