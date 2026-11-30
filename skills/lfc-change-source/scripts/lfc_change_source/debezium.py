@@ -10,6 +10,9 @@ comes as text. Each function builds SQL from a STRING expression, nothing else: 
 from __future__ import annotations
 
 TEMPORAL = ("date", "timestamp", "timestamptz", "time", "timetz")
+# a value Debezium didn't get (unavailable.value.placeholder's default): SQL Server's large-object column an update
+# left unchanged, in the row before it
+UNAVAILABLE = "__debezium_unavailable_value"
 # a Databricks SQL type -> the temporal kind decode() needs (TIMESTAMP is with a time zone, TIMESTAMP_NTZ without)
 SQL_KIND = {"DATE": "date", "TIMESTAMP": "timestamptz", "TIMESTAMP_NTZ": "timestamp"}
 
