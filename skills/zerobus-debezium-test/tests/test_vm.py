@@ -202,6 +202,7 @@ class ObjectStore(unittest.TestCase):
                          ("crdb1.public", "c.s_snap1", "/t/a=b/schema-1.yaml", ()))   # files: a path may hold "="
         self.assertEqual(src("p=c.s=/t/a=b/x.yaml=shop.1.public"),
                          ("p", "c.s", "/t/a=b/x.yaml", ("shop.1", "public")))          # the last dot splits db.schema
+        self.assertEqual(src("p=c.s=/t/a=b/x.yaml"), ("p", "c.s", "/t/a=b/x.yaml", ()))   # a path's "=", no db part
         for bad in ("p=c.s=/t/x.yaml", "p=c.s=/t/x.yaml=shop", "p=c.s=/t/x.yaml=.public", "p=c.s=/t/x.yaml=shop."):
             self.assertEqual(src(bad)[3], (), bad)
         with self.assertRaises(SystemExit):

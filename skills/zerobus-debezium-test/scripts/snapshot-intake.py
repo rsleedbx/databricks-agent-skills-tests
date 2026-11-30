@@ -35,10 +35,10 @@ def columns(cols: list) -> list:
 
 def source_of(spec: str, rq: bool = True) -> tuple:
     """A --source: (prefix, target, schema.yaml, (database, schema)); for remote_query the last "=" part names the
-    source's database and schema (split at its last dot), so the yaml path may hold "=" in every mode. (db, schema) is
-    () when not given or a part is empty."""
+    source's database and schema (split at its last dot; a part with "/" is the yaml path's), so the yaml path may hold
+    "=" in every mode. (db, schema) is () when not given or a part is empty."""
     src = ()
-    if rq and spec.count("=") >= 3:
+    if rq and spec.count("=") >= 3 and "/" not in spec.rsplit("=", 1)[1]:
         spec, last = spec.rsplit("=", 1)
         db, _, sch = last.rpartition(".")
         src = (db, sch) if db and sch else ()
