@@ -204,49 +204,46 @@ class ObjectStore(unittest.TestCase):
         self.assertNotIn("AZURE", went[0])
         self.assertEqual(vm.snap_location(v), f"abfss://c@acct.dfs.core.windows.net/lfc/{n.schema}")
 
-    def test_cleanup_removes_the_external_volumes_files_first(self):
+    def test_cleanup_removes_the_files_through_the_volume_or_says_they_are_left(self):
         from types import SimpleNamespace
         from zerobus_debezium import names
         from lfc_rest import uc
-        n, done, logs = names.of("rlee", "cockroachdb", "shop", 1764400000), [], []
-        api = SimpleNamespace(rm_tree=lambda p, keep=False: done.append(("rm_tree", p, keep)) or 3)
-        v = SimpleNamespace(s=parse(*OBJ), n=n, P="podman", rd="/h", producers=[], sp_id=None, conn=None,
-                            snap_schemas=[], ext_vol=True, exported=True, vol=f"/Volumes/c/{n.schema}/snapshot",
-                            api=api,
-                            go=lambda *a: "0", log=logs.append)
-        old = uc.delete_schema
-        uc.delete_schema = lambda api, name: done.append(("schema", name))
-        try:
-            vm.cleanup(v)
-        finally:
-            uc.delete_schema = old
-        self.assertEqual(done[0], ("rm_tree", v.vol, True))   # the volume's root goes with its schema
-        self.assertEqual(done[1][0], "schema")
-        self.assertTrue(any("3 snapshot file(s) removed" in x for x in logs))
-        self.assertFalse(any("is left" in x for x in logs))
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        for volume, said in ((True, "3 snapshot file(s) removed"), (False, "if anything, is left"),
+                             ("403 PERMISSION_DENIED", "cleanup snapshot files: 403")):
+            done, logs = [], []
 
-    def test_cleanup_epoch_goes_on_when_the_volume_cant_be_looked_up(self):
+            def get(path, volume=volume):
+                if volume is not True:
+                    raise RuntimeError(volume or "404 NOT_FOUND")
+            api = SimpleNamespace(get=get, rm_tree=lambda p, keep=False: done.append(("rm_tree", p, keep)) or 3)
+            v = SimpleNamespace(s=parse(*OBJ), n=n, P="podman", rd="/h", producers=[], sp_id=None, conn=None,
+                                snap_schemas=[], exported=True, vol=f"/Volumes/c/{n.schema}/snapshot", api=api,
+                                go=lambda *a: "0", log=logs.append)
+            old = uc.delete_schema
+            uc.delete_schema = lambda api, name: done.append(("schema", name))
+            try:
+                vm.cleanup(v)
+            finally:
+                uc.delete_schema = old
+            self.assertEqual([d for d in done if d[0] == "rm_tree"],
+                             [("rm_tree", v.vol, True)] if volume is True else [], volume)   # not the volume's root
+            self.assertEqual(done[-1][0], "schema", volume)   # the schemas still dropped
+            self.assertTrue(any(said in x for x in logs), (volume, logs))
+
+    def test_cleanup_epoch_takes_the_runs_snap(self):
         from types import SimpleNamespace
         from zerobus_debezium import destination, names
         n = names.of("rlee", "cockroachdb", "shop", 1764400000)
-
-        def get(path):
-            raise RuntimeError("403 PERMISSION_DENIED")
-        logs = []
-        v = SimpleNamespace(n=n, P="podman", s=parse(*OBJ), api=SimpleNamespace(get=get), log=logs.append,
-                            go=lambda c, i=None: "")
         old = destination.find_principal
         destination.find_principal = lambda api, name: None
         try:
-            vm.leftovers(v)
-            self.assertEqual((v.ext_vol, v.exported), (False, True))   # cleanup says the bucket's files are left
-            self.assertIn("not looked up", logs[0])
-            v.api = SimpleNamespace(get=lambda path: (_ for _ in ()).throw(RuntimeError("404 NOT_FOUND")))
-            vm.leftovers(v)
-            self.assertEqual((v.ext_vol, v.exported), (False, True))   # no volume made: the files may be left
+            for args, exported in ((OBJ, True), (("--engine", "cockroachdb"), False)):
+                v = SimpleNamespace(n=n, P="podman", s=parse(*args), api=None, go=lambda c, i=None: "")
+                vm.leftovers(v)
+                self.assertEqual(v.exported, exported)
         finally:
             destination.find_principal = old
-
 
 if __name__ == "__main__":
     unittest.main()

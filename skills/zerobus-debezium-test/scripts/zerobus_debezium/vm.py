@@ -176,8 +176,7 @@ class Vm:
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
         self.destp = {i: f"{names.SHORT[s.engine]}{i}.public" for i in range(1, s.nsrc + 1)}
         self.sp_id = self.conn = self.view_cols = None
-        self.ext_vol = False   # the snapshot's Volume is external (--snap object_store): its files go before it
-        self.exported = False  # an EXPORT to the store was sent
+        self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         from concurrent.futures import ThreadPoolExecutor
@@ -599,7 +598,6 @@ def brief(v: Vm) -> str:
 def snapshot_phase(v: Vm) -> None:
     s, n = v.s, v.n
     store = object_store(v)
-    v.ext_vol = bool(store)   # before it's made: a CREATE that fails after making it still has its files removed
     v.wh.sql(f"CREATE {'EXTERNAL ' if store else ''}VOLUME {v.T}.{n.volume}"
              + (f" LOCATION '{snap_location(v)}'" if store else "")
              + " COMMENT 'Snapshot as of T, one folder per source table, then one per source'")
@@ -1309,9 +1307,7 @@ def cleanup(v: Vm) -> None:
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
-                     ("snapshot files", lambda: v.ext_vol and v.log(f"cleanup: {v.api.rm_tree(v.vol, keep=True)} "
-                                                                    f"snapshot file(s) removed from "
-                                                                    f"{snap_location(v)}")),
+                     ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
                      ("schemas", lambda: [uc.delete_schema(v.api, f"{v.s.catalog}.{x}") for x in
                                           [n.schema, *v.snap_schemas, *(n.silver_schema(i)
@@ -1321,7 +1317,14 @@ def cleanup(v: Vm) -> None:
         except Exception as x:  # noqa: BLE001 -- the rest are still removed
             v.log(f"cleanup {what}: {str(x)[:200]}")
     v.log(f"cleanup: containers left {left}; principal deleted; connection and schema(s) dropped")
-    if v.exported and not v.ext_vol:   # stopped between the export and the volume: no Files API path to them
+
+
+def store_files(v: Vm) -> None:
+    """--snap object_store's files removed through the external volume, before its schema goes; with no volume over
+    them (the run stopped before it), said to be left. A lookup or delete error: the caller logs it, the rest goes on."""
+    if has_volume(v):
+        v.log(f"cleanup: {v.api.rm_tree(v.vol, keep=True)} snapshot file(s) removed from {snap_location(v)}")
+    else:
         v.log(f"cleanup: no volume over {snap_location(v)}: what EXPORT wrote there, if anything, is left")
 
 
@@ -1372,12 +1375,7 @@ def leftovers(v: Vm) -> None:
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
     v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
-    v.exported = bool(object_store(v))   # it may have: with no volume over them, cleanup says they may be left
-    try:
-        v.ext_vol = v.exported and has_volume(v)   # its files, through the volume
-    except Exception as x:  # noqa: BLE001 -- the rest is still cleaned up; the files are said to be left
-        v.log(f"cleanup: the snapshot volume not looked up ({str(x)[:200]})")
-        v.ext_vol = False
+    v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
 
 
 def main(argv: list[str] | None = None) -> int:
