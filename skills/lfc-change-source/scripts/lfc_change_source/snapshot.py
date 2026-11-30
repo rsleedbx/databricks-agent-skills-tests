@@ -77,9 +77,11 @@ METHODS = {m.name: m for m in (
     Method("object_store", "the source writes its tables straight to cloud object storage with its own credential; "
            "Databricks reads them through a UC external location the workspace and the run's principal can read "
            "(intake.files, or intake.parquet_in_place: no copy)", "lfc_change_source.intake.files", {
-               "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET 's3://' | 'azure-blob://' | 'gs://', no AS OF "
-                                   "(or a changefeed with initial_scan = 'only')", exact=f"EXPORT ... {_AOST}",
-                                   exact_status="to_build"),
+               "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET 'external://<connection>/...' (an external "
+                                   "connection to s3, azure-blob or gs: its credential stays in the database), no AS "
+                                   "OF (or a changefeed with initial_scan = 'only')",
+                                   exact=f"EXPORT ... {_AOST}; read through an external volume on the same folder",
+                                   exact_status="built"),
                "sqlserver": Cell("to_build", "CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase "
                                  "export on): Parquet to Azure Blob / ADLS or S3-compatible storage"),
                "oracle": Cell("to_build", "DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)"),

@@ -71,10 +71,10 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - mysql, exact: FLUSH TABLES WITH READ LOCK (writes stop a moment), then START TRANSACTION WITH CONSISTENT SNAPSHOT at the binlog position: InnoDB keeps undo for that one transaction until the export ends
   - oracle, exact: AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)
 - `object_store`: the source writes its tables straight to cloud object storage with its own credential; Databricks reads them through a UC external location the workspace and the run's principal can read (intake.files, or intake.parquet_in_place: no copy).
-  - cockroachdb: EXPORT INTO PARQUET 's3://' | 'azure-blob://' | 'gs://', no AS OF (or a changefeed with initial_scan = 'only')
+  - cockroachdb: EXPORT INTO PARQUET 'external://<connection>/...' (an external connection to s3, azure-blob or gs: its credential stays in the database), no AS OF (or a changefeed with initial_scan = 'only')
   - sqlserver: CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase export on): Parquet to Azure Blob / ADLS or S3-compatible storage
   - oracle: DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)
-  - cockroachdb, exact: EXPORT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends
+  - cockroachdb, exact: EXPORT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends; read through an external volume on the same folder
   - yugabytedb, postgres, mysql, db2, informix: no export to object storage in this engine as run here (self-managed); use volume
 - `qbc`: a Lakeflow Connect query-based pipeline through a UC connection, each table read once (SCD type 1, no cursor).
   - postgres: a pipeline through the engine's own connection type

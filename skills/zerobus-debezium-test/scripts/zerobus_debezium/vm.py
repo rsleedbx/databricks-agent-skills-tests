@@ -4,11 +4,14 @@ the shell's claims, round by round. CockroachDB with SILVER=merge so far; the ot
 the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
-        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md]
+        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
+        [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
 Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
-of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME); bronze (cdc_log), a service principal and its grants
+of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME; --snap files: on the node, copied off the VM into a Volume; --snap
+object_store: to cloud storage through a CockroachDB external connection made from a file on the VM, read through an
+external volume on the same folder); bronze (cdc_log), a service principal and its grants
 (zerobus_debezium.destination); a Debezium Server per source from T (lfc_change_source.producer.DebeziumServer, the
 OAuth secret written on the VM from a 0600 file there); round 1; the snapshot in a Volume, the schema through a UC
 connection, the snapshot contract (snapshot-intake.py); silver a schema a source (flowthrough.step: MERGE and
@@ -173,6 +176,7 @@ class Vm:
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
         self.destp = {i: f"{names.SHORT[s.engine]}{i}.public" for i in range(1, s.nsrc + 1)}
         self.sp_id = self.conn = self.view_cols = None
+        self.ext_vol = False   # the snapshot's Volume is external (--snap object_store): its files go before it
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         from concurrent.futures import ThreadPoolExecutor
@@ -300,9 +304,13 @@ def make_source(v: Vm) -> None:
 # --- the snapshot as of T: EXPORT INTO PARQUET, AS OF SYSTEM TIME, copied off the VM ----------------------------------
 @tracing.traced()
 def export_snapshot(v: Vm) -> None:
-    """Every table of every source as of its T into <work>/snap/<table>/<destination prefix>/ (silver's layout).
-    DECIMAL goes out as STRING: v25.4.13 writes DECIMAL as BYTE_ARRAY filled with the number's text."""
-    t0 = time.time()
+    """Every table of every source as of its T in silver's layout, <table>/<destination prefix>/: --snap files into
+    <work>/snap/ (nodelocal on the node, copied off the VM), --snap object_store straight to <snap-store>/<run
+    schema>/ (the external connection's bucket; the Volume over it comes later). DECIMAL goes out as STRING: v25.4.13
+    writes DECIMAL as BYTE_ARRAY filled with the number's text."""
+    t0, store = time.time(), object_store(v)
+    if store:
+        make_store(v)
     for db in v.dbs:
         v.use(db.i)
         cols = v.src(f"""SELECT table_name, string_agg(CASE WHEN data_type = 'numeric' THEN quote_ident(column_name)
@@ -312,7 +320,8 @@ def export_snapshot(v: Vm) -> None:
         stmts = []
         for x in cols.splitlines()[1:]:
             t, c = (unq(p) for p in x.split("\t", 1))
-            stmts.append(f"EXPORT INTO PARQUET 'nodelocal://self/snap/{db.i}/{t}' FROM SELECT {c} FROM "
+            to = f"{store}/{t}/{v.destp[db.i]}" if store else f"nodelocal://self/snap/{db.i}/{t}"
+            stmts.append(f"EXPORT INTO PARQUET '{to}' FROM SELECT {c} FROM "
                          f"{db.database}.\"{t}\" AS OF SYSTEM TIME '{db.t_hlc}';\n")
         if len(stmts) != len(v.tables):
             raise Stop(f"column lists for EXPORT in {db.database}: {len(stmts)} of {len(v.tables)}")
@@ -321,6 +330,9 @@ def export_snapshot(v: Vm) -> None:
         except (RuntimeError, OSError) as x:
             raise Stop(f"EXPORT in {db.database} failed: {str(x)[:200]}") from None
     v.use(1)
+    if store:
+        v.snap_s = int(time.time() - t0)
+        return
     raw = v.go(f"{v.P} exec {v.n.source} sh -c 'mkdir -p /cockroach/cockroach-data/extern/snap && "
                f"tar -C /cockroach/cockroach-data/extern/snap -cf - . | base64 -w0'")
     snap = v.file("snap")
@@ -335,6 +347,33 @@ def export_snapshot(v: Vm) -> None:
             with open(os.path.join(d, f), "wb") as out:
                 out.write(tf.extractfile(m).read())
     v.snap_s = int(time.time() - t0)
+
+
+STORE = "lfc_snap"   # the source's external connection to --snap object_store's bucket
+
+
+def object_store(v: Vm) -> str:
+    """--snap object_store: the run's folder as CockroachDB writes it (external://<STORE>/<run schema>), else ""."""
+    return f"external://{STORE}/{v.n.schema}" if v.s.snap == "object_store" else ""
+
+
+def make_store(v: Vm) -> None:
+    """The source's external connection STORE from --snap-store-file, read on the VM: the URI and its credential go
+    from the file into the database on stdin, never on a command line or here. What the database says goes to stderr
+    (a failure's reason), any URI in it cut at its '?'."""
+    f = shlex.quote(v.s.snap_store_file)
+    try:
+        v.go(f"set -o pipefail; test -r {f} || {{ echo 'no readable {v.s.snap_store_file} on the VM' >&2; exit 3; }}; "
+             f"grep -qE '^(azure-blob|azure|s3|gs)://' {f} || {{ echo 'not an azure-blob://, s3:// or gs:// URI' >&2; "
+             f"exit 3; }}; {{ printf \"CREATE EXTERNAL CONNECTION {STORE} AS '\"; tr -d \"\\n'\" < {f}; "
+             f"printf \"';\\n\"; }} | {v.r.client()} 2>&1 | sed -E 's/[?][^ ]*/?.../g' >&2")
+    except (RuntimeError, OSError) as x:
+        raise Stop(f"--snap-store-file: {str(x)[:300]}") from None
+
+
+def snap_location(v: Vm) -> str:
+    """The same folder as Databricks reads it (<snap-location>/<run schema>)."""
+    return f"{v.s.snap_location.rstrip('/')}/{v.n.schema}"
 
 
 def unq(x: str) -> str:
@@ -543,11 +582,19 @@ def brief(v: Vm) -> str:
 @tracing.traced()
 def snapshot_phase(v: Vm) -> None:
     s, n = v.s, v.n
-    v.wh.sql(f"CREATE VOLUME {v.T}.{n.volume} COMMENT 'Snapshot as of T, one folder per source table, then one per "
-             f"source'")
-    v.link(f"volume {s.catalog}.{n.schema}.{n.volume}",
+    store = object_store(v)
+    v.wh.sql(f"CREATE {'EXTERNAL ' if store else ''}VOLUME {v.T}.{n.volume}"
+             + (f" LOCATION '{snap_location(v)}'" if store else "")
+             + " COMMENT 'Snapshot as of T, one folder per source table, then one per source'")
+    v.ext_vol = bool(store)
+    v.link(f"volume {s.catalog}.{n.schema}.{n.volume}" + (f" (external: {snap_location(v)})" if store else ""),
            f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
     t0, local = time.time(), {}
+    if store:   # CockroachDB wrote them there: counted where Databricks reads them
+        for r in v.q(f"SELECT path FROM read_files('{v.vol}', format => 'binaryFile', recursiveFileLookup => true, "
+                     f"pathGlobFilter => '*.parquet')"):
+            k = "/".join(str(r[0]).rstrip("/").split("/")[-3:-1])
+            local[k] = local.get(k, 0) + 1
     snap = v.file("snap")
     for root, _, files in os.walk(snap):
         for f in files:
@@ -564,11 +611,14 @@ def snapshot_phase(v: Vm) -> None:
                if int(k) > 0 and f"{t}/{v.destp[i]}" not in local]
     nvol = int(v.one(f"SELECT COUNT(*) FROM read_files('{v.vol}', format => 'binaryFile', recursiveFileLookup => true, "
                      f"pathGlobFilter => '*.parquet')") or 0) if nlocal else 0
+    how = (f"EXPORT INTO PARQUET '{store}/...' ... AS OF SYSTEM TIME, read through an external volume on "
+           f"{snap_location(v)}" if store else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
-            f"the tables as of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME), {nlocal} parquet files in {v.vol} "
+            f"the tables as of T ({how}), {nlocal} parquet files in {v.vol} "
             f"(snapshot {v.snap_s}s, upload {v.up_s}s)" if not nofiles and nvol == nlocal else
             f"tables with rows but no parquet file: {' '.join(nofiles[:5]) or 'none'}; files here {nlocal}, "
-            f"in the volume {nvol}")
+            f"in the volume {nvol}" + (f" (--snap-store and --snap-location the same folder? {store} read as "
+                                      f"{snap_location(v)})" if store else ""))
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
                    f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}"}}\n' for db in v.dbs)
     v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
@@ -1242,6 +1292,8 @@ def cleanup(v: Vm) -> None:
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
+                     ("snapshot files", lambda: v.ext_vol and v.log(f"cleanup: {v.api.rm_tree(v.vol)} snapshot "
+                                                                    f"file(s) removed from {snap_location(v)}")),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
                      ("schemas", lambda: [uc.delete_schema(v.api, f"{v.s.catalog}.{x}") for x in
                                           [n.schema, *v.snap_schemas, *(n.silver_schema(i)
@@ -1251,6 +1303,8 @@ def cleanup(v: Vm) -> None:
         except Exception as x:  # noqa: BLE001 -- the rest are still removed
             v.log(f"cleanup {what}: {str(x)[:200]}")
     v.log(f"cleanup: containers left {left}; principal deleted; connection and schema(s) dropped")
+    if object_store(v) and not v.ext_vol:   # stopped between the export and the volume: no Files API path to them
+        v.log(f"cleanup: no volume was made over {snap_location(v)}: what EXPORT wrote there is left")
 
 
 def report(v: Vm) -> str:
@@ -1292,7 +1346,7 @@ def stopped(signum, frame):
 
 def leftovers(v: Vm) -> None:
     """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection
-    and its schemas (cleanup drops what isn't there quietly)."""
+    and its schemas, and --snap object_store's files (cleanup drops what isn't there quietly)."""
     n = v.n
     got = v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E '^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' "
                f"|| true")
@@ -1300,6 +1354,7 @@ def leftovers(v: Vm) -> None:
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
     v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
+    v.ext_vol = v.s.snap == "object_store"   # its files, through the volume (none there: 0 removed)
 
 
 def main(argv: list[str] | None = None) -> int:

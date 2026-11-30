@@ -135,6 +135,10 @@ export SP_CLIENT_ID=<application id> SP_SECRET_FILE=<file with its OAuth secret>
 C=/tmp/dbz-$(date +%s).sh; cp scripts/debezium-zerobus.sh $C && OUT=/tmp/dbz-result.md bash $C
 ```
 
+## CockroachDB's snapshot straight to cloud storage
+
+`python -m zerobus_debezium.vm --snap object_store`: CockroachDB exports to a bucket through an external connection made from a 0600 file on the VM, and Databricks reads the files through an external volume, with no copy off the VM. Built, not run yet. What it needs and what it does: [references/object-store.md](references/object-store.md).
+
 ## Debezium inside a workspace: two notebooks
 
 Debezium Server with its Zerobus sink as a notebook's child process ([notebooks/debezium-server-zerobus.py](notebooks/debezium-server-zerobus.py)), or Debezium's embedded engine through pydbzengine with Spark writing the log ([notebooks/debezium-pydbzengine-append-log.py](notebooks/debezium-pydbzengine-append-log.py)). Both tested as serverless jobs. The Debezium Server one takes `engine`: PostgreSQL, SQL Server, MySQL, Oracle and Db2 all passed the rounds, run from a laptop by the [zerobus_debezium](scripts/zerobus_debezium) package (`python -m zerobus_debezium.run`: each engine's capture setup on a slot database, the change log and service principal, the producer in the workspace). The comparison, the results and what serverless needed: [references/in-workspace.md](references/in-workspace.md).

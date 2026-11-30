@@ -110,6 +110,27 @@ class Rest:
         """A Files API directory's entries (one level): {"path", "is_directory", "file_size", "last_modified", "name"}."""
         return self.pages(f"/api/2.0/fs/directories{quote(directory)}", "contents", limit)
 
+    def rm_tree(self, directory: str, keep: bool = False) -> int:
+        """Delete a directory with its files and subdirectories (Files API: each file, then each directory, deepest
+        first); keep: only what is in it (a scratch folder a rerun starts empty in). How many files; a directory that
+        isn't there: 0."""
+        try:
+            entries = list(self.ls(directory))
+        except Exception as e:   # a missing directory is done; any other error is raised
+            if not_found(e):
+                return 0
+            raise
+        n = 0
+        for e in entries:
+            if e.get("is_directory"):
+                n += self.rm_tree(e["path"].rstrip("/"))
+            else:
+                self.rm(e["path"])
+                n += 1
+        if not keep:
+            self.rmdir(directory)
+        return n
+
     def me(self) -> dict:
         """The signed-in identity (SCIM Me): its "userName" (a user's email, a service principal's application id),
         "id", "displayName"."""

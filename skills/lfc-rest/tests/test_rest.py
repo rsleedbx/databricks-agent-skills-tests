@@ -27,6 +27,27 @@ def test_ls_quotes_the_path():
     assert seen == ["/api/2.0/fs/directories/Volumes/c/s/v/a%20b"]
 
 
+def test_rm_tree_files_then_directories_deepest_first():
+    tree = {"/V/a": [{"path": "/V/a/f1", "is_directory": False}, {"path": "/V/a/b", "is_directory": True}],
+            "/V/a/b": [{"path": "/V/a/b/f2", "is_directory": False}]}
+    done = []
+
+    def do(m, p, q, b, **kw):
+        kind, path = p[len("/api/2.0/fs/"):].split("/", 1)
+        path = "/" + path
+        if m == "GET":
+            if path not in tree:
+                raise RuntimeError("404 NOT_FOUND")
+            return {"contents": tree[path]}
+        done.append((m, kind, path))
+        return {}
+    api = Rest(do)
+    assert api.rm_tree("/V/a") == 2
+    assert done == [("DELETE", "files", "/V/a/f1"), ("DELETE", "files", "/V/a/b/f2"),
+                    ("DELETE", "directories", "/V/a/b"), ("DELETE", "directories", "/V/a")]
+    assert api.rm_tree("/V/gone") == 0
+
+
 def test_poll_until():
     t, n = [0.0], iter([1, 2, 3])
     assert Rest.poll_until(lambda: next(n), lambda r: r == 2, sleep=lambda s: None) == 2
