@@ -16,7 +16,7 @@ what it costs.
     from lfc_change_source import snapshot
     snapshot.check("qbc", "db2")         # "qbc: db2: no query-based connector ..." ("" when it serves it)
     snapshot.default("db2")              # "jdbc": the first of PREFER the engine takes
-    snapshot.METHODS["files"].engines["mysql"].exact   # how an exact read goes, and its cost
+    snapshot.METHODS["volume"].engines["mysql"].exact   # how an exact read goes, and its cost
     print(snapshot.table())              # the methods by engine, as markdown
 
 status (of the replay read; exact_status of the exact one): tested (a recorded run, `ran` names the entry point),
@@ -60,8 +60,8 @@ _MYSQL = ("FLUSH TABLES WITH READ LOCK (writes stop a moment), then START TRANSA
           "binlog position: InnoDB keeps undo for that one transaction until the export ends")
 
 METHODS = {m.name: m for m in (
-    Method("files", "the source exports its tables to files, uploaded to a Volume, copied once into Delta "
-           "(intake.files)", "lfc_change_source.intake.files", {
+    Method("volume", "the source exports its tables to files on its host, uploaded to a UC Volume, copied once into "
+           "Delta (intake.files)", "lfc_change_source.intake.files", {
                "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET, no AS OF", exact=f"EXPORT ... {_AOST}",
                                    exact_status="tested", exact_ran=f"{_SHELL}, {_VM}"),
                "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
@@ -74,6 +74,16 @@ METHODS = {m.name: m for m in (
                               exact_status="to_build"),
                "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", _SHELL),
                "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0", _SHELL)}),
+    Method("object_store", "the source writes its tables straight to cloud object storage with its own credential; "
+           "Databricks reads them through a UC external location the workspace and the run's principal can read "
+           "(intake.files, or intake.parquet_in_place: no copy)", "lfc_change_source.intake.files", {
+               "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET 's3://' | 'azure-blob://' | 'gs://', no AS OF "
+                                   "(or a changefeed with initial_scan = 'only')", exact=f"EXPORT ... {_AOST}",
+                                   exact_status="to_build"),
+               "sqlserver": Cell("to_build", "CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase "
+                                 "export on): Parquet to Azure Blob / ADLS or S3-compatible storage"),
+               "oracle": Cell("to_build", "DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)"),
+           }, "no export to object storage in this engine as run here (self-managed); use volume"),
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
                e: Cell("tested", "a pipeline through the engine's own connection type",
@@ -130,12 +140,12 @@ def read(method: str, engine: str) -> str:
     return "replay" if c.status in ok else "exact" if c.exact and c.exact_status in ok else ""
 
 
-PREFER = ("qbc", "jdbc", "files")   # an engine's default: the first of these it takes (no file leaves the source first)
+PREFER = ("qbc", "jdbc", "volume")   # an engine's default: the first of these it takes (no file leaves the source first)
 
 
 def default(engine: str) -> str:
     """The method a run takes for `engine` when none is chosen; qbc when the engine isn't known."""
-    return next((m for m in PREFER if not check(m, engine)), "files") if engine else "qbc"
+    return next((m for m in PREFER if not check(m, engine)), "volume") if engine else "qbc"
 
 
 def engines(method: str, status: tuple = ("tested", "built")) -> tuple:

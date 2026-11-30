@@ -149,5 +149,5 @@ class SnapshotRegistryTest(unittest.TestCase):
 
     def test_engine_default(self):
         from lfc_routing import routing
-        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s", engine="cockroachdb")), "files")
+        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s", engine="cockroachdb")), "volume")
         self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s")), "qbc")

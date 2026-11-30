@@ -8,11 +8,12 @@ is taken:
   big_fast    big, many      its own, sharded       auto_cdc: flows in a continuous pipeline (setup paid once)
 
 Each table's snapshot also has a method of its own, apart from the transport carrying its changes
-(docs/design-no-full-refresh.md): `qbc` (a query-based pipeline through a UC connection, the default), `transport` (the transport's own: a
-gateway's, a changefeed's initial scan), or `files` (files the customer makes and names, such as a CockroachDB
-changefeed with initial_scan = 'only' into object storage as Parquet, made a Delta table in place with CONVERT TO DELTA). Tables past snapshot_big_bytes
-(10 TB) default to snapshot_big; any table's method can be chosen by name (snapshot_chosen). Whatever the method, the
-snapshot starts after the change capture's own change has landed in the log.
+(docs/design-no-full-refresh.md), one of lfc_change_source.snapshot.METHODS: `qbc` (a query-based pipeline), `jdbc`
+(Spark's jdbc read), `remote_query` (on the SQL warehouse), `volume` (the source's export uploaded to a UC Volume),
+`object_store` (the source writes to cloud storage, read through an external location) or `transport` (a gateway's).
+Unset, it's the engine's default (qbc, else jdbc, else volume). Tables past snapshot_big_bytes (10 TB) take
+snapshot_big; any table's method can be chosen by name (snapshot_chosen). Whatever the method, the snapshot starts
+after the change capture is running (replay: the log's changes from then on replay over it).
 
 A small table leaves its group (shared) for a table of its own (small_slow: view, small_fast: merge_round) when it:
 - needs what only a table of its own gives (Policy.own_table: streaming reads, its own change data feed, time
@@ -86,7 +87,7 @@ class Policy:
     snapshot_method: str = ""                         # how a table's snapshot is taken (SNAPSHOT_METHODS); "":
     #                                                   the engine's default (lfc_change_source.snapshot.default)
     snapshot_big_bytes: int = 10 << 40              # bigger: snapshot_big (a query-based read of 10 TB is slow)
-    snapshot_big: str = ""                            # ... e.g. files, when the customer exports such tables
+    snapshot_big: str = ""                            # ... e.g. object_store, when the source exports them
     snapshot_chosen: dict = field(default_factory=dict)   # {table: method}: chosen instead of by its size
     history: object = ()                              # the tables whose every version is kept: "all", or names
     engine: str = ""                                  # the source's engine: a method it can't take is refused
@@ -129,7 +130,7 @@ def log_for(table: str, snapshot_bytes: int, events_per_s: float, policy: Policy
 
 def snapshot_method(table: str, snapshot_bytes: int, policy: Policy) -> str:
     """How the table's snapshot is taken: chosen by name, else by its size (module doc), else the engine's default
-    (lfc_change_source.snapshot.default: qbc, else jdbc, else files). With policy.engine, a method it can't take is
+    (lfc_change_source.snapshot.default: qbc, else jdbc, else volume). With policy.engine, a method it can't take is
     refused with the reason."""
     m = policy.snapshot_chosen.get(table) or (policy.snapshot_big if snapshot_bytes > policy.snapshot_big_bytes
                                               else policy.snapshot_method) or snapshot_methods.default(policy.engine)

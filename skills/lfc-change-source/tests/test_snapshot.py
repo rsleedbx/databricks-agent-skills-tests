@@ -26,21 +26,21 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(set(SNAPSHOTS) <= set(snapshot.METHODS))
 
     def test_refusals_say_why(self):
-        self.assertEqual(snapshot.check("files", "informix"), "")
+        self.assertEqual(snapshot.check("volume", "informix"), "")
         self.assertIn("no query-based connector", snapshot.check("qbc", "db2"))
         self.assertIn("not built yet", snapshot.check("remote_query", "postgres"))
         with self.assertRaises(ValueError):
             snapshot.check("dump", "postgres")
 
     def test_replay_first_exact_where_only_it_runs(self):
-        self.assertEqual(snapshot.read("files", "postgres"), "replay")
-        self.assertEqual(snapshot.read("files", "cockroachdb"), "exact")   # the runs so far: AS OF SYSTEM TIME
+        self.assertEqual(snapshot.read("volume", "postgres"), "replay")
+        self.assertEqual(snapshot.read("volume", "cockroachdb"), "exact")   # the runs so far: AS OF SYSTEM TIME
         self.assertEqual(snapshot.read("remote_query", "oracle"), "")
 
     def test_defaults(self):
         self.assertEqual(snapshot.default(""), "qbc")
         self.assertEqual({e: snapshot.default(e) for e in snapshot.ENGINES},
-                         {"cockroachdb": "files", "yugabytedb": "files", "postgres": "qbc", "mysql": "qbc",
+                         {"cockroachdb": "volume", "yugabytedb": "volume", "postgres": "qbc", "mysql": "qbc",
                           "sqlserver": "qbc", "oracle": "qbc", "db2": "jdbc", "informix": "jdbc"})
 
     def test_table_has_a_row_a_method(self):
