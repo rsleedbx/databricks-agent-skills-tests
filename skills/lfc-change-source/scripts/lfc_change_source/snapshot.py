@@ -60,8 +60,8 @@ METHODS = {m.name: m for m in (
                "sqlserver": Cell("tested", "replay", "export.py (mssql-python) at the log's last LSN", _SHELL),
                "oracle": Cell("tested", "replay", "export.py (python-oracledb) at the SCN", _SHELL),
                "db2": Cell("tested", "replay", "export.py (ibm-db) at the ASN capture's synch point", _SHELL),
-               "informix": Cell("tested", "replay", "export.py (informix driver); the shell starts Debezium after it (T is "
-                                "0), so no writes during the export until the capture starts first",
+               "informix": Cell("tested", "replay", "export.py (informix driver) once Debezium streams: T is 0, every "
+                                "change replays over it",
                                 _SHELL)}),
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {

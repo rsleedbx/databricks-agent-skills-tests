@@ -388,7 +388,7 @@ class Run:
 
     def position(self, db: Db) -> None:
         e, eng = self.e, engines.get(self.e)
-        if eng.position_sql is None:   # Informix: Debezium's start, after the snapshot
+        if eng.position_sql is None:   # Informix: 0, every change Debezium sends applies
             db.t_ns, db.t_hlc = eng.position_of("")
             return
         conn = self.conn(db)

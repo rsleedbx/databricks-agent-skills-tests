@@ -508,9 +508,22 @@ dump_schema() {
     | sed -E 's/ (ASC|DESC)([,)])/\2/g; s/:::[A-Za-z0-9_]+(\[\])?//g' | (cd "$STATSCHEMA/.." && uv run -q scripts/ddl-to-schema.py --dialect postgres) > "$W/schema-$I.yaml" 2>"$W/schema.err" || return 1
   tsv_of "$W/schema-$I.yaml" > "$W/schema-$I.tsv"
 }
-# MySQL: the snapshot comes after the producers start (take_snapshot, below): its position is T, and Debezium, started
-# first at an earlier one, sends the changes from there (silver orders them by position, so those before T lose)
-if [ "$PHASE" -ge 2 ] && [ "$SOURCE" != mysql ] && [ "$SNAP" = files ]; then
+# export.py (lfc-source-datagen) through the driver: source i's tables, one CSV each, on the host; then the rows at T
+# as the checks render them, from the source's schema (Oracle's names and types differ from the model's)
+export_driver() {
+  local i=$1 EXA
+  EXA=$(case $SOURCE in (mssql) echo "dbo --host mssql --user sa --database $SRC_DB";; (oracle) echo "$SRC_SCHEMA --host oracle --user $SRC_DB --database FREEPDB1";;
+    (db2) echo "$SRC_SCHEMA --host db2 --user db2inst1 --database LFCDB";; (informix) echo "$SRC_DB --host ifx --user informix --server informix";; esac)
+  vm "rm -rf $RD/snap/$i; mkdir -p $RD/snap/$i" && dgrun "$RD/snap/$i" "export.py $DGE ${EXA%% *} --tables $(echo "$TABLES" | tr ' ' ,) --out /out \
+    ${EXA#* } --password-file /pw $DGX" > "$W/export-$i.out" 2>&1 \
+    || { echo "export in $SRC_DB failed: $(tail -3 "$W/export-$i.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
+  dump_schema || { echo "the schema of $SRC_DB: $(head -c 200 "$W/schema.err")"; exit 2; }
+  for t in $TABLES; do msel "$t" --side source --prefix "$MPFX" | src > "$W/snapT-$i-$t.tsv" || { echo "rows at T of $t failed"; exit 2; }; done
+}
+# MySQL and Informix: the snapshot comes after the producers start (below). MySQL's position is T, and Debezium, started
+# first at an earlier one, sends the changes from there (silver orders them by position, so those before T lose).
+# Informix's is 0: every change Debezium sends replays over the snapshot (each key's last wins)
+if [ "$PHASE" -ge 2 ] && [ "$SOURCE" != mysql ] && [ "$SOURCE" != informix ] && [ "$SNAP" = files ]; then
   # the snapshot: every table of every source as of its T, onto the laptop, as <table>/<destination prefix>/ (the
   # layout silver reads: the folder names the source). CockroachDB: EXPORT INTO PARQUET; DECIMAL goes out as STRING
   # because v25.4.13 writes a DECIMAL column as BYTE_ARRAY annotated DECIMAL but filled with the number's text, so
@@ -530,15 +543,7 @@ if [ "$PHASE" -ge 2 ] && [ "$SOURCE" != mysql ] && [ "$SNAP" = files ]; then
         > "$W/export-$i.sql"
       [ "$(wc -l < "$W/export-$i.sql" | tr -d ' ')" = "$(echo "$TABLES" | wc -w | tr -d ' ')" ] || { echo "column lists for EXPORT in $SRC_DB: $(wc -l < "$W/export-$i.sql") of $(echo "$TABLES" | wc -w)"; exit 2; }
       src < "$W/export-$i.sql" > "$W/export-$i.out" 2>&1 || { echo "EXPORT in $SRC_DB failed: $(grep -m1 -i error "$W/export-$i.out" | cut -c1-200)"; exit 2; }
-    elif [ "$SOURCE" = mssql ] || [ "$SOURCE" = oracle ] || [ "$SOURCE" = db2 ] || [ "$SOURCE" = informix ]; then   # export.py (lfc-source-datagen) through the driver: one CSV per table, on the host
-      EXA=$(case $SOURCE in (mssql) echo "dbo --host mssql --user sa --database $SRC_DB";; (oracle) echo "$SRC_SCHEMA --host oracle --user $SRC_DB --database FREEPDB1";;
-        (db2) echo "$SRC_SCHEMA --host db2 --user db2inst1 --database LFCDB";; (informix) echo "$SRC_DB --host ifx --user informix --server informix";; esac)
-      vm "rm -rf $RD/snap/$i; mkdir -p $RD/snap/$i" && dgrun "$RD/snap/$i" "export.py $DGE ${EXA%% *} --tables $(echo "$TABLES" | tr ' ' ,) --out /out \
-        ${EXA#* } --password-file /pw $DGX" > "$W/export-$i.out" 2>&1 \
-        || { echo "export in $SRC_DB failed: $(tail -3 "$W/export-$i.out" | tr '\n' ' ' | cut -c1-300)"; exit 2; }
-      # the rows at T as the checks render them: from the source's schema (Oracle's names and types differ from the model's)
-      dump_schema || { echo "the schema of $SRC_DB: $(head -c 200 "$W/schema.err")"; exit 2; }
-      for t in $TABLES; do msel "$t" --side source --prefix "$MPFX" | src > "$W/snapT-$i-$t.tsv" || { echo "rows at T of $t failed"; exit 2; }; done
+    elif [ "$SOURCE" = mssql ] || [ "$SOURCE" = oracle ] || [ "$SOURCE" = db2 ]; then export_driver "$i"
     else   # \o sends each COPY's output to its own file in the container
       for t in $TABLES; do printf '\\o /tmp/snap/%s/%s.csv\nCOPY (SELECT * FROM %s."%s") TO STDOUT WITH (FORMAT csv, HEADER);\n' "$i" "$t" "$SRC_DB" "$t"; done \
         | { [ "$SOURCE" = yb ] && printf 'SET yb_read_time TO %s;\n' "$T_US"; cat; } > "$W/export-$i.sql"   # PostgreSQL: nothing writes yet
@@ -553,7 +558,7 @@ if [ "$PHASE" -ge 2 ] && [ "$SOURCE" != mysql ] && [ "$SNAP" = files ]; then
     vm "$PODMAN exec $SRCC sh -c 'mkdir -p /cockroach/cockroach-data/extern/snap && tar -C /cockroach/cockroach-data/extern/snap -cf - .'" | tar -xf - -C "$W/raw" || { echo "snapshot copy failed"; exit 2; }
     for i in $(seq 1 "$NSRC"); do for t in $TABLES; do [ -d "$W/raw/$i/$t" ] && mv "$W/raw/$i/$t"/* "$W/snap/$t/${DESTP[$i]}/"; done; done
   else
-    if [ "$SOURCE" = mssql ] || [ "$SOURCE" = oracle ] || [ "$SOURCE" = db2 ] || [ "$SOURCE" = informix ]; then vm "tar -C $RD/snap -cf - ." | tar -xf - -C "$W/raw" || { echo "snapshot copy failed"; exit 2; }
+    if [ "$SOURCE" = mssql ] || [ "$SOURCE" = oracle ] || [ "$SOURCE" = db2 ]; then vm "tar -C $RD/snap -cf - ." | tar -xf - -C "$W/raw" || { echo "snapshot copy failed"; exit 2; }
     else vm "$PODMAN exec $SRCC tar -C /tmp/snap -cf - ." | tar -xf - -C "$W/raw" || { echo "snapshot copy failed"; exit 2; }; fi
     for i in $(seq 1 "$NSRC"); do for t in $TABLES; do mv "$W/raw/$i/$t.csv" "$W/snap/$t/${DESTP[$i]}/"; done; done
   fi
@@ -860,6 +865,16 @@ if [ "$SNAP" = qbc ] && [ "$PHASE" -ge 2 ]; then
   done; use 1
   claim cdc-before-snapshot PASS "Debezium streaming, and a no-op UPDATE of $MT in each source in the log $((SECONDS - T0))s later, before the snapshot"
 fi
+# Informix: the change capture first (streaming), then the export, so a change made while it reads replays over it
+if [ "$SOURCE" = informix ] && [ "$PHASE" -ge 2 ] && [ "$SNAP" = files ]; then
+  streaming_all; T0=$SECONDS
+  echo "producers streaming, $SECONDS s into the run"
+  mkdir -p "$W/snap" "$W/raw"
+  for i in $(seq 1 "$NSRC"); do use "$i"; for t in $TABLES; do mkdir -p "$W/snap/$t/$DEST_PREFIX"; done; export_driver "$i"; done; use 1
+  vm "tar -C $RD/snap -cf - ." | tar -xf - -C "$W/raw" || { echo "snapshot copy failed"; exit 2; }
+  for i in $(seq 1 "$NSRC"); do for t in $TABLES; do mv "$W/raw/$i/$t.csv" "$W/snap/$t/${DESTP[$i]}/"; done; done
+  SNAP_FMT=csv; SNAP_S=$((SECONDS - T0))
+fi
 if [ "$SOURCE" = mysql ] && [ "$PHASE" -ge 2 ]; then
   # the snapshot's position is then at or after where each began
   streaming_all
@@ -1103,7 +1118,7 @@ if [ "$PHASE" -ge 2 ]; then
   NOFILES=$(for i in $(seq 1 "$NSRC"); do awk -F'\t' -v p="${DESTP[$i]}" 'NR == FNR {f[$1]; next} $2 > 0 && !(($1 "/" p) in f) {print $1 "/" p}' "$W/snapfiles.tsv" "$W/counts-$i.tsv"; done | head -5 | tr '\n' ' ')
   NF_VOL=0; [ "$NF_LOCAL" -gt 0 ] && NF_VOL=$(q "SELECT COUNT(*) FROM read_files('$VOL', format => 'binaryFile', recursiveFileLookup => true, pathGlobFilter => '*.$SNAP_FMT')" 2>&1)
   if [ -z "$NOFILES" ] && [ "$NF_VOL" = "$NF_LOCAL" ]; then
-    claim snapshot-in-volume PASS "the tables as of T ($(case $SOURCE in (crdb) echo 'EXPORT INTO PARQUET ... AS OF SYSTEM TIME';; (mysql) echo "START TRANSACTION WITH CONSISTENT SNAPSHOT at binlog $BF:$BP, then SELECT ... INTO OUTFILE";; (pg) echo "COPY ... CSV at the slot's LSN, nothing writing";; (mssql) echo "export.py through mssql-python at the log's LSN, nothing writing";; (oracle) echo "export.py through python-oracledb at the SCN, nothing writing";; (db2) echo "export.py through ibm-db at the ASN synch point, nothing writing";; (informix) echo "export.py through informix-driver before Debezium's start, nothing writing";; (*) echo 'COPY ... CSV under yb_read_time';; esac), one session per source, ${SNAP_S}s), into $VOL/<table>/<source>/ (upload ${UP_S}s): $NF_LOCAL $SNAP_FMT files for $(wc -l < "$W/snapfiles.tsv" | tr -d ' ') table(s) and source(s)$([ "$NT" -le 20 ] && echo ": $(tr '\t\n' '= ' < "$W/snapfiles.tsv")"); a table with no rows may have none"
+    claim snapshot-in-volume PASS "the tables as of T ($(case $SOURCE in (crdb) echo 'EXPORT INTO PARQUET ... AS OF SYSTEM TIME';; (mysql) echo "START TRANSACTION WITH CONSISTENT SNAPSHOT at binlog $BF:$BP, then SELECT ... INTO OUTFILE";; (pg) echo "COPY ... CSV at the slot's LSN, nothing writing";; (mssql) echo "export.py through mssql-python at the log's LSN, nothing writing";; (oracle) echo "export.py through python-oracledb at the SCN, nothing writing";; (db2) echo "export.py through ibm-db at the ASN synch point, nothing writing";; (informix) echo "export.py through informix-driver once Debezium streams: every change it sends replays over the snapshot";; (*) echo 'COPY ... CSV under yb_read_time';; esac), one session per source, ${SNAP_S}s), into $VOL/<table>/<source>/ (upload ${UP_S}s): $NF_LOCAL $SNAP_FMT files for $(wc -l < "$W/snapfiles.tsv" | tr -d ' ') table(s) and source(s)$([ "$NT" -le 20 ] && echo ": $(tr '\t\n' '= ' < "$W/snapfiles.tsv")"); a table with no rows may have none"
   else claim snapshot-in-volume FAIL "tables with rows but no $SNAP_FMT file: ${NOFILES:-none}; files here $NF_LOCAL, in the volume $NF_VOL"; fi
   else mkdir -p "$W/snap"; : > "$W/snapfiles.tsv"; SNAP_FMT=table; fi
   # the sources silver merges: each one's destination prefix, T (its snapshot's sequence) and snapshot format
