@@ -107,3 +107,21 @@ def test_target_catalog_from_the_workspace_default():
     for bad in ("system", ""):
         with pytest.raises(ValueError):
             target_catalog(api(bad))
+
+
+def test_a_dropped_connection_is_retried_on_get_not_on_post():
+    calls = []
+
+    def do(m, p, q, b):
+        calls.append(m)
+        if len(calls) < 3:
+            raise ConnectionError("Remote end closed connection without response")
+        return {"ok": 1}
+
+    api = Rest(do)
+    api._sleep = lambda s: None
+    assert api.get("/api/2.0/pipelines/x") == {"ok": 1} and calls == ["GET"] * 3
+    calls.clear()
+    with pytest.raises(ConnectionError):
+        api.post("/api/2.0/pipelines", {})
+    assert calls == ["POST"]

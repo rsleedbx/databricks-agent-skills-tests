@@ -44,15 +44,30 @@ class Rest:
         return cls(lambda m, p, q, b, **kw: w.api_client.do(m, p, query=q, body=b, **kw), name or w.config.host,
                    w.config.host or "")
 
+    # A dropped connection (RemoteDisconnected, reset) is retried for these methods, which are safe to repeat; a POST
+    # isn't (a create could run twice), so it raises. Waits between tries, in seconds.
+    IDEMPOTENT = frozenset({"GET", "PUT", "PATCH", "DELETE"})
+    CONNECTION_WAITS = (2, 5, 15, 30)
+
     def call(self, method: str, path: str, body=None, **query):
         """The JSON answer. When the SDK gave up retrying, its last answer is raised (the API's own error), not its
-        "Timed out after ..." (seen: clusters list-zones' BadRequest "no associated worker environments", retried)."""
-        try:
-            return self._do(method, path, {k: v for k, v in query.items() if v is not None} or None, body) or {}
-        except TimeoutError as e:
-            if e.__cause__ is not None:
-                raise e.__cause__ from e
-            raise
+        "Timed out after ..." (seen: clusters list-zones' BadRequest "no associated worker environments", retried).
+        A connection error on an idempotent method is retried (CONNECTION_WAITS)."""
+        q = {k: v for k, v in query.items() if v is not None} or None
+        waits = list(self.CONNECTION_WAITS) if method.upper() in self.IDEMPOTENT else []
+        while True:
+            try:
+                return self._do(method, path, q, body) or {}
+            except TimeoutError as e:
+                if e.__cause__ is not None:
+                    raise e.__cause__ from e
+                raise
+            except OSError:  # builtin ConnectionError and requests' ConnectionError are both OSError
+                if not waits:
+                    raise
+                self._sleep(waits.pop(0))
+
+    _sleep = staticmethod(time.sleep)
 
     def get(self, path: str, **query):
         return self.call("GET", path, **query)
