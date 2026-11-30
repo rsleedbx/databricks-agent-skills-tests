@@ -67,6 +67,14 @@ def quote(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
+def log_snapshot_sql(src, at: Position | None = None) -> str:
+    """A source's table as of `at` (None: the latest) from its log's changes alone (a log that starts with the table):
+    each key's last change, deletes dropped; its columns and _op. Every source's snapshot_sql."""
+    names = ", ".join(quote(c) for c in src.columns)
+    return (f"SELECT {names}, '{UPSERT}' AS {OP} FROM ({last_change_sql(src.changes_sql(None, at), list(src.keys))}) "
+            f"WHERE {OP} <> '{DELETE}'")
+
+
 def last_change_sql(changes: str, keys: list[str]) -> str:
     """Each key's last change from a changes_sql: the consumer's reduction, the same for every source."""
     part = ", ".join(quote(k) for k in keys)

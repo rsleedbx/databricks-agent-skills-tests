@@ -77,7 +77,8 @@ def at_position(t, snapshot: str) -> str:
     takes that instead of the snapshot's; else the snapshot. One join of the snapshot, typed as the source's columns,
     with each key's first change. The versions at T are fixed at the first build (a merge doesn't redo them): build
     once the log holds every change up to the read (as the runs do: the read follows a round whose events arrived)."""
-    if not (getattr(t.src, "before", False) and t.position is not None and t.src.keys):
+    if not (getattr(t.src, "before", False) and t.position is not None and t.src.keys
+            and not getattr(t.src, "whole_row", False)):
         return snapshot
     keys = [_q(k) for k in t.src.keys]
     typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())

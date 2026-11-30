@@ -32,17 +32,25 @@ class Moved:
     def __getattr__(self, name):   # columns, keys, seq, destination, fq, position_sql, ...: the new log's
         return getattr(self.new, name)
 
-    def changes_sql(self, after: Position | None, to: Position | None) -> str:
-        """Its changes after `after` up to `to`: from the old log those at or before the cut, from the new log those
-        after it (each part only when the range reaches it)."""
+    def _span(self, what: str, after: Position | None, to: Position | None) -> str:
+        """The two logs' `what` (changes_sql or rows_sql) after `after` up to `to`: from the old log those at or before
+        the cut, from the new log those after it (each part only when the range reaches it)."""
         parts = []
         if after is None or not _le(self.cut, after):            # some of the range is at or before the cut
             hi = to if to is not None and _le(to, self.cut) else self.cut
-            parts.append(self.old.changes_sql(after, hi))
+            parts.append(getattr(self.old, what)(after, hi))
         if to is None or not _le(to, self.cut):                  # some of it is after the cut
             lo = after if after is not None and not _le(after, self.cut) else self.cut
-            parts.append(self.new.changes_sql(lo, to))
+            parts.append(getattr(self.new, what)(lo, to))
         return " UNION ALL ".join(f"SELECT * FROM ({p})" for p in parts)
+
+    def changes_sql(self, after: Position | None, to: Position | None) -> str:
+        """Its changes after `after` up to `to`, across both logs (_span)."""
+        return self._span("changes_sql", after, to)
+
+    def rows_sql(self, after: Position | None, to: Position | None) -> str:
+        """A keyless table's changes of whole rows (CdcLog.rows_sql) across both logs (_span)."""
+        return self._span("rows_sql", after, to)
 
     def before_sql(self, after: Position | None, to: Position | None) -> str:
         """Each key's first event after `after` up to `to` with the row before it (CdcLog.before_sql) across both
@@ -61,7 +69,5 @@ class Moved:
     def snapshot_sql(self, at=None) -> str:
         """The table as of `at` from its two logs alone (no snapshot table): each key's last change across both parts,
         deletes dropped (CdcLog.snapshot_sql's shape)."""
-        from .contract import DELETE, OP, UPSERT, last_change_sql, quote
-        names = ", ".join(quote(c) for c in self.new.columns)
-        return (f"SELECT {names}, '{UPSERT}' AS {OP} FROM ({last_change_sql(self.changes_sql(None, at), list(self.new.keys))}) "
-                f"WHERE {OP} <> '{DELETE}'")
+        from .contract import log_snapshot_sql
+        return log_snapshot_sql(self, at)

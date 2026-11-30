@@ -189,6 +189,33 @@ class FlowThrough(unittest.TestCase):
         self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`a`") for q in seen))   # built from the log
         self.assertFalse(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`b`") for q in seen))  # b stays shared
 
+    def test_a_keyless_table_with_before_images_is_kept_by_its_whole_row(self):   # lfc_change_source.by_row
+        import json
+
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import flowthrough
+        k = CdcLog("pg1", LOG, "h", "pg1.s.h", [], {"id": "INT", "v": "STRING"}, seq="lsn", before=True)
+        appended = {"class": "small_slow", "snapshot": "log", "log": LOG, "shards": 1, "silver": "shared", "group": "0",
+                    "why": "", "method": "append"}   # last round: its inserts appended
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            rows = ([("h", json.dumps(appended), 0, 1000.0)] if q.startswith("SELECT name, route") else
+                    [] if q.startswith(("SELECT target", "SELECT snapshot", "SELECT max(", "DESCRIBE", "SELECT table_name",
+                                        "SELECT destination, count(*)")) or "information_schema" in q else
+                    [(0,)] if q.startswith("SELECT count(*)") else
+                    [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})])
+            return types.SimpleNamespace(collect=lambda: rows)
+        got = flowthrough.step(types.SimpleNamespace(sql=sql), "`c`.`s`", {"h": k}, Position("lsn", "9"),
+                               routing.Policy(LOG), now=1010.0)
+        self.assertEqual(got["routes"], {"merge_round": 1})   # a group can't take it: MERGE, and its route says so
+        self.assertEqual([(m["table"], m["from"], m["to"]) for m in got["moves"]], [("h", "shared", "merge_round")])
+        build = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`h`"))
+        self.assertIn("value:before", build)                  # an update's or a delete's row before
+        self.assertIn("PARTITION BY `id`, `v`", build)        # each row's last change
+        self.assertFalse(any(q.startswith("INSERT INTO `c`.`s`.`h`") for q in seen))
+
     def test_observe_keeps_views_and_recreates_one_when_its_snapshot_is_ready(self):
         from unittest import mock
 

@@ -1,0 +1,69 @@
+# shopnokey: shop (shop.yaml) with a third table, visits, that has no key. With before images (zerobus_debezium.vm
+# --before), model-sql.py --keyless-changes updates and deletes its rows, and silver keeps it by its whole row
+# (lfc_change_source.by_row); else its rows are appended. No gold of its own.
+version: "1.0"
+tables:
+  - name: customers
+    row_count: 5
+    columns:
+      - name: id
+        type: integer
+        not_null: true
+        primary_key: true
+        generation: {distribution: sequential, min_value: 1, unique: true}
+      - name: name
+        type: string
+        not_null: true
+      - name: tier
+        type: string
+        not_null: true
+        generation:
+          values: [bronze, silver, gold]
+  - name: orders
+    row_count: 5
+    load_after: [customers]
+    fk_constraints:
+      - columns: [customer_id]
+        parent_table: customers
+        parent_columns: [id]
+        fk_distribution: uniform
+    columns:
+      - name: id
+        type: integer
+        not_null: true
+        primary_key: true
+        generation: {distribution: sequential, min_value: 1, unique: true}
+      - name: customer_id
+        type: integer
+        not_null: true
+      - name: amount
+        type: decimal
+        precision: 10
+        scale: 2
+        not_null: true
+      - name: status
+        type: string
+        not_null: true
+        generation:
+          values: [placed, shipped]
+  - name: visits
+    row_count: 5
+    load_after: [customers]
+    fk_constraints:
+      - columns: [customer_id]
+        parent_table: customers
+        parent_columns: [id]
+        fk_distribution: uniform
+    columns:
+      - name: customer_id
+        type: integer
+        not_null: true
+      - name: page
+        type: string
+        not_null: true
+        generation:
+          values: [home, cart, help]
+      - name: seconds
+        type: integer
+        not_null: true
+        generation: {distribution: sequential, min_value: 1}
