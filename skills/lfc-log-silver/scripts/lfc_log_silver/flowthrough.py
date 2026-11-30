@@ -84,6 +84,11 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
     silver._drop_kind(session, schema, names, view=kind == "VIEW")
 
 
+def _keyed(sources: dict) -> dict:
+    """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row."""
+    return {n: silver.keyed(s) for n, s in sources.items()}
+
+
 def measure(session, schema: str, sources: dict, now: float | None = None) -> tuple:
     """(now, the last round's state, each table's events in its log, each table's events a second since the last
     round): the first round has no rate yet (0). observed() is the same as a document."""
@@ -106,13 +111,14 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
     by method, the rates, and the views made this round."""
     from lfc_routing import routing
     ready = ready or {}
+    sources = _keyed(sources)
     silver.ensure_state(session, schema)   # empty until step() stores a table: the dashboard reads it from the start
     now, prev, got, rates = measure(session, schema, sources, now)
     plan = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     # a table already pinned (step() gave it its route) is left as it is: its objects and its saved route
     pinned = {n for n in sources if n in prev and prev[n][0].get("why") != "observing"}
-    # a keyless table has no route to decide (always appended) and a view can't pick its rows (no key): observe
-    # leaves it out; the first step builds it from its snapshot at its position, then appends (SKILL.md, FlowThrough)
+    # a keyless table without before images has no route to decide (always appended) and a view can't pick its rows
+    # (no key): observe leaves it out; the first step builds it from its snapshot at its position, then appends (SKILL.md, FlowThrough)
     made = {n: silver.Table(s, "view", snapshot_table=ready.get(n)) for n, s in sources.items()
             if s.keys and n not in pinned and (n not in prev or prev[n][0].get("snapshot_table") != ready.get(n))}
     if made:   # recorded with their snapshot table, so a later one recreates them (silver.renewed)
@@ -137,10 +143,17 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them)."""
     from lfc_change_source import tracing
     from lfc_routing import routing
+    sources = _keyed(sources)
     with tracing.span("measure"):
         now, prev, got, rates = measure(session, schema, sources, now)
     routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
+    for n, t in tables.items():   # a whole-row table: no history (silver.has_history), MERGE where its route can't
+        if getattr(t.src, "whole_row", False):   # take it (method_of); its saved route says so
+            routes[n] = replace(routes[n], history=False)
+            if t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
+                routes[n] = replace(routes[n], silver="merge_changed" if t.only_changed else "merge_round", group="")
+                tables[n] = replace(t, group="")
     first = not prev
     moves, held, fresh = [], [], []
     if not first:
@@ -151,8 +164,9 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 if (old or {}).get("method") != "append":   # its first round as append: what was there goes
                     fresh.append(n)
                 continue
-            if old is None or (old.get("silver"), old.get("group")) != (new["silver"], new["group"]):
-                if (old or {}).get("silver") == "auto_cdc":   # its streaming table belongs to its pipeline: held
+            if old is None or (old.get("silver"), old.get("group")) != (new["silver"], new["group"]) \
+                    or old.get("method") == "append":   # keyless, keyed by its whole row now: built again
+                if (old or {}).get("silver") == "auto_cdc" and old.get("method") != "append":   # its pipeline's: held
                     held.append({"table": n, "to": new["silver"], "why": "leaving AUTO CDC: remove it from its "
                                  "pipeline's list (auto_cdc lists) and let the pipeline drop it first"})
                     routes[n] = replace(routes[n], silver="auto_cdc", group="")
@@ -175,7 +189,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
             "moves": [{"table": n, "from": (o or {}).get("silver"), "to": w["silver"], "why": w.get("why") or "",
                        "takes": [x for _, x in routing.transitions(o or {}, w)]} for n, o, w in moves],
             "held": held, "silver": ran, "auto_cdc": silver.auto_cdc_tables(auto) if auto else [],
-            "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc" for _, o, w in moves)}
+            "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc"
+                                    and (o or {}).get("method") != "append" for _, o, w in moves)}   # appended: no pipeline
 
 
 
@@ -201,9 +216,11 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     extra: step()'s, for a table whose snapshot only the caller knows. {"tables": n, "seconds": s, "trimmed": rows}."""
     from lfc_change_source import land
     t0 = time.time()
+    sources = _keyed(sources)
     prev = load(session, schema)
     # a keyless (append) table isn't checkpointed: its rows are its log's inserts, which the trim would delete
-    names = [n for n in (names or sources) if n in prev and sources[n].keys]
+    # nor one still appended (keyed by its whole row only once step() has rebuilt it)
+    names = [n for n in (names or sources) if n in prev and sources[n].keys and prev[n][0].get("method") != "append"]
     tables = {}
     for n in names:
         r = prev[n][0]
@@ -261,9 +278,11 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     from lfc_routing import routing
 
     from .history import SUFFIX
+    sources = _keyed(sources)
     prev = load(session, schema)
     # pinned only: a table observe() still holds may have no snapshot yet, and its view is recreated without a position
-    names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"]
+    names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"
+             and prev[n][0].get("method") != "append"]   # appended until step() rebuilds it by its whole row
     due: dict = {"compact": {}, "checkpoint": {}}
     skipped = {}
     # a table with a history table counts as history, whichever runner made it (planned's too)
@@ -272,10 +291,13 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         if keys is None:
             skipped[n] = "its source counts no changed keys"
             continue
-        history = (policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
-                   or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased
+        history = silver.has_history(sources[n]) and (
+            policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
+            or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased; a whole-row table keeps none
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
-        if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
+        if what == "compact" and getattr(sources[n], "whole_row", False):   # no key to keep a last of: its log
+            due["checkpoint"][n] = f"compaction due ({why}); keyed by its whole row, so a checkpoint (the log trimmed)"
+        elif what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
             skipped[n] = f"compaction due ({why}), but it reads several logs"
         elif what:
             due[what][n] = why
@@ -313,7 +335,8 @@ def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threa
     by_new: dict = {}
     for n, old, new in moves:
         by_new.setdefault(new["silver"], []).append(n)
-        if old and old.get("silver") == "shared" and new["silver"] != "shared":   # out of its group
+        if old and old.get("silver") == "shared" and new["silver"] != "shared" \
+                and old.get("method") != "append":   # out of its group (an appended table was never in one)
             g = silver._target(schema, silver.SHARED.format(group=old.get("group") or "0"))
             session.sql(f"DELETE FROM {g} WHERE destination = {silver._lit(tables[n].src.destination)}").collect()
     views = by_new.get("view", [])

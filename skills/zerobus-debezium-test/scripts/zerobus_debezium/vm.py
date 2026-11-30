@@ -511,7 +511,8 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     for db in v.dbs:
         v.use(db.i)
         sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
-                     "--manifest", v.file(f"m{n}{part}-{db.i}.json"))
+                     "--manifest", v.file(f"m{n}{part}-{db.i}.json"),
+                     *(["--keyless-changes"] if v.s.before else []))   # silver finds a keyless row by its row before
         try:
             v.src(sql)
         except (RuntimeError, OSError) as x:
@@ -865,8 +866,9 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
             v.last_to[db.i] = to
             if refresh:
                 prev = flowthrough.load(v.wh, sch)
-                silver.build(v.wh, {t: silver.Table(srcs[t], "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
-                                    for t in refresh if srcs[t].keys}, sch, to)
+                keyed = {t: silver.keyed(srcs[t]) for t in refresh}   # a keyless one by its whole row (--before)
+                silver.build(v.wh, {t: silver.Table(k, "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
+                                    for t, k in keyed.items() if k.keys}, sch, to)
         union_views(v)
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
@@ -1190,11 +1192,12 @@ def move(v: Vm) -> None:
 
 @tracing.traced()
 def checkpoint(v: Vm) -> None:
-    """Round 5's end: every keyed table checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
+    """Round 5's end: every keyed table (a keyless one too with --before: keyed by its whole row) checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
     a DEEP CLONE of each silver table, from silver, never the source) and the log trimmed up to it; one more change
     (round 6); the checks; then every table built again from its checkpoint and the log after it."""
     settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
-    keyed = [t for t in v.tables if t in v.keyed]
+    srcs1 = sources(v, 1)   # the tables flowthrough.checkpoint takes: a key, or keyed by the whole row
+    keyed = [t for t in v.tables if t in v.keyed or silver.keyed(srcs1[t]).keys]
     left, made, trimmed = 0, 0, 0
     try:
         for db in v.dbs:

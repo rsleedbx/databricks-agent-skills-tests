@@ -94,24 +94,40 @@ def aligned(session, tables: dict) -> dict:
     return out
 
 
+def keyed(src):
+    """The source as silver keys it: a keyless one whose log carries before images keyed by its whole row
+    (lfc_change_source.by_row), else as it is. Every path that makes a Table from a source calls this first."""
+    from lfc_change_source.by_row import keyed as by_row
+    return by_row(src)
+
+
 def method_of(src, silver_name: str) -> tuple:
-    """(method, only_changed) for a route's silver name; a keyless table's is always append, its rows appended
-    (the one place that decides it)."""
+    """(method, only_changed) for a route's silver name and a keyed() source (the one place that decides it): a
+    keyless table without before images is always append, its inserts appended; one keyed by its whole row takes its
+    route, but MERGE for shared or AUTO CDC (a group matches the landing's stored key, the pipeline the event's)."""
     if not src.keys:
         return "append", False
     method, only = FROM_ROUTE[silver_name]
+    if method in ("shared", "auto_cdc") and getattr(src, "whole_row", False):   # a slow table's route: skip idle rounds
+        return "merge", True
     if method == "shared" and not getattr(src, "shareable", True):   # a moved table reads two logs; a group scans one
         return "merge", False
     return method, only
 
 
 def from_route(src, route, snapshot_table=None, position=None) -> Table:
-    """A Table from a routing.Route: its silver name as a method here (shared: in its route's group). A moved table
-    (two logs) routed shared is kept by MERGE instead (method_of, the same on every path); flowthrough doesn't build
-    moved tables (lfc_log_silver.planned does)."""
+    """A Table from a routing.Route and a source (keyed() here): its silver name as a method here (shared: in its
+    route's group). A moved table (two logs) routed shared is kept by MERGE instead (method_of, the same on every
+    path); flowthrough doesn't build moved tables (lfc_log_silver.planned does)."""
+    src = keyed(src)
     method, only = method_of(src, route.silver)
     return Table(src, method, only, snapshot_table, position, getattr(route, "group", "") or "",
-                 bool(getattr(route, "history", False)) and bool(src.keys))
+                 bool(getattr(route, "history", False)) and has_history(src))
+
+
+def has_history(src) -> bool:
+    """Whether a source's table can keep its versions (history.py): a key that isn't its whole row."""
+    return bool(src.keys) and not getattr(src, "whole_row", False)
 
 
 def _q(name: str) -> str:

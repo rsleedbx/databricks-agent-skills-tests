@@ -7,7 +7,7 @@
   - Round 2: two updates of one row, a delete and reinsert, and a reinsert of the key deleted in round 1.
   - Round 3: an insert and two updates, then, after the producer restarts, one more update.
 - **Tables whose key is all foreign keys** get the updates only.
-- **Tables without a key** (TPC-B's `history`) get inserts only. Silver keeps them append-only and compares them as a multiset.
+- **Tables without a key** (TPC-B's `history`, `shopnokey`'s `visits`) get inserts only. Silver keeps them append-only and compares them as a multiset. With before images (`zerobus_debezium.vm --before`), `model-sql.py --keyless-changes` also updates and deletes their rows, each named by one column's value, and silver keeps them by their whole row.
 - **Round 4** adds `lfc_r4 VARCHAR(20) NOT NULL DEFAULT 'none'` to the first table with a key.
 - **Round 5** retypes that model's first non-key decimal column (two more digits; else an integer becomes `BIGINT`, but not on CockroachDB, where `INT` is already 8 bytes). It drops another column that isn't a key, a foreign key or named in the gold file.
 

@@ -32,7 +32,11 @@ The workload, generic over keys and foreign keys:
     round 2: two updates of the first row, delete and reinsert key 1, reinsert key 3 (deleted in round 1)
     round 3: insert key 4, two updates of key 2; --part after (once the producer is restarted): update key 4
     round 6 (after a checkpoint, on the model's columns rounds 4 and 5 leave alone): update key 2, delete key 4
-  - a table whose key is all foreign keys gets the updates only; a table without a key gets inserts only (append-only).
+  - a table whose key is all foreign keys gets the updates only; a table without a key gets inserts only (append-only),
+    rows 1 and 2 in round 1, 3 in round 2, 4 in round 3, 5 in round 6. With --keyless-changes (its log's events carry
+    the row before, so silver can find a changed row: lfc_change_source.by_row) it also gets round 2: an update of
+    row 1 and a delete of row 2; round 3 after: an update of row 3; round 6: a delete of row 4. A row is named by its
+    first column that isn't a foreign key, binary or the updated column, as its insert set it.
   Round 4 adds lfc_r4 (VARCHAR(20) NOT NULL DEFAULT 'none') to the first table with a key, then sets it on one row.
   Round 5 retypes the first non-key decimal column (two more digits; else an integer becomes BIGINT, but not on
   CockroachDB, whose INT is already 8 bytes), drops another column of that table (not a key, a foreign key, nor named in
@@ -190,8 +194,8 @@ def literal(c, v):
 
 
 class Rounds:
-    def __init__(self, m, prefix, state):
-        self.m, self.p = m, prefix
+    def __init__(self, m, prefix, state, keyless_changes=False):
+        self.m, self.p, self.keyless_changes = m, prefix, keyless_changes
         self.base, self.firsts = {}, {}
         for line in (open(state).read().splitlines() if state else []):
             f = [x.strip() for x in line.split("\t")]
@@ -225,6 +229,16 @@ class Rounds:
             return " AND ".join(f"{qi(k)} = {self.firstlit(t, k)}" for k in self.m.t[t]["keys"])
         ks = ", ".join(qi(k) for k in self.m.t[t]["keys"])
         return f"({ks}) IN (SELECT {ks} FROM {self.tbl(t)} ORDER BY {ks} LIMIT 1)"
+
+    def row(self, t, n, rnd):
+        """A keyless table's row n inserted in round rnd (insert's values), by its first column that isn't a foreign
+        key, binary or the updated one (else the updated one, before any update)."""
+        d = self.m.t[t]
+        c = next((c for c in d["cols"] if c["name"] not in d["fkc"] and c is not d["upd"] and ctype(c) != "binary"),
+                 d["upd"])
+        if c is None:
+            raise SystemExit(f"{t}: no column to name a keyless row by")
+        return f"{qi(c['name'])} = {value(c, n * 10 + rnd)}"
 
     def at(self, t, n):
         return " AND ".join(f"{qi(k)} = {self.keylit(t, k, n)}" for k in self.m.t[t]["free"])
@@ -272,9 +286,14 @@ class Rounds:
             ins = bool(d["keys"]) and bool(d["free"])
             upd = bool(d["keys"]) and d["upd"] is not None
             s = []
-            if not d["keys"]:   # append-only
+            if not d["keys"]:   # append-only, unless --keyless-changes
                 s = {1: [1, 2], 2: [3], 3: [4] if part == "before" else [], 6: [5]}[rnd]
                 out += [(t, self.insert(t, n, rnd), "create") for n in s]
+                ch = {2: [("update", 1, 1), ("delete", 2, 1)], 3: [("update", 3, 2)] if part == "after" else [],
+                      6: [("delete", 4, 3)]}.get(rnd, []) if self.keyless_changes and d["upd"] is not None else []
+                for op, n, r in ch:   # (op, row n, the round that inserted it)
+                    out.append((t, self.update(t, self.row(t, n, r), 5000 + 100 * rnd + n) if op == "update" else
+                                f"DELETE FROM {self.tbl(t)} WHERE {self.row(t, n, r)};", op))
                 continue
             if rnd == 1:
                 s = [("create", n) for n in (1, 2, 3)] if ins else []
@@ -329,7 +348,7 @@ def add(a, b):
 
 
 def cmd_round(m, a):
-    r = Rounds(m, a.prefix, a.state)
+    r = Rounds(m, a.prefix, a.state, a.keyless_changes)
     exp = {}
     for n in (x for x in (1, 2, 3, 6) if x <= a.n):   # rounds 4 and 5 are alter's
         add(exp, count(r.plan(n, "before")))
@@ -345,7 +364,7 @@ def first_keyed(m):
 
 
 def cmd_alter(m, a):
-    r = Rounds(m, a.prefix, a.state)   # the state's first rows, for the dialects that name a row by literals
+    r = Rounds(m, a.prefix, a.state, a.keyless_changes)   # the state's first rows, for the dialects that name a row by literals
     gold = set(re.findall(r"\w+", open(a.gold).read())) if a.gold else set()
     if a.n == 4:
         t = first_keyed(m)
@@ -511,7 +530,7 @@ def cmd_digest(m, a):
 
 
 def cmd_state(m, a):
-    r = Rounds(m, a.prefix, None)
+    r = Rounds(m, a.prefix, None, a.keyless_changes)
     if DIALECT not in LITERAL_FIRST:
         parts = [f"SELECT '{t}' AS tbl, '{k}' AS col, COALESCE(MAX({qi(k)}), 0)::TEXT AS mx FROM {r.tbl(t)}"
                  for t in m.order for k in m.t[t]["free"] if ctype(m.col(t, k)) in INTS]
@@ -572,6 +591,8 @@ def main():
     ap.add_argument("--state")
     ap.add_argument("--part", default="before")
     ap.add_argument("--manifest")
+    ap.add_argument("--keyless-changes", action="store_true",
+                    help="round: a table without a key gets updates and deletes too (its log carries before images)")
     ap.add_argument("--gold")
     ap.add_argument("--side", default="source", choices=["source", "databricks"])
     ap.add_argument("--dialect", default="pg", choices=["pg", "crdb", "mysql", "mssql", "oracle", "db2", "informix"])

@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import debezium
-from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, last_change_sql, quote
+from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, log_snapshot_sql, quote
 
 # the event field that orders a source's changes, as a BIGINT (moved from zerobus-debezium-test's silver generator)
 SEQUENCES = {
@@ -171,10 +171,7 @@ class CdcLog:
         """The table as of `at` (None: the latest) from the log's changes alone (a log that starts with the table:
         each key's last change, deletes dropped). The log carries changes only: a snapshot is a table of its own, and
         silver combines the two (lfc-log-silver combine)."""
-        names = ", ".join(quote(c) for c in self.columns)
-        changes = self.changes_sql(None, at)
-        return (f"SELECT {names}, '{UPSERT}' AS {OP} FROM ({last_change_sql(changes, self.keys)}) "
-                f"WHERE {OP} <> '{DELETE}'")
+        return log_snapshot_sql(self, at)
 
     def _where(self, after: Position | None, to: Position | None) -> str:
         seq = SEQUENCES[self.seq]
@@ -192,13 +189,30 @@ class CdcLog:
                 f"AS _event FROM {self.fq} "
                 f"WHERE {self._where(after, to)} AND operation = 'create'")
 
+    def _before_cols(self) -> str:
+        """Each column from the event's row before the change (value:before), typed as column_exprs types value:after."""
+        return ", ".join(e.replace(self.ROW, "value:before") for e in self.column_exprs())
+
+    def rows_sql(self, after: Position | None, to: Position | None) -> str:
+        """A keyless table's events after `after` up to `to` as changes of whole rows (lfc_change_source.by_row): an
+        insert's row upserted, a delete's row before it deleted, an update both, the delete first at its position (a
+        no-op update leaves its row); an event with no row after (a truncate) upserts nothing. Needs before images (`before`): without one an update or delete can't name its
+        row, so none is given for it. changes_sql's columns."""
+        seq = SEQUENCES[self.seq]
+        where = self._where(after, to)
+        return (f"SELECT {self._cols()}, '{UPSERT}' AS {OP}, named_struct('v', {seq}, 'o', 1) AS {SEQ} FROM {self.fq} "
+                f"WHERE {where} AND operation <> 'delete' AND {self.ROW} IS NOT NULL AND NOT is_variant_null({self.ROW}) "
+                f"UNION ALL SELECT {self._before_cols()}, '{DELETE}' AS {OP}, "
+                f"named_struct('v', {seq}, 'o', 0) AS {SEQ} FROM {self.fq} WHERE {where} AND operation <> 'create' AND "
+                "value:before IS NOT NULL AND NOT is_variant_null(value:before)")
+
     def before_sql(self, after: Position | None, to: Position | None) -> str:
         """Each key's first event after `after` up to `to`, with the row before it (value:before, typed as the
         columns are from value:after) and _was: 1 the key had that row at `after`, 0 it had none (a create), NULL not
         known (no before image). A replay snapshot read after `after` holds a key changed since at its later value;
         this is its row at `after`."""
         seq = SEQUENCES[self.seq]
-        cols = ", ".join(e.replace(self.ROW, "value:before") for e in self.column_exprs())
+        cols = self._before_cols()
         keys = ", ".join(quote(k) for k in self.keys)
         was = ("CASE WHEN operation = 'create' THEN 0 WHEN value:before IS NOT NULL AND NOT "
                "is_variant_null(value:before) THEN 1 END")
@@ -230,7 +244,10 @@ class CdcLog:
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)
         cut = f" AND {SEQUENCES[self.seq]} > {lo}" if lo is not None else ""
-        rows = session.sql(f"SELECT count(*), count(DISTINCT to_json(key)) FROM {self.fq} "
+        # keyless: each distinct row an event leaves (a delete's: the row before it); an update's row before isn't counted
+        what = ("to_json(key)" if self.keys else
+                f"to_json(CASE WHEN operation = 'delete' THEN value:before ELSE {self.ROW} END)")
+        rows = session.sql(f"SELECT count(*), count(DISTINCT {what}) FROM {self.fq} "
                            f"WHERE destination = '{self.destination}' AND {EVENT}{cut}").collect()
         return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)
 

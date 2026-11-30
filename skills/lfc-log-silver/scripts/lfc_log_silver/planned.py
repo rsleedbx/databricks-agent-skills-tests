@@ -39,7 +39,7 @@ def tables(plan_rows: list, snaps: dict, source_of, kind: str = "gateway_cursor"
     from lfc_change_source.contract import Position
     out = {}
     for r in plan_rows:
-        src = source_of(r["tbl"], r.get("log"))
+        src = silver.keyed(source_of(r["tbl"], r.get("log")))
         method, only = silver.method_of(src, r.get("cell") or "view")   # a moved table: never shared
         s = snaps.get(r["tbl"]) or {}
         pos = s.get("position")
@@ -47,7 +47,7 @@ def tables(plan_rows: list, snaps: dict, source_of, kind: str = "gateway_cursor"
                                      position=Position(kind, str(pos)) if pos not in (None, "") else None,
                                      group=_group(src.fq) + "_" + (fams or {}).get(src.destination, "ct")
                                      if method == "shared" else "",
-                                     history=history and bool(src.keys))
+                                     history=history and silver.has_history(src))
     return out
 
 
