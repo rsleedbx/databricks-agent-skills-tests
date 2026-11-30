@@ -1010,6 +1010,7 @@ def trace(v: Vm, step: str) -> None:
         put += [(f"_schema/sources/{v.destp[db.i]}/schema.yaml", f"schema-{db.i}.yaml") for db in v.dbs]
         for to, frm in put:
             v.upload(f"{v.vol}/{to}", open(v.file(frm), "rb").read())
+        v.api.mkdir(f"{v.vol}/_schema/tables")   # there before a table evolves, as the shell makes it (a reader lists it)
         for f in CODE:
             v.upload(f"{v.vol}/_pipeline/{step}/{os.path.basename(os.path.dirname(f))}/{os.path.basename(f)}",
                      open(f, "rb").read())
