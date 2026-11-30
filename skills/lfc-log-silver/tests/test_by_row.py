@@ -122,6 +122,8 @@ class Refused(unittest.TestCase):
         self.assertIs(keyed(wrapped), wrapped)
         doc = CdcLog("d", "l", "k", "d.public.k", [], {"a": "INT", "j": "VARIANT"}, before=True)
         self.assertIs(keyed(doc), doc)
+        moved = Moved(source(), wrapped, Position("ts_ns", "140"))   # a Moved whose part adds changes of its own
+        self.assertIs(keyed(moved), moved)
 
     def test_keyed_once(self):
         src = keyed(source())

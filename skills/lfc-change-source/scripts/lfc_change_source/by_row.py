@@ -30,7 +30,10 @@ class ByRow:
         if src.keys:
             raise ValueError(f"ByRow: {src.destination} has a key ({', '.join(src.keys)})")
         self.src = src
-        self.keys = list(src.columns)
+
+    @property
+    def keys(self) -> list:   # every column, as the source has them now
+        return list(self.src.columns)
 
     def __getattr__(self, name):   # columns, seq, destination, fq, position_sql, watermark, stats, ...: the source's
         if name == "src":          # not set yet (a copy made without __init__): no lookup through it
@@ -56,7 +59,8 @@ def keyed(src):
     in UNKEYABLE stays as it is."""
     if src.keys or getattr(src, "whole_row", False) or not getattr(src, "before", False):
         return src
-    if not callable(getattr(type(src), "rows_sql", None)):
+    parts = [src] + [p for p in (getattr(src, "old", None), getattr(src, "new", None)) if p is not None]   # a Moved's
+    if not all(callable(getattr(type(p), "rows_sql", None)) for p in parts):
         return src
     if any(str(t).strip().upper().startswith(UNKEYABLE) for t in src.columns.values()):
         return src

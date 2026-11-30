@@ -186,7 +186,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
             "moves": [{"table": n, "from": (o or {}).get("silver"), "to": w["silver"], "why": w.get("why") or "",
                        "takes": [x for _, x in routing.transitions(o or {}, w)]} for n, o, w in moves],
             "held": held, "silver": ran, "auto_cdc": silver.auto_cdc_tables(auto) if auto else [],
-            "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc" for _, o, w in moves)}
+            "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc"
+                                    and (o or {}).get("method") != "append" for _, o, w in moves)}   # appended: no pipeline
 
 
 
@@ -290,8 +291,8 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
         if what == "compact" and sources[n].fq.lstrip().startswith("("):   # several logs: no one table to compact
             skipped[n] = f"compaction due ({why}), but it reads several logs"
-        elif what == "compact" and getattr(sources[n], "whole_row", False):   # its events have no key to keep a last of
-            skipped[n] = f"compaction due ({why}), but it is keyed by its whole row"
+        elif what == "compact" and getattr(sources[n], "whole_row", False):   # no key to keep a last of: its log
+            due["checkpoint"][n] = f"compaction due ({why}); keyed by its whole row, so a checkpoint (the log trimmed)"
         elif what:
             due[what][n] = why
     compacted = 0

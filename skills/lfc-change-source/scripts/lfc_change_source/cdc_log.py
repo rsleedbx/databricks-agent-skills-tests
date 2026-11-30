@@ -243,8 +243,9 @@ class CdcLog:
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)
         cut = f" AND {SEQUENCES[self.seq]} > {lo}" if lo is not None else ""
-        # keyless: each distinct row changed, its row after (its row before for a delete)
-        what = "to_json(key)" if self.keys else "to_json(COALESCE(value:after, value:before))"
+        # keyless: each distinct row an event leaves (a delete's: the row before it); an update's row before isn't counted
+        what = ("to_json(key)" if self.keys else
+                f"to_json(CASE WHEN operation = 'delete' THEN value:before ELSE {self.ROW} END)")
         rows = session.sql(f"SELECT count(*), count(DISTINCT {what}) FROM {self.fq} "
                            f"WHERE destination = '{self.destination}' AND {EVENT}{cut}").collect()
         return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)

@@ -216,6 +216,7 @@ class FlowThrough(unittest.TestCase):
         self.assertIn("PARTITION BY `id`, `v`", build)        # each row's last change
         self.assertFalse(any(q.startswith("INSERT INTO `c`.`s`.`h`") for q in seen))
         self.assertFalse(any("_shared_" in q for q in seen))   # an appended table was never in its route's group
+        self.assertFalse(got["auto_cdc_changed"])
 
     def test_observe_keeps_views_and_recreates_one_when_its_snapshot_is_ready(self):
         from unittest import mock
