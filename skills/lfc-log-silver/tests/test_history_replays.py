@@ -133,15 +133,20 @@ class BeforeImages(unittest.TestCase):
         cls.s.sql("CREATE OR REPLACE TEMP VIEW snap AS SELECT * FROM VALUES " +
                   ", ".join(f"({i}, '{v}')" for i, v in READ) + " AS t(id, v)")
 
-    def built(self, before):
+    def built(self, before, to="500"):
         from lfc_change_source.cdc_log import CdcLog
         src = CdcLog("d", "dlog", "t", "d.public.t", ["id"], {"id": "INT", "v": "STRING"}, before=before)
-        self.s.sql(history.build_sql(Snap(src, Position("ts_ns", "100")), "h_b", Position("ts_ns", "500")).replace(
+        self.s.sql(history.build_sql(Snap(src, Position("ts_ns", "100")), "h_b", Position("ts_ns", to)).replace(
             "CREATE OR REPLACE TABLE", "CREATE OR REPLACE TEMP VIEW"))
         return {tuple(r) for r in self.s.sql("SELECT id, v, __START_AT, __END_AT FROM h_b").collect()}
 
     def test_versions_at_t_from_before_images(self):
         self.assertEqual(self.built(True), AT_T)
+
+    def test_a_first_change_after_the_builds_position_still_counts(self):   # the read came after `to`
+        got = self.built(True, "140")
+        self.assertIn((1, "A", 100, None), got)   # its change at 150 comes with the next round's merge
+        self.assertNotIn((1, "B", 100, None), got)
 
     def test_without_them_history_starts_at_the_read(self):   # the limit before images lift
         got = self.built(False)

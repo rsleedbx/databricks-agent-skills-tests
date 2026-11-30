@@ -70,18 +70,21 @@ def _ended(t, points: str) -> str:
             "WHERE ver = 1")
 
 
-def at_position(t, snapshot: str, to) -> str:
+def at_position(t, snapshot: str) -> str:
     """The snapshot (a table or a parenthesized query, its columns) as of its position, the same kind of FROM item:
-    where the source's events carry before images (src.before), a key whose first change after the position says its
-    row then (the row before it, or none for a create) takes that instead of the snapshot's; else the snapshot."""
-    if not (getattr(t.src, "before", False) and t.position is not None):
+    where the source's events carry before images (src.before), a key whose first change after the position (in any
+    round: the read may come after this build's `to`) says its row then (the row before it, or none for a create)
+    takes that instead of the snapshot's; else the snapshot. One join of the snapshot, typed as the source's columns,
+    with each key's first change."""
+    if not (getattr(t.src, "before", False) and t.position is not None and t.src.keys):
         return snapshot
     keys = [_q(k) for k in t.src.keys]
-    cols = ", ".join(_q(c) for c in t.src.columns)
-    first = f"SELECT * FROM ({t.src.before_sql(t.position, to)}) WHERE _was IS NOT NULL"
+    typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
+    pick = ", ".join(f"CASE WHEN b._was = 1 THEN b.{_q(c)} ELSE s.{_q(c)} END AS {_q(c)}" for c in t.src.columns)
     on = " AND ".join(f"s.{k} <=> b.{k}" for k in keys)
-    return (f"(SELECT {cols} FROM (SELECT s.* FROM {snapshot} s LEFT ANTI JOIN ({first}) b ON {on}) "
-            f"UNION ALL SELECT {cols} FROM ({first}) WHERE _was = 1)")
+    return (f"(SELECT {pick} FROM (SELECT {typed}, 1 AS _in FROM {snapshot}) s FULL JOIN "
+            f"(SELECT * FROM ({t.src.before_sql(t.position, None)}) WHERE _was IS NOT NULL) b ON {on} "
+            "WHERE b._was = 1 OR b._was IS NULL AND s._in = 1)")
 
 
 def build_sql(t, target: str, to) -> str:
@@ -95,7 +98,7 @@ def build_sql(t, target: str, to) -> str:
         v = (t.src.position_sql(t.position) if t.position is not None else ("''" if t.src.seq in TEXT else "-1"))
         typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
-                  f"{at_position(t, t.snapshot_from, to)} UNION ALL {changes}")
+                  f"{at_position(t, t.snapshot_from)} UNION ALL {changes}")
     return (f"CREATE OR REPLACE TABLE {target} AS SELECT {cols}, p AS __START_AT, e AS __END_AT "
             f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
 
