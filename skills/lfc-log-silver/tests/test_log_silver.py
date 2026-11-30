@@ -555,3 +555,26 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
         save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
         self.assertIn("('a', 'gateway_cursor', '09'", save)   # the table's merge kept at `to`
         self.assertNotIn("'a_history'", save)                 # its history's stays where it was
+
+    def test_a_table_whose_drift_failed_keeps_its_position(self):   # review: drift reads from the table's position
+        from lfc_change_source.cdc_log import CdcLog
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("t", "lsn", "5", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED"), ("schema_drift", "tbl", "string",
+                                                                                "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.schema_drift"):
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: drift")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        src = CdcLog("pg1", LOG, "t", "pg1.s.t", ["id"], {"id": "INT", "n": "INT"}, seq="lsn", cast="TRY_CAST")
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), {"t": silver.Table(src, "merge")}, "`c`.`s`",
+                       Position("lsn", "9"), threads=1)
+        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`t` ") for q in seen))   # its merge ran
+        self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "'t'" in q])

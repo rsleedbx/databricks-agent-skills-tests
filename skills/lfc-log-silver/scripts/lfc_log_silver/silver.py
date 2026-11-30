@@ -780,8 +780,11 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     with tracing.span("merge+history+drift", tables=len(merged), history=len(hist), drift=len(drift)):
         failed: list = []   # one statement's failure doesn't lose the others' positions: those are saved first
         done = _each(session, stmts, threads, failed) if stmts else {}
+        # drift reads from its table's kept position (none of its own): a table whose drift failed stays where it was,
+        # so the next round records that range again
+        redo = {n for (k, n), _ in failed if k == "drift"}
         _save(session, schema, [(n, to.kind, to.value, r, s, merged[n].snapshot_table)
-                                for (k, n), (r, s) in done.items() if k == "merge"]
+                                for (k, n), (r, s) in done.items() if k == "merge" and n not in redo]
               + [(n, to.kind, to.value, r, s) for (k, n), (r, s) in done.items() if k == "history"])
         if failed:
             raise failed[0][1]
