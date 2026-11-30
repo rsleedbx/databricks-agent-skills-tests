@@ -34,6 +34,10 @@ the package `lfc-change-source` (`lfc_packages.install(["lfc-change-source"])`, 
 | `gateway_staging` | the gateway's staging volume, read-only: `snapshot/<table id>/<time>/*.parquet` (with the cursor it was taken at), `cdc/` JSON lines, columns by id through `metadata/table_schemas/` | the gateway's cursor (`cursor.sequence`) | the newest cursor in the change files or the table's snapshot | yes: one folder a gateway | built; passes conformance; a table rebuilt from staging alone (snapshot and the changes after it) equals bronze |
 | `changefeed_log` | a CockroachDB changefeed's files (`format='json', updated, resolved`) in cloud storage or a Volume, one folder a table, landed by `land.changefeed` into the shared log: `after` (null: a delete), `key` (an array in key order), `updated` | the HLC (`hlc`, text of fixed width) | the newest `.RESOLVED` landed | yes, once landed | built; the initial scan is in the log, so the snapshot is the log up to a position |
 
+**A keyless table** (`by_row.keyed`): where its log carries before images (`CdcLog.before`), a `ByRow` source keys
+it by its whole row: an update is its row before deleted and its row after upserted (`rows_sql`), so a consumer keeps
+it like any keyed table. It is a set: rows the source holds twice are one.
+
 **One log for every transport.** `land.gateway` copies a gateway's change files, each file once (`COPY INTO`), into
 the shared append-only change log a Debezium source writes through Zerobus, in the same shape (`destination`,
 `operation`, `key`, `value`; clustered by destination). With `keys=land.gateway_keys(schemas)` each row's key is filled

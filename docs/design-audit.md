@@ -59,7 +59,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 
 | Design says | Today | Next |
 |---|---|---|
-| A keyless table is keyed by all its columns, so a replay is harmless | lfc-log-silver appends a keyless table (`silver.method_of`: inserts only, no update or delete; a row inserted while its snapshot is read lands twice) | MERGE on every column, NULL-safe, duplicates collapsed |
+| A keyless table is keyed by all its columns, so a replay is harmless | lfc-log-silver keys it by its whole row where its log carries before images (lfc-change-source `by_row`; live on CockroachDB, `zerobus_debezium.vm --model shopnokey --snap remote_query`); without them it appends the inserts (a row inserted while its snapshot is read lands twice) | before images on the other engines' runs (PostgreSQL's `REPLICA IDENTITY FULL` through `zerobus_debezium.vm`) |
 | Every snapshot is a replay read | the `volume` runs for CockroachDB, YugabyteDB and MySQL read as of T (exact) | their exports without AS OF / `yb_read_time` / the consistent-snapshot transaction |
 | The snapshot comes from a snapshot method, inside Databricks | zerobus-debezium-test's Python rounds (`zerobus_debezium.run`): QBC for SQL Server, MySQL, Oracle and PostgreSQL, Spark's jdbc read for Db2, each after round 1 has landed; the shell test still exports on the VM for its other engines and rounds | the shell test's snapshot moved onto the same methods, then its export and upload deleted |
 | Configuration stays in Databricks | the test uploads `_sources.yaml`, `_schema/` and `_plan.yaml` from the laptop | the fan-in job writes them |

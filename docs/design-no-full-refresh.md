@@ -13,7 +13,9 @@ then does the snapshot start. The log then holds every change from before the sn
 while the snapshot is read, at its usual isolation and with no long transaction: the log's changes replay over the
 snapshot (replay, every method's default). The log carries whole rows, so a change the snapshot already holds replays
 to the same row, and one it missed is applied. A table without a key is keyed by all its columns (lfc-routing
-`classify.keys`): a replayed row matches itself, and duplicates collapse to one row. Since the snapshot takes time
+`classify.keys`; lfc-change-source `by_row`): a replayed row matches itself, and duplicates collapse to one row. An
+update or delete names its row by the row before it, so the log needs before images (PostgreSQL's `REPLICA IDENTITY
+FULL`, CockroachDB's `diff`); without them the table's inserts are appended. Since the snapshot takes time
 anyway, the rates the plan needs are measured meanwhile ([design-intelligent.md](design-intelligent.md)).
 
 A read as of a position T (exact: `AS OF SYSTEM TIME`, `yb_read_time`, a consistent-snapshot transaction, `AS OF SCN`)
