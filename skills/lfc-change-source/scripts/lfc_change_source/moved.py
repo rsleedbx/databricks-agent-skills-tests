@@ -44,6 +44,20 @@ class Moved:
             parts.append(self.new.changes_sql(lo, to))
         return " UNION ALL ".join(f"SELECT * FROM ({p})" for p in parts)
 
+    def before_sql(self, after: Position | None, to: Position | None) -> str:
+        """Each key's first event after `after` up to `to` with the row before it (CdcLog.before_sql) across both
+        logs: the old log's, where the key has one at or before the cut, else the new log's."""
+        from .contract import quote
+        old = new = None
+        if after is None or not _le(self.cut, after):
+            old = self.old.before_sql(after, to if to is not None and _le(to, self.cut) else self.cut)
+        if to is None or not _le(to, self.cut):
+            new = self.new.before_sql(after if after is not None and not _le(after, self.cut) else self.cut, to)
+        if old is None or new is None:
+            return old or new
+        on = " AND ".join(f"n.{quote(k)} <=> o.{quote(k)}" for k in self.new.keys)
+        return (f"SELECT * FROM ({old}) UNION ALL SELECT n.* FROM ({new}) n LEFT ANTI JOIN ({old}) o ON {on}")
+
     def snapshot_sql(self, at=None) -> str:
         """The table as of `at` from its two logs alone (no snapshot table): each key's last change across both parts,
         deletes dropped (CdcLog.snapshot_sql's shape)."""

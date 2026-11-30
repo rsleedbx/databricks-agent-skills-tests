@@ -30,6 +30,13 @@ class MovedTest(unittest.TestCase):
         self.assertIn("> 29814640", new)        # never the new log's copy of them
         self.assertIn("<= 29815432", new)
 
+    def test_before_images_from_the_old_log_first(self):   # a key's first change after T may be before the cut
+        q = m.before_sql(P(29807000), None)
+        self.assertIn(f"FROM {OLD}", q)
+        self.assertIn(f"FROM {NEW}", q)
+        self.assertIn("LEFT ANTI JOIN", q)          # the new log's first change only for a key the old log lacks
+        self.assertNotIn(OLD, m.before_sql(P(29814640), None))
+
     def test_ranges_on_one_side(self):
         before = m.changes_sql(None, P(29800000))
         self.assertNotIn(NEW, before)
