@@ -28,7 +28,8 @@ class RegistryTest(unittest.TestCase):
     def test_refusals_say_why(self):
         self.assertEqual(snapshot.check("volume", "informix"), "")
         self.assertIn("no query-based connector", snapshot.check("qbc", "db2"))
-        self.assertIn("not built yet", snapshot.check("remote_query", "postgres"))
+        self.assertIn("not built yet", snapshot.check("remote_query", "mysql"))
+        self.assertEqual(snapshot.check("remote_query", "postgres"), "")   # run live through zerobus_debezium.vm
         with self.assertRaises(ValueError):
             snapshot.check("dump", "postgres")
 

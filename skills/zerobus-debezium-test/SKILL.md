@@ -65,6 +65,8 @@ Foreign key actions that MySQL through 9.5 and MariaDB don't log, how silver app
 
 Each engine's change capture, T and sequence, snapshot, rounds, and what the tests found in its clients and types: [references/engines.md](references/engines.md).
 
+PostgreSQL also runs through `python -m zerobus_debezium.vm --engine postgres --silver merge --snap remote_query`, with before images (every table `REPLICA IDENTITY FULL`) on by default, so a keyless table is kept by its whole row.
+
 ### Many sources and models at once: `matrix.sh`
 
 [scripts/matrix.sh](scripts/matrix.sh) runs every combination of `SOURCES` × `MODELS` × `NSRCS` (how many source databases merge into one silver), at most `PARALLEL` at once:

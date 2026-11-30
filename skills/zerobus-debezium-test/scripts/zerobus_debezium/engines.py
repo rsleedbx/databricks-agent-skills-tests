@@ -351,11 +351,13 @@ def _pg_capture(conn, schema, tables, restart):
     """The publication with the tables (made if missing, a table added if it isn't in it); Debezium makes its own slot
     (slot.name) at its first start. wal_level must be logical already (a restart to change it isn't done here). A
     keyless table with the default replica identity gets REPLICA IDENTITY FULL first: in a publication that publishes
-    updates and deletes, PostgreSQL refuses them on a table with no replica identity (the application's own too)."""
+    updates and deletes, PostgreSQL refuses them on a table with no replica identity (the application's own too).
+    conn full: every table REPLICA IDENTITY FULL, so each update and delete carries its whole row before."""
     pub = conn.get("publication", "dbz_publication")
     def q(t):
         return '"' + t.replace('"', '""') + '"'
-    ident = "".join(
+    full = "".join(f"ALTER TABLE {schema}.{q(t)} REPLICA IDENTITY FULL; " for t in tables)
+    ident = full if conn.get("full") else "".join(
         f"IF NOT EXISTS (SELECT FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = "
         f"c.relnamespace WHERE i.indisprimary AND n.nspname = '{schema}' AND c.relname = '{t}') AND (SELECT c.relreplident "
         f"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{schema}' AND c.relname = '{t}') "

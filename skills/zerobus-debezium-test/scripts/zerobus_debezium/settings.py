@@ -33,6 +33,8 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # through an external volume (lfc_change_source.snapshot: volume and object_store); remote_query: each table read once
 # through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
 SNAPS = ("files", "object_store", "remote_query", "qbc")
+# the engines python -m zerobus_debezium.vm runs, so far: SNAP=remote_query and before images (BEFORE) there only
+VM_ENGINES = ("cockroachdb", "postgres")
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
 
 
@@ -72,8 +74,9 @@ class Settings:
     src_port: int = 30026
     dbz_image: str = DBZ_IMAGE
     drop_fields: str = DROP_FIELDS
-    # the events carry the row before each update and delete (CockroachDB's include.diff; `before` not dropped), so
-    # history has each key's version at T from a replay snapshot; on by default for one (SNAP=remote_query)
+    # the events carry the row before each update and delete (CockroachDB's include.diff, PostgreSQL's REPLICA
+    # IDENTITY FULL on every table; `before` not dropped), so history has each key's version at T from a replay
+    # snapshot; on by default for one (SNAP=remote_query)
     before: bool = False
     enriched_properties: str | None = None
     dbz_extra: str = ""
@@ -133,6 +136,7 @@ def parse(argv: list[str]) -> Settings:
                "schema_via": "volume" if e in SCHEMA_VOLUME or given.get("lima") else "connection"}
     if e == "cockroachdb":
         d["drop_fields"] = DROP_FIELDS + ",source"   # CockroachDB's events: silver sequences them by ts_ns
+    if e in VM_ENGINES:
         d["before"] = given.get("snap", Settings.snap) == "remote_query"
     if e == "informix":   # Debezium Server has the Informix connector, not its driver and client: an image with them
         d["dbz_image"] = f"localhost/debezium-server-ifx:3.7.0-{IFX_JDBC}-{IFX_CS}"
@@ -188,12 +192,12 @@ def check(s: Settings) -> str:
     if s.schema_via == "volume" and s.engine in ("postgres", "yugabytedb"):   # (Lima's default: Databricks can't
         return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
-    if s.before and s.engine != "cockroachdb":
-        return "BEFORE: CockroachDB only so far (its changefeed's include.diff)"
+    if s.before and s.engine not in VM_ENGINES:
+        return "BEFORE: CockroachDB (include.diff) and PostgreSQL (REPLICA IDENTITY FULL) only so far"
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
-    if s.snap == "remote_query" and s.engine != "cockroachdb":
-        return "SNAP=remote_query: CockroachDB only so far (python -m zerobus_debezium.vm)"
+    if s.snap == "remote_query" and s.engine not in VM_ENGINES:
+        return f"SNAP=remote_query: {', '.join(VM_ENGINES)} only so far (python -m zerobus_debezium.vm)"
     if s.snap == "object_store":
         if s.engine != "cockroachdb":
             return "SNAP=object_store: CockroachDB only so far (python -m zerobus_debezium.vm)"

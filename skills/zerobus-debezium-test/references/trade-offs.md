@@ -3,6 +3,7 @@
 What silver gives up, and where, so a result can be read for what it is:
 
 - **T while nothing writes (PostgreSQL, SQL Server, Oracle).** The snapshot is consistent only because the test stops writing between the fill and the snapshot. A source with live traffic would need the snapshot tied to the log position: PostgreSQL's exported snapshot from the slot, SQL Server's and Oracle's flashback or snapshot isolation.
+- **PostgreSQL's sequence is the change's LSN, not its commit's.** Silver orders by `source.lsn`. Each key's changes stay in order (a second change to a row waits for the first one's commit, so its LSN is higher), but two transactions that interleave land in commit order: one committed later can have lower change LSNs than one already landed, and a round that has read past them misses its changes. The tests write from one session, so their transactions never interleave. Debezium's `source.sequence` (the previous commit's LSN, then the change's) is in commit order; ordering by it is the fix.
 - **SQL Server's sequence fits a BIGINT only while the log's file number is below 2^15.** `change_lsn` is 10 bytes; silver packs the three parts into 64 bits, which a test database never outgrows.
 
 - **Foreign key actions applied after each update (`fk-actions.py`).** Silver re-applies what MySQL through 9.5 doesn't log, from the rules in the collected schema:
