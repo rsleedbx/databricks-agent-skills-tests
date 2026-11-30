@@ -412,9 +412,25 @@ POSTGRES = Engine(
     position_of=_pg_lsn)
 
 # --- YugabyteDB: PostgreSQL's connector and capture on YSQL (port 5433); T the slot's consistent snapshot, a hybrid
-#     time (microseconds << 12), which the snapshot reads as of (yb_read_time); events ordered by ts_ns
+#     time (microseconds << 12), which the snapshot reads as of (yb_read_time); events ordered by ts_ns.
+#     Every table REPLICA IDENTITY FULL: pgoutput refuses YugabyteDB's default, CHANGE, and a slot keeps the identity
+#     it was made with. YSQL has no pg_current_wal_lsn() (yugabyte-db#30243), which the connector reads at its start:
+#     YB_SHIM holds one (the newest confirmed LSN of the database's slots), and the connector's connections put it
+#     before pg_catalog on their search_path (driver.options), so it's the one called
+YB_SHIM = "lfc_yb"
+
+
+def _yb_capture(conn, schema, tables, restart):
+    shim = (f"CREATE SCHEMA IF NOT EXISTS {YB_SHIM};\nCREATE OR REPLACE FUNCTION {YB_SHIM}.pg_current_wal_lsn() "
+            "RETURNS pg_lsn LANGUAGE sql STABLE AS $$ SELECT max(confirmed_flush_lsn) FROM pg_catalog."
+            "pg_replication_slots WHERE database = current_database() $$;\n")
+    return [("sql", shim, conn.get("database"))] + _pg_capture({**conn, "full": True}, schema, tables, restart)
+
+
 YUGABYTE = dataclasses.replace(
-    POSTGRES, name="yugabytedb", seq="ts_ns",
+    POSTGRES, name="yugabytedb", seq="ts_ns", capture_steps=_yb_capture,
+    setup_steps=lambda c: _pg_setup(c)[:1] + _yb_capture(c, "dbz", [TABLE], False),
+    props=lambda c: {**POSTGRES.props(c), "driver.options": f"-c search_path={YB_SHIM},pg_catalog"},
     position_sql=lambda c: ("SELECT yb_restart_commit_ht FROM pg_replication_slots "
                             f"WHERE slot_name = '{c.get('slot', 'dbz_slot')}';\n"),
     position_of=lambda v: ((int(v) >> 12) * 1000, f"hybrid time {v.strip()} ({int(v) >> 12} us)"))
