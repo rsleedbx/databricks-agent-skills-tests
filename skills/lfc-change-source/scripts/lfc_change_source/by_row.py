@@ -8,7 +8,8 @@ it gives up:
   - a set: rows the source holds twice are one row here, and a delete of one of them deletes that row;
   - a before image must type to the row silver holds (the snapshot's, or an after image's): the same column_exprs
     read both, so a value the snapshot's read rounds or pads differently isn't found, and its old row stays;
-  - an update or delete with no before image (one from before REPLICA IDENTITY FULL or diff was set) deletes nothing;
+  - an update or delete with no before image (one from before REPLICA IDENTITY FULL or diff was set) deletes nothing,
+    nor does a TRUNCATE (an event with neither row): its rows stay;
   - two events of one row at one position (a CockroachDB changefeed's HLC is a transaction's) order a delete before
     an upsert, whatever order they had;
   - a table appended before its log had before images is rebuilt once to be kept by its whole row: lfc-log-silver

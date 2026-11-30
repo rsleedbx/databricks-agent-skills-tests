@@ -203,14 +203,15 @@ class FlowThrough(unittest.TestCase):
             seen.append(q)
             rows = ([("h", json.dumps(appended), 0, 1000.0)] if q.startswith("SELECT name, route") else
                     [] if q.startswith(("SELECT target", "SELECT snapshot", "SELECT max(", "DESCRIBE", "SELECT table_name",
-                                        "SELECT destination, count(*)")) or "information_schema" in q else
+                                        "SELECT destination, count(*)", "SELECT destination, max(")) or
+                    "information_schema" in q else
                     [(0,)] if q.startswith("SELECT count(*)") else
                     [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})])
             return types.SimpleNamespace(collect=lambda: rows)
         got = flowthrough.step(types.SimpleNamespace(sql=sql), "`c`.`s`", {"h": k}, Position("lsn", "9"),
                                routing.Policy(LOG), now=1010.0)
-        self.assertEqual(got["routes"], {"merge_round": 1})   # a group can't take it: MERGE, and its route says so
-        self.assertEqual([(m["table"], m["from"], m["to"]) for m in got["moves"]], [("h", "shared", "merge_round")])
+        self.assertEqual(got["routes"], {"merge_changed": 1})   # a group can't take it: MERGE, idle rounds skipped
+        self.assertEqual([(m["table"], m["from"], m["to"]) for m in got["moves"]], [("h", "shared", "merge_changed")])
         build = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`h`"))
         self.assertIn("value:before", build)                  # an update's or a delete's row before
         self.assertIn("PARTITION BY `id`, `v`", build)        # each row's last change

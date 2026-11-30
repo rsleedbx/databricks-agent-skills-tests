@@ -97,7 +97,9 @@ class Rows(unittest.TestCase):
 
     def test_its_route_or_merge(self):
         self.assertEqual(self.table("view").method, "view")
-        self.assertEqual((self.table("shared").method, self.table("auto_cdc").method), ("merge", "merge"))
+        for route in ("shared", "auto_cdc"):   # a slow table's route: MERGE, skipping a round with no change
+            t = self.table(route)
+            self.assertEqual((t.method, t.only_changed), ("merge", True))
         plain = self.table(src=source(before=False))   # no before images: its inserts appended, as before
         self.assertEqual((plain.method, plain.src.keys), ("append", []))
 
