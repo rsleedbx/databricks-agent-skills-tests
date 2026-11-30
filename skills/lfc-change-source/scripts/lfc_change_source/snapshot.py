@@ -21,7 +21,7 @@ what it costs.
 
 status (of the replay read; exact_status of the exact one): tested (a recorded run, `ran` names the entry point),
 built (code there, not run on this engine), to_build (possible, the code isn't there yet) or no (refused: `note` says
-why and what to use).
+why and what to use; for an exact read, `exact` does).
 """
 from __future__ import annotations
 
