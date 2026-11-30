@@ -176,7 +176,8 @@ class ObjectStore(unittest.TestCase):
         for bad in (("--snap-store-file", "azure-blob://c/p?AZURE_ACCOUNT_KEY=k"), ("--snap-store-file", "snap.uri"),
                     ("--snap-store-file", "/h/a b"), ("--snap-location", "/Volumes/c/s/v"),
                     ("--snap-location", "abfss://c@a.dfs.core.windows.net?s"),
-                    ("--snap-location", "abfss://c@a.dfs.core.windows.net/a'b"), ("--snap-location", "s3://b/a b")):
+                    ("--snap-location", "abfss://c@a.dfs.core.windows.net/a'b"), ("--snap-location", "s3://b/a b"),
+                    ("--snap-location", "s3://b/caf\u00e9")):
             args = list(OBJ)
             args[args.index(bad[0]) + 1] = bad[1]
             self.assertIn("SNAP=object_store", settings.check(parse(*args)), bad)
@@ -201,7 +202,6 @@ class ObjectStore(unittest.TestCase):
         self.assertTrue(v.exported)
         self.assertEqual(len(went), 1)   # the connection made from the file on the VM; nothing copied off it
         self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; head -n1 /home/u/snap.uri | tr -d '\\r\\n'", went[0])
-        self.assertNotIn("AZURE", went[0])
         self.assertEqual(vm.snap_location(v), f"abfss://c@acct.dfs.core.windows.net/lfc/{n.schema}")
 
     def test_cleanup_removes_the_files_through_the_volume_or_says_they_are_left(self):

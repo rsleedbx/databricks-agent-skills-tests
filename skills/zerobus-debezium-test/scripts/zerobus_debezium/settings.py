@@ -184,10 +184,10 @@ def check(s: Settings) -> str:
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
     if s.snap == "object_store":
-        if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or ""):
+        if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or "", re.ASCII):
             return ("SNAP=object_store: --snap-store-file /<path on the VM>, a 0600 file with the bucket's URI and "
                     "its credential (azure-blob://, s3:// or gs://), made into the source's external connection there")
-        if not re.fullmatch(r"(abfss|s3|gs)://[\w.@-]+(/[\w.@/-]*)?", s.snap_location or ""):
+        if not re.fullmatch(r"(abfss|s3|gs)://[\w.@-]+(/[\w.@/-]*)?", s.snap_location or "", re.ASCII):
             return ("SNAP=object_store: --snap-location abfss:// | s3:// | gs://, the same folder as Databricks "
                     "reads it, under a UC external location the run's user can make an external volume on")
     elif s.snap_store_file or s.snap_location:

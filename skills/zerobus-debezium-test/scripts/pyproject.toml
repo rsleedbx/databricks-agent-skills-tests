@@ -6,7 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
   "lfc-change-source",
   "lfc-log-silver",
-  "lfc-rest",
+  "lfc-rest>=0.2.0",   # Rest.rm_tree, Rest.files
   "lfc-routing",
   "lfc-source-cloud-vm",
   "lfc-source-contract",
