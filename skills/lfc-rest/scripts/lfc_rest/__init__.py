@@ -140,8 +140,12 @@ class Rest:
             if e.get("is_directory"):
                 n += self.rm_tree(e["path"].rstrip("/"))
             else:
-                self.rm(e["path"])
-                n += 1
+                try:
+                    self.rm(e["path"])
+                    n += 1
+                except Exception as x:   # gone since the listing: nothing to delete
+                    if not not_found(x):
+                        raise
         if not keep:
             try:
                 self.rmdir(directory)

@@ -184,6 +184,8 @@ def check(s: Settings) -> str:
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
     if s.snap == "object_store":
+        if s.engine != "cockroachdb":
+            return "SNAP=object_store: CockroachDB only so far (python -m zerobus_debezium.vm)"
         if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or "", re.ASCII):
             return ("SNAP=object_store: --snap-store-file /<path on the VM>, a 0600 file with the bucket's URI and "
                     "its credential (azure-blob://, s3:// or gs://), made into the source's external connection there")

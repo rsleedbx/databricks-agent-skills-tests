@@ -321,11 +321,11 @@ def export_snapshot(v: Vm) -> None:
         for x in cols.splitlines()[1:]:
             t, c = (unq(p) for p in x.split("\t", 1))
             to = f"{store}/{t}/{v.destp[db.i]}" if store else f"nodelocal://self/snap/{db.i}/{t}"
-            v.exported |= bool(store)   # from here, the bucket may hold this run's files
             stmts.append(f"EXPORT INTO PARQUET '{to}' FROM SELECT {c} FROM "
                          f"{db.database}.\"{t}\" AS OF SYSTEM TIME '{db.t_hlc}';\n")
         if len(stmts) != len(v.tables):
             raise Stop(f"column lists for EXPORT in {db.database}: {len(stmts)} of {len(v.tables)}")
+        v.exported |= bool(store)   # from here, the bucket may hold this run's files
         try:
             v.src("".join(stmts))
         except (RuntimeError, OSError) as x:
@@ -366,7 +366,7 @@ def make_store(v: Vm) -> None:
     try:
         v.go(f"set -o pipefail; test -r {f} || {{ echo 'no readable {v.s.snap_store_file} on the VM' >&2; exit 3; }}; "
              f"[ \"$(tr -d '\\r' < {f} | grep -c .)\" = 1 ] && head -n1 {f} | tr -d '\\r' | "
-             f"grep -qE \"^(azure-blob|azure|s3|gs)://[^' ]+$\" "
+             f"grep -qE \"^(azure-blob|s3|gs)://[^' ]+$\" "
              f"|| {{ echo 'not one line holding an azure-blob://, s3:// or gs:// URI (no quotes or spaces)' >&2; "
              f"exit 3; }}; {{ printf \"CREATE EXTERNAL CONNECTION {STORE} AS '\"; head -n1 {f} | tr -d '\\r\\n'; "
              f"printf \"';\\n\"; }} | {v.r.client()} 2>&1 | sed -E 's/[?][^ ]*/?.../g' >&2")

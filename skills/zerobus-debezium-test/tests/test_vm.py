@@ -183,6 +183,7 @@ class ObjectStore(unittest.TestCase):
             self.assertIn("SNAP=object_store", settings.check(parse(*args)), bad)
         self.assertIn("with SNAP=object_store", settings.check(parse("--snap-store-file", "/h/f")))
         self.assertIn("SNAP:", settings.check(parse("--snap", "parquet")))
+        self.assertIn("CockroachDB only", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
 
     def test_export_goes_to_the_store_in_silvers_layout(self):
         from types import SimpleNamespace
