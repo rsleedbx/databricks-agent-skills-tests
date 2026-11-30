@@ -108,7 +108,7 @@ METHODS = {m.name: m for m in (
                **{e: Cell("to_build", "the PostgreSQL driver speaks its protocol; no driver entry for it "
                           "(lfc_source_contract.jdbc.MAVEN)") for e in ("cockroachdb", "yugabytedb")}}),
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",
-           "lfc_change_source.remote_query", {
+           "lfc_change_source.intake.remote_query", {
                "cockroachdb": Cell("tested", "a POSTGRESQL connection (CockroachDB started --insecure), read after "
                                    "round 1 (intake.remote_query); silver's current state equals the source, SCD2 "
                                    "history starts at the read (the replay limit, module doc)", _VM,

@@ -33,6 +33,19 @@ def columns(cols: list) -> list:
              "precision": c.get("precision"), "default": c.get("default")} for c in cols]
 
 
+def source_of(spec: str, rq: bool = True) -> tuple:
+    """A --source: (prefix, target, schema.yaml, (database, schema)); for remote_query the last "=" part names the
+    source's database and schema (split at its last dot), so the yaml path may hold "=" in every mode. (db, schema) is
+    () when not given or a part is empty."""
+    src = ()
+    if rq and spec.count("=") >= 3:
+        spec, last = spec.rsplit("=", 1)
+        db, _, sch = last.rpartition(".")
+        src = (db, sch) if db and sch else ()
+    prefix, target, schema_yaml = spec.split("=", 2)
+    return prefix, target, schema_yaml, src
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="Each source's snapshot into the snapshot contract's tables")
     ap.add_argument("--profile", required=True)
@@ -46,7 +59,8 @@ def main(argv=None) -> None:
     ap.add_argument("--source", action="append", required=True, help="<prefix>=<catalog>.<schema>=<schema.yaml>[=<database>.<schema>]")
     ap.add_argument("--out", required=True, help="_snapshot.tsv to write")
     a = ap.parse_args(argv)
-    if a.mode == "remote_query" and (not a.connection or any(x.count("=") != 3 for x in a.source)):
+    rq = a.mode == "remote_query"
+    if rq and (not a.connection or not all(source_of(x)[3] for x in a.source)):
         ap.error("--mode remote_query takes --connection and --source <prefix>=<c>.<s>=<schema.yaml>=<db>.<schema>")
     import yaml
     from databricks.sdk import WorkspaceClient
@@ -55,8 +69,8 @@ def main(argv=None) -> None:
     opts = {"header": "true", **json.loads(a.csv)} if a.format == "csv" else json.loads(a.csv)
     lines = []
     for spec in a.source:
-        prefix, target, schema_yaml, *src = spec.split("=", 3)
-        database, _, src_schema = (src[0] if src else "").partition(".")
+        prefix, target, schema_yaml, src = source_of(spec, rq)
+        database, src_schema = src or ("", "")
         with open(schema_yaml) as f:
             tables = {t["name"]: t["columns"] for t in yaml.safe_load(f)["tables"]}
         for t, cols in tables.items():
