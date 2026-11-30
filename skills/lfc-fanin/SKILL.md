@@ -52,9 +52,11 @@ Code: [scripts/lfc_fanin/fanin.py](scripts/lfc_fanin/fanin.py), installed as the
 ## Test a database end to end
 
 [scripts/fanin_test.py](scripts/fanin_test.py) `engine` runs both sides and the check: zerobus-debezium-test for your
-side, with its `ROUND_HOOK` running `fanin_test.py round` after each of its rounds (this bundle on that log and
-Volume, deployed on round 1, run every round, every fan-in silver table against the skill's silver of that round:
-`compare.py`, count and a hash of every row), then both silver pipelines' update times (`pipeline_times.py`), and
+side (`zerobus_debezium.vm` in the same process for the engines it runs, CockroachDB and PostgreSQL, its round hook
+calling the fan-in round after each of rounds 1 to 3; the other engines through `debezium-zerobus.sh`, its
+`ROUND_HOOK` running `fanin_test.py round`). A fan-in round is this bundle on that log and Volume (deployed on round
+1, run every round, every fan-in silver table against the skill's silver of that round: `compare.py`, count and a
+hash of every row). Then both silver pipelines' update times (`pipeline_times.py`), and
 the run's containers removed from the VM. `fanin_page.py <results> <source>` writes the database's page in
 docs/database-connect from those results, and refuses a test that didn't pass every round.
 

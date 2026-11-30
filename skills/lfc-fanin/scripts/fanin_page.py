@@ -23,6 +23,22 @@ def header(md: str, key: str) -> str:
     return re.sub(r" ?\(sha256:[0-9a-f]+\)", "", m.group(1)).strip() if m else ""
 
 
+def your_side(src: str) -> tuple[str, str]:
+    """How the page says to run your side: zerobus_debezium.vm where it runs the engine (fanin_test.py's choice),
+    else debezium-zerobus.sh. (what keeps the run, the command)."""
+    from pathlib import Path
+
+    import fanin_test
+    skills = Path(__file__).resolve().parent.parent.parent
+    eng = fanin_test.vm_engine(src, skills)
+    if not eng:
+        return "`KEEP=1`", (f"PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE={src} MODEL=tpch NSRC=1 "
+                            "PHASE=2 KEEP=1 \\\n  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh")
+    snap = " --snap remote_query" if eng == "postgres" else ""
+    return "`--keep`", ("cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> "
+                        f"\\\n  --catalog <catalog> --vm-ip <vm-ip> --engine {eng} --silver merge --model tpch --keep{snap}")
+
+
 def page(res: str, src: str) -> tuple[str, str]:
     folder, name, st = ENGINES[src]
     skill = json.load(open(os.path.join(res, f"{src}-skill.json")))
@@ -45,6 +61,7 @@ def page(res: str, src: str) -> tuple[str, str]:
     source = f"{name} {ver.group(0) if ver else ''}".strip() + (f" ({img.group(1)})" if img else "")
     dbz = header(md, "Debezium").split(",")[0]
     base_n = cmp_["tables"] // 2   # each table and its _history
+    side = your_side(src)
     text = f"""# {name}: create an ingestion pipeline with Debezium through Zerobus
 
 You run Debezium Server next to {name}; its Zerobus sink writes every change into one append-only change log in
@@ -74,11 +91,10 @@ Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills
 ## Your side: {name}, Debezium, Zerobus
 
 The skill [zerobus-debezium-test](../../../skills/zerobus-debezium-test/SKILL.md) sets it up and checks it. The
-fan-in needs the change log and the snapshot Volume it leaves with `KEEP=1`:
+fan-in needs the change log and the snapshot Volume it leaves with {side[0]}:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE={src} MODEL=tpch NSRC=1 PHASE=2 KEEP=1 \\
-  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh
+{side[1]}
 # prints the run's schema: the change log <catalog>.<run schema>.cdc_log, the Volume /Volumes/<catalog>/<run schema>/snapshot
 ```
 

@@ -612,5 +612,44 @@ class ObjectStore(unittest.TestCase):
         finally:
             destination.find_principal = old
 
+
+class RoundHook(unittest.TestCase):
+    def test_after_rounds_1_to_3_recorded_not_claimed(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        from zerobus_debezium import names
+        seen, notes = [], []
+
+        def fanin(rnd, catalog, schema):
+            seen.append((rnd, catalog, schema))
+            if rnd == 2:
+                raise RuntimeError("bundle run failed")
+            return rnd == 1
+        n = names.of("rlee", "cockroachdb", "tpch", 1764400000)
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge"), n=n, round_hook=fanin,
+                            observe=lambda name, text: notes.append((name, text)), claim=None)
+        ran = []
+        old = (vm.round_trace, vm.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
+               vm.move, vm.checkpoint)
+        vm.round_trace = lambda v, name: nullcontext()
+        vm.settle = lambda v: ran.append("end")
+        for f in ("silver_round1", "silver_round2", "silver_round3", "round4", "round5", "move", "checkpoint"):
+            setattr(vm, f, lambda v, f=f: ran.append(f))
+        try:
+            vm.silver_rounds(v)
+        finally:
+            (vm.round_trace, vm.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
+             vm.move, vm.checkpoint) = old
+        self.assertEqual(seen, [(r, "c", n.schema) for r in (1, 2, 3)])
+        self.assertEqual(ran[:4], ["silver_round1", "silver_round2", "silver_round3", "move"])   # after its round's checks
+        self.assertEqual([x[0] for x in notes], ["round-hook-1", "round-hook-2", "round-hook-3"])
+        self.assertIn("returned True", notes[0][1])
+        self.assertIn("raised RuntimeError: bundle run failed", notes[1][1])   # the run goes on
+        v.round_hook, notes[:] = None, []
+        vm.hook(v, 1)
+        self.assertEqual(notes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
