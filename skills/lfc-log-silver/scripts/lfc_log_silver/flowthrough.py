@@ -151,6 +151,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     for n, t in tables.items():   # a whole-row table kept by MERGE where its route can't take it (method_of)
         if getattr(t.src, "whole_row", False) and t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
             routes[n] = replace(routes[n], silver="merge_changed" if t.only_changed else "merge_round", group="")
+            tables[n] = replace(t, group="")
     first = not prev
     moves, held, fresh = [], [], []
     if not first:
@@ -216,7 +217,8 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     sources = _keyed(sources)
     prev = load(session, schema)
     # a keyless (append) table isn't checkpointed: its rows are its log's inserts, which the trim would delete
-    names = [n for n in (names or sources) if n in prev and sources[n].keys]
+    # nor one still appended (keyed by its whole row only once step() has rebuilt it)
+    names = [n for n in (names or sources) if n in prev and sources[n].keys and prev[n][0].get("method") != "append"]
     tables = {}
     for n in names:
         r = prev[n][0]
@@ -277,7 +279,8 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     sources = _keyed(sources)
     prev = load(session, schema)
     # pinned only: a table observe() still holds may have no snapshot yet, and its view is recreated without a position
-    names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"]
+    names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"
+             and prev[n][0].get("method") != "append"]   # appended until step() rebuilds it by its whole row
     due: dict = {"compact": {}, "checkpoint": {}}
     skipped = {}
     # a table with a history table counts as history, whichever runner made it (planned's too)

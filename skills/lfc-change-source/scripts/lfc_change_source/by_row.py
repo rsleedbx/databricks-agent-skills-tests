@@ -11,6 +11,8 @@ it gives up:
   - an update or delete with no before image (one from before REPLICA IDENTITY FULL or diff was set) deletes nothing;
   - two events of one row at one position (a CockroachDB changefeed's HLC is a transaction's) order a delete before
     an upsert, whatever order they had;
+  - a table appended before its log had before images is rebuilt once to be kept by its whole row: lfc-log-silver
+    flowthrough.step does (and checkpoints it only after); a runner that keeps it by MERGE as it is (planned) doesn't;
   - a before image from before a schema change reads the new shape as an old after image does (a column added since
     as its default, a retyped one cast), so a change that rewrote rows (a default other than the one recorded) misses.
 
@@ -49,7 +51,7 @@ class ByRow:
         return log_snapshot_sql(self, at)
 
 
-UNKEYABLE = ("VARIANT", "MAP", "ARRAY", "STRUCT")   # types a window can't partition by nor <=> compare
+UNKEYABLE = ("VARIANT", "MAP", "ARRAY", "STRUCT", "GEOMETRY", "GEOGRAPHY")   # types a window can't partition by nor <=> compare
 
 
 def keyed(src):
@@ -60,8 +62,8 @@ def keyed(src):
     if src.keys or getattr(src, "whole_row", False) or not getattr(src, "before", False):
         return src
     parts = [src] + [p for p in (getattr(src, "old", None), getattr(src, "new", None)) if p is not None]   # a Moved's
-    if not all(callable(getattr(type(p), "rows_sql", None)) for p in parts):
-        return src
+    if not all(callable(getattr(type(p), "rows_sql", None)) and getattr(p, "before", False) for p in parts):
+        return src   # every log it reads gives whole-row changes with before images
     if any(str(t).strip().upper().startswith(UNKEYABLE) for t in src.columns.values()):
         return src
     return ByRow(src)
