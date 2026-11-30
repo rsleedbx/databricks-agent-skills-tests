@@ -151,8 +151,8 @@ class NewerSnapshot(unittest.TestCase):
 
 class SchemaChange(unittest.TestCase):
     def test_a_table_whose_columns_differ_from_its_source(self):
-        rows = [("same", "id", "int"), ("same", "v", "string"), ("wider", "id", "int"), ("wider", "v", "string"),
-                ("retyped", "id", "bigint"), ("retyped", "v", "string")]
+        rows = [(n, c, ty, "MANAGED") for n, c, ty in [("same", "id", "int"), ("same", "v", "string"), ("wider", "id", "int"),
+                ("wider", "v", "string"), ("retyped", "id", "bigint"), ("retyped", "v", "string")]]
         sess = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
         tables = {n: silver.Table(src(n)) for n in ("same", "retyped", "new")}
         wide = from_gateway("gw", LOG, dict(ENTRY, columns=ENTRY["columns"] + [("w", "INT", "C3")]), "db.s.wider")
@@ -229,7 +229,7 @@ class Checkpoint(unittest.TestCase):
         to = Position("gateway_cursor", "09")
         tables = {"m": silver.Table(src("m"), "merge", snapshot_table=SNAP), "v": silver.Table(src("v"), "view")}
         seen = []
-        got = silver.checkpoint(session(seen, kept=[("m", "gateway_cursor", "07")]), tables, "`c`.`s`", to,
+        got = silver.checkpoint(session(seen, kept=[("m", "gateway_cursor", "07", SNAP)]), tables, "`c`.`s`", to,
                                 "`c`.`ck`", threads=1, stamp="1")
         self.assertEqual(got["m"], {"snapshot_table": "`c`.`ck`.`m__ck`", "kind": "gateway_cursor", "position": "09"})
         self.assertIn(CLONE, seen)   # from silver, into one kept target
@@ -348,7 +348,7 @@ class Append(unittest.TestCase):
         self.assertIn("operation = 'create'", build)                              # then the inserts only
         self.assertIn("value:source:lsn::BIGINT > 5 AND value:source:lsn::BIGINT <= 9", build)
         seen.clear()
-        silver.run(session(seen, kept=[("h", "lsn", "9")]), {"h": t}, "`c`.`s`", Position("lsn", "12"), threads=1)
+        silver.run(session(seen, kept=[("h", "lsn", "9", SNAP)]), {"h": t}, "`c`.`s`", Position("lsn", "12"), threads=1)
         ins = next(q for q in seen if q.startswith("INSERT INTO `c`.`s`.`h`"))
         self.assertIn("value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT <= 12", ins)   # from its kept position
 
@@ -487,3 +487,117 @@ class MethodChanged(unittest.TestCase):
         self.assertEqual(silver.method_changed(S(), t, "`c`.`s`"), {"merge": ["a"], "shared": ["b", "f"]})
         t["c"] = silver.Table(src("c"), "view")   # a shared member's view, now a plain view
         self.assertEqual(silver.method_changed(S(), t, "`c`.`s`").get("view"), ["c"])
+
+
+class FewerCalls(unittest.TestCase):
+    """A round after the first: one state read, one catalog query, no DDL, every MERGE at once, one save."""
+
+    def test_a_round_reads_once_merges_at_once_saves_once(self):
+        seen = []
+        kept = [("a", "gateway_cursor", "05", None), ("a_history", "gateway_cursor", "05", None)]
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = kept
+            elif "information_schema" in q:   # the state table is there, with its snapshot_table column
+                rows = [("_log_silver", "target", "string", "MANAGED"), ("_log_silver", "snapshot_table", "string",
+                                                                          "MANAGED")]
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        tables = {"a": silver.Table(src("a"), "merge", history=True)}
+        silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
+        self.assertEqual(sum(q.startswith("SELECT target") for q in seen), 1)
+        self.assertEqual(sum("information_schema" in q for q in seen), 1)
+        self.assertFalse([q for q in seen if q.startswith(("CREATE TABLE IF NOT EXISTS", "DESCRIBE"))])
+        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`a` ") for q in seen))
+        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`a_history` ") for q in seen))
+        saves = [q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")]
+        self.assertEqual(len(saves), 1)
+        self.assertIn("'a_history'", saves[0])
+
+    def test_a_missing_state_table_is_made_on_its_first_read(self):
+        seen, made = [], []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("CREATE TABLE IF NOT EXISTS"):
+                made.append(q)
+            if q.startswith("SELECT target") and not made:
+                raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND: [TABLE_OR_VIEW_NOT_FOUND] _log_silver")
+            return types.SimpleNamespace(collect=lambda: [])
+        self.assertEqual(silver.state(types.SimpleNamespace(sql=sql), "`c`.`s`"), {})
+        self.assertEqual(len(made), 1)
+        with self.assertRaises(RuntimeError):   # any other failure is the caller's
+            silver.state(types.SimpleNamespace(sql=lambda q: (_ for _ in ()).throw(RuntimeError("PERMISSION_DENIED"))),
+                         "`c`.`s`")
+
+
+class OneFailureKeepsTheOthers(unittest.TestCase):
+    def test_the_completed_merges_positions_are_saved_then_it_raises(self):   # review: a drift MERGE's failure
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("a", "gateway_cursor", "05", None), ("a_history", "gateway_cursor", "05", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.`a_history` "):
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: history")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), {"a": silver.Table(src("a"), "merge", history=True)},
+                       "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
+        save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
+        self.assertIn("('a', 'gateway_cursor', '09'", save)   # the table's merge kept at `to`
+        self.assertNotIn("'a_history'", save)                 # its history's stays where it was
+
+    def test_a_table_whose_drift_failed_keeps_its_position(self):   # review: drift reads from the table's position
+        from lfc_change_source.cdc_log import CdcLog
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("t", "lsn", "5", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED"), ("schema_drift", "tbl", "string",
+                                                                                "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.schema_drift"):
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: drift")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        src = CdcLog("pg1", LOG, "t", "pg1.s.t", ["id"], {"id": "INT", "n": "INT"}, seq="lsn", cast="TRY_CAST")
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), {"t": silver.Table(src, "merge")}, "`c`.`s`",
+                       Position("lsn", "9"), threads=1)
+        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`t` ") for q in seen))   # its merge ran
+        self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "'t'" in q])
+
+    def test_an_appended_tables_drift_runs_before_its_position_is_saved(self):   # review: not only merged tables
+        from lfc_change_source.cdc_log import CdcLog
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("h", "lsn", "5", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED"), ("schema_drift", "tbl", "string",
+                                                                                "MANAGED"), ("h", "id", "int", "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.schema_drift"):
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: drift")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        src = CdcLog("pg1", LOG, "h", "pg1.s.h", [], {"id": "INT"}, seq="lsn", cast="TRY_CAST")
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), {"h": silver.Table(src, "append")}, "`c`.`s`",
+                       Position("lsn", "9"), threads=1)
+        self.assertFalse([q for q in seen if q.startswith("INSERT INTO `c`.`s`.`h`")])   # nothing appended
+        self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")])   # nor saved

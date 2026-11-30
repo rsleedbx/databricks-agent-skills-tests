@@ -114,10 +114,19 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     """Each table's history built (first, not built yet, or in `rebuild`: its columns changed) or merged from its kept
     position, kept at `to`. A new snapshot with the same columns merges: a rebuild would lose the versions before
     the snapshot once the log is trimmed. {name: (rows, seconds)}."""
+    from . import silver
+    done = silver._each(session, statements(session, tables, schema, to, first, rebuild), threads)
+    silver._save(session, schema, [(n, to.kind, to.value, r, s) for n, (r, s) in done.items()])
+    return done
+
+
+def statements(session, tables: dict, schema: str, to, first: bool = False, rebuild=(), kept: dict | None = None) -> dict:
+    """run()'s statements, {target name: SQL}, not run (kept: silver.positions() read already): silver.run runs them
+    with the round's others."""
     from lfc_change_source.contract import Position
 
     from . import silver
-    kept = silver.positions(session, schema)
+    kept = kept if kept is not None else silver.positions(session, schema)
     stmts = {}
     built = {n for n in tables if first or kept.get(n + SUFFIX, (None, None))[1] is None or n in rebuild}
     tables = {**tables, **silver.aligned(session, {n: tables[n] for n in built})}
@@ -126,6 +135,4 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
         kind, pos = kept.get(n + SUFFIX, (to.kind, None))
         stmts[n + SUFFIX] = (build_sql(t, target, to) if first or pos is None or n in rebuild else
                              merge_sql(t, target, Position(kind, pos), to))
-    done = silver._each(session, stmts, threads)
-    silver._save(session, schema, [(n, to.kind, to.value, r, s) for n, (r, s) in done.items()])
-    return done
+    return stmts

@@ -146,3 +146,25 @@ class FeedMoved(unittest.TestCase):
             self.assertIn("LEFT ANTI JOIN `c`.s.cdc_log_customers o", q)
             self.assertIn("l.value:ts_ns::BIGINT <= 1764400000999", q)
             self.assertIn(f"- {vm.REPLAY_NS}", q)
+
+
+class GoldInTheBackground(unittest.TestCase):
+    def test_checked_after_its_refresh_against_the_source_read_before(self):   # the refresh overlaps the next round
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        claims, seen = [], []
+        f = Future()
+        v = SimpleNamespace(gold="g", gold_q="SELECT 1", T="`c`.s", s=SimpleNamespace(nsrc=1), dbs=[SimpleNamespace(i=1)],
+                            destp={1: "crdb1.public"}, use=lambda i: None, src=lambda q, srcq: "h\nb\na",
+                            qtsv=lambda q: seen.append(q) or "a\nb", claim=lambda n, ok, t: claims.append((n, ok)),
+                            observe=lambda n, t: claims.append((n, t)), pending={"future": f, "silver_s": 9})
+        vm.gold(v, 2)
+        self.assertEqual((claims, seen), ([], []))   # nothing read of the MV while it refreshes
+        f.set_result(54.0)
+        vm.settle(v)
+        self.assertEqual(claims[0], ("gold-2", True))
+        self.assertIn("gold refresh 54s", claims[1][1])
+        self.assertIsNone(v.pending)
+        v.pending = None
+        vm.gold(v, 3)   # no refresh running (silver failed): checked at once
+        self.assertEqual(claims[-1], ("gold-3", True))

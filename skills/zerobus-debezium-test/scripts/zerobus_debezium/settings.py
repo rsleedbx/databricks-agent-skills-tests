@@ -58,6 +58,7 @@ class Settings:
     sink: str = "zerobus"
     phase: int = 3
     keep: bool = False
+    trace: bool = False
     round_hook: str | None = None
     wait: int = 180
     silver_wait: int = 3600

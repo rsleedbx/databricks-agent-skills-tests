@@ -38,9 +38,16 @@ def ensure_state(session, schema: str) -> None:
 
 
 def load(session, schema: str) -> dict:
-    """{name: (route, events, at)} from the last round."""
-    return {r[0]: (json.loads(r[1]), int(r[2] or 0), float(r[3] or 0)) for r in
-            session.sql(f"SELECT name, route, events, at FROM {schema}.{STATE}").collect()}
+    """{name: (route, events, at)} from the last round; the state table made if it is missing (no CREATE a round)."""
+    q = f"SELECT name, route, events, at FROM {schema}.{STATE}"
+    try:
+        rows = session.sql(q).collect()
+    except Exception as e:   # Spark's AnalysisException or the warehouse's RuntimeError
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e):
+            raise
+        ensure_state(session, schema)
+        rows = []
+    return {r[0]: (json.loads(r[1]), int(r[2] or 0), float(r[3] or 0)) for r in rows}
 
 
 def save(session, schema: str, routes: dict, counts: dict, at: float) -> None:
@@ -80,9 +87,8 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
 def measure(session, schema: str, sources: dict, now: float | None = None) -> tuple:
     """(now, the last round's state, each table's events in its log, each table's events a second since the last
     round): the first round has no rate yet (0). observed() is the same as a document."""
-    ensure_state(session, schema)
     now = now or time.time()
-    prev = load(session, schema)
+    prev = load(session, schema)   # makes the state table on the first round
     got = counts(session, sources)
     from lfc_routing.rounds import observed   # routing's input, built from flowthrough's counts
     doc = observed(prev, {n: got.get(n, 0) for n in sources}, now, {n: s.fq for n, s in sources.items()})
@@ -129,8 +135,10 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
     method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them)."""
+    from lfc_change_source import tracing
     from lfc_routing import routing
-    now, prev, got, rates = measure(session, schema, sources, now)
+    with tracing.span("measure"):
+        now, prev, got, rates = measure(session, schema, sources, now)
     routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
     first = not prev
@@ -235,8 +243,9 @@ def since(session, sources: dict, prev: dict, names: list, threads: int = 16, ex
             if snap.get("snapshot_table") else 0
         st = sources[n].stats(session, snap.get("position"))
         return n, (rows, st.change_rows or 0, st.changed_keys)
+    from lfc_change_source import tracing
     with ThreadPoolExecutor(threads) as pool:
-        return dict(pool.map(one, names))
+        return dict(pool.map(tracing.child(one), names))
 
 
 def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: int = 16,

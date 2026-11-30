@@ -4,7 +4,7 @@ the shell's claims, round by round. CockroachDB with SILVER=merge so far; the ot
 the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
-        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--out result.md]
+        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
 Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
@@ -20,6 +20,11 @@ change, and every table built again from its checkpoint. The rounds' SQL and the
 so nothing here names a table. Every claim is printed as it is made ("PASS <claim>: ..."), the table of them at the
 end; exit 0 when all passed, 1 when one failed, 2 when a prerequisite is missing. Everything the run made is removed
 at the end unless --keep, also on SIGINT, SIGTERM or SIGHUP.
+
+Gold's refresh runs in the background and is checked before the next round changes silver; each round records
+timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
+workspace's MLflow experiment /Users/<me>/zerobus-debezium-vm, session [engine, run-<epoch>, round], each step a span,
+each batch of statements one span, a statement of 1 s or more its own; kept after the cleanup.
 """
 from __future__ import annotations
 
@@ -44,7 +49,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
             "lfc-routing", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import debezium  # noqa: E402
+from lfc_change_source import debezium, tracing  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
@@ -145,8 +150,13 @@ class Vm:
     """One run: its settings and names, the VM (go), the workspace (api, wh), a work folder, and its claims."""
 
     def __init__(self, s: settings.Settings, n: names.Names, go, api, wh, work: str, me: str, log=print):
-        self.s, self.n, self.go, self.api, self.wh, self.w, self.me, self.log = s, n, go, api, wh, work, me, log
-        self.r = source.Run(go, s, n, log=lambda m: None)
+        self.s, self.n, self.api, self.wh, self.w, self.me, self.log = s, n, api, wh, work, me, log
+
+        def traced_go(cmd: str, input: str | None = None) -> str:   # each VM command a span: its time on the VM
+            with tracing.span("vm", "TOOL", cmd=cmd[:2000]):
+                return go(cmd, input)
+        self.go = traced_go
+        self.r = source.Run(self.go, s, n, log=lambda m: None)
         self.t0, self.results, self.links, self.failed = time.time(), [], [], False
         self.P, self.rd = s.podman, n.host_dir
         self.T = f"{destination.q(s.catalog)}.{n.schema}"   # the run's schema, quoted
@@ -165,6 +175,8 @@ class Vm:
         self.sp_id = self.conn = self.view_cols = None
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
+        from concurrent.futures import ThreadPoolExecutor
+        self.bg, self.bg2, self.pending = ThreadPoolExecutor(1), ThreadPoolExecutor(1), None   # gold; the feeds
 
     # --- the record ----------------------------------------------------------------------------------------------
     def _stamp(self) -> str:
@@ -175,6 +187,7 @@ class Vm:
         self.results.append(f"| `{name}` | {r} | {text} |")
         self.failed |= not ok
         self.log(f"{r} {name}: {text} {self._stamp()}")
+        tracing.note(**{f"claim.{name}": r})   # on the step's span: where in the trace each claim was made
         return ok
 
     def observe(self, name: str, text: str) -> None:
@@ -254,6 +267,7 @@ def counts(v: Vm) -> list[tuple[str, int]]:
     return out
 
 
+@tracing.traced()
 def make_source(v: Vm) -> None:
     s, n = v.s, v.n
     shaped, expected, ddl_text, ddl_run = source.model_ddl(v.model_yaml, s.sf, s.engine, s.empty)
@@ -284,6 +298,7 @@ def make_source(v: Vm) -> None:
 
 
 # --- the snapshot as of T: EXPORT INTO PARQUET, AS OF SYSTEM TIME, copied off the VM ----------------------------------
+@tracing.traced()
 def export_snapshot(v: Vm) -> None:
     """Every table of every source as of its T into <work>/snap/<table>/<destination prefix>/ (silver's layout).
     DECIMAL goes out as STRING: v25.4.13 writes DECIMAL as BYTE_ARRAY filled with the number's text."""
@@ -328,6 +343,7 @@ def unq(x: str) -> str:
 
 
 # --- destination and producers ---------------------------------------------------------------------------------------
+@tracing.traced()
 def make_destination(v: Vm) -> str:
     """The schema, cdc_log, a service principal (its secret to a 0600 file on the VM, never here after) and grants."""
     s, n = v.s, v.n
@@ -345,6 +361,7 @@ def make_destination(v: Vm) -> str:
     return sp["application_id"]
 
 
+@tracing.traced()
 def start_producers(v: Vm, client_id: str) -> None:
     """A Debezium Server per source from its T, the CockroachDB connector's sinkless changefeed; streaming once its
     engine polls (that connector logs no "Starting streaming")."""
@@ -428,6 +445,7 @@ def expected(v: Vm, part: str) -> str:
            f"in each of {v.s.nsrc} source(s)"
 
 
+@tracing.traced(lambda v, n, part="before": f"changes-{n}-{part}")
 def round_(v: Vm, n: int, part: str = "before") -> None:
     """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json."""
     for db in v.dbs:
@@ -442,6 +460,7 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     v.use(1)
 
 
+@tracing.traced()
 def probes(v: Vm, part: str) -> bool:
     ok = True
     for i in range(1, v.s.nsrc + 1):
@@ -456,6 +475,7 @@ def changes_claim(v: Vm, n: int, r: str, part: str, what: str) -> None:
         v.claim(f"changes-{n}", False, f"fewer events than expected: {r}")
 
 
+@tracing.traced()
 def round1(v: Vm) -> None:
     """Round 1 at once (the feed starts at T: a change made before it polls still comes), then no read events."""
     round_(v, 1)
@@ -478,6 +498,7 @@ def round1(v: Vm) -> None:
 
 
 # --- phase 2: the snapshot in a Volume, the schema through a UC connection, the snapshot contract ---------------------
+@tracing.traced()
 def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     """Every source's canonical schema through the connection (schema-<i>.yaml and .tsv), then their union
     (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt."""
@@ -519,6 +540,7 @@ def brief(v: Vm) -> str:
     return f"{len(cols)} tables, {sum(map(len, cols.values()))} columns, {len(v.keyed)} with a primary key"
 
 
+@tracing.traced()
 def snapshot_phase(v: Vm) -> None:
     s, n = v.s, v.n
     v.wh.sql(f"CREATE VOLUME {v.T}.{n.volume} COMMENT 'Snapshot as of T, one folder per source table, then one per "
@@ -615,6 +637,7 @@ def prepare_gold(v: Vm) -> None:
         v.observe("gold", f"no models/{v.s.model}-gold{'-multi' if v.s.nsrc > 1 else ''}.sql: no gold for this model")
 
 
+@tracing.traced(lambda v, step: f"volume-trace-{step}")
 def trace(v: Vm, step: str) -> None:
     """The volume keeps, beside the snapshot, the canonical schema silver was built from (statschema's model loads
     it), each source's, the evolved tables' and silver's code: _schema/..., _pipeline/<step>/."""
@@ -695,6 +718,7 @@ def upto(v: Vm, i: int) -> Position:
     return Position("ts_ns", str(got if got is not None else v.dbs[i - 1].t_ns))
 
 
+@tracing.traced()
 def feed_moved(v: Vm, tos: dict) -> None:
     """A moved table's own log gets the shared log's events for it after the source's last round position and up to
     this one's (tos) that it lacks (the same destination, ts_ns and idempotency key), looking back REPLAY_NS from its
@@ -711,6 +735,7 @@ def feed_moved(v: Vm, tos: dict) -> None:
                      f"destination = '{d}') - {REPLAY_NS}{lo}")
 
 
+@tracing.traced()
 def union_views(v: Vm) -> None:
     """The run's schema reads like the shell's: <t> and <t><hs> as views of every source's silver, with _source (the
     checks and gold read them); made again only when the columns changed."""
@@ -728,18 +753,22 @@ def union_views(v: Vm) -> None:
     v.view_cols = cols
 
 
-def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
+@tracing.traced("silver")
+def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tuple[str, str]:
     """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
     event); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
-    then the run's views and gold: (COMPLETED or FAILED, the error)."""
+    then the run's views, and gold's refresh started in the background (with_gold; gold() checks it later):
+    (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
+    settle(v)
     t0 = time.time()
     try:
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
         feed_moved(v, tos)
         for db in v.dbs:
             sch, srcs, to = silver_of(v, db.i), sources(v, db.i), tos[db.i]
-            v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
-                     f"zerobus_debezium.vm run {v.n.epoch})'")
+            if db.i not in v.last_to:   # its first round
+                v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
+                         f"zerobus_debezium.vm run {v.n.epoch})'")
             v.ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
             v.last_to[db.i] = to
             if refresh:
@@ -750,11 +779,14 @@ def run_silver(v: Vm, refresh: list | None = None) -> tuple[str, str]:
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
-    if v.gold:
-        try:
-            v.wh.sql(v.gold_sql, catalog=v.s.catalog, schema=v.n.schema)
-        except (RuntimeError, OSError) as x:
-            return "GOLD_FAILED", str(x)[:300]
+    if v.gold and with_gold:
+        def refresh_gold(rname):   # a trace of its own: it can outlast its round's
+            with tracing.root("gold-refresh", session=[rname]):
+                t = time.time()
+                v.wh.sql(v.gold_sql, catalog=v.s.catalog, schema=v.n.schema)
+                return time.time() - t
+        v.pending = {"future": v.bg.submit(refresh_gold, getattr(v, "rname", "")),
+                     "silver_s": v.update_s}
     return "COMPLETED", ""
 
 
@@ -776,6 +808,7 @@ def differ(a: list, b: list) -> str:
         .replace("\t", ",")[:300]
 
 
+@tracing.traced(lambda v, name, *a: f"check {name}")
 def each(v: Vm, name: str, what: str, fn, *args) -> None:
     """The comparison on every source; one claim: PASS when every source's rows equal (a query that fails: FAIL)."""
     got = []
@@ -809,7 +842,11 @@ def same_hist(v: Vm, t: str, rnd) -> None:
              f"{t}{v.hs}", "__END_AT IS NULL")
 
 
-def gold(v: Vm, rnd) -> None:
+@tracing.traced(lambda v, rnd, **k: f"gold-source-{rnd}")
+def gold(v: Vm, rnd, observe: bool = False) -> None:
+    """Gold's check for round rnd: the gold query on each source now; the MV is compared once its refresh (started by
+    run_silver) ends, at the next settle(), so the refresh runs while the checks and the next round's changes do.
+    observe: its refresh's incrementalization recorded too."""
     if not v.gold:
         return
     a = []
@@ -818,25 +855,51 @@ def gold(v: Vm, rnd) -> None:
         lines = v.src(v.gold_q + ";", srcq=True).splitlines()[1:]
         a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in lines]
     v.use(1)
+    v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines("\n".join(a)), "observe": observe}
+    if "future" not in v.pending:   # no refresh running (silver failed): the MV as it is
+        settle(v)
+
+
+@tracing.traced("gold-check")
+def settle(v: Vm) -> None:
+    """The pending gold check: its refresh waited for, then the MV against the source's rows read by gold(); the
+    round's times recorded (timing-<rnd>: silver, the refresh, and how long the run waited for it)."""
+    p, v.pending = v.pending, None
+    if not p:
+        return
+    t0, refresh_s, err = time.time(), None, ""
+    if "future" in p:
+        try:
+            refresh_s = p["future"].result()
+        except Exception as x:  # noqa: BLE001 -- the gold claim says what failed
+            err = str(x)[:300]
+    waited = time.time() - t0
+    if "rnd" not in p:   # a refresh no check reads (a round cut short): waited for, so silver isn't changed under it
+        return
+    rnd = p["rnd"]
+    if err:
+        v.claim(f"gold-{rnd}", False, f"{v.gold} refresh failed: {err}")
+        return
     try:
-        got = v.qtsv(f"SELECT * FROM {v.T}.{v.gold}")
+        b = sorted_lines(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}"))
     except (RuntimeError, OSError) as x:
         v.claim(f"gold-{rnd}", False, f"{v.gold} not read: {str(x)[:300]}")
         return
-    a, b = sorted_lines("\n".join(a)), sorted_lines(got)
+    a = p["want"]
     v.claim(f"gold-{rnd}", a == b, f"{v.gold} equals the query on the source(s): {len(a)} rows" if a == b else
             f"source vs gold: {differ(a, b)}")
-
-
-def refresh_observed(v: Vm, rnd) -> None:
-    if v.gold:
+    if p.get("observe"):
         try:
             r = " ".join(map(str, v.q(REFRESH_SQL.format(gold=f"{v.T}.{v.gold}"))[0]))
         except (RuntimeError, OSError, IndexError) as x:
             r = str(x)[:200]
         v.observe(f"gold-refresh-{rnd}", f"update {rnd}: {r}")
+    if refresh_s is not None:
+        v.observe(f"timing-{rnd}", f"silver {p.get('silver_s', '?')}s, gold refresh {refresh_s:.0f}s in the "
+                                   f"background, waited {waited:.0f}s for it")
 
 
+@tracing.traced()
 def feeds(v: Vm) -> None:
     """Each source's own history: its changefeed from T with each row's commit time (`updated`), for FEED_SECONDS."""
     for db in v.dbs:
@@ -871,11 +934,12 @@ def drift_rows(v: Vm, t: str, i: int) -> list[str]:
         return []
 
 
+@tracing.traced(lambda v, n, *a: f"evolve-{n}")
 def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
     """Schema evolution: silver flows on with the old schema and records the drift; every source's schema again and
     their union (the changed tables get _schema/tables/<table>.yaml); the next round rebuilds only the tables whose
     columns changed (lfc_log_silver's schema change: from the snapshot and the log, their history too)."""
-    st, err = run_silver(v)
+    st, err = run_silver(v, with_gold=False)   # rebuilt below: gold is refreshed and checked after that
     v.claim(f"drift-flows-on-{n}", st == "COMPLETED", f"silver keeps flowing on the old schema after the source's "
                                                       f"change: round {st}" if st == "COMPLETED" else
             f"round with the old schema: {st} {err[:200]}")
@@ -903,8 +967,25 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
 
 
 def silver_rounds(v: Vm) -> None:
-    """Silver's first run, then rounds 2 to 5 with their checks (the shell's order)."""
-    s = v.s
+    """Silver's first run, then rounds 2 to 5 with their checks (the shell's order), a trace each (--trace)."""
+    steps = [("round-1", silver_round1), ("round-2", silver_round2), ("round-3", silver_round3)]
+    steps += [("move", move)] if v.s.move else []
+    steps += [("round-4", round4), ("round-5", round5), ("checkpoint-6", lambda v: getattr(v, "round5_done", False) and checkpoint(v))] \
+        if v.s.rounds == "5" else []
+    for name, fn in steps:
+        with round_trace(v, name):
+            fn(v)
+    with round_trace(v, "end"):
+        settle(v)   # the last gold check
+
+
+def round_trace(v: Vm, name: str):
+    """A trace of its own for one round (--trace): session [engine, run-<epoch>, name]."""
+    v.rname = name
+    return tracing.root(name, session=[name], engine=v.s.engine, run=v.n.epoch)
+
+
+def silver_round1(v: Vm) -> None:
     t0 = time.time()
     st, err = run_silver(v)
     v.u1_s = int(time.time() - t0)
@@ -912,9 +993,11 @@ def silver_rounds(v: Vm) -> None:
         v.claim("silver-update-1", False, f"merge job: {st} {err[:300]}")
     for t in v.tables:
         same(v, t, 1)
-    gold(v, 1)
-    refresh_observed(v, 1)
-    # round 2: two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1
+    gold(v, 1, observe=True)
+
+
+def silver_round2(v: Vm) -> None:
+    """Two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1."""
     round_(v, 2)
     changes_claim(v, 2, expect(v, "2before"), "2before", "round 2's changes in the log (within {s}s): {e}")
     st, _ = run_silver(v)
@@ -922,9 +1005,12 @@ def silver_rounds(v: Vm) -> None:
         v.claim("silver-update-2", False, f"merge job: {st}")
     for t in v.tables:
         same(v, t, 2)
-    gold(v, 2)
-    refresh_observed(v, 2)
-    # round 3, retries: changes, every producer killed (SIGKILL, no offset flush) and started again, one more change
+    gold(v, 2, observe=True)
+
+
+def silver_round3(v: Vm) -> None:
+    """Retries: changes, every producer killed (SIGKILL, no offset flush) and started again, one more change."""
+    s = v.s
     n0 = int(v.one(f"SELECT COUNT(*) FROM {v.LOGQ}") or 0)
     round_(v, 3)
     r = expect(v, "3before")
@@ -949,23 +1035,20 @@ def silver_rounds(v: Vm) -> None:
             "no event for the change after the restart from some source")
     changes_claim(v, 3, expect(v, "3after"), "3after",
                   "round 3's changes, before and after the restart, in the log: {e}")
+    fed = v.bg2.submit(tracing.child(feeds), v)   # the sources' changefeeds (FEED_SECONDS on the VM) while silver runs
     st, _ = run_silver(v)
     if st != "COMPLETED":
         v.claim("silver-update-3", False, f"merge job: {st}")
     for t in v.tables:
         same(v, t, 3)
     gold(v, 3)
-    feeds(v)
+    fed.result()
     for t in v.tables:
         history(v, t)
         same_hist(v, t, 3)
-    if s.move:
-        move(v)
-    if s.rounds == "5":
-        round4(v)
-        round5(v)
 
 
+@tracing.traced()
 def move(v: Vm) -> None:
     """A table moved out of the shared log while the others stay: its events, from the log's beginning, into
     cdc_log_<table> (one statement), which its change source reads from then on (the next events copied there each
@@ -996,10 +1079,12 @@ def move(v: Vm) -> None:
     gold(v, "move")
 
 
+@tracing.traced()
 def checkpoint(v: Vm) -> None:
     """Round 5's end: every keyed table checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
     a DEEP CLONE of each silver table, from silver, never the source) and the log trimmed up to it; one more change
     (round 6); the checks; then every table built again from its checkpoint and the log after it."""
+    settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
     keyed = [t for t in v.tables if t in v.keyed]
     left, made, trimmed = 0, 0, 0
     try:
@@ -1044,6 +1129,7 @@ def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
     return v.msql(*args)
 
 
+@tracing.traced()
 def round4(v: Vm) -> None:
     """Schema drift on one host: a column added on source 1 only, with a default, then a change that sets it."""
     v.use(1)
@@ -1081,6 +1167,7 @@ def round4(v: Vm) -> None:
     gold(v, 4)
 
 
+@tracing.traced()
 def round5(v: Vm) -> None:
     """Schema drift on another host: a dropped column and a retyped one on the last source, then a value only the new
     type holds."""
@@ -1120,7 +1207,7 @@ def round5(v: Vm) -> None:
         same(v, x, 5)
         same_hist(v, x, 5)
     gold(v, 5)
-    checkpoint(v)
+    v.round5_done = True   # the checkpoint follows only a whole round 5
 
 
 # --- the run ---------------------------------------------------------------------------------------------------------
@@ -1138,6 +1225,7 @@ def free_port(v: Vm) -> None:
         v.r.s = v.s
 
 
+@tracing.traced()
 def cleanup(v: Vm) -> None:
     if v.s.keep:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
@@ -1182,17 +1270,18 @@ def report(v: Vm) -> str:
 
 
 def run(v: Vm) -> None:
-    v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
-    free_port(v)
-    make_source(v)
-    export_snapshot(v)
-    client = make_destination(v)
-    start_producers(v, client)
-    round1(v)
-    snapshot_phase(v)
-    v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
-    prepare_gold(v)
-    trace(v, "1-at-T")
+    with round_trace(v, "setup"):
+        v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
+        free_port(v)
+        make_source(v)
+        export_snapshot(v)
+        client = make_destination(v)
+        start_producers(v, client)
+        round1(v)
+        snapshot_phase(v)
+        v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
+        prepare_gold(v)
+        trace(v, "1-at-T")
     silver_rounds(v)
 
 
@@ -1247,9 +1336,13 @@ def main(argv: list[str] | None = None) -> int:
           f"(stopped early: --cleanup {n.epoch} removes what it left)")
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, stopped)
+    if s.trace:   # every step and statement a span, kept in the experiment after the cleanup
+        exp = tracing.start(s.profile, f"/Users/{me}/zerobus-debezium-vm", [s.engine, f"run-{n.epoch}"],
+                            ["engine", "run", "round"])
+        v.link("trace (kept: MLflow experiment)", tracing.trace_url(api.host, exp))
     rc = 0
     try:
-        run(v)
+        run(v)   # a trace a round (--trace)
     except Stop as x:
         print(f"stopped: {x}", file=sys.stderr)
         rc = x.rc
