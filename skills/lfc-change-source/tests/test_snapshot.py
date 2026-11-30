@@ -15,9 +15,9 @@ class RegistryTest(unittest.TestCase):
                 c = snapshot.cell(m.name, e)
                 self.assertIn(c.status, snapshot.STATUS, (m.name, e))
                 self.assertTrue(c.note, (m.name, e))   # every cell says how, or why not
-                if c.status != "no":
-                    self.assertIn(c.position, snapshot.POSITIONS, (m.name, e))
                 self.assertEqual(bool(c.ran), c.status == "tested", (m.name, e))
+                self.assertEqual(bool(c.exact), bool(c.exact_status), (m.name, e))
+                self.assertEqual(bool(c.exact_ran), c.exact_status == "tested", (m.name, e))
 
     def test_qbc_cells_are_its_connector_engines(self):
         self.assertEqual(set(snapshot.engines("qbc")), set(qbc.ENGINES))
@@ -31,6 +31,11 @@ class RegistryTest(unittest.TestCase):
         self.assertIn("not built yet", snapshot.check("remote_query", "postgres"))
         with self.assertRaises(ValueError):
             snapshot.check("dump", "postgres")
+
+    def test_replay_first_exact_where_only_it_runs(self):
+        self.assertEqual(snapshot.read("files", "postgres"), "replay")
+        self.assertEqual(snapshot.read("files", "cockroachdb"), "exact")   # the runs so far: AS OF SYSTEM TIME
+        self.assertEqual(snapshot.read("remote_query", "oracle"), "")
 
     def test_defaults(self):
         self.assertEqual(snapshot.default(""), "qbc")

@@ -1,23 +1,27 @@
-"""snapshot: every snapshot method, the engines each serves, and the position it gives, in one registry. A run picks
-a method by name (--snap); an engine a method can't serve is refused with the reason, before anything is made.
+"""snapshot: every snapshot method, the engines each serves, and how it lines up with the log, in one registry. A run
+picks a method by name (--snap); an engine a method can't serve is refused with the reason, before anything is made.
 
 Whatever the method, a snapshot ends as the contract (docs/design-no-full-refresh.md): a Delta table with the source's
-column names and types, and its position. So silver's rules don't depend on the method:
-- exact: the snapshot is the source as of a position T it reads with it; the log's changes after T apply.
-- replay: the change capture is running before the snapshot starts (a change of its own landed in the log, or a
-  position read before the export), and the source may change while it's read. The log's changes from that start
-  replay over the snapshot, and each key's last change wins: the log carries whole rows, so a change the snapshot
-  already holds replays to the same row, and one it missed is applied. A table with no key can't tell a replay from a
-  new row: it needs no writes while its snapshot is read.
+column names and types, and its position. So silver's rules don't depend on the method. Every method reads by replay,
+the default: the change capture is running before the snapshot starts (a change of its own landed in the log, or a
+position read before the export), and the source may change while it's read, at its usual isolation and with no
+long transaction. The log's changes from that start replay over the snapshot, and each key's last change wins: the
+log carries whole rows, so a change the snapshot already holds replays to the same row and one it missed is applied.
+A table with no key is keyed by all its columns (lfc_routing.classify.keys).
+
+exact is an option where the engine can read as of a position T (the log's changes after T apply). It costs the
+source for as long as the read runs (versions or undo kept from T), so it's never the default; `exact` says how and
+what it costs.
 
     from lfc_change_source import snapshot
     snapshot.check("qbc", "db2")         # "qbc: db2: no query-based connector ..." ("" when it serves it)
     snapshot.default("db2")              # "jdbc": the first of PREFER the engine takes
-    snapshot.METHODS["files"].engines["mysql"].position   # "exact"
+    snapshot.METHODS["files"].engines["mysql"].exact   # how an exact read goes, and its cost
     print(snapshot.table())              # the methods by engine, as markdown
 
-status: tested (a recorded run, `ran` names the entry point), built (code there, not run on this engine), to_build
-(possible, the code isn't there yet) or no (refused: `note` says why and what to use).
+status (of the replay read; exact_status of the exact one): tested (a recorded run, `ran` names the entry point),
+built (code there, not run on this engine), to_build (possible, the code isn't there yet) or no (refused: `note` says
+why and what to use).
 """
 from __future__ import annotations
 
@@ -25,15 +29,16 @@ from dataclasses import dataclass, field
 
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 STATUS = ("tested", "built", "to_build", "no")
-POSITIONS = ("exact", "replay")
 
 
 @dataclass(frozen=True)
 class Cell:
     status: str
-    position: str = ""   # one of POSITIONS ("" when refused)
-    note: str = ""       # how it reads (or why it can't)
-    ran: str = ""        # tested: where (an entry point)
+    note: str = ""          # how the replay read goes (or why it can't)
+    ran: str = ""           # tested: where (an entry point)
+    exact: str = ""         # the exact read, if the engine has one: how, and what it costs the source
+    exact_status: str = ""  # one of STATUS, with exact
+    exact_ran: str = ""
 
 
 @dataclass(frozen=True)
@@ -48,48 +53,57 @@ class Method:
 _NO_QBC = "no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc"
 _NO_FED = "no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc"
 _SHELL, _VM, _RUN = "debezium-zerobus.sh", "zerobus_debezium.vm", "zerobus_debezium.run"
+_AOST = "AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends"
+_YB = "yb_read_time T: every version since T kept until the read ends"
+_SCN = "AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)"
+_MYSQL = ("FLUSH TABLES WITH READ LOCK (writes stop a moment), then START TRANSACTION WITH CONSISTENT SNAPSHOT at the "
+          "binlog position: InnoDB keeps undo for that one transaction until the export ends")
 
 METHODS = {m.name: m for m in (
     Method("files", "the source exports its tables to files, uploaded to a Volume, copied once into Delta "
            "(intake.files)", "lfc_change_source.intake.files", {
-               "cockroachdb": Cell("tested", "exact", "EXPORT INTO PARQUET ... AS OF SYSTEM TIME T", f"{_SHELL}, {_VM}"),
-               "yugabytedb": Cell("tested", "exact", "COPY ... CSV under yb_read_time T", _SHELL),
-               "postgres": Cell("tested", "replay", "COPY ... CSV at the slot's LSN", _SHELL),
-               "mysql": Cell("tested", "exact", "START TRANSACTION WITH CONSISTENT SNAPSHOT at the binlog position, "
-                             "SELECT ... INTO OUTFILE", _SHELL),
-               "sqlserver": Cell("tested", "replay", "export.py (mssql-python) at the log's last LSN", _SHELL),
-               "oracle": Cell("tested", "replay", "export.py (python-oracledb) at the SCN", _SHELL),
-               "db2": Cell("tested", "replay", "export.py (ibm-db) at the ASN capture's synch point", _SHELL),
-               "informix": Cell("tested", "replay", "export.py (informix driver) once Debezium streams: T is 0, every "
-                                "change replays over it",
-                                _SHELL)}),
+               "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET, no AS OF", exact=f"EXPORT ... {_AOST}",
+                                   exact_status="tested", exact_ran=f"{_SHELL}, {_VM}"),
+               "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
+                                  exact_ran=_SHELL),
+               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", _SHELL),
+               "mysql": Cell("to_build", "SELECT ... INTO OUTFILE a table at a time, after the binlog position",
+                             exact=_MYSQL, exact_status="tested", exact_ran=_SHELL),
+               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _SHELL),
+               "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", _SHELL, exact=_SCN,
+                              exact_status="to_build"),
+               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", _SHELL),
+               "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0", _SHELL)}),
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
-               e: Cell("tested", "replay", "a pipeline through the engine's own connection type",
+               e: Cell("tested", "a pipeline through the engine's own connection type",
                        f"{_RUN}" + (f", {_SHELL}" if e == "postgres" else ""))
                for e in ("postgres", "mysql", "sqlserver", "oracle")}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {
-               "db2": Cell("tested", "replay", "the JCC driver", _RUN),
-               "informix": Cell("built", "replay", "the Informix JDBC driver"),
-               "postgres": Cell("built", "replay", "the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)"),
-               **{e: Cell("built", "replay", "the engine's driver") for e in ("mysql", "sqlserver", "oracle")},
-               **{e: Cell("to_build", "replay", "the PostgreSQL driver speaks its protocol; no driver entry for it "
+               "db2": Cell("tested", "the JCC driver", _RUN),
+               "informix": Cell("built", "the Informix JDBC driver"),
+               "postgres": Cell("built", "the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)"),
+               **{e: Cell("built", "the engine's driver") for e in ("mysql", "sqlserver", "oracle")},
+               **{e: Cell("to_build", "the PostgreSQL driver speaks its protocol; no driver entry for it "
                           "(lfc_source_contract.jdbc.MAVEN)") for e in ("cockroachdb", "yugabytedb")}}),
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",
            "lfc_change_source.remote_query", {
-               "cockroachdb": Cell("to_build", "exact", "a POSTGRESQL connection; SELECT ... AS OF SYSTEM TIME T"),
-               "yugabytedb": Cell("to_build", "replay", "a POSTGRESQL connection (yb_read_time is a session "
-                                  "setting remote_query can't set)"),
-               "postgres": Cell("to_build", "replay", "a POSTGRESQL connection"),
-               "mysql": Cell("to_build", "replay", "a MYSQL connection"),
-               "sqlserver": Cell("to_build", "replay", "a SQLSERVER connection"),
-               "oracle": Cell("to_build", "exact", "an ORACLE connection; SELECT ... AS OF SCN T"),
+               "cockroachdb": Cell("to_build", "a POSTGRESQL connection", exact=f"SELECT ... {_AOST}",
+                                   exact_status="to_build"),
+               "yugabytedb": Cell("to_build", "a POSTGRESQL connection"),
+               "postgres": Cell("to_build", "a POSTGRESQL connection"),
+               "mysql": Cell("to_build", "a MYSQL connection"),
+               "sqlserver": Cell("to_build", "a SQLSERVER connection"),
+               "oracle": Cell("to_build", "an ORACLE connection", exact=f"SELECT ... {_SCN}", exact_status="to_build"),
            }, _NO_FED),
     Method("transport", "the transport's own snapshot: a gateway's, in its staging (intake.gateway)",
            "lfc_change_source.intake.gateway", {
-               e: Cell("tested", "exact", "a Lakeflow Connect gateway's snapshot, at its cursor",
-                       "a gateway n:1 run (internal notes)") for e in ("postgres", "mysql", "sqlserver", "oracle")},
+               **{e: Cell("tested", "a Lakeflow Connect gateway's snapshot, after its cursor",
+                          "a gateway n:1 run (internal notes)") for e in ("postgres", "mysql", "oracle")},
+               "sqlserver": Cell("tested", "a Lakeflow Connect gateway's snapshot, after its cursor; its reads run "
+                                 "at READ COMMITTED, no snapshot isolation (from its code, internal notes)",
+                                 "a gateway n:1 run (internal notes)")},
            "no gateway for this engine; Debezium's own snapshot is off (snapshot.mode=no_data)"),
 )}
 
@@ -102,11 +116,18 @@ def cell(method: str, engine: str) -> Cell:
 
 
 def check(method: str, engine: str) -> str:
-    """Why `method` can't take `engine`'s snapshot ("" when it can: tested or built)."""
+    """Why `method` can't take `engine`'s snapshot ("" when it can: its replay or its exact read tested or built)."""
     c = cell(method, engine)
-    if c.status in ("tested", "built"):
+    if read(method, engine):
         return ""
     return f"{method}: {engine}: " + (c.note if c.status == "no" else f"not built yet ({c.note})")
+
+
+def read(method: str, engine: str) -> str:
+    """How `method` reads `engine` today: "replay" where that's built, else "exact" where only that is, else ""."""
+    c = cell(method, engine)
+    ok = ("tested", "built")
+    return "replay" if c.status in ok else "exact" if c.exact and c.exact_status in ok else ""
 
 
 PREFER = ("qbc", "jdbc", "files")   # an engine's default: the first of these it takes (no file leaves the source first)
@@ -125,11 +146,17 @@ _MARK = {"tested": "✅", "built": "◐", "to_build": "○", "no": "—"}
 
 
 def table() -> str:
-    """The methods by engine, as markdown: each cell its status mark and position, then each refusal's reason."""
+    """The methods by engine, as markdown: each cell the replay read's mark, then the exact read's (opt-in), then
+    each cell's notes."""
     head = "| Method | " + " | ".join(ENGINES) + " |\n|---|" + "---|" * len(ENGINES)
-    rows = [f"| `{n}` | " + " | ".join(f"{_MARK[c.status]} {c.position}".strip()
-                                         for c in (cell(n, e) for e in ENGINES)) + " |" for n in METHODS]
-    legend = "✅ tested · ◐ built, not run · ○ to build · — no"
-    notes = [f"- `{n}` {e}: {c.note}" + (f" ({c.ran})" if c.ran else "")
-             for n in METHODS for e in ENGINES for c in [cell(n, e)]]
+    mark = lambda c: _MARK[c.status] + (f" (exact {_MARK[c.exact_status]})" if c.exact else "")
+    rows = [f"| `{n}` | " + " | ".join(mark(cell(n, e)) for e in ENGINES) + " |" for n in METHODS]
+    legend = "✅ tested · ◐ built, not run · ○ to build · — no; (exact …): the opt-in read as of T, which costs the source"
+    notes = []
+    for n in METHODS:
+        for e in ENGINES:
+            c = cell(n, e)
+            notes.append(f"- `{n}` {e}: {c.note}" + (f" ({c.ran})" if c.ran else ""))
+            if c.exact:
+                notes.append(f"  - exact: {c.exact}" + (f" ({c.exact_ran})" if c.exact_ran else ""))
     return "\n".join([head, *rows, "", legend, "", *notes])
