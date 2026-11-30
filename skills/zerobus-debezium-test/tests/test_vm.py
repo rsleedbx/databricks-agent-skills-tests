@@ -762,16 +762,19 @@ class Yugabyte(unittest.TestCase):
         (k0, shim, db0), (k1, cap, db1) = steps
         self.assertEqual((k0, db0, k1, db1), ("sql", "shop1", "sql", "shop1"))
         self.assertIn(f"FUNCTION {engines.YB_SHIM}.pg_current_wal_lsn() RETURNS pg_lsn", shim)
-        self.assertIn("WHERE database = current_database()", shim)   # this database's slots only
+        self.assertIn("WHERE slot_name = 'dbz_slot_1'", shim)   # the connector's own slot
+        self.assertIn("coalesce(max(confirmed_flush_lsn), '0/0')", shim)   # never NULL
         self.assertIn('ALTER TABLE shop1."a" REPLICA IDENTITY FULL; ALTER TABLE shop1."b" REPLICA IDENTITY FULL;', cap)
         self.assertLess(cap.index("REPLICA IDENTITY FULL"), cap.index("pg_create_logical_replication_slot"))
         props = yb.source_properties({"host": "yugabytedb", "port": 5433, "user": "yugabyte", "password": "@SRC_PW@",
                                       "database": "shop1", "sslmode": "require", "slot": "dbz_slot_1"}, "/d", "yb1")
-        self.assertEqual(props["debezium.source.driver.options"], f"-c search_path={engines.YB_SHIM},pg_catalog")
+        self.assertEqual(props["debezium.source.driver.options"], f"-c search_path={engines.YB_SHIM},pg_catalog,public")
         self.assertEqual(props["debezium.source.database.sslmode"], "require")
         self.assertNotIn("debezium.source.driver.options", engines.get("postgres").source_properties(
             {"host": "postgres", "port": 5432, "user": "postgres", "password": "x"}, "/d", "pg1"))
-        self.assertEqual(engines.get("postgres").capture({}, "s", ["a"])[0][0], "sql")   # PostgreSQL's: no shim
+        self.assertFalse(any(engines.YB_SHIM in st[1] for st in engines.get("postgres").capture({}, "s", ["a"])))
+        self.assertTrue(engines.get("yugabytedb").capture({"full": False}, "s", ["a"])[1][1].startswith(
+            "DO $$BEGIN ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
 
     def test_names_and_order(self):
         self.assertEqual((vm.SQLD["yugabytedb"], vm.LABEL["yugabytedb"], vm.LOGIN["yugabytedb"]),
