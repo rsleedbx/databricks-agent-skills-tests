@@ -21,7 +21,7 @@ what it costs.
 
 status (of the replay read; exact_status of the exact one): tested (a recorded run, `ran` names the entry point),
 built (code there, not run on this engine), to_build (possible, the code isn't there yet) or no (refused: `note` says
-why and what to use).
+why and what to use; for an exact read, `exact` does).
 """
 from __future__ import annotations
 
@@ -81,7 +81,9 @@ METHODS = {m.name: m for m in (
                                    "connection to s3, azure-blob or gs: its credential stays in the database), no AS "
                                    "OF (or a changefeed with initial_scan = 'only')",
                                    exact=f"EXPORT ... {_AOST}; read through an external volume on the same folder "
-                                         f"(zerobus_debezium.vm --snap object_store)",
+                                         f"(zerobus_debezium.vm --snap object_store; its export to azure-blob ran "
+                                         f"live, read back with a SAS on classic compute; the volume step not yet: "
+                                         f"no external location)",
                                    exact_status="built"),
                "sqlserver": Cell("to_build", "CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase "
                                  "export on): Parquet to Azure Blob / ADLS or S3-compatible storage"),
@@ -102,8 +104,12 @@ METHODS = {m.name: m for m in (
                           "(lfc_source_contract.jdbc.MAVEN)") for e in ("cockroachdb", "yugabytedb")}}),
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",
            "lfc_change_source.remote_query", {
-               "cockroachdb": Cell("to_build", "a POSTGRESQL connection", exact=f"SELECT ... {_AOST}",
-                                   exact_status="to_build"),
+               "cockroachdb": Cell("to_build", "a POSTGRESQL connection (probed: it reads CockroachDB started "
+                                   "--insecure, and a CREATE TABLE AS keeps DECIMAL(p,s) and TIMESTAMPTZ as timestamp)",
+                                   exact="no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS "
+                                         "OF SYSTEM TIME only on a top-level statement, and remote_query refuses "
+                                         "prepareQuery; use volume or object_store",
+                                   exact_status="no"),
                "yugabytedb": Cell("to_build", "a POSTGRESQL connection"),
                "postgres": Cell("to_build", "a POSTGRESQL connection"),
                "mysql": Cell("to_build", "a MYSQL connection"),
@@ -162,7 +168,7 @@ _HEAD = "| Method | " + " | ".join(ENGINES) + " |\n|---|" + "---|" * len(ENGINES
 def design() -> str:
     """What each method can do on each engine (the design: what's possible, whatever is built), as markdown: replay,
     or replay and an exact read, or no; then how each engine is read, the exact reads' costs and the refusals."""
-    mark = lambda c: "—" if c.status == "no" else "replay, exact" if c.exact else "replay"
+    mark = lambda c: "—" if c.status == "no" else "replay, exact" if c.exact and c.exact_status != "no" else "replay"
     rows = [f"| `{n}` | " + " | ".join(mark(cell(n, e)) for e in ENGINES) + " |" for n in METHODS]
     notes = []
     for n, m in METHODS.items():

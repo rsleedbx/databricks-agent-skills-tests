@@ -54,7 +54,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
 | `object_store` | replay, exact | — | — | — | replay | replay | — | — |
 | `qbc` | — | — | replay | replay | replay | replay | — | — |
 | `jdbc` | replay | replay | replay | replay | replay | replay | replay | replay |
-| `remote_query` | replay, exact | replay | replay | replay | replay | replay, exact | — | — |
+| `remote_query` | replay | replay | replay | replay | replay | replay, exact | — | — |
 | `transport` | — | — | replay | replay | replay | replay | — | — |
 
 - `volume`: the source exports its tables to files on its host, uploaded to a UC Volume, copied once into Delta (intake.files).
@@ -74,7 +74,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - cockroachdb: EXPORT INTO PARQUET 'external://<connection>/...' (an external connection to s3, azure-blob or gs: its credential stays in the database), no AS OF (or a changefeed with initial_scan = 'only')
   - sqlserver: CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase export on): Parquet to Azure Blob / ADLS or S3-compatible storage
   - oracle: DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)
-  - cockroachdb, exact: EXPORT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends; read through an external volume on the same folder (zerobus_debezium.vm --snap object_store)
+  - cockroachdb, exact: EXPORT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends; read through an external volume on the same folder (zerobus_debezium.vm --snap object_store; its export to azure-blob ran live, read back with a SAS on classic compute; the volume step not yet: no external location)
   - yugabytedb, postgres, mysql, db2, informix: no export to object storage in this engine as run here (self-managed); use volume
 - `qbc`: a Lakeflow Connect query-based pipeline through a UC connection, each table read once (SCD type 1, no cursor).
   - postgres: a pipeline through the engine's own connection type
@@ -92,13 +92,13 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - cockroachdb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
   - yugabytedb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
 - `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.
-  - cockroachdb: a POSTGRESQL connection
+  - cockroachdb: a POSTGRESQL connection (probed: it reads CockroachDB started --insecure, and a CREATE TABLE AS keeps DECIMAL(p,s) and TIMESTAMPTZ as timestamp)
   - yugabytedb: a POSTGRESQL connection
   - postgres: a POSTGRESQL connection
   - mysql: a MYSQL connection
   - sqlserver: a SQLSERVER connection
   - oracle: an ORACLE connection
-  - cockroachdb, exact: SELECT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends
+  - cockroachdb, exact: no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS OF SYSTEM TIME only on a top-level statement, and remote_query refuses prepareQuery; use volume or object_store
   - oracle, exact: SELECT ... AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)
   - db2, informix: no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc
 - `transport`: the transport's own snapshot: a gateway's, in its staging (intake.gateway).

@@ -2,7 +2,7 @@
 
 `python -m zerobus_debezium.vm --snap object_store` has CockroachDB write the snapshot (`EXPORT INTO PARQUET ... AS OF SYSTEM TIME`) to a bucket, and Databricks reads it there through an external volume. Nothing is copied off the VM, and no Volume upload happens. The default, `--snap files`, exports on the node and uploads the files to a managed Volume.
 
-**Status:** built, not run yet (no storage permission so far). `lfc_change_source.snapshot` records it as built, and the audit table in `docs/design-audit.md` shows it.
+**Status:** run live up to the volume (2026-11-30, Azure): the external connection from the file and the export wrote `<dir>/<run schema>/<table>/<source>/*.parquet` to an ADLS account (`AZURE_ACCOUNT_KEY` in the URI), and the files read back as of T. The external volume step hasn't run: it needs an external location over the folder, which an FEVM workspace's users can't make (no `CREATE STORAGE CREDENTIAL`, or the storage is in another tenant). CockroachDB takes no SAS token: an account key, a service principal or `AUTH=implicit`. `lfc_change_source.snapshot` records it as built, and the audit table in `docs/design-audit.md` shows it.
 
 ## What it needs
 

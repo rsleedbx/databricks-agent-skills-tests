@@ -30,7 +30,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 | `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
 | `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 | `jdbc` | ○ | ○ | ◐ | ◐ | ◐ | ◐ | ✅ | ◐ |
-| `remote_query` | ○ (exact ○) | ○ | ○ | ○ | ○ | ○ (exact ○) | — | — |
+| `remote_query` | ○ (exact —) | ○ | ○ | ○ | ○ | ○ (exact ○) | — | — |
 | `transport` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 
 ✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); (exact …): the opt-in read as of T

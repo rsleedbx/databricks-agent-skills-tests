@@ -43,6 +43,13 @@ class RegistryTest(unittest.TestCase):
                          {"cockroachdb": "volume", "yugabytedb": "volume", "postgres": "qbc", "mysql": "qbc",
                           "sqlserver": "qbc", "oracle": "qbc", "db2": "jdbc", "informix": "jdbc"})
 
+    def test_an_exact_read_that_cant_be_done_is_shown_as_not_possible(self):
+        c = snapshot.cell("remote_query", "cockroachdb")
+        self.assertEqual(c.exact_status, "no")   # probed: CockroachDB's AS OF SYSTEM TIME can't go through remote_query
+        row = next(x for x in snapshot.design().splitlines() if x.startswith("| `remote_query` |"))
+        self.assertEqual(row.split("|")[2].strip(), "replay")
+        self.assertEqual(snapshot.read("remote_query", "cockroachdb"), "")   # nothing built for it yet
+
     def test_table_has_a_row_a_method(self):
         t = snapshot.table()
         for n in snapshot.METHODS:
