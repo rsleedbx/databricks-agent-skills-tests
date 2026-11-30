@@ -148,10 +148,12 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
         now, prev, got, rates = measure(session, schema, sources, now)
     routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
-    for n, t in tables.items():   # a whole-row table kept by MERGE where its route can't take it (method_of)
-        if getattr(t.src, "whole_row", False) and t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
-            routes[n] = replace(routes[n], silver="merge_changed" if t.only_changed else "merge_round", group="")
-            tables[n] = replace(t, group="")
+    for n, t in tables.items():   # a whole-row table: no history (silver.has_history), MERGE where its route can't
+        if getattr(t.src, "whole_row", False):   # take it (method_of); its saved route says so
+            routes[n] = replace(routes[n], history=False)
+            if t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
+                routes[n] = replace(routes[n], silver="merge_changed" if t.only_changed else "merge_round", group="")
+                tables[n] = replace(t, group="")
     first = not prev
     moves, held, fresh = [], [], []
     if not first:
@@ -289,8 +291,9 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         if keys is None:
             skipped[n] = "its source counts no changed keys"
             continue
-        history = (policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
-                   or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased
+        history = silver.has_history(sources[n]) and (
+            policy.history == "all" or n in policy.history or bool(prev[n][0].get("history"))
+            or f"{n}{SUFFIX}".lower() in kept)   # names come back lowercased; a whole-row table keeps none
         what, why = routing.upkeep(rows, events, keys, policy, prev[n][0].get("silver") or "", history)
         if what == "compact" and getattr(sources[n], "whole_row", False):   # no key to keep a last of: its log
             due["checkpoint"][n] = f"compaction due ({why}); keyed by its whole row, so a checkpoint (the log trimmed)"

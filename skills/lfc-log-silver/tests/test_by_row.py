@@ -127,6 +127,11 @@ class Refused(unittest.TestCase):
         moved = Moved(source(), wrapped, Position("ts_ns", "140"))   # a Moved whose part adds changes of its own
         self.assertIs(keyed(moved), moved)
 
+    def test_cast_strictly(self):   # as a key: a misfit can't become NULL and match another row
+        lenient = CdcLog("d", "l", "k", "d.public.k", [], {"a": "INT"}, before=True, cast="TRY_CAST")
+        self.assertEqual(keyed(lenient).src.cast, "CAST")
+        self.assertNotIn("TRY_CAST", keyed(lenient).changes_sql(None, None))
+
     def test_keyed_once(self):
         src = keyed(source())
         self.assertIs(keyed(src), src)

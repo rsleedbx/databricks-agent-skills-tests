@@ -6,6 +6,7 @@ deleted and its new row upserted (rows_sql), and each row's last change is its s
 Rows are compared NULL-safe (silver's MERGE matches with <=>, and a window's PARTITION BY puts NULLs together). What
 it gives up:
   - a set: rows the source holds twice are one row here, and a delete of one of them deletes that row;
+  - every column is cast strictly, as a key is: a value its type can't hold fails the read (no drift recorded);
   - a before image must type to the row silver holds (the snapshot's, or an after image's): the same column_exprs
     read both, so a value the snapshot's read rounds or pads differently isn't found, and its old row stays;
   - an update or delete with no before image (one from before REPLICA IDENTITY FULL or diff was set) deletes nothing,
@@ -67,4 +68,17 @@ def keyed(src):
         return src   # every log it reads gives whole-row changes with before images
     if any(str(t).strip().upper().startswith(UNKEYABLE) for t in src.columns.values()):
         return src
-    return ByRow(src)
+    return ByRow(_strict(src))
+
+
+def _strict(src):
+    """The source with every column cast strictly, as a key is (CdcLog.cast CAST): a value TRY_CAST would make NULL
+    could match another row. A misfit then fails the read instead of being recorded as drift."""
+    import dataclasses
+
+    from .moved import Moved
+    if isinstance(src, Moved):
+        return Moved(_strict(src.old), _strict(src.new), src.cut)
+    if dataclasses.is_dataclass(src) and getattr(src, "cast", "CAST") != "CAST":
+        return dataclasses.replace(src, cast="CAST")
+    return src
