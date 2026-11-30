@@ -135,6 +135,21 @@ class Harness(unittest.TestCase):
         self.assertEqual(vm.refuse(settings.parse(pg)), "")   # vm runs what this test asks for
         self.assertEqual(vm.refuse(settings.parse(crdb)), "")
 
+    def test_a_round_that_raised_is_a_failed_round(self):
+        import json
+        import tempfile
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("FANIN_RESULTS")
+            os.environ["FANIN_RESULTS"] = d
+            try:
+                fanin_test.record("crdb", {"round": 3, "fanin_job": "raised RuntimeError: x", "compare": {"tables": 0, "equal": 0}})
+            finally:
+                os.environ.pop("FANIN_RESULTS") if old is None else os.environ.__setitem__("FANIN_RESULTS", old)
+            r = json.loads(open(os.path.join(d, "crdb-rounds.jsonl")).read())
+        self.assertFalse(fanin_test.round_passed(r))
+
 
 
 class DebeziumSources(unittest.TestCase):

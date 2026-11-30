@@ -108,7 +108,12 @@ def fanin_round(source: str, source_type: str, schema: str, rnd: int) -> dict:
     upd = (pipeline_times.times(w, f"{name}-silver") or [{}])[-1]
     out = {"round": rnd, "fanin_job": st, "fanin_schema": fan, "job_s": round(time.time() - t0),
            "compare": {"tables": cmp["tables"], "equal": cmp["equal"]}, "silver_update": upd}
-    with open(res / f"{source}-rounds.jsonl", "a") as f:
+    return record(source, out)
+
+
+def record(source: str, out: dict) -> dict:
+    """One round's line in <source>-rounds.jsonl."""
+    with open(results_dir() / f"{source}-rounds.jsonl", "a") as f:
         f.write(json.dumps(out) + "\n")
     return out
 
@@ -149,7 +154,12 @@ def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: 
     assert Path(zvm.__file__).resolve().is_relative_to(copy.resolve()), zvm.__file__   # the copy's, not the checkout's
 
     def fanin(rnd: int, catalog: str, schema: str) -> bool:
-        return round_passed(fanin_round(source, source_type, schema, rnd))
+        try:
+            return round_passed(fanin_round(source, source_type, schema, rnd))
+        except Exception as x:   # vm only records it: the round's line says it failed, so the test does too
+            record(source, {"round": rnd, "fanin_job": f"raised {type(x).__name__}: {str(x)[:300]}", "fanin_schema": "",
+                            "job_s": 0, "compare": {"tables": 0, "equal": 0}, "silver_update": {}})
+            raise
     sigs = {k: signal.getsignal(k) for k in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     with open(log, "a") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
         try:
@@ -203,7 +213,8 @@ def engine(source: str, source_type: str) -> dict:
     rf = res / f"{source}-rounds.jsonl"
     rounds = [json.loads(x) for x in rf.read_text().splitlines() if x.strip()] if rf.exists() else []
     return {**skill, "rounds": [{k: r[k] for k in ("round", "fanin_job", "compare")} for r in rounds],
-            "passed": rc == 0 and not skill["skill_fail"] and len(rounds) >= 2 and all(round_passed(r) for r in rounds)}
+            "passed": rc == 0 and not skill["skill_fail"] and all(round_passed(r) for r in rounds)
+            and [r["round"] for r in rounds] == list(range(1, (3 if eng else 2) + 1))}   # every hooked round, once
 
 
 def main(argv=None) -> None:
