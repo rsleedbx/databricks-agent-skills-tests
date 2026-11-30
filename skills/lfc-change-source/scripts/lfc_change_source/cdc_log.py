@@ -88,6 +88,10 @@ class CdcLog:
     # its positions are when the producer sent each event, not the commit (CockroachDB's ts_ns): a restart re-sends
     # events under new positions within this many; history drops them (lfc_log_silver history.unreplayed). 0: none
     replays_ns: int = 0
+    # its update and delete events carry the row before the change (value:before: CockroachDB's include.diff, kept
+    # through the transport): a key's version at a replay snapshot's position is the row before its first change
+    # after it (before_sql; lfc_log_silver history)
+    before: bool = False
 
     def __post_init__(self):
         if self.seq not in SEQUENCES:
@@ -187,6 +191,20 @@ class CdcLog:
                 f"xxhash64(to_json(value:after), to_json(value:source), to_json(value:cursor), to_json(value:data)) "
                 f"AS _event FROM {self.fq} "
                 f"WHERE {self._where(after, to)} AND operation = 'create'")
+
+    def before_sql(self, after: Position | None, to: Position | None) -> str:
+        """Each key's first event after `after` up to `to`, with the row before it (value:before, typed as the
+        columns are from value:after) and _was: 1 the key had that row at `after`, 0 it had none (a create), NULL not
+        known (no before image). A replay snapshot read after `after` holds a key changed since at its later value;
+        this is its row at `after`."""
+        seq = SEQUENCES[self.seq]
+        cols = ", ".join(e.replace(self.ROW, "value:before") for e in self.column_exprs())
+        keys = ", ".join(quote(k) for k in self.keys)
+        was = ("CASE WHEN operation = 'create' THEN 0 WHEN value:before IS NOT NULL AND NOT "
+               "is_variant_null(value:before) THEN 1 END")
+        return (f"SELECT * EXCEPT (_n, _s, _o) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} ORDER BY _s, _o)"
+                f" AS _n FROM (SELECT {cols}, {was} AS _was, {seq} AS _s, CASE operation WHEN 'delete' THEN 0 ELSE 1 "
+                f"END AS _o FROM {self.fq} WHERE {self._where(after, to)})) WHERE _n = 1")
 
     def changes_sql(self, after: Position | None, to: Position | None) -> str:
         """Its events after `after` up to `to` (None: from the start, to the latest); _seq: the source's order, then

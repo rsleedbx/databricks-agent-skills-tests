@@ -418,7 +418,7 @@ COCKROACH = Engine(
                **({"database.server.name": c["server_name"]} if c.get("server_name") else {}),
                **({"cockroachdb.changefeed.cursor": c["cursor"]} if c.get("cursor") else {}),   # T (else: now)
                "cockroachdb.changefeed.sink.type": "sinkless",
-               "cockroachdb.changefeed.resolved.interval": "5s", "cockroachdb.changefeed.include.diff": "false",
+               "cockroachdb.changefeed.resolved.interval": "5s", "cockroachdb.changefeed.include.diff": "true" if c.get("diff") else "false",
                "cockroachdb.changefeed.include.updated": "true",
                **({"cockroachdb.changefeed.enriched.properties": c["enriched"]} if c.get("enriched") else {})},
     _crdb_setup, _crdb_capture, lambda stmts: "".join(f"{s};\n" for s in stmts), history=False,

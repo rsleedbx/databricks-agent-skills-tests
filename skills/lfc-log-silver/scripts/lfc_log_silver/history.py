@@ -6,7 +6,9 @@ and the key's open version and each new one ended at the next point. Only open r
 checkpoint's trim stays. A change replayed at one position (same key, position and operation) counts once. A source
 whose positions are when its producer sent each event (replays_ns, CockroachDB's ts_ns) gets a restart's replays under
 new positions: unreplayed() drops them from the versions (a delete within that window after one of its key's, then a
-version the same as its key's point before it).
+version the same as its key's point before it). A replay snapshot (read after its position) holds a key changed
+since at its later value; with a source whose events carry before images (src.before), the key's version at the
+snapshot's position is the row before its first change after it, and a key created after it has none (at_position).
 
     from lfc_log_silver import history
     history.build_sql(table, "`<catalog>`.`silver`.`orders_history`", to)
@@ -68,6 +70,24 @@ def _ended(t, points: str) -> str:
             "WHERE ver = 1")
 
 
+def at_position(t, snapshot: str) -> str:
+    """The snapshot (a table or a parenthesized query, its columns) as of its position, the same kind of FROM item:
+    where the source's events carry before images (src.before), a key whose first change after the position (in any
+    round: the read may come after this build's `to`) says its row then (the row before it, or none for a create)
+    takes that instead of the snapshot's; else the snapshot. One join of the snapshot, typed as the source's columns,
+    with each key's first change. The versions at T are fixed at the first build (a merge doesn't redo them): build
+    once the log holds every change up to the read (as the runs do: the read follows a round whose events arrived)."""
+    if not (getattr(t.src, "before", False) and t.position is not None and t.src.keys):
+        return snapshot
+    keys = [_q(k) for k in t.src.keys]
+    typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
+    pick = ", ".join(f"CASE WHEN b._was = 1 THEN b.{_q(c)} ELSE s.{_q(c)} END AS {_q(c)}" for c in t.src.columns)
+    on = " AND ".join(f"s.{k} <=> b.{k}" for k in keys)
+    return (f"(SELECT {pick} FROM (SELECT {typed}, 1 AS _in FROM {snapshot}) s FULL JOIN "
+            f"(SELECT * FROM ({t.src.before_sql(t.position, None)}) WHERE _was IS NOT NULL) b ON {on} "
+            "WHERE b._was = 1 OR b._was IS NULL AND s._in = 1)")
+
+
 def build_sql(t, target: str, to) -> str:
     """The history from the snapshot's rows and every change after its position up to `to`."""
     from lfc_change_source.cdc_log import TEXT
@@ -79,7 +99,7 @@ def build_sql(t, target: str, to) -> str:
         v = (t.src.position_sql(t.position) if t.position is not None else ("''" if t.src.seq in TEXT else "-1"))
         typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
-                  f"{t.snapshot_from} UNION ALL {changes}")
+                  f"{at_position(t, t.snapshot_from)} UNION ALL {changes}")
     return (f"CREATE OR REPLACE TABLE {target} AS SELECT {cols}, p AS __START_AT, e AS __END_AT "
             f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
 

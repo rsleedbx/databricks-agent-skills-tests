@@ -99,6 +99,62 @@ class Replays(unittest.TestCase):
         self.assertEqual(len(self.got("h_raw")), 13)   # each copy a version: what the window is for
 
 
+# a replay snapshot taken at T=100 and read after 150: (position, operation, id, before, after) as Debezium's
+# CockroachDB events carry them with include.diff (key 1 changed before the read, key 3 created before it, key 4
+# deleted before it, key 5 created after it, key 2 unchanged)
+DIFF = [(150, "update", 1, "A", "B"), (200, "update", 1, "B", "C"), (120, "create", 3, None, "N"),
+        (130, "delete", 4, "D", None), (160, "create", 5, None, "M")]
+READ = [(1, "B"), (2, "X"), (3, "N")]   # what the read after 150 holds
+AT_T = {(1, "A", 100, 150), (1, "B", 150, 200), (1, "C", 200, None), (2, "X", 100, None), (3, "N", 120, None),
+        (4, "D", 100, 130), (5, "M", 160, None)}
+
+
+@dataclass
+class Snap:
+    src: object
+    position: object
+    snapshot_table: str = "snap"
+    snapshot_from: str = "snap"
+
+
+class BeforeImages(unittest.TestCase):
+    """A replay snapshot's history from before images (CdcLog.before, history.at_position): each key's version at T is
+    the row before its first change after T, a key created after T has none."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = spark()
+        if cls.s is None:
+            raise unittest.SkipTest("pyspark and Java")
+        img = lambda i, v: "null" if v is None else f'{{"id": {i}, "v": "{v}"}}'
+        vals = ", ".join(f"('d.public.t', '{o}', parse_json('{{\"id\": {i}}}'), parse_json('{{\"before\": {img(i, b)}, "
+                         f"\"after\": {img(i, a)}, \"ts_ns\": {p}}}'))" for p, o, i, b, a in DIFF)
+        cls.s.sql(f"CREATE OR REPLACE TEMP VIEW dlog AS SELECT * FROM VALUES {vals} AS t(destination, operation, key, value)")
+        cls.s.sql("CREATE OR REPLACE TEMP VIEW snap AS SELECT * FROM VALUES " +
+                  ", ".join(f"({i}, '{v}')" for i, v in READ) + " AS t(id, v)")
+
+    def built(self, before, to="500"):
+        from lfc_change_source.cdc_log import CdcLog
+        src = CdcLog("d", "dlog", "t", "d.public.t", ["id"], {"id": "INT", "v": "STRING"}, before=before)
+        self.s.sql(history.build_sql(Snap(src, Position("ts_ns", "100")), "h_b", Position("ts_ns", to)).replace(
+            "CREATE OR REPLACE TABLE", "CREATE OR REPLACE TEMP VIEW"))
+        return {tuple(r) for r in self.s.sql("SELECT id, v, __START_AT, __END_AT FROM h_b").collect()}
+
+    def test_versions_at_t_from_before_images(self):
+        self.assertEqual(self.built(True), AT_T)
+
+    def test_a_first_change_after_the_builds_position_still_counts(self):   # the read came after `to`
+        got = self.built(True, "140")
+        self.assertIn((1, "A", 100, None), got)   # its change at 150 comes with the next round's merge
+        self.assertNotIn((1, "B", 100, None), got)
+
+    def test_without_them_history_starts_at_the_read(self):   # the limit before images lift
+        got = self.built(False)
+        self.assertIn((1, "B", 100, 150), got)   # the read's later value at T
+        self.assertNotIn((4, "D", 100, 130), got)
+        self.assertIn((3, "N", 100, 120), got)
+
+
 if __name__ == "__main__":
     unittest.main()
 

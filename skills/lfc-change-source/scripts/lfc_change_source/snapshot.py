@@ -12,7 +12,9 @@ A table with no key is keyed by all its columns (lfc_routing.classify.keys).
 The replay limit: SCD2 history. A key changed between the change capture's start and the read has its later value in
 the snapshot, and its version before that change is in neither the snapshot nor the log while events carry no before
 image (CockroachDB's changefeed without diff; Debezium's before dropped). Silver's current state is right; that key's
-history starts at its first change after the capture started. An exact read, or before images in the log, keep it.
+history starts at its first change after the capture started. An exact read keeps it, or before images in the log:
+the key's version at the capture's start is the row before its first change after it, and a key created after it has
+none (lfc_change_source.cdc_log CdcLog.before, lfc_log_silver history.at_position).
 
 exact is an option where the engine can read as of a position T (the log's changes after T apply). It costs the
 source for as long as the read runs (versions or undo kept from T), so it's never the default; `exact` says how and
@@ -110,8 +112,9 @@ METHODS = {m.name: m for m in (
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",
            "lfc_change_source.intake.remote_query", {
                "cockroachdb": Cell("tested", "a POSTGRESQL connection (CockroachDB started --insecure), read after "
-                                   "round 1 (intake.remote_query); silver's current state equals the source, SCD2 "
-                                   "history starts at the read (the replay limit, module doc); federation types an unbounded "
+                                   "round 1 (intake.remote_query); silver's current state equals the source, and SCD2 "
+                                   "history keeps each key's version at T from the events' before images (include.diff: "
+                                   "the replay limit, module doc); federation types an unbounded "
                                    "NUMERIC as DECIMAL(38,18), so more than 20 integer digits don't fit", _VM,
                                    exact="no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS "
                                          "OF SYSTEM TIME only on a top-level statement, and remote_query refuses "
