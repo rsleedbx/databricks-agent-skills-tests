@@ -243,12 +243,20 @@ def merge_sql(src, target: str, after, to) -> str:
             + f"WHEN NOT MATCHED AND c.{OP} <> '{DELETE}' THEN INSERT ({names}) VALUES ({vals})")
 
 
-def _each(session, statements: dict, threads: int) -> dict:
-    """{name: statement} run `threads` at once: {name: (affected rows or None, seconds)}."""
+def _each(session, statements: dict, threads: int, failed: list | None = None) -> dict:
+    """{name: statement} run `threads` at once: {name: (affected rows or None, seconds)}. failed: a statement that
+    raises is left out and its (name, error) added there, the others still run; else the first error raises."""
     def one(item):
         name, sql = item
         t0 = time.time()
-        r = session.sql(sql).collect()
+        if failed is not None:
+            try:
+                r = session.sql(sql).collect()
+            except Exception as e:   # noqa: BLE001  the caller saves what completed, then raises it
+                failed.append((name, e))
+                return name, None
+        else:
+            r = session.sql(sql).collect()
         n = None
         try:
             n = int(r[0].asDict().get("num_affected_rows")) if r else 0
@@ -258,7 +266,7 @@ def _each(session, statements: dict, threads: int) -> dict:
     from lfc_change_source import tracing
     # the statements: one span for all, never a span each
     with tracing.batch("statements", count=len(statements)), ThreadPoolExecutor(threads) as pool:
-        return dict(pool.map(tracing.child(one), statements.items()))
+        return {n: r for n, r in pool.map(tracing.child(one), statements.items()) if r is not None}
 
 
 def views(session, tables: dict, schema: str, threads: int = 16, to=None) -> dict:
@@ -770,10 +778,13 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
                                                  if hist else {}).items()})
     stmts.update({("drift", n): q for n, q in drift.items()})
     with tracing.span("merge+history+drift", tables=len(merged), history=len(hist), drift=len(drift)):
-        done = _each(session, stmts, threads) if stmts else {}
+        failed: list = []   # one statement's failure doesn't lose the others' positions: those are saved first
+        done = _each(session, stmts, threads, failed) if stmts else {}
         _save(session, schema, [(n, to.kind, to.value, r, s, merged[n].snapshot_table)
                                 for (k, n), (r, s) in done.items() if k == "merge"]
               + [(n, to.kind, to.value, r, s) for (k, n), (r, s) in done.items() if k == "history"])
+        if failed:
+            raise failed[0][1]
     took = round(time.time() - t1, 1)
     out["merge"] = {"tables": len(by["merge"]), "done": sum(k == "merge" for k, _ in done), "seconds": took}
     out["history"] = {"tables": len(hist), "done": sum(k == "history" for k, _ in done), "seconds": took}

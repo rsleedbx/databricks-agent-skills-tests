@@ -532,3 +532,26 @@ class FewerCalls(unittest.TestCase):
         with self.assertRaises(RuntimeError):   # any other failure is the caller's
             silver.state(types.SimpleNamespace(sql=lambda q: (_ for _ in ()).throw(RuntimeError("PERMISSION_DENIED"))),
                          "`c`.`s`")
+
+
+class OneFailureKeepsTheOthers(unittest.TestCase):
+    def test_the_completed_merges_positions_are_saved_then_it_raises(self):   # review: a drift MERGE's failure
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("a", "gateway_cursor", "05", None), ("a_history", "gateway_cursor", "05", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.`a_history` "):
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: history")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), {"a": silver.Table(src("a"), "merge", history=True)},
+                       "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
+        save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
+        self.assertIn("('a', 'gateway_cursor', '09'", save)   # the table's merge kept at `to`
+        self.assertNotIn("'a_history'", save)                 # its history's stays where it was

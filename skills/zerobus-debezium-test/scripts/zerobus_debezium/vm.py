@@ -1084,6 +1084,7 @@ def checkpoint(v: Vm) -> None:
     """Round 5's end: every keyed table checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
     a DEEP CLONE of each silver table, from silver, never the source) and the log trimmed up to it; one more change
     (round 6); the checks; then every table built again from its checkpoint and the log after it."""
+    settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
     keyed = [t for t in v.tables if t in v.keyed]
     left, made, trimmed = 0, 0, 0
     try:
