@@ -713,10 +713,13 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     drift = drift_statements(session, mine, schema, to, kept)   # kept positions: before this round's
     if drift and DRIFT not in objs:
         ensure_drift(session, schema)
-    if first and drift:
+    # drift reads from its table's kept position (none of its own), so it runs before that position is saved: a
+    # merged table's in the round's batch (its save held back when its drift fails), every other table's here, first
+    early = drift if first else {n: q for n, q in drift.items() if tables[n].method != "merge"}
+    if early:
         with tracing.span("drift"):
-            _each(session, drift, threads)
-        drift = {}
+            _each(session, early, threads)
+        drift = {n: q for n, q in drift.items() if n not in early}
     by = {m: {n: t for n, t in tables.items() if t.method == m} for m in METHODS}
     moved = [] if first else schema_changed(session, mine, schema, objs)
     reshaped = list(moved)   # their history too is rebuilt: its MERGE would name columns the table lacks
@@ -748,6 +751,9 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     t0 = time.time()
     remerge = {n: by["merge"][n] for n in changed.get("merge", [])}
     if remerge:   # moved here from another method: built from its snapshot and the log, as a first round would
+        pre = {n: drift.pop(n) for n in list(drift) if n in remerge}   # its drift before build() saves its position
+        if pre:
+            _each(session, pre, threads)
         build(session, remerge, schema, to, threads)
     merged = {n: t for n, t in by["merge"].items() if n not in remerge}
     t1 = time.time()

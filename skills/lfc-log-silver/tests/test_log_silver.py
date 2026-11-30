@@ -578,3 +578,26 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
                        Position("lsn", "9"), threads=1)
         self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`t` ") for q in seen))   # its merge ran
         self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "'t'" in q])
+
+    def test_an_appended_tables_drift_runs_before_its_position_is_saved(self):   # review: not only merged tables
+        from lfc_change_source.cdc_log import CdcLog
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("h", "lsn", "5", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED"), ("schema_drift", "tbl", "string",
+                                                                                "MANAGED"), ("h", "id", "int", "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.schema_drift"):
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: drift")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        src = CdcLog("pg1", LOG, "h", "pg1.s.h", [], {"id": "INT"}, seq="lsn", cast="TRY_CAST")
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), {"h": silver.Table(src, "append")}, "`c`.`s`",
+                       Position("lsn", "9"), threads=1)
+        self.assertFalse([q for q in seen if q.startswith("INSERT INTO `c`.`s`.`h`")])   # nothing appended
+        self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")])   # nor saved
