@@ -61,10 +61,6 @@ class Secrets(unittest.TestCase):
                            secrets={"bad": "/x"}).start()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def fake_vm(work, nsrc=1):
     """What the silver steps read of a run: its files, names, sources and a warehouse that records its SQL."""
     from types import SimpleNamespace
@@ -168,3 +164,87 @@ class GoldInTheBackground(unittest.TestCase):
         v.pending = None
         vm.gold(v, 3)   # no refresh running (silver failed): checked at once
         self.assertEqual(claims[-1], ("gold-3", True))
+
+
+OBJ = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "object_store", "--snap-store-file", "/home/u/snap.uri",
+       "--snap-location", "abfss://c@acct.dfs.core.windows.net/lfc")
+
+
+class ObjectStore(unittest.TestCase):
+    def test_settings_refuse_a_credential_on_the_command_line_or_half_set(self):
+        self.assertEqual(vm.refuse(parse(*OBJ)), "")
+        for bad in (("--snap-store-file", "azure-blob://c/p?AZURE_ACCOUNT_KEY=k"), ("--snap-store-file", "snap.uri"),
+                    ("--snap-store-file", "/h/a b"), ("--snap-location", "/Volumes/c/s/v"),
+                    ("--snap-location", "abfss://c@a.dfs.core.windows.net?s"),
+                    ("--snap-location", "abfss://c@a.dfs.core.windows.net/a'b"), ("--snap-location", "s3://b/a b"),
+                    ("--snap-location", "s3://b/caf\u00e9")):
+            args = list(OBJ)
+            args[args.index(bad[0]) + 1] = bad[1]
+            self.assertIn("SNAP=object_store", settings.check(parse(*args)), bad)
+        self.assertIn("with SNAP=object_store", settings.check(parse("--snap-store-file", "/h/f")))
+        self.assertIn("SNAP:", settings.check(parse("--snap", "parquet")))
+        self.assertIn("CockroachDB only", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
+
+    def test_export_goes_to_the_store_in_silvers_layout(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import names
+        n, sent, went = names.of("rlee", "cockroachdb", "shop", 1764400000), [], []
+
+        def src(sql):
+            sent.append(sql)
+            return "table_name\tstring_agg\nitems\tid, amount::STRING AS amount\n"
+        v = SimpleNamespace(s=parse(*OBJ), n=n, dbs=[SimpleNamespace(i=1, database="db1", t_hlc="1764400000.0")],
+                            tables=["items"], destp={1: "crdb1.public"}, use=lambda i: None, src=src,
+                            go=lambda c, i=None: went.append(c) or "", r=SimpleNamespace(client=lambda: "sql"),
+                            exported=False)
+        vm.export_snapshot(v)
+        self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT id, amount"
+                      f"::STRING AS amount FROM db1.\"items\" AS OF SYSTEM TIME '1764400000.0';", sent[1])
+        self.assertTrue(v.exported)
+        self.assertEqual(len(went), 1)   # the connection made from the file on the VM; nothing copied off it
+        self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; head -n1 /home/u/snap.uri | tr -d '\\r\\n'", went[0])
+        self.assertEqual(vm.snap_location(v), f"abfss://c@acct.dfs.core.windows.net/lfc/{n.schema}")
+
+    def test_cleanup_removes_the_files_through_the_volume_or_says_they_are_left(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import names
+        from lfc_rest import uc
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        for volume, said in ((True, "3 snapshot file(s) removed"), (False, "if anything, is left"),
+                             ("403 PERMISSION_DENIED", "cleanup snapshot files: 403")):
+            done, logs = [], []
+
+            def get(path, volume=volume):
+                if volume is not True:
+                    raise RuntimeError(volume or "404 NOT_FOUND")
+            api = SimpleNamespace(get=get, rm_tree=lambda p, keep=False: done.append(("rm_tree", p, keep)) or 3)
+            v = SimpleNamespace(s=parse(*OBJ), n=n, P="podman", rd="/h", producers=[], sp_id=None, conn=None,
+                                snap_schemas=[], exported=True, vol=f"/Volumes/c/{n.schema}/snapshot", api=api,
+                                go=lambda *a: "0", log=logs.append)
+            old = uc.delete_schema
+            uc.delete_schema = lambda api, name: done.append(("schema", name))
+            try:
+                vm.cleanup(v)
+            finally:
+                uc.delete_schema = old
+            self.assertEqual([d for d in done if d[0] == "rm_tree"],
+                             [("rm_tree", v.vol, True)] if volume is True else [], volume)   # not the volume's root
+            self.assertEqual(done[-1][0], "schema", volume)   # the schemas still dropped
+            self.assertTrue(any(said in x for x in logs), (volume, logs))
+
+    def test_cleanup_epoch_takes_the_runs_snap(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import destination, names
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        old = destination.find_principal
+        destination.find_principal = lambda api, name: None
+        try:
+            for args, exported in ((OBJ, True), (("--engine", "cockroachdb"), False)):
+                v = SimpleNamespace(n=n, P="podman", s=parse(*args), api=None, go=lambda c, i=None: "")
+                vm.leftovers(v)
+                self.assertEqual(v.exported, exported)
+        finally:
+            destination.find_principal = old
+
+if __name__ == "__main__":
+    unittest.main()

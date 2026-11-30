@@ -27,7 +27,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 | Method | cockroachdb | yugabytedb | postgres | mysql | sqlserver | oracle | db2 | informix |
 |---|---|---|---|---|---|---|---|---|
 | `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ○ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
-| `object_store` | ○ (exact ○) | — | — | — | ○ | ○ | — | — |
+| `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
 | `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 | `jdbc` | ○ | ○ | ◐ | ◐ | ◐ | ◐ | ✅ | ◐ |
 | `remote_query` | ○ (exact ○) | ○ | ○ | ○ | ○ | ○ (exact ○) | — | — |

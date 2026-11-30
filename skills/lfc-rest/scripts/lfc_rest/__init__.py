@@ -110,6 +110,50 @@ class Rest:
         """A Files API directory's entries (one level): {"path", "is_directory", "file_size", "last_modified", "name"}."""
         return self.pages(f"/api/2.0/fs/directories{quote(directory)}", "contents", limit)
 
+    def files(self, directory: str, _top: bool = True):
+        """Each file under a directory, at any depth (Files API entries); none when the directory isn't there. A
+        subdirectory listed but gone when read raises (the listing would be short)."""
+        try:
+            entries = list(self.ls(directory))
+        except Exception as e:   # a missing directory holds no files; any other error is raised
+            if _top and not_found(e):
+                return
+            raise
+        for e in entries:
+            if e.get("is_directory"):
+                yield from self.files(e["path"].rstrip("/"), _top=False)
+            else:
+                yield e
+
+    def rm_tree(self, directory: str, keep: bool = False) -> int:
+        """Delete a directory with its files and subdirectories (Files API: each file, then each directory, deepest
+        first); keep: only what is in it (a scratch folder a rerun starts empty in). How many files; a directory that
+        isn't there: 0."""
+        try:
+            entries = list(self.ls(directory))
+        except Exception as e:   # a missing directory is done; any other error is raised
+            if not_found(e):
+                return 0
+            raise
+        n = 0
+        for e in entries:
+            if e.get("is_directory"):
+                n += self.rm_tree(e["path"].rstrip("/"))
+            else:
+                try:
+                    self.rm(e["path"])
+                    n += 1
+                except Exception as x:   # gone since the listing: nothing to delete
+                    if not not_found(x):
+                        raise
+        if not keep:
+            try:
+                self.rmdir(directory)
+            except Exception as e:   # on S3 or GCS a folder is a prefix, gone with its last file
+                if not not_found(e):
+                    raise
+        return n
+
     def me(self) -> dict:
         """The signed-in identity (SCIM Me): its "userName" (a user's email, a service principal's application id),
         "id", "displayName"."""

@@ -29,6 +29,9 @@ SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
 DBZ_IMAGE = "quay.io/debezium/server:3.7.0.Final"
 IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
+# files: the source's export uploaded to the run's Volume; object_store: written by the source to cloud storage, read
+# through an external volume (lfc_change_source.snapshot: volume and object_store); qbc: the workspace route
+SNAPS = ("files", "object_store", "qbc")
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
 
 
@@ -91,6 +94,8 @@ class Settings:
     record_run: str | None = None
     bronze: str = "shared"
     snap: str = "files"
+    snap_store_file: str | None = None
+    snap_location: str | None = None
     on_drift: str = "record"
     fks: str = "1"
 
@@ -176,6 +181,19 @@ def check(s: Settings) -> str:
     if s.schema_via == "volume" and s.engine in ("postgres", "yugabytedb"):   # (Lima's default: Databricks can't
         return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
+    if s.snap not in SNAPS:
+        return f"SNAP: {', '.join(SNAPS)}"
+    if s.snap == "object_store":
+        if s.engine != "cockroachdb":
+            return "SNAP=object_store: CockroachDB only so far (python -m zerobus_debezium.vm)"
+        if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or "", re.ASCII):
+            return ("SNAP=object_store: --snap-store-file /<path on the VM>, a 0600 file with the bucket's URI and "
+                    "its credential (azure-blob://, s3:// or gs://), made into the source's external connection there")
+        if not re.fullmatch(r"(abfss|s3|gs)://[\w.@-]+(/[\w.@/-]*)?", s.snap_location or "", re.ASCII):
+            return ("SNAP=object_store: --snap-location abfss:// | s3:// | gs://, the same folder as Databricks "
+                    "reads it, under a UC external location the run's user can make an external volume on")
+    elif s.snap_store_file or s.snap_location:
+        return "--snap-store-file, --snap-location: with SNAP=object_store"
     if s.sp_client_id and not (s.sp_secret_file and os.access(os.path.expanduser(s.sp_secret_file), os.R_OK)):
         return "SP_CLIENT_ID needs SP_SECRET_FILE, a readable file with the OAuth secret"
     return ""

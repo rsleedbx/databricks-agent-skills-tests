@@ -27,6 +27,44 @@ def test_ls_quotes_the_path():
     assert seen == ["/api/2.0/fs/directories/Volumes/c/s/v/a%20b"]
 
 
+def test_rm_tree_files_then_directories_deepest_first():
+    tree = {"/V/a": [{"path": "/V/a/f1", "is_directory": False}, {"path": "/V/a/b", "is_directory": True}],
+            "/V/a/b": [{"path": "/V/a/b/f2", "is_directory": False}]}
+    done = []
+
+    def do(m, p, q, b, **kw):
+        kind, path = p[len("/api/2.0/fs/"):].split("/", 1)
+        path = "/" + path
+        if m == "GET":
+            if path not in tree:
+                raise RuntimeError("404 NOT_FOUND")
+            return {"contents": tree[path]}
+        done.append((m, kind, path))
+        return {}
+    api = Rest(do)
+    assert api.rm_tree("/V/a") == 2
+    assert done == [("DELETE", "files", "/V/a/f1"), ("DELETE", "files", "/V/a/b/f2"),
+                    ("DELETE", "directories", "/V/a/b"), ("DELETE", "directories", "/V/a")]
+    assert api.rm_tree("/V/gone") == 0
+
+
+
+def test_files_at_any_depth_and_none_when_missing():
+    tree = {"/V": [{"path": "/V/t/", "is_directory": True}, {"path": "/V/_s.yaml", "is_directory": False}],
+            "/V/t": [{"path": "/V/t/p", "is_directory": True}], "/V/t/p": [{"path": "/V/t/p/a.parquet"}]}
+
+    def do(m, p, q, b, **kw):
+        path = p[len("/api/2.0/fs/directories"):]
+        if path not in tree:
+            raise RuntimeError("404 NOT_FOUND")
+        return {"contents": tree[path]}
+    assert [e["path"] for e in Rest(do).files("/V")] == ["/V/t/p/a.parquet", "/V/_s.yaml"]
+    assert list(Rest(do).files("/gone")) == []
+    tree["/V/t"] = [{"path": "/V/t/q", "is_directory": True}]   # listed, then gone: the listing would be short
+    with pytest.raises(RuntimeError):
+        list(Rest(do).files("/V"))
+
+
 def test_poll_until():
     t, n = [0.0], iter([1, 2, 3])
     assert Rest.poll_until(lambda: next(n), lambda r: r == 2, sleep=lambda s: None) == 2

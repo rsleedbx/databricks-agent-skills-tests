@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "What every change source gives its consumer per table (snapshot, changes, position, stats), whatever carries the changes."
 requires-python = ">=3.10"
 dependencies = [
-  "lfc-rest",
+  "lfc-rest>=0.2.0",   # Rest.rm_tree, Rest.files
 ]
 
 [build-system]

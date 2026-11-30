@@ -189,11 +189,4 @@ def _put(w, path: str, text: str) -> None:
 def _clear(w, root: str) -> None:
     """Remove a scratch staging folder's files, so a rerun starts empty."""
     from ._rest import Rest
-    api = Rest.of(w)
-    for e in list(api.ls(root)):
-        if e.get("is_directory"):
-            p = e["path"].rstrip("/")
-            _clear(api, p)
-            api.rmdir(p)
-        else:
-            api.rm(e["path"])
+    Rest.of(w).rm_tree(root, keep=True)
