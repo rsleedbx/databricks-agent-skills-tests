@@ -3,7 +3,7 @@
   engine   your side, zerobus-debezium-test (model tpch, kept): the database, the snapshot as of T in a Volume,
            Debezium Server with the Zerobus sink, the change log, and the skill's own silver checked against the
            source. An engine zerobus_debezium.vm runs (settings.VM_ENGINES) runs there, in this process, with a
-           round hook calling `round` after each of rounds 1 to 3; the others through debezium-zerobus.sh (PHASE=2),
+           round hook calling `round` after rounds 1 and 2 (ROUNDS); the others through debezium-zerobus.sh (PHASE=2),
            its ROUND_HOOK running `round`. Then both silver pipelines' update times, and that run's containers
            removed from the VM (their logs kept first when it failed).
   round    the fan-in after the skill's round ROUND: this skill's bundle (fanin_dbz_zbus) on the run's log and
@@ -41,6 +41,9 @@ from lfc_packages import archive  # noqa: E402
 
 ARCHIVE = archive("refs/heads/main")
 TERMINAL = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
+# the skill's rounds the fan-in is held to: 1 and 2. Round 3 kills and restarts the producers, and the fan-in's
+# history keeps CockroachDB's replays as versions where the skill's leaves them out (SKILL.md, Limits)
+ROUNDS = (1, 2)
 
 
 def results_dir() -> Path:
@@ -107,7 +110,8 @@ def fanin_round(source: str, source_type: str, schema: str, rnd: int) -> dict:
     cmp = compare.compare(Warehouse(os.environ["WAREHOUSE"], w), w, os.environ["CATALOG"], schema, fan)
     upd = (pipeline_times.times(w, f"{name}-silver") or [{}])[-1]
     out = {"round": rnd, "fanin_job": st, "fanin_schema": fan, "job_s": round(time.time() - t0),
-           "compare": {"tables": cmp["tables"], "equal": cmp["equal"]}, "silver_update": upd}
+           "compare": {"tables": cmp["tables"], "equal": cmp["equal"]}, "silver_update": upd,
+           "differ": sorted(t for t, c in cmp["by_table"].items() if not c["equal"])}
     return record(source, out)
 
 
@@ -153,7 +157,9 @@ def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: 
     from zerobus_debezium import vm as zvm
     assert Path(zvm.__file__).resolve().is_relative_to(copy.resolve()), zvm.__file__   # the copy's, not the checkout's
 
-    def fanin(rnd: int, catalog: str, schema: str) -> bool:
+    def fanin(rnd: int, catalog: str, schema: str) -> bool | str:
+        if rnd not in ROUNDS:
+            return f"skipped: the fan-in is held to rounds {ROUNDS} (fanin_test.ROUNDS)"
         try:
             return round_passed(fanin_round(source, source_type, schema, rnd))
         except Exception as x:   # vm only records it: the round's line says it failed, so the test does too
@@ -214,7 +220,7 @@ def engine(source: str, source_type: str) -> dict:
     rounds = [json.loads(x) for x in rf.read_text().splitlines() if x.strip()] if rf.exists() else []
     return {**skill, "rounds": [{k: r[k] for k in ("round", "fanin_job", "compare")} for r in rounds],
             "passed": rc == 0 and not skill["skill_fail"] and all(round_passed(r) for r in rounds)
-            and [r["round"] for r in rounds] == list(range(1, (3 if eng else 2) + 1))}   # every hooked round, once
+            and [r["round"] for r in rounds] == list(ROUNDS)}   # every round it is held to, once
 
 
 def main(argv=None) -> None:

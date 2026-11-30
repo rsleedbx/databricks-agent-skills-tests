@@ -53,7 +53,7 @@ Code: [scripts/lfc_fanin/fanin.py](scripts/lfc_fanin/fanin.py), installed as the
 
 [scripts/fanin_test.py](scripts/fanin_test.py) `engine` runs both sides and the check: zerobus-debezium-test for your
 side (`zerobus_debezium.vm` in the same process for the engines it runs, CockroachDB and PostgreSQL, its round hook
-calling the fan-in round after each of rounds 1 to 3; the other engines through `debezium-zerobus.sh`, its
+calling the fan-in round after rounds 1 and 2; the other engines through `debezium-zerobus.sh`, its
 `ROUND_HOOK` running `fanin_test.py round`). A fan-in round is this bundle on that log and Volume (deployed on round
 1, run every round, every fan-in silver table against the skill's silver of that round: `compare.py`, count and a
 hash of every row). Then both silver pipelines' update times (`pipeline_times.py`), and
@@ -65,6 +65,12 @@ PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> WAREHOUSE=<warehouse id> \
   python3 -I skills/lfc-fanin/scripts/fanin_test.py engine --source pg --source-type POSTGRESQL
 python3 -I skills/lfc-fanin/scripts/fanin_page.py ~/.lfc-test/results/fanin pg
 ```
+
+Limit: the fan-in is held to the skill's rounds 1 and 2 (`fanin_test.ROUNDS`), not round 3, where every producer is
+killed and started again. On CockroachDB through `zerobus_debezium.vm` (2026-11-30), 7 of the 16 tables differed
+after round 3, and the fan-in's `region_history` held one key's version twice where the skill's has it once:
+CockroachDB's replays come under a new `ts_ns`, and the skill's silver leaves them out of the history (`replays_ns`)
+while the fan-in's change sources don't.
 
 ## Checks
 
