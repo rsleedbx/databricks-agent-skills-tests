@@ -110,17 +110,18 @@ class Rest:
         """A Files API directory's entries (one level): {"path", "is_directory", "file_size", "last_modified", "name"}."""
         return self.pages(f"/api/2.0/fs/directories{quote(directory)}", "contents", limit)
 
-    def files(self, directory: str):
-        """Each file under a directory, at any depth (Files API entries); none when it isn't there."""
+    def files(self, directory: str, _top: bool = True):
+        """Each file under a directory, at any depth (Files API entries); none when the directory isn't there. A
+        subdirectory listed but gone when read raises (the listing would be short)."""
         try:
             entries = list(self.ls(directory))
         except Exception as e:   # a missing directory holds no files; any other error is raised
-            if not_found(e):
+            if _top and not_found(e):
                 return
             raise
         for e in entries:
             if e.get("is_directory"):
-                yield from self.files(e["path"].rstrip("/"))
+                yield from self.files(e["path"].rstrip("/"), _top=False)
             else:
                 yield e
 

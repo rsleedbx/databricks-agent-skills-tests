@@ -239,10 +239,13 @@ class ObjectStore(unittest.TestCase):
         destination.find_principal = lambda api, name: None
         try:
             vm.leftovers(v)
+            self.assertEqual((v.ext_vol, v.exported), (False, True))   # cleanup says the bucket's files are left
+            self.assertIn("not looked up", logs[0])
+            v.api = SimpleNamespace(get=lambda path: (_ for _ in ()).throw(RuntimeError("404 NOT_FOUND")))
+            vm.leftovers(v)
+            self.assertEqual((v.ext_vol, v.exported), (False, True))   # no volume made: the files may be left
         finally:
             destination.find_principal = old
-        self.assertEqual((v.ext_vol, v.exported), (False, True))   # cleanup says the bucket's files are left
-        self.assertIn("not looked up", logs[0])
 
 
 if __name__ == "__main__":

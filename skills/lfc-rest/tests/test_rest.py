@@ -60,6 +60,9 @@ def test_files_at_any_depth_and_none_when_missing():
         return {"contents": tree[path]}
     assert [e["path"] for e in Rest(do).files("/V")] == ["/V/t/p/a.parquet", "/V/_s.yaml"]
     assert list(Rest(do).files("/gone")) == []
+    tree["/V/t"] = [{"path": "/V/t/q", "is_directory": True}]   # listed, then gone: the listing would be short
+    with pytest.raises(RuntimeError):
+        list(Rest(do).files("/V"))
 
 
 def test_poll_until():

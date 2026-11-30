@@ -599,10 +599,10 @@ def brief(v: Vm) -> str:
 def snapshot_phase(v: Vm) -> None:
     s, n = v.s, v.n
     store = object_store(v)
+    v.ext_vol = bool(store)   # before it's made: a CREATE that fails after making it still has its files removed
     v.wh.sql(f"CREATE {'EXTERNAL ' if store else ''}VOLUME {v.T}.{n.volume}"
              + (f" LOCATION '{snap_location(v)}'" if store else "")
              + " COMMENT 'Snapshot as of T, one folder per source table, then one per source'")
-    v.ext_vol = bool(store)
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}" + (f" (external: {snap_location(v)})" if store else ""),
            f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
     t0, local = time.time(), {}
@@ -1322,7 +1322,7 @@ def cleanup(v: Vm) -> None:
             v.log(f"cleanup {what}: {str(x)[:200]}")
     v.log(f"cleanup: containers left {left}; principal deleted; connection and schema(s) dropped")
     if v.exported and not v.ext_vol:   # stopped between the export and the volume: no Files API path to them
-        v.log(f"cleanup: no volume was made over {snap_location(v)}: what EXPORT wrote there is left")
+        v.log(f"cleanup: no volume over {snap_location(v)}: what EXPORT wrote there, if anything, is left")
 
 
 def report(v: Vm) -> str:
@@ -1372,11 +1372,12 @@ def leftovers(v: Vm) -> None:
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
     v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
+    v.exported = bool(object_store(v))   # it may have: with no volume over them, cleanup says they may be left
     try:
-        v.ext_vol = v.exported = bool(object_store(v)) and has_volume(v)   # its files, through the volume
+        v.ext_vol = v.exported and has_volume(v)   # its files, through the volume
     except Exception as x:  # noqa: BLE001 -- the rest is still cleaned up; the files are said to be left
         v.log(f"cleanup: the snapshot volume not looked up ({str(x)[:200]})")
-        v.ext_vol, v.exported = False, bool(object_store(v))
+        v.ext_vol = False
 
 
 def main(argv: list[str] | None = None) -> int:
