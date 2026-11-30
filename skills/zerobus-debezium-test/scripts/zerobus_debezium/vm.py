@@ -6,14 +6,15 @@ the shell.
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
-        [--snap remote_query]
+        [--snap remote_query [--no-before]]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
 Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
 of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME; --snap files: on the node, copied off the VM into a Volume; --snap
 object_store: to cloud storage through a CockroachDB external connection made from a file on the VM, read through an
 external volume on the same folder; --snap remote_query: none here, each table read later through the UC
-connection, after round 1, the log replaying over it); bronze (cdc_log), a service principal and its grants
+connection, after round 1, the log replaying over it, its update and delete events carrying the row before (--before,
+its default: history's versions at T); bronze (cdc_log), a service principal and its grants
 (zerobus_debezium.destination); a Debezium Server per source from T (lfc_change_source.producer.DebeziumServer, the
 OAuth secret written on the VM from a 0600 file there); round 1; the snapshot in a Volume, the schema through a UC
 connection, the snapshot contract (snapshot-intake.py); silver a schema a source (flowthrough.step: MERGE and
@@ -428,7 +429,7 @@ def start_producers(v: Vm, client_id: str) -> None:
     for db in v.dbs:
         name = n.producer(db.i)
         conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
-                "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties}
+                "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties, "diff": s.before}
         props = e.source_properties(conn, "/debezium/data", f"crdb{db.i}-zerobus", heartbeat_ms=None,
                                     tables=e.include("public", v.tables), topic_prefix=f"crdb{db.i}")
         props.update({"debezium.source.task.management.timeout.ms": str(s.dbz_start_timeout_ms),
@@ -549,7 +550,7 @@ def round1(v: Vm) -> None:
         " ".join(map(str, r)) for r in v.q(
         f"SELECT TO_JSON(key), value:after IS NULL OR value:after::STRING = 'null', value:ts_ns::STRING FROM {v.LOGQ} "
         f"WHERE destination LIKE '%.{nd}' AND operation = 'delete' LIMIT 3")))
-    v.observe("update-event", f"{nd} update (after, before is null with include.diff=false): " + " ".join(
+    v.observe("update-event", f"{nd} update (after, before is null without --before): " + " ".join(
         " ".join(map(str, r)) for r in v.q(f"SELECT TO_JSON(value:after), value:before IS NULL FROM {v.LOGQ} WHERE "
                                            f"destination LIKE '%.{nd}' AND operation = 'update' LIMIT 1"))[:300])
     v.observe("change-log", "rows by table and operation: " +
@@ -783,7 +784,7 @@ def sources(v: Vm, i: int) -> dict:
             kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=REPLAY_NS)
+            replays_ns=REPLAY_NS, before=v.s.before)
     return out
 
 
@@ -1011,18 +1012,18 @@ def cmp_hist(v: Vm, t: str, ht: str) -> tuple[bool, str]:
     return p.returncode == 0, (p.stdout + p.stderr).strip()
 
 
-# a replay snapshot (read after T) holds a key changed since T at its later value, and its update events carry no
-# before image (include.diff=false, before dropped): that key's version at T is in neither, so history starts later
-REPLAY_HISTORY = ("a replay snapshot: a key changed between T and the read has no version at T in history (the read "
-                  "holds its later value, and its events carry no before image), a known limit")
+# a replay snapshot (read after T) holds a key changed since T at its later value; without before images (--no-before)
+# that key's version at T is in neither the read nor the log, so its history starts later
+REPLAY_HISTORY = ("a replay snapshot without before images: a key changed between T and the read has no version at T "
+                  "in history (the read holds its later value), a known limit")
 
 
 def history(v: Vm, t: str) -> None:
     if t not in v.keyed:
         return
     name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
-    if v.s.snap != "remote_query":
-        each(v, name, what, cmp_hist, t, f"{t}{v.hs}")
+    if v.s.snap != "remote_query" or v.s.before:   # with before images, each key's version at T is the row before
+        each(v, name, what, cmp_hist, t, f"{t}{v.hs}")   # its first change after T (lfc_log_silver history)
         return
     for db in v.dbs:   # observed, not claimed: the versions at T can differ by the limit; history-current-* is claimed
         v.use(db.i)

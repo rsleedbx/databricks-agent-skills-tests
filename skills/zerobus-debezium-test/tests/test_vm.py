@@ -209,11 +209,35 @@ class ObjectStore(unittest.TestCase):
             si["main"](["--profile", "p", "--warehouse", "w", "--mode", "remote_query", "--connection", "c",
                         "--source", "p=c.s=/t/x.yaml", "--out", "/dev/null"])
 
+    def test_replay_reads_keep_before_images_and_claim_history(self):
+        from types import SimpleNamespace
+
+        from zerobus_debezium import engines
+        rq = parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
+        self.assertTrue(rq.before)
+        self.assertNotIn("before", rq.drop_fields.split(","))
+        self.assertIn("source", rq.drop_fields.split(","))
+        files = parse("--engine", "cockroachdb", "--silver", "merge")
+        self.assertFalse(files.before)
+        self.assertIn("before", files.drop_fields.split(","))
+        self.assertIn("BEFORE: CockroachDB only", settings.check(parse("--engine", "postgres", "--before")))
+        diff = "cockroachdb.changefeed.include.diff"
+        self.assertEqual(engines.get("cockroachdb").props({"user": "root", "diff": True})[diff], "true")
+        self.assertEqual(engines.get("cockroachdb").props({"user": "root"})[diff], "false")
+        seen, old = [], vm.each
+        v = SimpleNamespace(s=rq, keyed={"customers"}, hs="_history")
+        vm.each = lambda v, name, *a: seen.append(name)
+        try:
+            vm.history(v, "customers")
+        finally:
+            vm.each = old
+        self.assertEqual(seen, ["history-customers_history"])   # claimed, as with an exact snapshot
+
     def test_replay_history_is_observed_with_its_limit_not_claimed(self):
         from types import SimpleNamespace
         seen, old = [], vm.cmp_hist
-        v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query"),
-                            keyed={"customers"}, hs="_history", dbs=[SimpleNamespace(i=1, database="shop1")],
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query",
+                                    "--no-before"), keyed={"customers"}, hs="_history", dbs=[SimpleNamespace(i=1, database="shop1")],
                             use=lambda i: None, observe=lambda n, t: seen.append(("observe", n, t)),
                             claim=lambda n, ok, t: seen.append(("claim", n, ok)))
         vm.cmp_hist = lambda v, t, ht: (False, "17 16 1")

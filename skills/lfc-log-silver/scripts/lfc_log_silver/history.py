@@ -6,7 +6,9 @@ and the key's open version and each new one ended at the next point. Only open r
 checkpoint's trim stays. A change replayed at one position (same key, position and operation) counts once. A source
 whose positions are when its producer sent each event (replays_ns, CockroachDB's ts_ns) gets a restart's replays under
 new positions: unreplayed() drops them from the versions (a delete within that window after one of its key's, then a
-version the same as its key's point before it).
+version the same as its key's point before it). A replay snapshot (read after its position) holds a key changed
+since at its later value; with a source whose events carry before images (src.before), the key's version at the
+snapshot's position is the row before its first change after it, and a key created after it has none (at_position).
 
     from lfc_log_silver import history
     history.build_sql(table, "`<catalog>`.`silver`.`orders_history`", to)
@@ -68,6 +70,20 @@ def _ended(t, points: str) -> str:
             "WHERE ver = 1")
 
 
+def at_position(t, snapshot: str, to) -> str:
+    """The snapshot (a table or a parenthesized query, its columns) as of its position, the same kind of FROM item:
+    where the source's events carry before images (src.before), a key whose first change after the position says its
+    row then (the row before it, or none for a create) takes that instead of the snapshot's; else the snapshot."""
+    if not (getattr(t.src, "before", False) and t.position is not None):
+        return snapshot
+    keys = [_q(k) for k in t.src.keys]
+    cols = ", ".join(_q(c) for c in t.src.columns)
+    first = f"SELECT * FROM ({t.src.before_sql(t.position, to)}) WHERE _was IS NOT NULL"
+    on = " AND ".join(f"s.{k} <=> b.{k}" for k in keys)
+    return (f"(SELECT {cols} FROM (SELECT s.* FROM {snapshot} s LEFT ANTI JOIN ({first}) b ON {on}) "
+            f"UNION ALL SELECT {cols} FROM ({first}) WHERE _was = 1)")
+
+
 def build_sql(t, target: str, to) -> str:
     """The history from the snapshot's rows and every change after its position up to `to`."""
     from lfc_change_source.cdc_log import TEXT
@@ -79,7 +95,7 @@ def build_sql(t, target: str, to) -> str:
         v = (t.src.position_sql(t.position) if t.position is not None else ("''" if t.src.seq in TEXT else "-1"))
         typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
-                  f"{t.snapshot_from} UNION ALL {changes}")
+                  f"{at_position(t, t.snapshot_from, to)} UNION ALL {changes}")
     return (f"CREATE OR REPLACE TABLE {target} AS SELECT {cols}, p AS __START_AT, e AS __END_AT "
             f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
 
