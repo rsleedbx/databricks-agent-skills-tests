@@ -3,8 +3,11 @@
   table  the tables a query-based pipeline wrote (qbc.py) in <catalog>.<schema>: used as they are, rows counted
   files  the export in the run's Volume, <volume>/<table>/<prefix>/, copied once into <catalog>.<schema>.<table>,
          each column typed as the canonical schema says (canonical_sql: lfc_medallion's types, Debezium's encodings)
+  remote_query  each source table read once through --connection's remote_query on the warehouse, typed the same
+         way (a replay read: the change capture runs first)
 
-One --source a source: <prefix>=<catalog>.<schema>=<its canonical schema.yaml>. Every table prints a line as it lands
+One --source a source: <prefix>=<catalog>.<schema>=<its canonical schema.yaml>, and for remote_query
+=<its database>.<its schema>. Every table prints a line as it lands
 (one at a time), and --out gets _snapshot.tsv: table, prefix, "table", rows (merge-silver.py loads the tables with rows).
 
     python3 -I snapshot-intake.py --profile <p> --warehouse <id> --mode files --volume /Volumes/c/s/snapshot \\
@@ -21,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from canonical_sql import TEMPORAL, ctype, spark_type  # noqa: E402  (also puts lfc-change-source on sys.path)
 from lfc_change_source import intake  # noqa: E402
+from lfc_source_contract.jdbc import ident  # noqa: E402
 
 
 def columns(cols: list) -> list:
@@ -33,14 +37,17 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="Each source's snapshot into the snapshot contract's tables")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
-    ap.add_argument("--mode", choices=["table", "files"], required=True)
+    ap.add_argument("--mode", choices=["table", "files", "remote_query"], required=True)
+    ap.add_argument("--connection", help="remote_query: the UC connection to the source")
     ap.add_argument("--volume", help="files: the Volume with <table>/<prefix>/")
     ap.add_argument("--format", default="parquet", help="files: parquet or csv")
     ap.add_argument("--csv", default="{}", help="files: read_files options for CSV, JSON")
     ap.add_argument("--binhex", action="store_true", help="files: binary as hex text")
-    ap.add_argument("--source", action="append", required=True, help="<prefix>=<catalog>.<schema>=<schema.yaml>")
+    ap.add_argument("--source", action="append", required=True, help="<prefix>=<catalog>.<schema>=<schema.yaml>[=<database>.<schema>]")
     ap.add_argument("--out", required=True, help="_snapshot.tsv to write")
     a = ap.parse_args(argv)
+    if a.mode == "remote_query" and (not a.connection or any(x.count("=") != 3 for x in a.source)):
+        ap.error("--mode remote_query takes --connection and --source <prefix>=<c>.<s>=<schema.yaml>=<db>.<schema>")
     import yaml
     from databricks.sdk import WorkspaceClient
     from lfc_change_source.engine import Warehouse
@@ -48,13 +55,19 @@ def main(argv=None) -> None:
     opts = {"header": "true", **json.loads(a.csv)} if a.format == "csv" else json.loads(a.csv)
     lines = []
     for spec in a.source:
-        prefix, target, schema_yaml = spec.split("=", 2)
+        prefix, target, schema_yaml, *src = spec.split("=", 3)
+        database, _, src_schema = (src[0] if src else "").partition(".")
         with open(schema_yaml) as f:
             tables = {t["name"]: t["columns"] for t in yaml.safe_load(f)["tables"]}
         for t, cols in tables.items():
             name = f"{target}.{t}"
-            got = (intake.table(wh, name) if a.mode == "table" else
-                   intake.files(wh, f"{a.volume}/{t}/{prefix}", a.format, name, columns(cols), opts, a.binhex))
+            if a.mode == "table":
+                got = intake.table(wh, name)
+            elif a.mode == "remote_query":
+                got = intake.remote_query(wh, a.connection, database, f'{ident(src_schema)}.{ident(t)}', name,
+                                          columns(cols))
+            else:
+                got = intake.files(wh, f"{a.volume}/{t}/{prefix}", a.format, name, columns(cols), opts, a.binhex)
             print(json.dumps({"source": prefix, **got}), flush=True)
             lines.append(f"{t}\t{prefix}\ttable\t{got['rows']}\n")
     with open(a.out, "w") as f:

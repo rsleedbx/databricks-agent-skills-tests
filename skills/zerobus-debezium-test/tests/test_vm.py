@@ -185,6 +185,15 @@ class ObjectStore(unittest.TestCase):
         self.assertIn("SNAP:", settings.check(parse("--snap", "parquet")))
         self.assertIn("CockroachDB only", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
 
+    def test_remote_query_is_cockroachdb_only_and_exports_nothing(self):
+        from types import SimpleNamespace
+        rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
+        self.assertEqual(settings.check(parse(*rq)), "")
+        self.assertIn("CockroachDB only", settings.check(parse(*rq[2:], "--engine", "postgres")))
+        v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
+        vm.export_snapshot(v)   # read later through the connection
+        self.assertEqual(v.snap_s, 0)
+
     def test_export_goes_to_the_store_in_silvers_layout(self):
         from types import SimpleNamespace
         from zerobus_debezium import names

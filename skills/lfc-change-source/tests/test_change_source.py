@@ -296,6 +296,20 @@ class Intake(unittest.TestCase):
         self.assertIn("read_files('/Volumes/c/s/v/t/p1', format => 'csv', recursiveFileLookup => 'true', inferColumnTypes => 'false', header => 'true')", q)
         self.assertEqual((got["rows"], got["how"]), (3, "csv files copied"))
 
+    def test_remote_query_is_typed_as_the_source(self):
+        from lfc_change_source import intake
+        s, seen = self.session(have=["id", "d", "b"])
+        got = intake.remote_query(s, "crdb_conn", "shop1", '"public"."t"', "c.s_snap1.t", self.COLS)
+        rq = "remote_query('crdb_conn', database => 'shop1', query => 'SELECT * FROM \"public\".\"t\"')"
+        self.assertIn(f"DESCRIBE QUERY SELECT * FROM {rq}", seen)
+        q = next(x for x in seen if x.startswith("CREATE OR REPLACE TABLE"))
+        self.assertIn("`c`.`s_snap1`.`t` AS SELECT CAST(`id` AS BIGINT) AS `id`", q)
+        self.assertIn("date_add(DATE'1970-01-01'", q)        # a date through its text, as files() does
+        self.assertIn("CAST(`b` AS BINARY) AS `b`", q)       # binary arrives as binary: no hex
+        self.assertIn("CAST(7 AS INT) AS `added`", q)        # a column the source lacks: its default
+        self.assertTrue(q.endswith(f"FROM {rq}"))
+        self.assertEqual((got["rows"], got["how"]), (3, "remote_query through crdb_conn"))
+
     def test_no_files_is_an_empty_table(self):
         from lfc_change_source import intake
         s, seen = self.session(fail="[CANNOT_INFER_EMPTY_SCHEMA] no files")
