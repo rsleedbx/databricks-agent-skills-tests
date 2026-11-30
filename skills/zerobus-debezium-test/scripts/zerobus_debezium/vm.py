@@ -127,11 +127,12 @@ FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
          WHEN 'double' THEN 'DOUBLE' WHEN 'float' THEN 'FLOAT' WHEN 'date' THEN 'DATE'
          WHEN 'datetime' THEN 'TIMESTAMP_NTZ' WHEN 'timestamp' THEN 'TIMESTAMP' WHEN 'time' THEN 'TIME'
          WHEN 'char' THEN 'CHAR' WHEN 'binary' THEN 'BINARY' WHEN 'varbinary' THEN 'BINARY' WHEN 'blob' THEN 'BINARY'
-         ELSE 'STRING' END, in_pk, COALESCE(dflt, '')
+         ELSE 'STRING' END, in_pk, COALESCE(dflt, ''), IF(data_type = 'datetime', datetime_precision, NULL)
      FROM remote_query('{conn}', database => '{db}', query => "
        SELECT table_name AS table_name, ordinal_position AS ordinal_position, column_name AS column_name,
               data_type AS data_type, column_type AS column_type, numeric_precision AS numeric_precision,
-              numeric_scale AS numeric_scale, IF(column_key = 'PRI', 1, 0) AS in_pk,
+              numeric_scale AS numeric_scale, datetime_precision AS datetime_precision,
+              IF(column_key = 'PRI', 1, 0) AS in_pk,
               CASE WHEN column_default IS NULL OR extra LIKE '%DEFAULT_GENERATED%' THEN NULL
                    WHEN data_type IN ('bigint', 'int', 'mediumint', 'smallint', 'tinyint', 'decimal', 'double', 'float')
                    THEN column_default ELSE CONCAT(CHAR(39), REPLACE(column_default, CHAR(39), CONCAT(CHAR(39),
@@ -237,6 +238,7 @@ class Vm:
         self.destp = {i: f"{names.SHORT[s.engine]}{i}.{source._schema(s.engine, n.database(i))}"
                       for i in range(1, s.nsrc + 1)}   # Debezium's topic: <prefix>.<schema>
         self.sp_id = self.conn = self.view_cols = None
+        self.precision = {}   # {source: {(table, column): digits of fraction}} where the schema says (MySQL's DATETIME)
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
@@ -699,6 +701,9 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
                                 hidden=" AND c.is_hidden = 'NO'" if v.s.engine == "cockroachdb" else ""))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
+        if v.s.engine == "mysql":   # a DATETIME's digits of fraction: Debezium sends 0 to 3 as milliseconds
+            v.precision[db.i] = {(r[0], r[2]): int(r[6]) for r in rows if r[6] is not None}
+            rows = [r[:6] for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         y = v.py("schema-tsv-to-canonical.py", v.file(f"schema-{db.i}.tsv"),
                  f"{LABEL[v.s.engine]} {v.version}, {db.database}'s information_schema through the UC connection "
@@ -954,6 +959,7 @@ def sources(v: Vm, i: int) -> dict:
             v.destp[i], v.moved.get(t["name"], v.log_table), t["name"], f"{v.destp[i]}.{t['name']}",
             keys=[c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq=v.e.seq,
             kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
+            precision={c: p for (tb, c), p in getattr(v, "precision", {}).get(i, {}).items() if tb == t["name"]},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
             replays_ns=v.replay, before=v.s.before, binhex=v.s.engine == "mysql")
@@ -1176,10 +1182,11 @@ def feeds(v: Vm) -> None:
                 "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
                 "lfc_audit ORDER BY seq;", db.database, db.schema))
             continue
-        if v.s.engine == "mysql":   # the audit table as JSON text (the shell's), on this thread's v.r.sql too
-            v.write(f"feed-{db.i}.tsv", v.r.sql(
+        if v.s.engine == "mysql":   # the audit table as JSON text (the shell's), raw: -B would double a backslash
+            v.write(f"feed-{db.i}.tsv", v.r.vm(   # (JSON's \\"); JSON text holds no tab or newline. v.r: a thread
+                "set -o pipefail; " + v.r.client(db.database).replace(" -B ", " -B -r ", 1),
                 "SELECT tbl, '', CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, '\"}') "
-                "FROM audit ORDER BY seq;", db.database, db.schema))
+                "FROM audit ORDER BY seq;"))
             continue
         if v.s.engine != "cockroachdb":   # on a thread of its own: v.r.sql, the current source (v.use) left alone
             v.write(f"feed-{db.i}.tsv", v.r.sql(

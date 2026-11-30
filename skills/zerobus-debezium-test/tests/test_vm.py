@@ -217,6 +217,8 @@ class Silver(unittest.TestCase):
             self.assertEqual((c.seq, c.replays_ns, c.binhex), ("binlog", 0, True))   # a replay keeps its position
             self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "binlog")
             self.assertFalse(vm.sources(fake_vm(w)[0], 1)["customers"].binhex)
+            v.precision = {1: {("customers", "tier"): 3, ("notes", "tier"): 6}}   # a DATETIME(3): milliseconds
+            self.assertEqual(vm.sources(v, 1)["customers"].precision, {"tier": 3})
 
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
@@ -314,14 +316,17 @@ class MySql(unittest.TestCase):
     def test_reads_its_audit_table_as_json_text(self):
         from types import SimpleNamespace
         got, wrote = [], {}
+        client = "podman exec -i c sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD exec mysql -uroot -B --x=y d1'"
         v = SimpleNamespace(s=parse("--engine", "mysql"), use=lambda i: self.fail("v.use from a thread"),
                             dbs=[SimpleNamespace(i=1, database="d1", schema="d1")],
-                            r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, q)) or "h\n"),
+                            r=SimpleNamespace(client=lambda db: client if db == "d1" else "?",
+                                              vm=lambda c, q: got.append((c, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
         vm.feeds(v)
-        self.assertEqual(got[0][0], "d1")
+        self.assertIn("mysql -uroot -B -r --x=y d1", got[0][0])   # raw: -B alone doubles JSON's backslashes
         self.assertIn("CONCAT('{\"after\":', COALESCE(row_data, 'null')", got[0][1])
         self.assertIn("FROM audit ORDER BY seq", got[0][1])
+        self.assertEqual(list(wrote), ["feed-1.tsv"])
 
     def test_audit_triggers_made_again_from_the_columns_now(self):
         from types import SimpleNamespace
@@ -342,7 +347,8 @@ class MySql(unittest.TestCase):
     def test_schema_query_and_names_in_mysql_quoting(self):
         q = vm.FETCH_MYSQL.format(conn="c", db="shop1", schema="shop1")
         self.assertIn("database => 'shop1'", q)
-        self.assertIn("IF(column_key = 'PRI', 1, 0)", q)   # MySQL names every primary key PRIMARY: no join on it
+        self.assertIn("IF(column_key = 'PRI', 1, 0)", q)
+        self.assertIn("IF(data_type = 'datetime', datetime_precision, NULL)", q)   # MySQL names every primary key PRIMARY: no join on it
         self.assertIn("table_schema = 'shop1'", q)
         from types import SimpleNamespace
         seen = []
