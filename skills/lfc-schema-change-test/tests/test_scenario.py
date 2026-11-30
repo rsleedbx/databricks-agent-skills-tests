@@ -221,6 +221,11 @@ class Updates(unittest.TestCase):
         r.update()
         self.assertIn("timed out: deadline", r.chain)
         self.assertTrue(any(p.endswith("/stop") for _, p, _, _ in api.calls))
+        n = len(api.started)
+        self.assertEqual(r.update(["t1"]), "DEADLINE")       # past the deadline: not started, not stopped at once
+        self.assertEqual(len(api.started), n)
+        r.check("later", False, "ok", "still off")
+        self.assertIn("deadline passed", r.results[-1])
 
     def test_integrated_early_stop_after_three_stable_polls_and_3_minutes(self):
         api = Api(updates={"u1": ["RUNNING"]})

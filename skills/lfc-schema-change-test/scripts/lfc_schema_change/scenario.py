@@ -241,6 +241,11 @@ class Run:
         state. Integrated CDC (EARLY_STOP=1): an update that ran 3 minutes is stopped once fp(fp_tables) is
         unchanged for 3 polls (self.early). LFC_DEADLINE: the running update is stopped and reported timed out."""
         self.fp_tables = fp_tables if fp_tables is not None else getattr(self, "fp_tables", None)
+        if self.past_deadline():   # no time left: starting would only be stopped at once
+            self.state, self.chain, self.early, self.last_events = "DEADLINE", "not started: deadline passed", False, []
+            self.errs = ["LFC_DEADLINE"]
+            self.log("update not started: deadline passed")
+            return self.state
         try:
             u = pipeline.start_update(self.api, self.ap, refresh)
         except Exception as e:  # noqa: BLE001  one still running (a retry the pipeline started): follow it
@@ -407,6 +412,8 @@ class Run:
         self.log(f"{result} {name}: {text}")
 
     def check(self, name: str, ok: bool, passed: str, failed: str) -> None:
+        if not ok and self.past_deadline():
+            failed = f"deadline passed (LFC_DEADLINE) before the step finished: {failed}"
         self.claim(name, "PASS" if ok else "FAIL", passed if ok else failed)
 
     def observe(self, name: str, text: str) -> None:
