@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 
+from .routing import SNAPSHOT_METHODS
+
 # override column -> classify's decisions field: role (the role, its silver from it), class (small_slow ...), cell
 # (the silver cell: view, shared, merge_round, merge_changed, auto_cdc), snapshot_by, log (a log of its own: a split)
 OVERRIDES = {"override_role": "role", "override_class": "class", "override_cell": "method",
@@ -38,10 +40,10 @@ COMMENTS = {
                      "merge_round: a table of its own, MERGEd every round (read often, or streaming reads, CDF, time travel). "
                      "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables). "
                      "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for).",
-    "override_snapshot_by": "How its one snapshot is taken. NULL: the plan's (by size). "
-                            "qbc: a query-based read through its connection (default). "
-                            "transport: the change capture's own (a gateway snapshots each new table; no second read). "
-                            "files: files the customer exports (past 10 TB), made a Delta table in place.",
+    "override_snapshot_by": "How its one snapshot is taken. NULL: the plan's (by size, else the engine's default: "
+                            "qbc, else jdbc, else volume). One of lfc_change_source.snapshot's methods: qbc, jdbc, "
+                            "remote_query (on the warehouse), volume (an export uploaded to a Volume), object_store "
+                            "(the source writes to cloud storage), transport (a gateway's own; no second read).",
     "override_log": "The change log it goes to. NULL: the shared log. A catalog.schema.table name: a log of its own "
                     "(a split): its changes land there from now on, the shared log stops taking them, its snapshot is "
                     "kept (make before break, no gap). For a table whose changes slow the others' reads.",
@@ -94,7 +96,7 @@ def ddl(schema: str, warehouse: str | None = None) -> list:
 ALLOWED = {"override_role": ("dimension", "lookup", "bridge", "fact", "log", "queue"),
            "override_class": ("small_slow", "small_fast", "big_slow", "big_fast"),
            "override_cell": ("view", "shared", "merge_round", "merge_changed", "auto_cdc"),
-           "override_snapshot_by": ("qbc", "transport", "files")}
+           "override_snapshot_by": SNAPSHOT_METHODS}
 
 
 def decisions(rows: list) -> dict:

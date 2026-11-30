@@ -137,3 +137,23 @@ class ChosenWins(unittest.TestCase):
         p2 = routing.Policy(shared_log="`m`.`c`.`log`")
         self.assertNotEqual(routing.plan({"db.s.busy": (4096, 50.0), "db.s.quiet": (4096, 0.1)}, p2)["db.s.busy"].silver,
                             "shared")
+
+
+class SnapshotRegistryTest(unittest.TestCase):
+    def test_chosen_method_the_engine_lacks_is_refused(self):
+        from lfc_routing import routing
+        p = routing.Policy(shared_log="s", engine="db2", snapshot_method="qbc")
+        with self.assertRaises(ValueError) as e:
+            routing.snapshot_method("t", 0, p)
+        self.assertIn("no query-based connector", str(e.exception))
+
+    def test_engine_default(self):
+        from lfc_routing import routing
+        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s", engine="cockroachdb")), "volume")
+        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s")), "qbc")
+
+
+class OverridesTest(unittest.TestCase):
+    def test_snapshot_override_values_are_the_registry(self):
+        from lfc_routing import routing, tables
+        self.assertEqual(tables.ALLOWED["override_snapshot_by"], routing.SNAPSHOT_METHODS)

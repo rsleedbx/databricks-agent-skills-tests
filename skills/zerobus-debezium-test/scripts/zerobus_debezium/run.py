@@ -28,7 +28,7 @@ from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
 from lfc_log_silver import flowthrough
 from lfc_rest import Rest, uc
-from lfc_routing.routing import Policy, snapshot_method
+from lfc_routing.routing import Policy
 from lfc_source_contract import federation, jdbc
 from lfc_source_contract.slot import Slot
 
@@ -64,7 +64,7 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
     """The test table's snapshot by the method routing picks for the engine (lfc_change_source.SNAPSHOTS: qbc, else
     jdbc), through a UC connection of the kind it reads (federation's type, or TYPE JDBC), into snap_schema."""
     src = e.source(conn)
-    how = snapshot_method(src["table"], 0, Policy(shared_log=log, engine=e.name))
+    how = engines.snapshot_method(e.name, a.change_source_package)
     name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}"
     if how == "qbc":
         uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
@@ -76,8 +76,6 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
         return {"how": how, **got, "table": SNAPSHOTS["qbc"].snapshot_table(a.catalog, snap_schema, n["table"]),
                 "link": f"{api.host}/pipelines/{got['pipeline_id']}"}
     if how == "jdbc":
-        if not a.change_source_package:
-            raise ValueError(f"{e.name}: the jdbc snapshot needs --change-source-package")
         url = jdbc.url(e.name, conn["host"], conn["port"], src["database"], tls=src.get("tls", True))
         uc.upsert_connection(api, jdbc.connection_body(name, e.name, url, src["login"], conn["password"],
                                                     comment="zerobus-debezium-test snapshot"))
@@ -157,6 +155,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     e = engines.get(a.engine)
+    try:   # checked before Debezium starts
+        engines.snapshot_method(e.name, a.change_source_package)
+    except ValueError as x:
+        raise SystemExit(str(x)) from None
     api = Rest.connect(a.profile)
     wh = Warehouse.pick(api)
     slot = Slot(a.slot_host, a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)

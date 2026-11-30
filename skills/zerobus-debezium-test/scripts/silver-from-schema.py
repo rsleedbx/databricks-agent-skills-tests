@@ -52,7 +52,7 @@
 #                         (SQL Server: source.change_lsn's file, offset and slot as one number; T is the log's last LSN),
 #                         or scn (Oracle: the change's SCN; T is the database's current SCN), or db2_lsn (Db2: the low 8
 #                         bytes of source.change_lsn, the third of its parts; T is the ASN capture's synch point), or
-#                         ifx_lsn (Informix: source.change_lsn, a number; T is 0, Debezium starting after the snapshot)
+#                         ifx_lsn (Informix: source.change_lsn, a number; T is 0: every change replays over the snapshot)
 #   cdc.binary            hex: binary values come as hex text (Debezium's binary.handling.mode=hex, and the snapshot)
 #   cdc.fk_actions        apply: the change log lacks the rows foreign keys' ON DELETE CASCADE / SET NULL change (MySQL
 #                         through 9.5, MariaDB), so silver derives them from each parent delete and the schema's

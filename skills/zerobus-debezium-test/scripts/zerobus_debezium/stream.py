@@ -34,7 +34,7 @@ from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
 from lfc_log_silver import combine, flowthrough
 from lfc_rest import Rest
-from lfc_routing.routing import Policy, snapshot_method
+from lfc_routing.routing import Policy
 from lfc_source_contract import jdbc
 from lfc_source_contract.slot import Slot
 
@@ -57,7 +57,7 @@ def columns_of(wh, table: str) -> dict:
 def take_snapshots(api, wh, e, a, tables: list, keys: dict, snap_schema: str, name: str) -> dict:
     """Each table's snapshot by routing's method for the engine, through the existing connection a.connection:
     {table: snapshot table}. qbc: one pipeline for all of them; jdbc: one job."""
-    how = snapshot_method(tables[0], 0, Policy(shared_log="", engine=e.name))
+    how = engines.snapshot_method(e.name, a.change_source_package)
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(a.catalog, snap_schema)}")
     if how == "qbc":
         q = SNAPSHOTS["qbc"]
@@ -146,9 +146,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     e = engines.get(a.engine)
-    if snapshot_method("t", 0, Policy(shared_log="", engine=e.name)) == "jdbc" and not a.change_source_package:
-        raise SystemExit(f"{e.name}: its snapshot is the jdbc route, which needs --change-source-package (checked "
-                         "before Debezium starts)")
+    try:   # checked before Debezium starts
+        engines.snapshot_method(e.name, a.change_source_package)
+    except ValueError as x:
+        raise SystemExit(str(x)) from None
     tables = [t.strip() for t in a.tables.split(",") if t.strip()]
     keys = {k: [c for c in v.split("+") if c] for k, v in (x.split("=", 1) for x in a.keys.split(",") if x)}
     precision = {k.lower(): int(v) for k, v in (x.split("=", 1) for x in a.precision.split(",") if x)}

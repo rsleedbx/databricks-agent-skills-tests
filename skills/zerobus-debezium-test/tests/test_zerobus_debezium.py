@@ -64,12 +64,21 @@ class EngineTest(unittest.TestCase):
 class SnapshotRouteTest(unittest.TestCase):
     """Which snapshot method each engine's test table gets, and how each method names it."""
 
-    def test_routing_picks_qbc_else_jdbc(self):
+    def test_routing_picks_qbc_else_jdbc_else_volume(self):
         from lfc_change_source.qbc import ENGINES as QBC
         from lfc_routing.routing import Policy, snapshot_method
         for name in engines.ENGINES:   # QBC where the query-based connector reads the engine, else Spark's jdbc
             got = snapshot_method("t", 0, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
-            self.assertEqual(got, "qbc" if name in QBC else "jdbc", name)
+            self.assertEqual(got, "qbc" if name in QBC else "volume" if name in ("cockroachdb", "yugabytedb")
+                             else "jdbc", name)
+
+    def test_rounds_refuse_what_they_dont_take_before_starting(self):
+        self.assertEqual(engines.snapshot_method("postgres"), "qbc")
+        self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl"), "jdbc")
+        with self.assertRaisesRegex(ValueError, "change-source-package"):
+            engines.snapshot_method("db2")
+        with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, the shell's
+            engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
 
     def test_names_per_method(self):
         from lfc_change_source import SNAPSHOTS

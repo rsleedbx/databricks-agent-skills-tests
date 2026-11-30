@@ -497,3 +497,20 @@ def render(props: dict) -> str:
     """application.properties text: one key=value a line, backslashes escaped (the format's only escape a value
     from a secret needs here)."""
     return "".join(f"{k}={str(v).replace(chr(92), chr(92) * 2)}\n" for k, v in props.items())
+
+
+ROUTE_SNAPSHOTS = ("qbc", "jdbc")   # the snapshot methods the workspace rounds (run, stream) take
+
+
+def snapshot_method(name: str, change_source_package: str | None = None) -> str:
+    """The workspace rounds' snapshot method for engine `name` (routing's default for it), checked before anything
+    starts: ValueError when it's one these rounds don't take, or jdbc without the package its notebook installs."""
+    from lfc_routing.routing import Policy
+    from lfc_routing.routing import snapshot_method as routed
+    how = routed("t", 0, Policy(shared_log="", engine=name))
+    if how not in ROUTE_SNAPSHOTS:
+        raise ValueError(f"{name}: its snapshot is {how}, which these rounds don't take ({', '.join(ROUTE_SNAPSHOTS)}; "
+                         "debezium-zerobus.sh takes the rest)")
+    if how == "jdbc" and not change_source_package:
+        raise ValueError(f"{name}: its snapshot is the jdbc route, which needs --change-source-package")
+    return how
