@@ -36,6 +36,7 @@ class MovedTest(unittest.TestCase):
         self.assertIn(f"FROM {NEW}", q)
         self.assertIn("LEFT ANTI JOIN", q)          # the new log's first change only for a key the old log lacks
         self.assertNotIn(OLD, m.before_sql(P(29814640), None))
+        self.assertIn("SELECT", m.before_sql(P(29814640), P(29800000)))   # an empty range: a query, never None
 
     def test_ranges_on_one_side(self):
         before = m.changes_sql(None, P(29800000))

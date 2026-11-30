@@ -54,7 +54,7 @@ class Moved:
         if to is None or not _le(to, self.cut):
             new = self.new.before_sql(after if after is not None and not _le(after, self.cut) else self.cut, to)
         if old is None or new is None:
-            return old or new
+            return old or new or self.new.before_sql(after, to)   # an empty range: none, in before_sql's shape
         on = " AND ".join(f"n.{quote(k)} <=> o.{quote(k)}" for k in self.new.keys)
         return (f"SELECT * FROM ({old}) UNION ALL SELECT n.* FROM ({new}) n LEFT ANTI JOIN ({old}) o ON {on}")
 
