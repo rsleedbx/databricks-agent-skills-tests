@@ -193,10 +193,12 @@ class ObjectStore(unittest.TestCase):
             return "table_name\tstring_agg\nitems\tid, amount::STRING AS amount\n"
         v = SimpleNamespace(s=parse(*OBJ), n=n, dbs=[SimpleNamespace(i=1, database="db1", t_hlc="1764400000.0")],
                             tables=["items"], destp={1: "crdb1.public"}, use=lambda i: None, src=src,
-                            go=lambda c, i=None: went.append(c) or "", r=SimpleNamespace(client=lambda: "sql"))
+                            go=lambda c, i=None: went.append(c) or "", r=SimpleNamespace(client=lambda: "sql"),
+                            exported=False)
         vm.export_snapshot(v)
         self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT id, amount"
                       f"::STRING AS amount FROM db1.\"items\" AS OF SYSTEM TIME '1764400000.0';", sent[1])
+        self.assertTrue(v.exported)
         self.assertEqual(len(went), 1)   # the connection made from the file on the VM; nothing copied off it
         self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; head -n1 /home/u/snap.uri | tr -d '\\r\\n'", went[0])
         self.assertNotIn("AZURE", went[0])
@@ -209,7 +211,8 @@ class ObjectStore(unittest.TestCase):
         n, done, logs = names.of("rlee", "cockroachdb", "shop", 1764400000), [], []
         api = SimpleNamespace(rm_tree=lambda p, keep=False: done.append(("rm_tree", p, keep)) or 3)
         v = SimpleNamespace(s=parse(*OBJ), n=n, P="podman", rd="/h", producers=[], sp_id=None, conn=None,
-                            snap_schemas=[], ext_vol=True, vol=f"/Volumes/c/{n.schema}/snapshot", api=api,
+                            snap_schemas=[], ext_vol=True, exported=True, vol=f"/Volumes/c/{n.schema}/snapshot",
+                            api=api,
                             go=lambda *a: "0", log=logs.append)
         old = uc.delete_schema
         uc.delete_schema = lambda api, name: done.append(("schema", name))
@@ -220,6 +223,26 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(done[0], ("rm_tree", v.vol, True))   # the volume's root goes with its schema
         self.assertEqual(done[1][0], "schema")
         self.assertTrue(any("3 snapshot file(s) removed" in x for x in logs))
+        self.assertFalse(any("is left" in x for x in logs))
+
+    def test_cleanup_epoch_goes_on_when_the_volume_cant_be_looked_up(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import destination, names
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+
+        def get(path):
+            raise RuntimeError("403 PERMISSION_DENIED")
+        logs = []
+        v = SimpleNamespace(n=n, P="podman", s=parse(*OBJ), api=SimpleNamespace(get=get), log=logs.append,
+                            go=lambda c, i=None: "")
+        old = destination.find_principal
+        destination.find_principal = lambda api, name: None
+        try:
+            vm.leftovers(v)
+        finally:
+            destination.find_principal = old
+        self.assertEqual((v.ext_vol, v.exported), (False, True))   # cleanup says the bucket's files are left
+        self.assertIn("not looked up", logs[0])
 
 
 if __name__ == "__main__":

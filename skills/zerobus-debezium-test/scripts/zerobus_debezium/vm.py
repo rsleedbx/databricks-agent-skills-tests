@@ -177,6 +177,7 @@ class Vm:
         self.destp = {i: f"{names.SHORT[s.engine]}{i}.public" for i in range(1, s.nsrc + 1)}
         self.sp_id = self.conn = self.view_cols = None
         self.ext_vol = False   # the snapshot's Volume is external (--snap object_store): its files go before it
+        self.exported = False  # an EXPORT to the store was sent
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         from concurrent.futures import ThreadPoolExecutor
@@ -321,6 +322,7 @@ def export_snapshot(v: Vm) -> None:
         for x in cols.splitlines()[1:]:
             t, c = (unq(p) for p in x.split("\t", 1))
             to = f"{store}/{t}/{v.destp[db.i]}" if store else f"nodelocal://self/snap/{db.i}/{t}"
+            v.exported |= bool(store)   # from here, the bucket may hold this run's files
             stmts.append(f"EXPORT INTO PARQUET '{to}' FROM SELECT {c} FROM "
                          f"{db.database}.\"{t}\" AS OF SYSTEM TIME '{db.t_hlc}';\n")
         if len(stmts) != len(v.tables):
@@ -364,7 +366,8 @@ def make_store(v: Vm) -> None:
     f = shlex.quote(v.s.snap_store_file)
     try:
         v.go(f"set -o pipefail; test -r {f} || {{ echo 'no readable {v.s.snap_store_file} on the VM' >&2; exit 3; }}; "
-             f"[ \"$(grep -c . {f})\" = 1 ] && head -n1 {f} | grep -qE \"^(azure-blob|azure|s3|gs)://[^' ]+\\r?$\" "
+             f"[ \"$(tr -d '\\r' < {f} | grep -c .)\" = 1 ] && head -n1 {f} | tr -d '\\r' | "
+             f"grep -qE \"^(azure-blob|azure|s3|gs)://[^' ]+$\" "
              f"|| {{ echo 'not one line holding an azure-blob://, s3:// or gs:// URI (no quotes or spaces)' >&2; "
              f"exit 3; }}; {{ printf \"CREATE EXTERNAL CONNECTION {STORE} AS '\"; head -n1 {f} | tr -d '\\r\\n'; "
              f"printf \"';\\n\"; }} | {v.r.client()} 2>&1 | sed -E 's/[?][^ ]*/?.../g' >&2")
@@ -606,7 +609,7 @@ def snapshot_phase(v: Vm) -> None:
     if store:   # CockroachDB wrote them there: listed through the Files API, then read_files counts them below
         for e in v.api.files(v.vol):
             if e["path"].endswith(".parquet"):
-                k = "/".join(e["path"][len(v.vol) + 1:].split("/")[:2])
+                k = "/".join(e["path"].split("/")[5:7])   # /Volumes/<c>/<s>/<v>/<table>/<prefix>/<file>
                 local[k] = local.get(k, 0) + 1
     snap = v.file("snap")
     for root, _, files in os.walk(snap):
@@ -628,7 +631,8 @@ def snapshot_phase(v: Vm) -> None:
            f"{snap_location(v)}" if store else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
             f"the tables as of T ({how}), {nlocal} parquet files in {v.vol} "
-            f"(snapshot {v.snap_s}s, upload {v.up_s}s)" if not nofiles and nvol == nlocal else
+            f"(snapshot {v.snap_s}s, {'listing' if store else 'upload'} {v.up_s}s)"
+            if not nofiles and nvol == nlocal else
             f"tables with rows but no parquet file: {' '.join(nofiles[:5]) or 'none'}; files here {nlocal}, "
             f"in the volume {nvol}" + (f" (--snap-store and --snap-location the same folder? {store} read as "
                                       f"{snap_location(v)})" if store else ""))
@@ -1317,7 +1321,7 @@ def cleanup(v: Vm) -> None:
         except Exception as x:  # noqa: BLE001 -- the rest are still removed
             v.log(f"cleanup {what}: {str(x)[:200]}")
     v.log(f"cleanup: containers left {left}; principal deleted; connection and schema(s) dropped")
-    if object_store(v) and not v.ext_vol:   # stopped between the export and the volume: no Files API path to them
+    if v.exported and not v.ext_vol:   # stopped between the export and the volume: no Files API path to them
         v.log(f"cleanup: no volume was made over {snap_location(v)}: what EXPORT wrote there is left")
 
 
@@ -1368,7 +1372,11 @@ def leftovers(v: Vm) -> None:
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
     v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
-    v.ext_vol = bool(object_store(v)) and has_volume(v)   # its files, through the volume, when it was made
+    try:
+        v.ext_vol = v.exported = bool(object_store(v)) and has_volume(v)   # its files, through the volume
+    except Exception as x:  # noqa: BLE001 -- the rest is still cleaned up; the files are said to be left
+        v.log(f"cleanup: the snapshot volume not looked up ({str(x)[:200]})")
+        v.ext_vol, v.exported = False, bool(object_store(v))
 
 
 def main(argv: list[str] | None = None) -> int:

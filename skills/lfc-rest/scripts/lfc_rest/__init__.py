@@ -142,7 +142,11 @@ class Rest:
                 self.rm(e["path"])
                 n += 1
         if not keep:
-            self.rmdir(directory)
+            try:
+                self.rmdir(directory)
+            except Exception as e:   # on S3 or GCS a folder is a prefix, gone with its last file
+                if not not_found(e):
+                    raise
         return n
 
     def me(self) -> dict:

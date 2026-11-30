@@ -80,7 +80,8 @@ METHODS = {m.name: m for m in (
                "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET 'external://<connection>/...' (an external "
                                    "connection to s3, azure-blob or gs: its credential stays in the database), no AS "
                                    "OF (or a changefeed with initial_scan = 'only')",
-                                   exact=f"EXPORT ... {_AOST}; read through an external volume on the same folder",
+                                   exact=f"EXPORT ... {_AOST}; read through an external volume on the same folder "
+                                         f"(zerobus_debezium.vm --snap object_store)",
                                    exact_status="built"),
                "sqlserver": Cell("to_build", "CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase "
                                  "export on): Parquet to Azure Blob / ADLS or S3-compatible storage"),
