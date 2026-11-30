@@ -100,7 +100,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - cockroachdb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
   - yugabytedb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
 - `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.
-  - cockroachdb: a POSTGRESQL connection (CockroachDB started --insecure), read after round 1 (intake.remote_query); silver's current state equals the source, SCD2 history starts at the read (the replay limit, module doc)
+  - cockroachdb: a POSTGRESQL connection (CockroachDB started --insecure), read after round 1 (intake.remote_query); silver's current state equals the source, SCD2 history starts at the read (the replay limit, module doc); federation types an unbounded NUMERIC as DECIMAL(38,18), so more than 20 integer digits don't fit
   - yugabytedb: a POSTGRESQL connection
   - postgres: a POSTGRESQL connection
   - mysql: a MYSQL connection

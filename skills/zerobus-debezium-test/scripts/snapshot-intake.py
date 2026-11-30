@@ -56,7 +56,8 @@ def main(argv=None) -> None:
     ap.add_argument("--format", default="parquet", help="files: parquet or csv")
     ap.add_argument("--csv", default="{}", help="files: read_files options for CSV, JSON")
     ap.add_argument("--binhex", action="store_true", help="files: binary as hex text")
-    ap.add_argument("--source", action="append", required=True, help="<prefix>=<catalog>.<schema>=<schema.yaml>[=<database>.<schema>]")
+    ap.add_argument("--source", action="append", required=True, help="<prefix>=<catalog>.<schema>=<schema.yaml>[=<database>.<schema>] (remote_query: an absolute "
+                    "schema.yaml path)")
     ap.add_argument("--out", required=True, help="_snapshot.tsv to write")
     a = ap.parse_args(argv)
     rq = a.mode == "remote_query"

@@ -111,7 +111,8 @@ METHODS = {m.name: m for m in (
            "lfc_change_source.intake.remote_query", {
                "cockroachdb": Cell("tested", "a POSTGRESQL connection (CockroachDB started --insecure), read after "
                                    "round 1 (intake.remote_query); silver's current state equals the source, SCD2 "
-                                   "history starts at the read (the replay limit, module doc)", _VM,
+                                   "history starts at the read (the replay limit, module doc); federation types an unbounded "
+                                   "NUMERIC as DECIMAL(38,18), so more than 20 integer digits don't fit", _VM,
                                    exact="no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS "
                                          "OF SYSTEM TIME only on a top-level statement, and remote_query refuses "
                                          "prepareQuery; use volume or object_store",
