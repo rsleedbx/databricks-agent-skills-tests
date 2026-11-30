@@ -124,9 +124,10 @@ def vm(cmd: str) -> subprocess.CompletedProcess:
 
 
 def vm_engine(source: str, skills: Path) -> str:
-    """zerobus_debezium.vm's --engine for SOURCE (a short name, names.SHORT), when vm runs that engine, else ""."""
+    """zerobus_debezium.vm's --engine for SOURCE (a short name, names.SHORT), when vm runs that engine, else "".
+    Importing vm first puts its sibling skills' packages ahead of any installed copy, for what imports them later."""
     sys.path.insert(0, str(skills / "zerobus-debezium-test" / "scripts"))
-    from zerobus_debezium import names, settings
+    from zerobus_debezium import names, settings, vm  # noqa: F401
     return next((e for e, short in names.SHORT.items() if short == source and e in settings.VM_ENGINES), "")
 
 
@@ -160,9 +161,6 @@ def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: 
 
 def engine(source: str, source_type: str) -> dict:
     """One database end to end (module doc): the skill with the round hook, both silvers' times, the VM cleaned."""
-    from databricks.sdk import WorkspaceClient
-
-    import pipeline_times
     for k in ("PROFILE", "CATALOG", "VM_IP", "WAREHOUSE"):
         if not os.environ.get(k):
             sys.exit(f"{k} is needed")
@@ -171,7 +169,11 @@ def engine(source: str, source_type: str) -> dict:
     copy = Path(tempfile.mkdtemp(prefix=f"fanin-{source}."))   # a copy: editing the skills can't change this run
     shutil.copytree(skills, copy / "skills", ignore=shutil.ignore_patterns("__pycache__"))
     (res / f"{source}-skill.log").unlink(missing_ok=True)
-    t0, eng = time.time(), vm_engine(source, copy / "skills")
+    eng = vm_engine(source, copy / "skills")   # before anything imports the sibling packages (vm_engine)
+    from databricks.sdk import WorkspaceClient
+
+    import pipeline_times
+    t0 = time.time()
     if eng:
         rc = run_vm(eng, source, source_type, copy, res / f"{source}-skill.log", res / f"{source}-skill.md")
     else:   # an engine vm doesn't run yet: the shell, its ROUND_HOOK this script's `round`
