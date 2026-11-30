@@ -348,9 +348,13 @@
     "lfc-log-silver",
     "lfc-rest",
     "lfc-routing",
-    "lfc-source-contract"
+    "lfc-source-cloud-vm",
+    "lfc-source-contract",
+    "lfc-statschema"
    ],
-   "requires": [],
+   "requires": [
+    "pyyaml"
+   ],
    "description": "Tests CDC through Debezium Server's Zerobus sink into one append-only log.",
    "package_data": {},
    "extras": {},

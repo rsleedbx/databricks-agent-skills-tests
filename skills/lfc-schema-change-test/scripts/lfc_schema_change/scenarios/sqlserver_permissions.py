@@ -1,7 +1,8 @@
 """sqlserver-permissions: what does the pipeline report when the gateway can't read a table's data or its change table, or
-the table isn't tracked; do the other tables keep loading; does fixing the source and a full refresh recover them?
+the table isn't tracked; do the other tables keep loading? (Does fixing the source and a full refresh recover them:
+sqlserver-permissions-recover, which uses setup() here.)
 Tables: p_ok (control), p_noselect (SELECT denied), p_notrack (not tracked), p_cdcdeny (SELECT on its CDC change table
-denied), p_ciideny (UPDATE on lakeflowCaptureInstanceInfo denied), p_locked (a Sch-M lock held for LOCK_MIN minutes, 15,
+denied), p_ciideny (UPDATE on lakeflowCaptureInstanceInfo denied), p_locked (a Sch-M lock held for LOCK_MIN minutes, 5,
 from a second session while the pipeline starts)."""
 from __future__ import annotations
 
@@ -16,21 +17,52 @@ CT_OF = ("DECLARE @ct sysname = (SELECT OBJECT_SCHEMA_NAME(object_id) + '.' + na
 CII_OF = "DECLARE @cii sysname = (SELECT TOP 1 name FROM sys.tables WHERE name LIKE 'lakeflowCaptureInstanceInfo%');\n"
 
 
-def run(r) -> None:
-    db, t, u = r.db, r.t, r.conn_user
-    tabs = list(TABLES)
+def setup(r, tabs) -> None:
+    """The tables in tabs (a subset of TABLES), 10 rows each, tracked and denied as TABLES describes."""
+    db, u = r.db, r.conn_user
     db.create("".join(f"CREATE TABLE lfcddemo.{x} (id INT NOT NULL PRIMARY KEY, v VARCHAR(20));\n" for x in tabs))
     for x in tabs:
         db.fill(x, 10)
     db.utility_objects()
-    db.track("ct", ["p_ok", "p_noselect", "p_locked"])
-    db.track("cdc", ["p_cdcdeny", "p_ciideny"])
-    db.sql(f"GRANT SELECT ON lfcddemo.p_notrack TO {u};\n")
-    db.sql(f"DENY SELECT ON lfcddemo.p_noselect TO {u};\n{CT_OF}EXEC ('DENY SELECT ON ' + @ct + ' TO {u}');\n"
-           f"{CII_OF}IF @cii IS NOT NULL EXEC ('DENY UPDATE ON dbo.' + @cii + ' TO {u}');\n")
+    db.track("ct", [x for x in ("p_ok", "p_noselect", "p_locked") if x in tabs])
+    db.track("cdc", [x for x in ("p_cdcdeny", "p_ciideny") if x in tabs])
+    deny = ""
+    if "p_notrack" in tabs:
+        db.sql(f"GRANT SELECT ON lfcddemo.p_notrack TO {u};\n")
+    if "p_noselect" in tabs:
+        deny += f"DENY SELECT ON lfcddemo.p_noselect TO {u};\n"
+    if "p_cdcdeny" in tabs:
+        deny += f"{CT_OF}EXEC ('DENY SELECT ON ' + @ct + ' TO {u}');\n"
+    if "p_ciideny" in tabs:
+        deny += f"{CII_OF}IF @cii IS NOT NULL EXEC ('DENY UPDATE ON dbo.' + @cii + ' TO {u}');\n"
+    if deny:
+        db.sql(deny)
 
-    # the lock: a second session holds Sch-M on p_locked for LOCK_MIN minutes (it rolls back at the end)
-    lock_min = int(r.e.get("LOCK_MIN") or 15)
+
+def fix(r, tabs) -> None:
+    """Undo setup's denials and track p_notrack."""
+    db, u = r.db, r.conn_user
+    undo = ""
+    if "p_noselect" in tabs:
+        undo += f"REVOKE SELECT ON lfcddemo.p_noselect TO {u};\n"
+    if "p_cdcdeny" in tabs:
+        undo += f"{CT_OF}EXEC ('REVOKE SELECT ON ' + @ct + ' TO {u}');\n"
+    if "p_ciideny" in tabs:
+        undo += f"{CII_OF}IF @cii IS NOT NULL EXEC ('REVOKE UPDATE ON dbo.' + @cii + ' TO {u}');\n"
+    if undo:
+        db.sql(undo)
+    if "p_notrack" in tabs:
+        db.track("ct", ["p_notrack"])
+
+
+def run(r) -> None:
+    db, t = r.db, r.t
+    tabs = list(TABLES)
+    setup(r, tabs)
+
+    # the lock: a second session holds Sch-M on p_locked for LOCK_MIN minutes (5; it rolls back at the end), long
+    # enough to cover the pipeline's start
+    lock_min = int(r.e.get("LOCK_MIN") or 5)
     plid = db.sql("SET NOCOUNT ON; SELECT OBJECT_ID('lfcddemo.p_locked');\n").strip()
     locker = subprocess.Popen(r.src.words + [db.name], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, text=True, env={**os.environ, **r.src.env})
@@ -98,8 +130,8 @@ def run(r) -> None:
             f"{' '.join(r.errs) or 'none'})", f"p_ok rows {r.q_or(f'SELECT COUNT(*) FROM {t}.p_ok')}; errors: "
             f"{' '.join(r.errs) or 'none'}")
 
-    def ciideny(want, name):   # up to 4 updates until the rows arrive or the table has an error
-        r.settle_rows(f"SELECT COUNT(*) FROM {t}.p_ciideny", want, "p_ciideny", fp_tables=tabs)
+    def ciideny(want, name):   # up to 2 updates until the rows arrive or the table has an error
+        r.settle_rows(f"SELECT COUNT(*) FROM {t}.p_ciideny", want, "p_ciideny", fp_tables=tabs, tries=2)
         e = " ".join(r.errs_for("p_ciideny"))
         msg = f"; {(r.msgs_for('p_ciideny') or [''])[0][:220]}" if e else ""
         cols = r.q_or(f"SELECT CONCAT_WS(',', COLLECT_LIST(column_name)) FROM `{r.catalog}`.information_schema.columns "
@@ -117,27 +149,4 @@ def run(r) -> None:
     locker.wait()          # the lock is released when its LOCK_MIN minutes are up
     stop.set()
     sampler.join(timeout=60)
-    db.sql(f"REVOKE SELECT ON lfcddemo.p_noselect TO {u};\n{CT_OF}EXEC ('REVOKE SELECT ON ' + @ct + ' TO {u}');\n"
-           f"{CII_OF}IF @cii IS NOT NULL EXEC ('REVOKE UPDATE ON dbo.' + @cii + ' TO {u}');\n")
-    db.track("ct", ["p_notrack"])
-    r.sleep(r.wait)
-
-    def want(x):   # p_ciideny got two rows after the load
-        return "12" if x == "p_ciideny" else "10"
-
-    def count(x):
-        return (r.q_or(f"SELECT COUNT(*) FROM {t}.{x}").splitlines() or [""])[0][:40]
-    fr = [x for x in ("p_noselect", "p_notrack", "p_cdcdeny", "p_ciideny", "p_locked") if count(x) != want(x)]
-    if fr:
-        r.update(fr, fp_tables=tabs)
-        # standard CDC: the gateway snapshots the refreshed tables again, so the tables can arrive a few updates later
-        for _ in range(3):
-            if all(count(x) == want(x) for x in fr):
-                break
-            r.sleep(r.wait)
-            r.update(fp_tables=tabs)
-        bad = [f"{x}(rows {count(x)}; errors {''.join(r.errs_for(x))})" for x in fr if count(x) != want(x)]
-        r.check("fix-then-refresh-recovers", not bad,
-                f"after fixing the source, a full refresh of {','.join(fr)} loads each table's source rows",
-                f"after fixing and refreshing {','.join(fr)}, still off: {' '.join(bad)}")
     r.result_md("sqlserver-permissions")
