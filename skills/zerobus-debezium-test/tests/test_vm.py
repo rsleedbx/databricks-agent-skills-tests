@@ -27,9 +27,97 @@ class Refuse(unittest.TestCase):
         self.assertIn("remote_query only", vm.refuse(parse("--engine", "postgres", "--silver", "merge")))
 
     def test_other_engines_and_modes_go_to_the_shell(self):
-        self.assertIn("cockroachdb or postgres only", vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge")))
+        self.assertIn("only so far (yugabytedb: debezium-zerobus.sh)",
+                      vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge")))
         self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
+
+
+class Informix(unittest.TestCase):
+    def test_merge_runs_with_files_the_models_schema_and_three_rounds(self):
+        s = parse("--engine", "informix", "--silver", "merge")
+        self.assertEqual((s.snap, s.schema_via, s.rounds, s.before), ("files", "volume", "3", False))
+        self.assertEqual(vm.refuse(s), "")
+        self.assertIn("SNAP=remote_query", vm.refuse(parse("--engine", "informix", "--silver", "merge",
+                                                           "--snap", "remote_query")))
+        self.assertIn("--schema-via volume", vm.refuse(parse("--engine", "informix", "--silver", "merge",
+                                                             "--schema-via", "connection")))
+        self.assertIn("BEFORE", vm.refuse(parse("--engine", "informix", "--silver", "merge", "--before")))
+        self.assertIn("ROUNDS=3", vm.refuse(parse("--engine", "informix", "--silver", "merge", "--rounds", "5")))
+
+    def fake(self, w, engine="informix"):
+        from types import SimpleNamespace
+        return SimpleNamespace(s=parse("--engine", engine), file=lambda n: os.path.join(w, n),
+                               write=lambda n, t: open(os.path.join(w, n), "w").write(t))
+
+    def test_schema_is_the_model_in_lower_case(self):
+        with tempfile.TemporaryDirectory() as w:
+            with open(os.path.join(w, "shaped.yaml"), "w") as f:
+                f.write("tables:\n- name: Orders\n  columns:\n  - {name: ID, type: long, primary_key: true}\n"
+                        "  - {name: At, type: time, precision: 6}\n")
+            vm.model_schema(self.fake(w), 1)
+            self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read(), "orders\t1\tid\tBIGINT\t1\norders\t2\tat\tTIME\t0\n")
+            self.assertIn("precision: 0", open(os.path.join(w, "schema-1.yaml")).read())
+
+    def test_counts_name_tables_unquoted(self):   # "x" is a string to Informix (no DELIMIDENT)
+        from types import SimpleNamespace
+        seen = []
+        v = SimpleNamespace(s=parse("--engine", "informix"), model_tables=[{"name": "orders"}],
+                            src=lambda q, srcq: seen.append(q) or "tbl\tn\norders\t3\n")
+        self.assertEqual(vm.counts(v), [("orders", 3)])
+        self.assertIn("COUNT(*) AS n FROM orders;", seen[0])
+
+    def test_csv_snapshot_once_debezium_streams_in_silvers_layout(self):
+        import base64
+        import io
+        import tarfile
+        from types import SimpleNamespace
+
+        from zerobus_debezium import source
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name in ("./orders.csv", "./customers.csv"):
+                data = b"1,a\n"
+                ti = tarfile.TarInfo(name)
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+        cmds = []
+
+        def go(cmd, input=None):
+            cmds.append(cmd)
+            return base64.b64encode(buf.getvalue()).decode() if cmd.startswith("tar ") else ""
+        with tempfile.TemporaryDirectory() as w:
+            s = parse("--engine", "informix", "--silver", "merge")
+            self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))
+            vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
+            v = SimpleNamespace(s=s, r=SimpleNamespace(_cache=lambda: "podman run {how}", box=source.BOXES["informix"]),
+                                go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1")], tables=["customers", "orders"],
+                                destp={1: "informix1.informix"}, file=lambda n: os.path.join(w, n))
+            vm.export_csv(v)
+            self.assertIn("python /dg/export.py informix d1 --tables customers,orders --out /out", cmds[0])
+            self.assertIn("-v /h/snap/1:/out:Z", cmds[0])
+            self.assertTrue(os.path.isfile(os.path.join(w, "snap", "orders", "informix1.informix", "orders.csv")))
+
+    def test_history_reads_lfc_audit_without_changing_the_current_source(self):
+        from types import SimpleNamespace
+        got, wrote = [], {}
+        v = SimpleNamespace(s=parse("--engine", "informix"), use=lambda i: self.fail("v.use from a thread"),
+                            dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
+                            r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
+                            write=lambda n, t: wrote.update({n: t}))
+        vm.feeds(v)
+        self.assertEqual(got[0][:2], ("d1", "informix"))
+        self.assertIn("NVL(row_data, 'null')", got[0][2])
+        self.assertIn("FROM lfc_audit ORDER BY seq", got[0][2])
+
+    def test_ordered_by_change_lsn_with_no_replay_window(self):
+        e, seqx, replay = vm.ordering("informix")
+        self.assertEqual((e.seq, seqx, replay), ("ifx_lsn", "value:source:change_lsn::BIGINT", 0))
+        self.assertEqual(e.include("informix", ["a", "b"], "d1"), "d1.informix.a,d1.informix.b")
+
+    def test_snapshot_intake_reads_export_csv(self):
+        import json
+        self.assertEqual(json.loads(vm.CSV), {"nullValue": "\\N", "escape": '"', "multiLine": "true"})
 
 
 class TsvOf(unittest.TestCase):

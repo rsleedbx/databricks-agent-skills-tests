@@ -23,7 +23,7 @@ from lfc_vm import engines as vm_engines  # noqa: E402
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
-PIPELINE_ONLY = ("sqlserver", "oracle", "db2", "informix", "mysql")   # silver by a pipeline only, so far
+PIPELINE_ONLY = ("sqlserver", "oracle", "db2", "mysql")   # silver by a pipeline only, so far
 # where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
 SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
@@ -33,8 +33,10 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # through an external volume (lfc_change_source.snapshot: volume and object_store); remote_query: each table read once
 # through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
 SNAPS = ("files", "object_store", "remote_query", "qbc")
-# the engines python -m zerobus_debezium.vm runs, so far: SNAP=remote_query and before images (BEFORE) there only
+# the engines with SNAP=remote_query and before images (BEFORE), so far (python -m zerobus_debezium.vm)
 VM_ENGINES = ("cockroachdb", "postgres")
+# the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
+VM_RUNS = VM_ENGINES + ("informix",)
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
 
 
