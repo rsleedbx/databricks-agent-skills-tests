@@ -380,7 +380,7 @@ class Run:
 
     def conn(self, db: Db) -> dict:
         return {"postgres": {"database": db.database, "publication": "dbz_pub", "slot": f"dbz_slot_{db.i}",
-                             "make_slot": True},
+                             "make_slot": True, "full": self.s.before},
                 "sqlserver": {"database": db.database}, "mysql": {"database": db.database},
                 "informix": {"database": db.database}, "oracle": {"password": getattr(self, "opw", "")},
                 "db2": {"user": "db2inst1", "database": "LFCDB"}}.get(

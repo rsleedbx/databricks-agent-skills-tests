@@ -22,8 +22,12 @@ class Refuse(unittest.TestCase):
     def test_crdb_merge_runs(self):
         self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge")), "")
 
+    def test_postgres_with_remote_query_runs(self):
+        self.assertEqual(vm.refuse(parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")), "")
+        self.assertIn("remote_query only", vm.refuse(parse("--engine", "postgres", "--silver", "merge")))
+
     def test_other_engines_and_modes_go_to_the_shell(self):
-        self.assertIn("cockroachdb only", vm.refuse(parse("--engine", "postgres", "--silver", "merge")))
+        self.assertIn("cockroachdb or postgres only", vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge")))
         self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
 
@@ -61,21 +65,25 @@ class Secrets(unittest.TestCase):
                            secrets={"bad": "/x"}).start()
 
 
-def fake_vm(work, nsrc=1):
+def fake_vm(work, nsrc=1, engine="cockroachdb"):
     """What the silver steps read of a run: its files, names, sources and a warehouse that records its SQL."""
     from types import SimpleNamespace
     from zerobus_debezium import names
+    destp = {i: f"pg{i}.rlee_pg_shop_1764400000_{i}" if engine == "postgres" else f"crdb{i}.public"
+             for i in range(1, nsrc + 1)}
     with open(os.path.join(work, "schema.yaml"), "w") as f:
         f.write("tables:\n- name: customers\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
                 "  - {name: tier, type: string}\n  - {name: lfc_r4, type: string, default: \"'none'\"}\n"
                 "- name: notes\n  columns:\n  - {name: text, type: string}\n")
     with open(os.path.join(work, "_snapshot.tsv"), "w") as f:
-        f.write("customers\tcrdb1.public\ttable\t5\n")
+        f.write(f"customers\t{destp[1]}\ttable\t5\n")
     seen = []
     wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
+    e, seqx, replay = vm.ordering(engine)
     v = SimpleNamespace(
-        s=parse("--engine", "cockroachdb", "--silver", "merge"), n=names.of("rlee", "cockroachdb", "shop", 1764400000),
-        destp={i: f"crdb{i}.public" for i in range(1, nsrc + 1)}, moved={}, view_cols=None, hs="_history",
+        s=parse("--engine", engine, "--silver", "merge"), n=names.of("rlee", engine, "shop", 1764400000),
+        e=e, seqx=seqx, replay=replay, destp=destp,
+        moved={}, view_cols=None, hs="_history",
         log_table="`c`.rlee_crdb_shop_dbz_1764400000.cdc_log", T="`c`.rlee_crdb_shop_dbz_1764400000", wh=wh,
         dbs=[SimpleNamespace(i=i, t_ns=1764400000123456789) for i in range(1, nsrc + 1)],
         file=lambda n: os.path.join(work, n), read=lambda n: open(os.path.join(work, n)).read())
@@ -96,6 +104,13 @@ class Silver(unittest.TestCase):
             self.assertEqual(snap["customers"]["snapshot_table"], "`c`.`rlee_crdb_shop_dbz_1764400000_snap1`.`customers`")
             self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
             self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
+
+    def test_postgres_sources_are_ordered_by_lsn_with_no_replay_window(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, engine="postgres")
+            c = vm.sources(v, 1)["customers"]
+            self.assertEqual((c.seq, c.replays_ns), ("lsn", 0))   # a replay keeps its event's LSN
+            self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "lsn")
 
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
@@ -143,6 +158,19 @@ class FeedMoved(unittest.TestCase):
             self.assertIn("l.value:ts_ns::BIGINT <= 1764400000999", q)
             self.assertIn(f"- {vm.REPLAY_NS}", q)
 
+    def test_postgres_copies_by_lsn(self):
+        from lfc_change_source.contract import Position
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, engine="postgres")
+            v.moved["customers"] = "`c`.s.cdc_log_customers"
+            v.last_to = {}
+            vm.feed_moved(v, {1: Position("lsn", "29736864")})
+            q = seen[0]
+            self.assertIn("o.value:source:lsn::BIGINT = l.value:source:lsn::BIGINT", q)
+            self.assertIn("l.value:source:lsn::BIGINT <= 29736864", q)
+            self.assertIn("coalesce(max(value:source:lsn::BIGINT), 0)", q)
+            self.assertNotIn("ts_ns", q)
+
 
 class GoldInTheBackground(unittest.TestCase):
     def test_checked_after_its_refresh_against_the_source_read_before(self):   # the refresh overlaps the next round
@@ -185,11 +213,12 @@ class ObjectStore(unittest.TestCase):
         self.assertIn("SNAP:", settings.check(parse("--snap", "parquet")))
         self.assertIn("CockroachDB only", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
 
-    def test_remote_query_is_cockroachdb_only_and_exports_nothing(self):
+    def test_remote_query_is_cockroachdb_and_postgres_only_and_exports_nothing(self):
         from types import SimpleNamespace
         rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(settings.check(parse(*rq)), "")
-        self.assertIn("CockroachDB only", settings.check(parse(*rq[2:], "--engine", "postgres")))
+        self.assertEqual(settings.check(parse(*rq[2:], "--engine", "postgres")), "")
+        self.assertIn("cockroachdb, postgres only", settings.check(parse(*rq[2:], "--engine", "yugabytedb")))
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         vm.export_snapshot(v)   # read later through the connection
         self.assertEqual(v.snap_s, 0)
@@ -220,7 +249,17 @@ class ObjectStore(unittest.TestCase):
         files = parse("--engine", "cockroachdb", "--silver", "merge")
         self.assertFalse(files.before)
         self.assertIn("before", files.drop_fields.split(","))
-        self.assertIn("BEFORE: CockroachDB only", settings.check(parse("--engine", "postgres", "--before")))
+        self.assertIn("BEFORE: CockroachDB (include.diff) and PostgreSQL",
+                      settings.check(parse("--engine", "mysql", "--before")))
+        pg = parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")   # before images on too
+        self.assertTrue(pg.before)
+        self.assertNotIn("before", pg.drop_fields.split(","))
+        self.assertNotIn("source", pg.drop_fields.split(","))   # its events are ordered by source.lsn
+        self.assertFalse(parse("--engine", "postgres").before)
+        full = engines.get("postgres").capture({"full": True}, "s", ["a", "b"])[0][1]
+        self.assertIn('ALTER TABLE s."a" REPLICA IDENTITY FULL; ALTER TABLE s."b" REPLICA IDENTITY FULL;', full)
+        self.assertNotIn("relreplident", full)   # every table, a key or not
+        self.assertIn("relreplident", engines.get("postgres").capture({}, "s", ["a"])[0][1])   # else a keyless one
         diff = "cockroachdb.changefeed.include.diff"
         self.assertEqual(engines.get("cockroachdb").props({"user": "root", "diff": True})[diff], "true")
         self.assertEqual(engines.get("cockroachdb").props({"user": "root"})[diff], "false")

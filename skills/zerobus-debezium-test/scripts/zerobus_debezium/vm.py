@@ -1,9 +1,9 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB with SILVER=merge so far; the other engines and modes still run through
-the shell.
+the shell's claims, round by round. CockroachDB and PostgreSQL (--snap remote_query) with SILVER=merge so far; the
+other engines and modes still run through the shell.
 
-    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
+    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
         [--snap remote_query [--no-before]]
@@ -26,6 +26,10 @@ change, and every table built again from its checkpoint. The rounds' SQL and the
 so nothing here names a table. Every claim is printed as it is made ("PASS <claim>: ..."), the table of them at the
 end; exit 0 when all passed, 1 when one failed, 2 when a prerequisite is missing. Everything the run made is removed
 at the end unless --keep, also on SIGINT, SIGTERM or SIGHUP.
+
+PostgreSQL (--snap remote_query only): its slot made at T, the events ordered by source.lsn, every table REPLICA
+IDENTITY FULL with --before (on by default), its rows at T read before round 1, and its audit table (the
+triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed.
 
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
@@ -56,7 +60,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
 from lfc_change_source import debezium, tracing  # noqa: E402
-from lfc_change_source.cdc_log import CdcLog  # noqa: E402
+from lfc_change_source.cdc_log import SEQUENCES, CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
@@ -68,7 +72,8 @@ from zerobus_debezium import destination, engines, names, settings, source  # no
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
-SQLD = {"cockroachdb": "crdb"}   # model-sql.py's dialect
+SQLD = {"cockroachdb": "crdb", "postgres": "pg"}   # model-sql.py's dialect
+LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL"}
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
          "timetz": "TIMETZ"}
@@ -92,7 +97,7 @@ FETCH = """SELECT table_name, ordinal_position, column_name,
        LEFT JOIN information_schema.key_column_usage k
          ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
         AND k.column_name = c.column_name
-       WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit' AND c.is_hidden = 'NO'")
+       WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}")
      ORDER BY 1, 2"""
 REFRESH_SQL = """SELECT CONCAT(details:planning_information:incrementalization_status::STRING, ' ', CONCAT_WS(',',
     TRANSFORM(FILTER(FROM_JSON(details:planning_information:technique_information::STRING,
@@ -113,8 +118,10 @@ def refuse(s: settings.Settings) -> str:
     why = settings.check(s)
     if why:
         return why
-    if s.engine != "cockroachdb":
-        return f"vm: --engine cockroachdb only so far ({s.engine}: debezium-zerobus.sh)"
+    if s.engine not in settings.VM_ENGINES:
+        return f"vm: --engine {' or '.join(settings.VM_ENGINES)} only so far ({s.engine}: debezium-zerobus.sh)"
+    if s.engine != "cockroachdb" and s.snap != "remote_query":
+        return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
     for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus", "--sink zerobus"),
                      (s.schema_via == "connection", "--schema-via connection"),
                      (s.rounds in ("3", "5"), "--rounds 3|5"),
@@ -152,6 +159,13 @@ def db_type(c: dict) -> str:
                              else "STRING")
 
 
+def ordering(engine: str) -> tuple:
+    """(its engines.Engine, its events' order as SQL on the log: CockroachDB's ts_ns, PostgreSQL's source.lsn, how
+    far back a moved table's copy looks: CockroachDB's replays come under new ts_ns, a replayed LSN is its own)."""
+    e = engines.get(engine)
+    return e, SEQUENCES[e.seq], REPLAY_NS if e.seq == "ts_ns" else 0
+
+
 class Vm:
     """One run: its settings and names, the VM (go), the workspace (api, wh), a work folder, and its claims."""
 
@@ -167,7 +181,8 @@ class Vm:
         self.P, self.rd = s.podman, n.host_dir
         self.T = f"{destination.q(s.catalog)}.{n.schema}"   # the run's schema, quoted
         self.log_table = f"{self.T}.cdc_log"
-        self.LOGQ = f"(SELECT *, value:ts_ns::BIGINT AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
+        self.e, self.seqx, self.replay = ordering(s.engine)
+        self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
         self.model_yaml = self._model()
         gf = os.path.join(MODELS, f"{s.model}-gold.sql")
@@ -177,7 +192,8 @@ class Vm:
         self.nodedup = next((t["name"] for t in self.model_tables
                              if any(c.get("primary_key") for c in t["columns"])), "")
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
-        self.destp = {i: f"{names.SHORT[s.engine]}{i}.public" for i in range(1, s.nsrc + 1)}
+        self.destp = {i: f"{names.SHORT[s.engine]}{i}.{source._schema(s.engine, n.database(i))}"
+                      for i in range(1, s.nsrc + 1)}   # Debezium's topic: <prefix>.<schema>
         self.sp_id = self.conn = self.view_cols = None
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
@@ -296,6 +312,9 @@ def make_source(v: Vm) -> None:
             v.claim("model-fill", False, f"{db.database}: " + " ".join(f"{t}={k}" for t, k in c))
             raise Stop("model-fill", 1)
         v.write(f"state-{db.i}.tsv", v.src(v.msql("state")))   # the key maxima: new keys come after them
+        if s.engine != "cockroachdb":   # its rows at T for the history check, now: it can't read as of T later
+            for t in v.tables:
+                v.write(f"snapT-{db.i}-{t}.tsv", v.src(v.msql("select", t, "--side", "source")))
         filled.append(f"{db.database}: " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
                                              f"{nt} tables, {sum(k for _, k in c)} rows"))
     v.use(1)
@@ -423,15 +442,22 @@ def make_destination(v: Vm) -> str:
 
 @tracing.traced()
 def start_producers(v: Vm, client_id: str) -> None:
-    """A Debezium Server per source from its T, the CockroachDB connector's sinkless changefeed; streaming once its
-    engine polls (that connector logs no "Starting streaming")."""
-    s, n, e = v.s, v.n, engines.get(v.s.engine)
+    """A Debezium Server per source from its T: CockroachDB's connector a sinkless changefeed from the cursor,
+    streaming once its engine polls (that connector logs no "Starting streaming"); PostgreSQL's the source's slot
+    (made at T, so it streams from there), its password put in on the VM from the source's file."""
+    s, n, e = v.s, v.n, v.e
+    pre = names.SHORT[s.engine]
     for db in v.dbs:
         name = n.producer(db.i)
-        conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
-                "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties, "diff": s.before}
-        props = e.source_properties(conn, "/debezium/data", f"crdb{db.i}-zerobus", heartbeat_ms=None,
-                                    tables=e.include("public", v.tables), topic_prefix=f"crdb{db.i}")
+        if s.engine == "cockroachdb":
+            conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
+                    "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
+                    "diff": s.before}
+        else:
+            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 5432, "user": "postgres", "password": "@SRC_PW@"}
+        tables = e.include(db.schema, v.tables)
+        props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus", heartbeat_ms=None,
+                                    tables=tables, topic_prefix=f"{pre}{db.i}")
         props.update({"debezium.source.task.management.timeout.ms": str(s.dbz_start_timeout_ms),
                       "debezium.source.extended.headers.enabled": "false"})
         if s.drop_fields:
@@ -443,11 +469,13 @@ def start_producers(v: Vm, client_id: str) -> None:
         text = engines.render(props) + "".join(x + "\n" for x in s.dbz_extra.splitlines() if x.strip())
         tpl = f"{v.rd}/src{db.i}.template.properties"
         v.go(f"umask 077; cat > {tpl}", text)
-        spec = Spec(name, f"{s.catalog}.{n.schema}.cdc_log", tuple(e.include("public", v.tables).split(",")))
+        spec = Spec(name, f"{s.catalog}.{n.schema}.cdc_log", tuple(tables.split(",")))
         d = DebeziumServer(spec,
                            v.go, v.rd, tpl, s.dbz_image, n.network, podman=v.P, wait_s=s.dbz_start_wait,
-                           folder=f"{v.rd}/src{db.i}", seq="ts_ns", ready="POLLING_TASKS",
-                           secrets={"@ZB_SECRET@": f"{v.rd}/zb.secret"})
+                           folder=f"{v.rd}/src{db.i}", seq=e.seq,
+                           ready="POLLING_TASKS" if s.engine == "cockroachdb" else None,
+                           secrets={"@ZB_SECRET@": f"{v.rd}/zb.secret",
+                                    **({"@SRC_PW@": f"{v.rd}/src.pw"} if s.engine != "cockroachdb" else {})})
         v.producers.append(name)   # before its start: a start that fails leaves a container for cleanup
         try:
             d.start()
@@ -517,7 +545,7 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
             v.src(sql)
         except (RuntimeError, OSError) as x:
             v.claim(f"workload-{n}{'' if part == 'before' else '-' + part}", False,
-                    f"the round's changes failed on CockroachDB, {db.database}: {str(x)[:200]}")
+                    f"the round's changes failed on {LABEL[v.s.engine]}, {db.database}: {str(x)[:200]}")
     v.use(1)
 
 
@@ -565,12 +593,13 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt."""
     for db in v.dbs:
         v.use(db.i)
-        rows = v.q(FETCH.format(conn=v.conn, db=db.database, schema=db.schema))
+        rows = v.q(FETCH.format(conn=v.conn, db=db.database, schema=db.schema,
+                                hidden=" AND c.is_hidden = 'NO'" if v.s.engine == "cockroachdb" else ""))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         y = v.py("schema-tsv-to-canonical.py", v.file(f"schema-{db.i}.tsv"),
-                 f"CockroachDB {v.version}, {db.database}'s information_schema through the UC connection "
+                 f"{LABEL[v.s.engine]} {v.version}, {db.database}'s information_schema through the UC connection "
                  f"{v.conn}").stdout
         v.write(f"schema-{db.i}.yaml", y)
     v.use(1)
@@ -662,11 +691,13 @@ def contract(v: Vm, rq: bool) -> None:
     v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
                                         f"destination = <prefix>.<table>\nsource_key: "
                                         f"{'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}").encode())
-    # the schema: each source's information_schema through a POSTGRESQL connection (CockroachDB runs --insecure)
+    # the schema: each source's information_schema through a POSTGRESQL connection (CockroachDB runs --insecure;
+    # PostgreSQL's password read from the source's file on the VM, as the shell does, and kept in the connection only)
     v.conn = n.connection
+    user, pw = (("root", "unused-insecure-node") if s.engine == "cockroachdb" else
+                ("postgres", v.go(f"cat {v.rd}/src.pw").strip()))
     uc.create_connection(v.api, {"name": v.conn, "connection_type": "POSTGRESQL", "options": {
-        "host": s.vm_ip, "port": str(s.src_port), "user": "root", "password": "unused-insecure-node",
-        "trustServerCertificate": "true"}})
+        "host": s.vm_ip, "port": str(s.src_port), "user": user, "password": pw, "trustServerCertificate": "true"}})
     v.link(f"connection {v.conn}", f"{v.api.host}/explore/connections/{v.conn}")
     try:
         fetch_schemas(v)
@@ -775,17 +806,18 @@ def silver_of(v: Vm, i: int) -> str:
 def sources(v: Vm, i: int) -> dict:
     """{table: its change source} for source i: a CdcLog over the shared log (or the table's own after a move), typed
     by the union schema (a column source i lacks gets its default), drift recorded (TRY_CAST) unless ON_DRIFT=fail,
-    and CockroachDB's replays (ts_ns is when Debezium sent the event) left out of the history."""
+    and CockroachDB's replays (ts_ns is when Debezium sent the event) left out of the history (PostgreSQL's: a
+    replay has its event's LSN)."""
     out = {}
     for t in schema_tables(v):
         cols = {c["name"]: db_type(c) for c in t["columns"]}
         out[t["name"]] = CdcLog(
             v.destp[i], v.moved.get(t["name"], v.log_table), t["name"], f"{v.destp[i]}.{t['name']}",
-            keys=[c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq="ts_ns",
+            keys=[c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq=v.e.seq,
             kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=REPLAY_NS, before=v.s.before)
+            replays_ns=v.replay, before=v.s.before)
     return out
 
 
@@ -795,7 +827,7 @@ def snapshots(v: Vm, i: int) -> dict:
     have = {r.split("\t")[0] for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]}
     sch = destination.q(v.s.catalog, v.n.snapshot_schema(i))
     return {t["name"]: {"snapshot_table": f"{sch}.`{t['name']}`" if t["name"] in have else None,
-                        "position": Position("ts_ns", str(v.dbs[i - 1].t_ns))} for t in schema_tables(v)}
+                        "position": Position(v.e.seq, str(v.dbs[i - 1].t_ns))} for t in schema_tables(v)}
 
 
 def policy(v: Vm, srcs: dict) -> Policy:
@@ -807,25 +839,26 @@ def policy(v: Vm, srcs: dict) -> Policy:
 def upto(v: Vm, i: int) -> Position:
     """The round's position for source i: its newest event (Debezium sends each key's changes in order, one producer
     a source), or T before any."""
-    got = v.one(f"SELECT max(value:ts_ns::BIGINT) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
-    return Position("ts_ns", str(got if got is not None else v.dbs[i - 1].t_ns))
+    got = v.one(f"SELECT max({v.seqx}) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
+    return Position(v.e.seq, str(got if got is not None else v.dbs[i - 1].t_ns))
 
 
 @tracing.traced()
 def feed_moved(v: Vm, tos: dict) -> None:
     """A moved table's own log gets the shared log's events for it after the source's last round position and up to
-    this one's (tos) that it lacks (the same destination, ts_ns and idempotency key), looking back REPLAY_NS from its
-    newest: an event that lands late, below one copied already, still comes, and a checkpoint's trim (at or before the
-    last position) stays. One statement a table and source, only once a table moved."""
+    this one's (tos) that it lacks (the same destination, position and idempotency key), looking back v.replay from
+    its newest: an event that lands late, below one copied already, still comes, and a checkpoint's trim (at or before
+    the last position) stays. One statement a table and source, only once a table moved."""
+    lx, ox = (v.seqx.replace("value:", f"{a}.value:") for a in ("l", "o"))
     for t, fq in v.moved.items():
         for db in v.dbs:
             d, to = f"{v.destp[db.i]}.{t}", tos[db.i].value
-            lo = f" AND l.value:ts_ns::BIGINT > {v.last_to[db.i].value}" if db.i in v.last_to else ""
+            lo = f" AND {lx} > {v.last_to[db.i].value}" if db.i in v.last_to else ""
             v.wh.sql(f"INSERT INTO {fq} SELECT l.* FROM {v.log_table} l LEFT ANTI JOIN {fq} o ON o.destination = "
-                     f"l.destination AND o.value:ts_ns::BIGINT = l.value:ts_ns::BIGINT AND o.idempotency_key <=> "
-                     f"l.idempotency_key WHERE l.destination = '{d}' AND l.value:ts_ns::BIGINT <= {to} AND "
-                     f"l.value:ts_ns::BIGINT > (SELECT coalesce(max(value:ts_ns::BIGINT), 0) FROM {fq} WHERE "
-                     f"destination = '{d}') - {REPLAY_NS}{lo}")
+                     f"l.destination AND {ox} = {lx} AND o.idempotency_key <=> "
+                     f"l.idempotency_key WHERE l.destination = '{d}' AND {lx} <= {to} AND "
+                     f"{lx} > (SELECT coalesce(max({v.seqx}), 0) FROM {fq} WHERE "
+                     f"destination = '{d}') - {v.replay}{lo}")
 
 
 @tracing.traced()
@@ -995,8 +1028,16 @@ def settle(v: Vm) -> None:
 
 @tracing.traced()
 def feeds(v: Vm) -> None:
-    """Each source's own history: its changefeed from T with each row's commit time (`updated`), for FEED_SECONDS."""
+    """Each source's own history: CockroachDB's changefeed from T with each row's commit time (`updated`), for
+    FEED_SECONDS; PostgreSQL's audit table (zerobus_debezium.audit's triggers) in the changefeed's form, as the shell
+    reads it: table, key, \\x hex of {"after": row, "updated": its order}."""
     for db in v.dbs:
+        if v.s.engine != "cockroachdb":
+            v.use(db.i)
+            v.write(f"feed-{db.i}.tsv", v.src(
+                "SELECT tbl, '', '\\x' || encode(convert_to(jsonb_build_object('after', row_data, 'updated', "
+                f"seq::TEXT)::TEXT, 'UTF8'), 'hex') FROM {db.schema}.audit ORDER BY seq;"))
+            continue
         tables = ", ".join(f'{db.database}."{t}"' for t in v.tables)
         out = v.go(f"timeout {v.s.feed_seconds} {v.P} exec -i {v.n.source} cockroach sql --insecure --format=tsv "
                    f"2>/dev/null; true", f"EXPERIMENTAL CHANGEFEED FOR {tables} WITH updated, cursor = '{db.t_hlc}';\n")
@@ -1004,8 +1045,11 @@ def feeds(v: Vm) -> None:
 
 
 def cmp_hist(v: Vm, t: str, ht: str) -> tuple[bool, str]:
-    sel = v.msql("select", t, "--side", "source", schema=v.file(f"schema-{v.i}.yaml"))
-    v.write(f"snap-{v.i}-{t}.tsv", v.src(sel.replace(" ORDER BY ", f" AS OF SYSTEM TIME '{v.db.t_hlc}' ORDER BY ", 1)))
+    if v.s.engine == "cockroachdb":
+        sel = v.msql("select", t, "--side", "source", schema=v.file(f"schema-{v.i}.yaml"))
+        v.write(f"snap-{v.i}-{t}.tsv", v.src(sel.replace(" ORDER BY ", f" AS OF SYSTEM TIME '{v.db.t_hlc}' ORDER BY ", 1)))
+    else:   # read at T (make_source)
+        v.write(f"snap-{v.i}-{t}.tsv", v.read(f"snapT-{v.i}-{t}.tsv"))
     v.write(f"hist-{v.i}-{ht}.tsv", v.qtsv(v.msql("select", t, "--side", "databricks", "--prefix", v.T, "--from", ht,
                                                   "--where", f"_source = '{v.destp[v.i]}'", "--order", "__START_AT",
                                                   schema=v.file(f"schema-{v.i}.yaml"))))
@@ -1206,7 +1250,7 @@ def checkpoint(v: Vm) -> None:
             made, trimmed = made + got["tables"], trimmed + got["trimmed"]
             for t in keyed:
                 left += int(v.one(f"SELECT COUNT(*) FROM {srcs[t].fq} WHERE destination = '{srcs[t].destination}' AND "
-                                  f"operation <> 'resolved' AND value:ts_ns::BIGINT <= {to.value}") or 0)
+                                  f"operation <> 'resolved' AND {v.seqx} <= {to.value}") or 0)
     except (RuntimeError, OSError, ValueError) as x:
         v.claim("checkpoint-5", False, f"the checkpoint failed: {str(x)[:300]}")
         return
@@ -1377,13 +1421,16 @@ def store_files(v: Vm) -> None:
 
 def report(v: Vm) -> str:
     s = v.s
-    lines = [f"# zerobus_debezium.vm run {v.n.epoch} (CockroachDB)", "",
+    lab = LABEL[s.engine]
+    feed = ("CockroachDB connector, sinkless changefeed" if s.engine == "cockroachdb" else
+            f"PostgreSQL connector, pgoutput, a slot a source{', every table REPLICA IDENTITY FULL' if s.before else ''}")
+    lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",
              f"- Date (UTC): {time.strftime('%Y-%m-%d', time.gmtime())}",
-             f"- Source: CockroachDB {v.version}, image {s.src_image}",
+             f"- Source: {lab} {v.version}, image {s.src_image}",
              f"- Sources: {s.nsrc} database(s) on the one host, merged by silver; bronze shared; schema drift: "
              f"{s.on_drift}",
              f"- Model: {s.model} at SF {s.sf}, filled by lfc-source-datagen's fill.py; gold: {v.gold or 'none'}",
-             f"- Debezium: {s.dbz_image}, CockroachDB connector, sinkless changefeed",
+             f"- Debezium: {s.dbz_image}, {feed}",
              "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source, views "
              "with _source in the run's schema); round 5 ends with a checkpoint and a trim of the log",
              "", f"Created in Databricks ({'kept, --keep' if s.keep else 'removed at the end of the run'}):",

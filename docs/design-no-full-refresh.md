@@ -31,7 +31,9 @@ table whose history must start at T takes an exact read, or a log with before im
 row before its first change after T, and a key created after T has none (lfc-log-silver `history.at_position`). Seen
 live: `zerobus_debezium.vm --snap remote_query` (CockroachDB, 5 rounds) without before images matched the source on
 every current-state claim, but each history table lacked key 1's version at T; with them (`include.diff`, `before`
-kept, its default for a replay read), the bronze events carry the row before each update and delete.
+kept, its default for a replay read), the bronze events carry the row before each update and delete. PostgreSQL
+does the same with every table `REPLICA IDENTITY FULL` (`zerobus_debezium.vm --engine postgres --snap remote_query`,
+5 rounds): every claim passed, history included.
 
 ## The contract: a snapshot is a Delta table
 
@@ -106,7 +108,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
 - `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.
   - cockroachdb: a POSTGRESQL connection (CockroachDB started --insecure), read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (include.diff: the replay limit, module doc); federation types an unbounded NUMERIC as DECIMAL(38,18), so more than 20 integer digits don't fit
   - yugabytedb: a POSTGRESQL connection
-  - postgres: a POSTGRESQL connection
+  - postgres: a POSTGRESQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (every table REPLICA IDENTITY FULL)
   - mysql: a MYSQL connection
   - sqlserver: a SQLSERVER connection
   - oracle: an ORACLE connection

@@ -121,7 +121,9 @@ METHODS = {m.name: m for m in (
                                          "prepareQuery; use volume or object_store",
                                    exact_status="no"),
                "yugabytedb": Cell("to_build", "a POSTGRESQL connection"),
-               "postgres": Cell("to_build", "a POSTGRESQL connection"),
+               "postgres": Cell("tested", "a POSTGRESQL connection, read after round 1 (intake.remote_query); "
+                                "silver's current state equals the source, and SCD2 history keeps each key's version "
+                                "at T from the events' before images (every table REPLICA IDENTITY FULL)", _VM),
                "mysql": Cell("to_build", "a MYSQL connection"),
                "sqlserver": Cell("to_build", "a SQLSERVER connection"),
                "oracle": Cell("to_build", "an ORACLE connection", exact=f"SELECT ... {_SCN}", exact_status="to_build"),
