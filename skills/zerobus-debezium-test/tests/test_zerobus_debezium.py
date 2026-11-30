@@ -64,12 +64,13 @@ class EngineTest(unittest.TestCase):
 class SnapshotRouteTest(unittest.TestCase):
     """Which snapshot method each engine's test table gets, and how each method names it."""
 
-    def test_routing_picks_qbc_else_jdbc(self):
+    def test_routing_picks_qbc_else_jdbc_else_files(self):
         from lfc_change_source.qbc import ENGINES as QBC
         from lfc_routing.routing import Policy, snapshot_method
         for name in engines.ENGINES:   # QBC where the query-based connector reads the engine, else Spark's jdbc
             got = snapshot_method("t", 0, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
-            self.assertEqual(got, "qbc" if name in QBC else "jdbc", name)
+            self.assertEqual(got, "qbc" if name in QBC else "files" if name in ("cockroachdb", "yugabytedb")
+                             else "jdbc", name)
 
     def test_names_per_method(self):
         from lfc_change_source import SNAPSHOTS

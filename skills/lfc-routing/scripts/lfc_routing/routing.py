@@ -42,16 +42,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from lfc_change_source import snapshot as snapshot_methods
 from lfc_change_source.cdc_log import SEQUENCES, TEXT
-from lfc_change_source.qbc import ENGINES as QBC_ENGINES
 
 CLASSES = ("small_slow", "small_fast", "big_slow", "big_fast")
 SILVER = {"small_slow": "shared", "small_fast": "shared", "big_slow": "merge_changed", "big_fast": "auto_cdc"}
 OWN = {"small_slow": "view", "small_fast": "merge_round"}   # a small table's method out of its group
 METHODS = ("shared", "view", "merge_round", "merge_changed", "auto_cdc")
 SMALL_MAX_BYTES = 1 << 30   # 1 GiB: a small table costs per statement, a big one per byte
-SNAPSHOT_METHODS = ("qbc", "jdbc", "transport", "files")   # each ends as a Delta table (silver.Table.snapshot_table);
-# qbc and jdbc are lfc_change_source.SNAPSHOTS' methods
+SNAPSHOT_METHODS = tuple(snapshot_methods.METHODS)   # each: a Delta table and its position (lfc_change_source.snapshot)
 # Zerobus Ingest's documented default per stream (gRPC): 100,000 records a second (benchmarked with 1 KB messages)
 STREAM_RECORDS_PER_S = 100_000
 
@@ -84,13 +83,14 @@ class Policy:
     shared_group_size: int = 1000                     # tables a group (a cost choice: its SQL has nothing a table)
     shared_max_share: float = 0.10                    # of its group's change events: more, and it leaves the group
     shared_max_reads_per_day: float | None = None     # reads a day (query history): more, and it leaves (None: off)
-    snapshot_method: str = "qbc"                      # how a table's snapshot is taken (SNAPSHOT_METHODS)
+    snapshot_method: str = ""                         # how a table's snapshot is taken (SNAPSHOT_METHODS); "":
+    #                                                   the engine's default (lfc_change_source.snapshot.default)
     snapshot_big_bytes: int = 10 << 40              # bigger: snapshot_big (a query-based read of 10 TB is slow)
-    snapshot_big: str = "qbc"                         # ... e.g. files, when the customer exports such tables
+    snapshot_big: str = ""                            # ... e.g. files, when the customer exports such tables
     snapshot_chosen: dict = field(default_factory=dict)   # {table: method}: chosen instead of by its size
     history: object = ()                              # the tables whose every version is kept: "all", or names
-    engine: str = ""                                  # the source's engine: one with no query-based connector gets
-    #                                                   jdbc where qbc would be chosen (lfc_change_source.qbc.ENGINES)
+    engine: str = ""                                  # the source's engine: a method it can't take is refused
+    #                                                   (lfc_change_source.snapshot)
     checkpoint_share: float = 0.5                     # distinct keys changed since its snapshot, of its rows: a
     #                                                   checkpoint (upkeep)
     compact_repeats: float = 4.0                      # change events a changed key since its snapshot: its log compacted
@@ -128,14 +128,16 @@ def log_for(table: str, snapshot_bytes: int, events_per_s: float, policy: Policy
 
 
 def snapshot_method(table: str, snapshot_bytes: int, policy: Policy) -> str:
-    """How the table's snapshot is taken: chosen by name, else by its size (module doc); qbc becomes jdbc for an engine
-    with no query-based connector."""
+    """How the table's snapshot is taken: chosen by name, else by its size (module doc), else the engine's default
+    (lfc_change_source.snapshot.default: qbc, else jdbc, else files). With policy.engine, a method it can't take is
+    refused with the reason."""
     m = policy.snapshot_chosen.get(table) or (policy.snapshot_big if snapshot_bytes > policy.snapshot_big_bytes
-                                              else policy.snapshot_method)
-    if m == "qbc" and policy.engine and policy.engine not in QBC_ENGINES:   # Db2, Informix: Spark's jdbc read
-        m = "jdbc"
+                                              else policy.snapshot_method) or snapshot_methods.default(policy.engine)
     if m not in SNAPSHOT_METHODS:
         raise ValueError(f"{table}: snapshot {m!r}, one of {', '.join(SNAPSHOT_METHODS)}")
+    why = snapshot_methods.check(m, policy.engine) if policy.engine else ""
+    if why:
+        raise ValueError(f"{table}: snapshot {why}")
     return m
 
 
