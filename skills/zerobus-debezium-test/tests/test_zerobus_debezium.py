@@ -72,6 +72,14 @@ class SnapshotRouteTest(unittest.TestCase):
             self.assertEqual(got, "qbc" if name in QBC else "volume" if name in ("cockroachdb", "yugabytedb")
                              else "jdbc", name)
 
+    def test_rounds_refuse_what_they_dont_take_before_starting(self):
+        self.assertEqual(engines.snapshot_method("postgres"), "qbc")
+        self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl"), "jdbc")
+        with self.assertRaisesRegex(ValueError, "change-source-package"):
+            engines.snapshot_method("db2")
+        with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, the shell's
+            engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
+
     def test_names_per_method(self):
         from lfc_change_source import SNAPSHOTS
         from lfc_source_contract import jdbc

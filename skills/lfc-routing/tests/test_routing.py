@@ -151,3 +151,9 @@ class SnapshotRegistryTest(unittest.TestCase):
         from lfc_routing import routing
         self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s", engine="cockroachdb")), "volume")
         self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s")), "qbc")
+
+
+class OverridesTest(unittest.TestCase):
+    def test_snapshot_override_values_are_the_registry(self):
+        from lfc_routing import routing, tables
+        self.assertEqual(tables.ALLOWED["override_snapshot_by"], routing.SNAPSHOT_METHODS)
