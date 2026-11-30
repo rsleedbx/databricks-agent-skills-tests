@@ -23,7 +23,8 @@ from lfc_vm import engines as vm_engines  # noqa: E402
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
-PIPELINE_ONLY = ("sqlserver", "oracle", "db2", "informix", "mysql")   # silver by a pipeline only, so far
+# silver by a pipeline only, so far, in the shell (python -m zerobus_debezium.vm: the VM_ENGINES by MERGE)
+PIPELINE_ONLY = ("sqlserver", "oracle", "db2", "informix", "mysql")
 # where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
 SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
@@ -34,7 +35,7 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
 SNAPS = ("files", "object_store", "remote_query", "qbc")
 # the engines python -m zerobus_debezium.vm runs, so far: SNAP=remote_query and before images (BEFORE) there only
-VM_ENGINES = ("cockroachdb", "postgres")
+VM_ENGINES = ("cockroachdb", "postgres", "sqlserver")
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
 
 
@@ -138,6 +139,8 @@ def parse(argv: list[str]) -> Settings:
         d["drop_fields"] = DROP_FIELDS + ",source"   # CockroachDB's events: silver sequences them by ts_ns
     if e in VM_ENGINES:
         d["before"] = given.get("snap", Settings.snap) == "remote_query"
+        if d["before"] and not given.get("lima"):   # the snapshot is read through a connection: the schema too
+            d["schema_via"] = "connection"
     if e == "informix":   # Debezium Server has the Informix connector, not its driver and client: an image with them
         d["dbz_image"] = f"localhost/debezium-server-ifx:3.7.0-{IFX_JDBC}-{IFX_CS}"
     if given.get("app"):
@@ -181,7 +184,7 @@ def check(s: Settings) -> str:
             return f"PLACEMENT: no file {s.placement}"
         if s.pipes != 1 or s.split or s.rounds != "5" or s.dbz_shards > 1:
             return "PLACEMENT: with PIPES=1, SPLIT=0, ROUNDS=5 and no DBZ_SHARDS (the placement says the rest)"
-    if s.engine in PIPELINE_ONLY and (s.silver != "pipeline" or s.placement):
+    if s.engine in PIPELINE_ONLY and s.engine not in VM_ENGINES and (s.silver != "pipeline" or s.placement):
         return f"{s.engine}: SILVER=pipeline only so far"
     if s.engine in NO_SCHEMA_CHANGE and s.rounds == "5":
         return f"{s.engine}: ROUNDS=3 so far (its capture needs more than an ALTER to follow a schema change)"
@@ -193,7 +196,8 @@ def check(s: Settings) -> str:
         return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
     if s.before and s.engine not in VM_ENGINES:
-        return "BEFORE: CockroachDB (include.diff) and PostgreSQL (REPLICA IDENTITY FULL) only so far"
+        return ("BEFORE: CockroachDB (include.diff), PostgreSQL (REPLICA IDENTITY FULL) and SQL Server (CDC's "
+                "update and delete rows) only so far")
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
     if s.snap == "remote_query" and s.engine not in VM_ENGINES:

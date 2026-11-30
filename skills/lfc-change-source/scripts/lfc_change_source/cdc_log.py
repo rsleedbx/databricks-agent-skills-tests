@@ -13,6 +13,7 @@ snapshot is a Delta table of its own (intake, qbc), not part of this source: sil
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import debezium
@@ -190,8 +191,15 @@ class CdcLog:
                 f"WHERE {self._where(after, to)} AND operation = 'create'")
 
     def _before_cols(self) -> str:
-        """Each column from the event's row before the change (value:before), typed as column_exprs types value:after."""
-        return ", ".join(e.replace(self.ROW, "value:before") for e in self.column_exprs())
+        """Each column from the event's row before the change (value:before), typed as column_exprs types value:after;
+        a column the row before has as unavailable (debezium.UNAVAILABLE: SQL Server's large-object column the update
+        didn't change) is the row after's."""
+        out = []
+        for c, e in zip(self.columns, self.column_exprs()):
+            b, a = f"value:before:{c}", f"{self.ROW}:{c}"
+            fill = f"IF(CAST({b} AS STRING) = '{debezium.UNAVAILABLE}', {a}, {b})"   # any VARIANT casts to STRING
+            out.append(re.sub(re.escape(b) + r"(?![\w$])", lambda m, f=fill: f, e.replace(self.ROW, "value:before")))
+        return ", ".join(out)
 
     def rows_sql(self, after: Position | None, to: Position | None) -> str:
         """A keyless table's events after `after` up to `to` as changes of whole rows (lfc_change_source.by_row): an

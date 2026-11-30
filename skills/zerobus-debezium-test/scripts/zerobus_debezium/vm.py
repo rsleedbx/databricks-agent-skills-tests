@@ -1,9 +1,9 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB and PostgreSQL (--snap remote_query) with SILVER=merge so far; the
-other engines and modes still run through the shell.
+the shell's claims, round by round. CockroachDB, PostgreSQL and SQL Server (--snap remote_query) with SILVER=merge so
+far; the other engines and modes still run through the shell.
 
-    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres --silver merge \\
+    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|sqlserver --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
         [--snap remote_query [--no-before]]
@@ -31,6 +31,11 @@ PostgreSQL (--snap remote_query only): its slot made at T, the events ordered by
 IDENTITY FULL with --before (on by default), its rows at T read before round 1, and its audit table (the
 triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed. source.lsn is the
 change's, not its commit's: interleaved transactions can land below a round's position (references/trade-offs.md).
+
+SQL Server (--snap remote_query only, ROUNDS=3: a schema change needs a new CDC capture instance): CDC on every table,
+T the log's last LSN (fn_dblog) before the producer starts, the events ordered by source.change_lsn (the same limit:
+the change's LSN, not its commit's), its update and delete rows the before images, its rows at T read before round 1,
+the schema and the snapshot through a SQLSERVER connection (as sa), and its audit table the history check's truth.
 
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
@@ -73,8 +78,20 @@ from zerobus_debezium import destination, engines, names, settings, source  # no
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
-SQLD = {"cockroachdb": "crdb", "postgres": "pg"}   # model-sql.py's dialect
-LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL"}
+SQLD = {"cockroachdb": "crdb", "postgres": "pg", "sqlserver": "mssql"}   # model-sql.py's dialect
+LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "sqlserver": "SQL Server"}
+# the source's login (Debezium's and the UC connection's) and port in its container, its UC connection's type;
+# CockroachDB runs --insecure (root, no password)
+LOGIN = {"postgres": ("postgres", 5432), "sqlserver": ("sa", 1433)}
+CONN_TYPE = {"sqlserver": "SQLSERVER"}   # else POSTGRESQL
+# the schema query's filter and data_type per engine: CockroachDB's hidden rowid; SQL Server's CDC table in dbo, and
+# its type names as PostgreSQL's (FETCH's CASE)
+HIDDEN = {"cockroachdb": " AND c.is_hidden = 'NO'", "sqlserver": " AND c.table_name <> 'systranschemas'"}
+DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal' THEN 'numeric' WHEN 'bit' THEN "
+                      "'boolean' WHEN 'float' THEN 'double precision' WHEN 'datetime2' THEN "
+                      "'timestamp without time zone' WHEN 'datetime' THEN 'timestamp without time zone' WHEN "
+                      "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
+                      "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
          "timetz": "TIMETZ"}
@@ -90,7 +107,7 @@ FETCH = """SELECT table_name, ordinal_position, column_name,
        COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '^-?[0-9.]+(:::?[A-Za-z ]+)?$'
                      THEN REGEXP_REPLACE(column_default, ':::?[A-Za-z ]+$', '') END, '')
      FROM remote_query('{conn}', database => '{db}', query => "
-       SELECT c.table_name, c.ordinal_position, c.column_name, c.data_type, c.numeric_precision, c.numeric_scale,
+       SELECT c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, c.numeric_precision, c.numeric_scale,
               CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, c.column_default
        FROM information_schema.columns c
        LEFT JOIN information_schema.table_constraints tc
@@ -193,8 +210,9 @@ class Vm:
         self.nodedup = next((t["name"] for t in self.model_tables
                              if any(c.get("primary_key") for c in t["columns"])), "")
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
-        self.destp = {i: f"{names.SHORT[s.engine]}{i}.{source._schema(s.engine, n.database(i))}"
-                      for i in range(1, s.nsrc + 1)}   # Debezium's topic: <prefix>.<schema>
+        self.destp = {i: f"{names.SHORT[s.engine]}{i}.{n.database(i) + '.' if s.engine == 'sqlserver' else ''}"
+                         f"{source._schema(s.engine, n.database(i))}"
+                      for i in range(1, s.nsrc + 1)}   # Debezium's topic: <prefix>.<schema> (SQL Server's .<db>.<schema>)
         self.sp_id = self.conn = self.view_cols = None
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
@@ -250,7 +268,8 @@ class Vm:
 
     def msql(self, *args: str, schema: str | None = None) -> str:
         """model-sql.py on the model (the rounds' changes) or a source's schema (schema: its file)."""
-        pre = () if "--prefix" in args else ("--prefix", self.db.database)
+        pre = () if "--prefix" in args else ("--prefix", self.db.schema if self.s.engine == "sqlserver"
+                                             else self.db.database)   # SQL Server's client is in the database
         return self.py("model-sql.py", schema or self.model_yaml, *args, *pre, "--dialect", SQLD[self.s.engine]).stdout
 
     def q(self, sql: str, **kw) -> list:
@@ -455,7 +474,8 @@ def start_producers(v: Vm, client_id: str) -> None:
                     "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
                     "diff": s.before}
         else:
-            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 5432, "user": "postgres", "password": "@SRC_PW@"}
+            user, port = LOGIN[s.engine]
+            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@"}
         tables = e.include(db.schema, v.tables)
         props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus", heartbeat_ms=None,
                                     tables=tables, topic_prefix=f"{pre}{db.i}")
@@ -594,8 +614,8 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt."""
     for db in v.dbs:
         v.use(db.i)
-        rows = v.q(FETCH.format(conn=v.conn, db=db.database, schema=db.schema,
-                                hidden=" AND c.is_hidden = 'NO'" if v.s.engine == "cockroachdb" else ""))
+        rows = v.q(FETCH.format(conn=v.conn, db=db.database, schema=db.schema, hidden=HIDDEN.get(v.s.engine, ""),
+                                dtype=DTYPE.get(v.s.engine, "c.data_type")))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
         v.write(f"schema-{db.i}.tsv", tsv(rows))
@@ -696,8 +716,9 @@ def contract(v: Vm, rq: bool) -> None:
     # PostgreSQL's password read from the source's file on the VM, as the shell does, and kept in the connection only)
     v.conn = n.connection
     user, pw = (("root", "unused-insecure-node") if s.engine == "cockroachdb" else
-                ("postgres", v.go(f"cat {v.rd}/src.pw").strip()))
-    uc.create_connection(v.api, {"name": v.conn, "connection_type": "POSTGRESQL", "options": {
+                (LOGIN[s.engine][0], v.go(f"cat {v.rd}/src.pw").strip()))
+    ctype = CONN_TYPE.get(s.engine, "POSTGRESQL")
+    uc.create_connection(v.api, {"name": v.conn, "connection_type": ctype, "options": {
         "host": s.vm_ip, "port": str(s.src_port), "user": user, "password": pw, "trustServerCertificate": "true"}})
     v.link(f"connection {v.conn}", f"{v.api.host}/explore/connections/{v.conn}")
     try:
@@ -705,7 +726,7 @@ def contract(v: Vm, rq: bool) -> None:
     except (RuntimeError, OSError) as x:
         v.claim("schema-from-connection", False, str(x)[:300])
         raise Stop("schema-from-connection", 1) from None
-    v.claim("schema-from-connection", True, f"remote_query on a POSTGRESQL connection, each source, then "
+    v.claim("schema-from-connection", True, f"remote_query on a {ctype} connection, each source, then "
                                             f"schema-union.py: {brief(v)}")
     # the snapshot contract: every source's files copied once into <schema>_snap<i>, typed by its schema (rq: each
     # table read through the connection instead)
@@ -1031,8 +1052,13 @@ def settle(v: Vm) -> None:
 def feeds(v: Vm) -> None:
     """Each source's own history: CockroachDB's changefeed from T with each row's commit time (`updated`), for
     FEED_SECONDS; PostgreSQL's audit table (zerobus_debezium.audit's triggers) in the changefeed's form, as the shell
-    reads it: table, key, \\x hex of {"after": row, "updated": its order}."""
+    reads it: table, key, \\x hex of {"after": row, "updated": its order}; SQL Server's the same as JSON text."""
     for db in v.dbs:
+        if v.s.engine == "sqlserver":   # as JSON text, NVARCHAR(4000): sqlcmd shows 256 characters of a MAX value
+            v.write(f"feed-{db.i}.tsv", v.r.sql(
+                "SELECT tbl, '', CAST(CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, "
+                "'\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;\n", db.database, db.schema))
+            continue
         if v.s.engine != "cockroachdb":   # on a thread of its own: v.r.sql, the current source (v.use) left alone
             v.write(f"feed-{db.i}.tsv", v.r.sql(
                 "SELECT tbl, '', '\\x' || encode(convert_to(jsonb_build_object('after', row_data, 'updated', "
@@ -1423,6 +1449,7 @@ def report(v: Vm) -> str:
     s = v.s
     lab = LABEL[s.engine]
     feed = ("CockroachDB connector, sinkless changefeed" if s.engine == "cockroachdb" else
+            "SQL Server connector, CDC change tables (SQL Server Agent's capture job)" if s.engine == "sqlserver" else
             f"PostgreSQL connector, pgoutput, a slot a source{', every table REPLICA IDENTITY FULL' if s.before else ''}")
     lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",
              f"- Date (UTC): {time.strftime('%Y-%m-%d', time.gmtime())}",

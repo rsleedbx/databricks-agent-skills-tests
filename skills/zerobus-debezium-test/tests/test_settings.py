@@ -28,6 +28,9 @@ class Defaults(unittest.TestCase):
         self.assertEqual(s.src_image, "docker.io/cockroachdb/cockroach:v25.4.13")   # lfc_vm.engines' image
         ms = parse("--engine", "sqlserver")
         self.assertEqual((ms.rounds, ms.schema_via, ms.drop_fields), ("3", "volume", settings.DROP_FIELDS))
+        rq = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query")   # python -m ...vm's
+        self.assertEqual((rq.schema_via, rq.before, settings.check(rq)), ("connection", True, ""))
+        self.assertNotIn("before", rq.drop_fields.split(","))
         self.assertEqual(parse("--engine", "yugabytedb").sink, "kafka")
         self.assertIn("debezium-server-ifx", parse("--engine", "informix").dbz_image)
         self.assertEqual(parse("--lima", "l", "--engine", "postgres").schema_via, "volume")
@@ -59,7 +62,7 @@ class Refusals(unittest.TestCase):
             ["--rounds", "4"],
             ["--pipes", "2"],                                            # ROUNDS=0 only
             ["--split", "--rounds", "0", "--pipes", "2"],                # SILVER=merge only
-            ["--engine", "sqlserver", "--silver", "merge"],
+            ["--engine", "sqlserver", "--rounds", "5"],                 # a schema change: a new capture instance
             ["--engine", "oracle", "--rounds", "5"],
             ["--engine", "yugabytedb", "--dbz-shards", "2"],
             ["--sink", "kafka", "--dbz-shards", "2"],
