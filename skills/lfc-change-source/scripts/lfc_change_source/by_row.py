@@ -3,8 +3,16 @@ a MERGE, a checkpoint) instead of appending its inserts. Its log's update and de
 the change (`before`: PostgreSQL's REPLICA IDENTITY FULL, CockroachDB's include.diff): an update is then its old row
 deleted and its new row upserted (rows_sql), and each row's last change is its state.
 
-Rows are compared NULL-safe (silver's MERGE matches with <=>, and a window's PARTITION BY puts NULLs together). The
-table is kept as a set: rows the source holds twice are one row here, and a delete of one of them deletes that row.
+Rows are compared NULL-safe (silver's MERGE matches with <=>, and a window's PARTITION BY puts NULLs together). What
+it gives up:
+  - a set: rows the source holds twice are one row here, and a delete of one of them deletes that row;
+  - a before image must type to the row silver holds (the snapshot's, or an after image's): the same column_exprs
+    read both, so a value the snapshot's read rounds or pads differently isn't found, and its old row stays;
+  - an update or delete with no before image (one from before REPLICA IDENTITY FULL or diff was set) deletes nothing;
+  - two events of one row at one position (a CockroachDB changefeed's HLC is a transaction's) order a delete before
+    an upsert, whatever order they had;
+  - a before image from before a schema change reads the new shape as an old after image does (a column added since
+    as its default, a retyped one cast), so a change that rewrote rows (a default other than the one recorded) misses.
 
     from lfc_change_source import by_row
     src = by_row.keyed(CdcLog(..., keys=[], before=True))   # a ByRow; a table with a key, or no before images: as it is
@@ -25,6 +33,8 @@ class ByRow:
         self.keys = list(src.columns)
 
     def __getattr__(self, name):   # columns, seq, destination, fq, position_sql, watermark, stats, ...: the source's
+        if name == "src":          # not set yet (a copy made without __init__): no lookup through it
+            raise AttributeError(name)
         return getattr(self.src, name)
 
     def changes_sql(self, after, to) -> str:
@@ -36,9 +46,18 @@ class ByRow:
         return log_snapshot_sql(self, at)
 
 
+UNKEYABLE = ("VARIANT", "MAP", "ARRAY", "STRUCT")   # types a window can't partition by nor <=> compare
+
+
 def keyed(src):
     """A source silver can key: the source itself when it has a key (or is a ByRow already), a ByRow for a keyless one
-    whose log carries before images, else the source as it is (keyless: silver appends its inserts)."""
+    whose log carries before images, else the source as it is (keyless: silver appends its inserts). A source whose
+    own class gives no rows_sql (one that adds changes of its own, as lfc-log-silver fk's) or with a column of a type
+    in UNKEYABLE stays as it is."""
     if src.keys or getattr(src, "whole_row", False) or not getattr(src, "before", False):
+        return src
+    if not callable(getattr(type(src), "rows_sql", None)):
+        return src
+    if any(str(t).strip().upper().startswith(UNKEYABLE) for t in src.columns.values()):
         return src
     return ByRow(src)

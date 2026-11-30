@@ -116,6 +116,13 @@ class Refused(unittest.TestCase):
         with self.assertRaises(ValueError):
             ByRow(CdcLog("d", "l", "t", "d.public.t", ["a"], {"a": "INT"}, before=True))
 
+    def test_left_as_it_is(self):   # appended: a source adding changes of its own, a column no window can partition by
+        from lfc_log_silver import fk
+        wrapped = fk.WithFkActions(source(), [])
+        self.assertIs(keyed(wrapped), wrapped)
+        doc = CdcLog("d", "l", "k", "d.public.k", [], {"a": "INT", "j": "VARIANT"}, before=True)
+        self.assertIs(keyed(doc), doc)
+
     def test_keyed_once(self):
         src = keyed(source())
         self.assertIs(keyed(src), src)

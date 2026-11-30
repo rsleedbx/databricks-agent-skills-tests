@@ -148,8 +148,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
         now, prev, got, rates = measure(session, schema, sources, now)
     routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
-    for n, t in tables.items():   # kept by MERGE where its route can't take it (method_of): its route says so
-        if t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
+    for n, t in tables.items():   # a whole-row table kept by MERGE where its route can't take it (method_of)
+        if getattr(t.src, "whole_row", False) and t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
             routes[n] = replace(routes[n], silver="merge_changed" if t.only_changed else "merge_round", group="")
     first = not prev
     moves, held, fresh = [], [], []
@@ -163,7 +163,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 continue
             if old is None or (old.get("silver"), old.get("group")) != (new["silver"], new["group"]) \
                     or old.get("method") == "append":   # keyless, keyed by its whole row now: built again
-                if (old or {}).get("silver") == "auto_cdc":   # its streaming table belongs to its pipeline: held
+                if (old or {}).get("silver") == "auto_cdc" and old.get("method") != "append":   # its pipeline's: held
                     held.append({"table": n, "to": new["silver"], "why": "leaving AUTO CDC: remove it from its "
                                  "pipeline's list (auto_cdc lists) and let the pipeline drop it first"})
                     routes[n] = replace(routes[n], silver="auto_cdc", group="")
@@ -328,7 +328,8 @@ def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threa
     by_new: dict = {}
     for n, old, new in moves:
         by_new.setdefault(new["silver"], []).append(n)
-        if old and old.get("silver") == "shared" and new["silver"] != "shared":   # out of its group
+        if old and old.get("silver") == "shared" and new["silver"] != "shared" \
+                and old.get("method") != "append":   # out of its group (an appended table was never in one)
             g = silver._target(schema, silver.SHARED.format(group=old.get("group") or "0"))
             session.sql(f"DELETE FROM {g} WHERE destination = {silver._lit(tables[n].src.destination)}").collect()
     views = by_new.get("view", [])
