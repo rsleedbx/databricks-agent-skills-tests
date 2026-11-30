@@ -4,7 +4,7 @@ the shell's claims, round by round. CockroachDB with SILVER=merge so far; the ot
 the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb --silver merge \\
-        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--out result.md]
+        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
 Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
@@ -20,6 +20,11 @@ change, and every table built again from its checkpoint. The rounds' SQL and the
 so nothing here names a table. Every claim is printed as it is made ("PASS <claim>: ..."), the table of them at the
 end; exit 0 when all passed, 1 when one failed, 2 when a prerequisite is missing. Everything the run made is removed
 at the end unless --keep, also on SIGINT, SIGTERM or SIGHUP.
+
+Gold's refresh runs in the background and is checked before the next round changes silver; each round records
+timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
+workspace's MLflow experiment /Users/<me>/zerobus-debezium-vm, session [engine, run-<epoch>, round], each step a span,
+each batch of statements one span, a statement of 1 s or more its own; kept after the cleanup.
 """
 from __future__ import annotations
 
