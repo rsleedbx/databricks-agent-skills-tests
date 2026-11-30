@@ -172,6 +172,20 @@ class FeedMoved(unittest.TestCase):
             self.assertNotIn("ts_ns", q)
 
 
+class Feeds(unittest.TestCase):
+    def test_postgres_reads_each_audit_table_without_changing_the_current_source(self):   # it runs on a thread
+        from types import SimpleNamespace
+        got, wrote = [], {}
+        v = SimpleNamespace(s=parse("--engine", "postgres"), use=lambda i: self.fail("v.use from a thread"),
+                            dbs=[SimpleNamespace(i=i, database=f"d{i}", schema=f"d{i}") for i in (1, 2)],
+                            r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
+                            write=lambda n, t: wrote.update({n: t}))
+        vm.feeds(v)
+        self.assertEqual([(d, s) for d, s, _ in got], [("d1", "d1"), ("d2", "d2")])
+        self.assertIn("FROM d2.audit ORDER BY seq", got[1][2])
+        self.assertEqual(sorted(wrote), ["feed-1.tsv", "feed-2.tsv"])
+
+
 class GoldInTheBackground(unittest.TestCase):
     def test_checked_after_its_refresh_against_the_source_read_before(self):   # the refresh overlaps the next round
         from concurrent.futures import Future

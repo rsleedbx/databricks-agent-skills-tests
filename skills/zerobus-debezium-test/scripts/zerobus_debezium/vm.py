@@ -29,7 +29,8 @@ at the end unless --keep, also on SIGINT, SIGTERM or SIGHUP.
 
 PostgreSQL (--snap remote_query only): its slot made at T, the events ordered by source.lsn, every table REPLICA
 IDENTITY FULL with --before (on by default), its rows at T read before round 1, and its audit table (the
-triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed.
+triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed. source.lsn is the
+change's, not its commit's: interleaved transactions can land below a round's position (references/trade-offs.md).
 
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
@@ -1032,11 +1033,10 @@ def feeds(v: Vm) -> None:
     FEED_SECONDS; PostgreSQL's audit table (zerobus_debezium.audit's triggers) in the changefeed's form, as the shell
     reads it: table, key, \\x hex of {"after": row, "updated": its order}."""
     for db in v.dbs:
-        if v.s.engine != "cockroachdb":
-            v.use(db.i)
-            v.write(f"feed-{db.i}.tsv", v.src(
+        if v.s.engine != "cockroachdb":   # on a thread of its own: v.r.sql, the current source (v.use) left alone
+            v.write(f"feed-{db.i}.tsv", v.r.sql(
                 "SELECT tbl, '', '\\x' || encode(convert_to(jsonb_build_object('after', row_data, 'updated', "
-                f"seq::TEXT)::TEXT, 'UTF8'), 'hex') FROM {db.schema}.audit ORDER BY seq;"))
+                f"seq::TEXT)::TEXT, 'UTF8'), 'hex') FROM {db.schema}.audit ORDER BY seq;", db.database, db.schema))
             continue
         tables = ", ".join(f'{db.database}."{t}"' for t in v.tables)
         out = v.go(f"timeout {v.s.feed_seconds} {v.P} exec -i {v.n.source} cockroach sql --insecure --format=tsv "
