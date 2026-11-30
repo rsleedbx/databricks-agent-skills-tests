@@ -62,8 +62,8 @@ class Rest:
                 if e.__cause__ is not None:
                     raise e.__cause__ from e
                 raise
-            except OSError:  # builtin ConnectionError and requests' ConnectionError are both OSError
-                if not waits:
+            except OSError as e:  # the SDK's API errors are OSError too: only a dropped connection is retried
+                if not (waits and dropped(e)):
                     raise
                 self._sleep(waits.pop(0))
 
@@ -185,6 +185,12 @@ class Rest:
             if clock() - t0 > timeout:
                 raise TimeoutError(f"not done after {int(timeout)} s: {str(r)[:300]}")
             sleep(every)
+
+
+def dropped(e: BaseException) -> bool:
+    """A connection error: the builtin ConnectionError (RemoteDisconnected, reset) or requests' ConnectionError,
+    matched by class name so this module doesn't import requests. An API answer (DatabricksError) isn't one."""
+    return isinstance(e, ConnectionError) or any(c.__name__ == "ConnectionError" for c in type(e).__mro__)
 
 
 def not_found(e: Exception) -> bool:
