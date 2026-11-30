@@ -153,20 +153,78 @@ def engines(method: str, status: tuple = ("tested", "built")) -> tuple:
 
 
 _MARK = {"tested": "✅", "built": "◐", "to_build": "○", "no": "—"}
+_HEAD = "| Method | " + " | ".join(ENGINES) + " |\n|---|" + "---|" * len(ENGINES)
+
+
+def design() -> str:
+    """What each method can do on each engine (the design: what's possible, whatever is built), as markdown: replay,
+    or replay and an exact read, or no; then how each engine is read, the exact reads' costs and the refusals."""
+    mark = lambda c: "—" if c.status == "no" else "replay, exact" if c.exact else "replay"
+    rows = [f"| `{n}` | " + " | ".join(mark(cell(n, e)) for e in ENGINES) + " |" for n in METHODS]
+    notes = []
+    for n, m in METHODS.items():
+        notes.append(f"- `{n}`: {m.how}.")
+        notes += [f"  - {e}: {c.note}" for e, c in m.engines.items()]
+        notes += [f"  - {e}, exact: {c.exact}" for e, c in m.engines.items() if c.exact]
+        if len(m.engines) < len(ENGINES):
+            notes.append(f"  - {', '.join(e for e in ENGINES if e not in m.engines)}: {m.missing}")
+    return "\n".join([_HEAD, *rows, "", *notes])
+
+
+def audit() -> str:
+    """What has run (the audit): each cell's replay read, then its exact read, by status; then where each tested one
+    ran."""
+    mark = lambda c: _MARK[c.status] + (f" (exact {_MARK[c.exact_status]})" if c.exact else "")
+    rows = [f"| `{n}` | " + " | ".join(mark(cell(n, e)) for e in ENGINES) + " |" for n in METHODS]
+    legend = ("✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); "
+              "(exact …): the opt-in read as of T")
+    ran = [f"- `{n}` {e}: {c.ran}" for n, m in METHODS.items() for e, c in m.engines.items() if c.ran]
+    ran += [f"- `{n}` {e}, exact: {c.exact_ran}" for n, m in METHODS.items() for e, c in m.engines.items()
+            if c.exact_ran]
+    return "\n".join([_HEAD, *rows, "", legend, "", *ran])
 
 
 def table() -> str:
-    """The methods by engine, as markdown: each cell the replay read's mark, then the exact read's (opt-in), then
-    each cell's notes."""
-    head = "| Method | " + " | ".join(ENGINES) + " |\n|---|" + "---|" * len(ENGINES)
-    mark = lambda c: _MARK[c.status] + (f" (exact {_MARK[c.exact_status]})" if c.exact else "")
-    rows = [f"| `{n}` | " + " | ".join(mark(cell(n, e)) for e in ENGINES) + " |" for n in METHODS]
-    legend = "✅ tested · ◐ built, not run · ○ to build · — no; (exact …): the opt-in read as of T, which costs the source"
-    notes = []
-    for n in METHODS:
-        for e in ENGINES:
-            c = cell(n, e)
-            notes.append(f"- `{n}` {e}: {c.note}" + (f" ({c.ran})" if c.ran else ""))
-            if c.exact:
-                notes.append(f"  - exact: {c.exact}" + (f" ({c.exact_ran})" if c.exact_ran else ""))
-    return "\n".join([head, *rows, "", legend, "", *notes])
+    """Both, one after the other."""
+    return design() + "\n\n" + audit()
+
+
+# the generated parts of the docs: between <!-- snapshot:<part> --> and <!-- /snapshot:<part> -->
+DOCS = {"design": ("docs/design-no-full-refresh.md", design), "audit": ("docs/design-audit.md", audit)}
+
+
+def render(text: str, part: str) -> str:
+    """text with its <part> block replaced by the registry's (ValueError: no block)."""
+    a, b = f"<!-- snapshot:{part} -->", f"<!-- /snapshot:{part} -->"
+    if a not in text or b not in text:
+        raise ValueError(f"snapshot: no {a} ... {b} block")
+    head, rest = text.split(a, 1)
+    return f"{head}{a}\n{DOCS[part][1]()}\n{b}{rest.split(b, 1)[1]}"
+
+
+def main(argv=None) -> int:
+    """python -m lfc_change_source.snapshot <repo root> [--check]: write the docs' generated tables (--check: say
+    which are stale, exit 1)."""
+    import argparse
+    import os
+    ap = argparse.ArgumentParser(prog="lfc_change_source.snapshot")
+    ap.add_argument("root")
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args(argv)
+    stale = []
+    for part, (rel, _) in DOCS.items():
+        path = os.path.join(a.root, rel)
+        with open(path) as f:
+            old = f.read()
+        new = render(old, part)
+        if new != old:
+            stale.append(rel)
+            if not a.check:
+                with open(path, "w") as f:
+                    f.write(new)
+    print(("stale: " if a.check else "written: ") + (", ".join(stale) or "none"))
+    return 1 if a.check and stale else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

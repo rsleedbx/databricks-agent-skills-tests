@@ -51,3 +51,12 @@ class RegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DocsTest(unittest.TestCase):
+    def test_docs_tables_are_the_registry(self):   # python -m lfc_change_source.snapshot <repo root> rewrites them
+        root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+        for part, (rel, _) in snapshot.DOCS.items():
+            with open(os.path.join(root, rel)) as f:
+                text = f.read()
+            self.assertEqual(snapshot.render(text, part), text, f"{rel} is stale")

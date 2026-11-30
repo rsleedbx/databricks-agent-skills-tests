@@ -18,10 +18,48 @@ what has been tested, and where it falls short. When a gap closes, its row goes 
 | A QBC read of chosen columns and rows | `table_configuration` with `include_columns` and `row_filter` (the SDK's classes lack `row_filter`; the API keeps it): `nation`, 2 columns and the 5 rows asked for |
 | The dashboard | rendered with a signed-in session: links to raw CDC, raw snapshot and silver; the Snapshot and Snapshot + log pages for a chosen table |
 
+## Snapshot methods by engine
+
+Each snapshot method's read on each engine, as run so far (generated from `lfc_change_source.snapshot`; what each can
+do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-engine)).
+
+<!-- snapshot:audit -->
+| Method | cockroachdb | yugabytedb | postgres | mysql | sqlserver | oracle | db2 | informix |
+|---|---|---|---|---|---|---|---|---|
+| `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ○ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
+| `object_store` | ○ (exact ○) | — | — | — | ○ | ○ | — | — |
+| `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
+| `jdbc` | ○ | ○ | ◐ | ◐ | ◐ | ◐ | ✅ | ◐ |
+| `remote_query` | ○ (exact ○) | ○ | ○ | ○ | ○ | ○ (exact ○) | — | — |
+| `transport` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
+
+✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); (exact …): the opt-in read as of T
+
+- `volume` postgres: debezium-zerobus.sh
+- `volume` sqlserver: debezium-zerobus.sh
+- `volume` oracle: debezium-zerobus.sh
+- `volume` db2: debezium-zerobus.sh
+- `volume` informix: debezium-zerobus.sh
+- `qbc` postgres: zerobus_debezium.run, debezium-zerobus.sh
+- `qbc` mysql: zerobus_debezium.run
+- `qbc` sqlserver: zerobus_debezium.run
+- `qbc` oracle: zerobus_debezium.run
+- `jdbc` db2: zerobus_debezium.run
+- `transport` postgres: a gateway n:1 run (internal notes)
+- `transport` mysql: a gateway n:1 run (internal notes)
+- `transport` oracle: a gateway n:1 run (internal notes)
+- `transport` sqlserver: a gateway n:1 run (internal notes)
+- `volume` cockroachdb, exact: debezium-zerobus.sh, zerobus_debezium.vm
+- `volume` yugabytedb, exact: debezium-zerobus.sh
+- `volume` mysql, exact: debezium-zerobus.sh
+<!-- /snapshot:audit -->
+
 ## Where the code falls short
 
 | Design says | Today | Next |
 |---|---|---|
+| A keyless table is keyed by all its columns, so a replay is harmless | lfc-log-silver appends a keyless table (`silver.method_of`: inserts only, no update or delete; a row inserted while its snapshot is read lands twice) | MERGE on every column, NULL-safe, duplicates collapsed |
+| Every snapshot is a replay read | the `volume` runs for CockroachDB, YugabyteDB and MySQL read as of T (exact) | their exports without AS OF / `yb_read_time` / the consistent-snapshot transaction |
 | The snapshot comes from a snapshot method, inside Databricks | zerobus-debezium-test's Python rounds (`zerobus_debezium.run`): QBC for SQL Server, MySQL, Oracle and PostgreSQL, Spark's jdbc read for Db2, each after round 1 has landed; the shell test still exports on the VM for its other engines and rounds | the shell test's snapshot moved onto the same methods, then its export and upload deleted |
 | Configuration stays in Databricks | the test uploads `_sources.yaml`, `_schema/` and `_plan.yaml` from the laptop | the fan-in job writes them |
 | Busy is measured before the change capture starts | source counters for PostgreSQL, MySQL and SQL Server only; other engines start slow until the log's rate moves them | collectors for Oracle, Db2, Informix, CockroachDB, YugabyteDB |

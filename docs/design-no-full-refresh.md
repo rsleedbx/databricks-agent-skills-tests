@@ -9,10 +9,17 @@ snapshot; another method later is one more entry.
 ## The order
 
 The change capture runs first, and a change of its own (a marker: a no-op update of one row) is seen in the log; only
-then does the snapshot start. The log then holds every change from before the snapshot on. It carries whole rows, so a
-change the snapshot already holds replays to the same row, and the overlap is harmless. A table without a key can't
-tell a replay from a new row: it needs no writes in between. Since the snapshot takes time anyway, the rates the plan
-needs are measured meanwhile ([design-intelligent.md](design-intelligent.md)).
+then does the snapshot start. The log then holds every change from before the snapshot on, so the source may change
+while the snapshot is read, at its usual isolation and with no long transaction: the log's changes replay over the
+snapshot (replay, every method's default). The log carries whole rows, so a change the snapshot already holds replays
+to the same row, and one it missed is applied. A table without a key is keyed by all its columns (lfc-routing
+`classify.keys`): a replayed row matches itself, and duplicates collapse to one row. Since the snapshot takes time
+anyway, the rates the plan needs are measured meanwhile ([design-intelligent.md](design-intelligent.md)).
+
+A read as of a position T (exact: `AS OF SYSTEM TIME`, `yb_read_time`, a consistent-snapshot transaction, `AS OF SCN`)
+needs no replay, but it costs the source for as long as the read runs: versions or undo kept from T. On a big
+extract that is the cost to avoid, so exact is an option a table can be given, never the default. A gateway's own
+snapshot is replay too (SQL Server: READ COMMITTED, no snapshot isolation).
 
 ## The contract: a snapshot is a Delta table
 
@@ -27,10 +34,94 @@ Routing picks each table's method up front, from its size, how many tables are i
 
 | Method | For | Becomes the Delta table by | Limit |
 |---|---|---|---|
-| a direct JDBC read through the UC connection (`spark.read.jdbc`, or `remote_query` on a warehouse) | small tables (dimensions, lookups): most of 10,000 | one `CREATE TABLE ... AS SELECT` a table: no pipeline to create or start | one read a table, so small enough for one |
+| `remote_query`: a `CREATE TABLE ... AS SELECT` from `remote_query` on the SQL warehouse | small tables (dimensions, lookups): most of 10,000 | itself: no pipeline or job to start | one read a table; only the engines with a UC connection type |
+| `jdbc`: Spark's jdbc read (`SELECT *`) through a UC connection of TYPE JDBC, in a serverless job | small tables where `remote_query` can't reach (Db2, Informix), or one read needing a session setting | `intake.jdbc`, one table a read | a job's start-up |
 | `qbc`: a Lakeflow Connect query-based pipeline through a UC connection, each table once | medium tables, or where a managed pipeline is wanted | itself: it writes a streaming table | 250 tables a pipeline, and a pipeline's start-up each |
-| `files`: the customer's export into storage we're told of, e.g. a CockroachDB `CREATE CHANGEFEED ... WITH initial_scan = 'only', format = 'parquet'` | big (past `snapshot_big_bytes`, 10 TB) | `intake.parquet_in_place` (`CONVERT TO DELTA`, no copy; the files mustn't change), else `intake.files` (copied once) | none |
-| the gateway's own | a source whose CDC is a gateway with many tables | `intake.gateway`: copied by name, with its position | none |
+| `volume`: the source's export on its host, uploaded to a UC Volume | any engine; what the tests do where nothing else reads it | `intake.files`, copied once and typed | the export and the upload pass through the source's host |
+| `object_store`: the source writes to cloud storage itself (e.g. CockroachDB `EXPORT INTO PARQUET 's3://...'`, or a changefeed with `initial_scan = 'only'`), read through a UC external location | big (past `snapshot_big_bytes`, 10 TB) | `intake.parquet_in_place` (`CONVERT TO DELTA`, no copy; the files mustn't change), else `intake.files` (copied once) | the source's credential to write, and the workspace's and principal's to read |
+| `transport`: the gateway's own | a source whose CDC is a gateway with many tables | `intake.gateway`: copied by name, with its position | none |
+
+### Each method by engine
+
+Generated from `lfc_change_source.snapshot` (`python -m lfc_change_source.snapshot <repo root>`); what has run is in
+[design-audit.md](design-audit.md#snapshot-methods-by-engine). An engine a method can't serve is refused with the
+reason before anything is made; unset, an engine takes qbc, else jdbc, else volume.
+
+<!-- snapshot:design -->
+| Method | cockroachdb | yugabytedb | postgres | mysql | sqlserver | oracle | db2 | informix |
+|---|---|---|---|---|---|---|---|---|
+| `volume` | replay, exact | replay, exact | replay | replay, exact | replay | replay, exact | replay | replay |
+| `object_store` | replay, exact | — | — | — | replay | replay | — | — |
+| `qbc` | — | — | replay | replay | replay | replay | — | — |
+| `jdbc` | replay | replay | replay | replay | replay | replay | replay | replay |
+| `remote_query` | replay, exact | replay | replay | replay | replay | replay, exact | — | — |
+| `transport` | — | — | replay | replay | replay | replay | — | — |
+
+- `volume`: the source exports its tables to files on its host, uploaded to a UC Volume, copied once into Delta (intake.files).
+  - cockroachdb: EXPORT INTO PARQUET, no AS OF
+  - yugabytedb: COPY ... CSV
+  - postgres: COPY ... CSV after the slot's LSN
+  - mysql: SELECT ... INTO OUTFILE a table at a time, after the binlog position
+  - sqlserver: export.py (mssql-python) after the log's last LSN
+  - oracle: export.py (python-oracledb) after the SCN
+  - db2: export.py (ibm-db) after the ASN capture's synch point
+  - informix: export.py (informix driver) once Debezium streams: T is 0
+  - cockroachdb, exact: EXPORT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends
+  - yugabytedb, exact: COPY ... under yb_read_time T: every version since T kept until the read ends
+  - mysql, exact: FLUSH TABLES WITH READ LOCK (writes stop a moment), then START TRANSACTION WITH CONSISTENT SNAPSHOT at the binlog position: InnoDB keeps undo for that one transaction until the export ends
+  - oracle, exact: AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)
+- `object_store`: the source writes its tables straight to cloud object storage with its own credential; Databricks reads them through a UC external location the workspace and the run's principal can read (intake.files, or intake.parquet_in_place: no copy).
+  - cockroachdb: EXPORT INTO PARQUET 's3://' | 'azure-blob://' | 'gs://', no AS OF (or a changefeed with initial_scan = 'only')
+  - sqlserver: CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase export on): Parquet to Azure Blob / ADLS or S3-compatible storage
+  - oracle: DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)
+  - cockroachdb, exact: EXPORT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends
+  - yugabytedb, postgres, mysql, db2, informix: no export to object storage in this engine as run here (self-managed); use volume
+- `qbc`: a Lakeflow Connect query-based pipeline through a UC connection, each table read once (SCD type 1, no cursor).
+  - postgres: a pipeline through the engine's own connection type
+  - mysql: a pipeline through the engine's own connection type
+  - sqlserver: a pipeline through the engine's own connection type
+  - oracle: a pipeline through the engine's own connection type
+  - cockroachdb, yugabytedb, db2, informix: no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc
+- `jdbc`: Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job (intake.jdbc).
+  - db2: the JCC driver
+  - informix: the Informix JDBC driver
+  - postgres: the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)
+  - mysql: the engine's driver
+  - sqlserver: the engine's driver
+  - oracle: the engine's driver
+  - cockroachdb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
+  - yugabytedb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
+- `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.
+  - cockroachdb: a POSTGRESQL connection
+  - yugabytedb: a POSTGRESQL connection
+  - postgres: a POSTGRESQL connection
+  - mysql: a MYSQL connection
+  - sqlserver: a SQLSERVER connection
+  - oracle: an ORACLE connection
+  - cockroachdb, exact: SELECT ... AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends
+  - oracle, exact: SELECT ... AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)
+  - db2, informix: no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc
+- `transport`: the transport's own snapshot: a gateway's, in its staging (intake.gateway).
+  - postgres: a Lakeflow Connect gateway's snapshot, after its cursor
+  - mysql: a Lakeflow Connect gateway's snapshot, after its cursor
+  - oracle: a Lakeflow Connect gateway's snapshot, after its cursor
+  - sqlserver: a Lakeflow Connect gateway's snapshot, after its cursor; its reads run at READ COMMITTED, no snapshot isolation (from its code, internal notes)
+  - cockroachdb, yugabytedb, db2, informix: no gateway for this engine; Debezium's own snapshot is off (snapshot.mode=no_data)
+<!-- /snapshot:design -->
+
+### `jdbc` and `remote_query`
+
+Both read a table through a UC connection with one `SELECT`. Where both reach an engine they read the same rows; the
+choice is where it runs:
+
+| | `jdbc` (Spark) | `remote_query` |
+|---|---|---|
+| Engines | every one with a JDBC driver (`lfc_source_contract.jdbc.MAVEN`): all eight, CockroachDB and YugabyteDB through PostgreSQL's | the UC connection types (POSTGRESQL, SQLSERVER, MYSQL, ORACLE), CockroachDB and YugabyteDB through POSTGRESQL; not Db2 or Informix |
+| Runs on | Spark: a serverless job or notebook, its start-up paid | the SQL warehouse a run already has |
+| Session | `sessionInitStatement` sets the session first (YugabyteDB's `yb_read_time`, an isolation level) | one statement, no session setting |
+
+So `jdbc` is the method every engine has, and `remote_query` the cheaper one for a small table where the engine has a
+connection type.
 
 ## The log carries CDC only
 
