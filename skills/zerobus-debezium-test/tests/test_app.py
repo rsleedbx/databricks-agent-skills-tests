@@ -87,6 +87,8 @@ class FkActions(unittest.TestCase):
             got = vm.with_fk_actions(v, 1, vm.sources(v, 1))
             self.assertIsInstance(got["notes"], fk.WithFkActions)
             self.assertEqual([e["cols"] for e in got["notes"].edges], [["cid"]])   # only the key that acts
+            from lfc_log_silver import silver
+            self.assertEqual(silver.method_of(got["notes"], "shared"), ("merge", False))   # never in a group
             self.assertNotIsInstance(got["customers"], fk.WithFkActions)
             with open(os.path.join(w, "schema.yaml"), "w") as f:
                 f.write(keyless)

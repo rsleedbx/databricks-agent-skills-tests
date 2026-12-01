@@ -22,7 +22,11 @@ def _q(n: str) -> str:
 
 
 class WithFkActions:
-    """A change source with its foreign keys' actions: every attribute the wrapped source's, but changes_sql."""
+    """A change source with its foreign keys' actions: every attribute the wrapped source's, but changes_sql, and
+    never shareable (a shared group reads the raw log in one statement: the derived changes would be lost; method_of
+    keeps it on MERGE)."""
+
+    shareable = False
 
     def __init__(self, src, edges: list, snapshot_sql: str | None = None, position=None):
         self._src, self.edges, self._snapshot_sql, self._position = src, edges, snapshot_sql, position
