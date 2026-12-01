@@ -6,26 +6,28 @@ builds silver from that log. Back to [database connectors](../README.md).
 
 ## Tested
 
-2026-11-25: CockroachDB 25.4.13 (docker.io/cockroachdb/cockroach:v25.4.13), and Debezium Server (quay.io/debezium/server:3.7.0.Final, Zerobus sink), in containers on a cloud VM, into a serverless
+2026-11-30: CockroachDB 25.4.13 (docker.io/cockroachdb/cockroach:v25.4.13), and Debezium Server (quay.io/debezium/server:3.7.0.Final, Zerobus sink), in containers on a cloud VM, into a serverless
 workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001 (8 tables).
 
 | Step | Result |
 |---|---|
-| Your side: snapshot, Debezium, Zerobus, the change log | 23 checks passed, none failed (zerobus-debezium-test, its silver equal to the source after two rounds) |
-| The fan-in bundle: `bundle deploy`, `bundle run fanin_job` | the view `cdc_log` over your log and the silver pipeline; one update |
-| The fan-in's silver | all 16 tables (8 tables and their `_history`) equal to the skill's (row count and a hash of every row) |
+| Your side: snapshot, Debezium, Zerobus, the change log | 128 checks passed, none failed (zerobus-debezium-test, its silver equal to the source after each round) |
+| The fan-in bundle: `bundle deploy`, then `bundle run fanin_job` after each round | the view `cdc_log` over your log and the silver pipeline |
+| The fan-in's silver, after each round | all 16 tables (8 tables and their `_history`) equal to the skill's, every round (row count and a hash of every row) |
 
-Repeat the whole test, both sides and the check: [test-engine.sh](../../../skills/lfc-fanin/scripts/test-engine.sh)
-(`SOURCE=crdb SOURCE_TYPE=COCKROACHDB`); this page is written from its results by `fanin_page.py`.
+The fan-in's job, all of it, each round (seconds): round 1 174, round 2 139.
+
+Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills/lfc-fanin/scripts/fanin_test.py)
+`engine --source crdb --source-type COCKROACHDB`; this page is written from its results by `fanin_page.py`.
 
 ## Your side: CockroachDB, Debezium, Zerobus
 
 The skill [zerobus-debezium-test](../../../skills/zerobus-debezium-test/SKILL.md) sets it up and checks it. The
-fan-in needs the change log and the snapshot Volume it leaves with `KEEP=1`:
+fan-in needs the change log and the snapshot Volume it leaves with `--keep`:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE=crdb MODEL=tpch NSRC=1 PHASE=2 KEEP=1 \
-  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh
+cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> \
+  --catalog <catalog> --vm-ip <vm-ip> --engine cockroachdb --silver merge --model tpch --keep
 # prints the run's schema: the change log <catalog>.<run schema>.cdc_log, the Volume /Volumes/<catalog>/<run schema>/snapshot
 ```
 

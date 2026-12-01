@@ -54,6 +54,13 @@ def page(res: str, src: str) -> tuple[str, str]:
     cell = lambda u: f"{u['total_s']} ({u['running_s']})" if u else "-"   # noqa: E731
     rows = "\n".join(f"| {r['round']} | {cell(sk[i] if i < len(sk) else None)} | {cell(fa[i] if i < len(fa) else None)} | "
                      f"{r['job_s']} |" for i, r in enumerate(rounds))
+    if sk or fa:   # a silver pipeline's updates (the shell's; zerobus_debezium.vm's silver is MERGE, no pipeline)
+        rows = ("Silver update times, the skill's pipeline and the fan-in's (the same pipeline code; seconds, of which "
+                "its flows ran):\n\n| Round | zerobus-debezium-test's silver | The fan-in's silver | The fan-in's job, "
+                "all of it |\n|---|---|---|---|\n" + rows)
+    else:
+        rows = ("The fan-in's job, all of it, each round (seconds): "
+                + ", ".join(f"round {r['round']} {r['job_s']}" for r in rounds) + ".")
     date = header(md, "Date (UTC)")
     raw = header(md, "Source")
     ver = re.search(r"\d+\.\d+(?:\.\d+)*", raw.replace(name, "", 1))
@@ -75,14 +82,10 @@ workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001 ({bas
 
 | Step | Result |
 |---|---|
-| Your side: snapshot, Debezium, Zerobus, the change log | {skill['skill_pass']} checks passed, none failed (zerobus-debezium-test, its silver equal to the source after two rounds) |
+| Your side: snapshot, Debezium, Zerobus, the change log | {skill['skill_pass']} checks passed, none failed (zerobus-debezium-test, its silver equal to the source after each round) |
 | The fan-in bundle: `bundle deploy`, then `bundle run fanin_job` after each round | the view `cdc_log` over your log and the silver pipeline |
 | The fan-in's silver, after each round | all {cmp_['tables']} tables ({base_n} tables and their `_history`) equal to the skill's, every round (row count and a hash of every row) |
 
-Silver update times, the skill's pipeline and the fan-in's (the same pipeline code; seconds, of which its flows ran):
-
-| Round | zerobus-debezium-test's silver | The fan-in's silver | The fan-in's job, all of it |
-|---|---|---|---|
 {rows}
 
 Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills/lfc-fanin/scripts/fanin_test.py)
@@ -113,7 +116,7 @@ It creates, in `<catalog>.<fan-in schema>`: a view `cdc_log` over your log, the 
 table per source table, SCD type 1, and `<table>_history`, SCD type 2; `schema_drift` records values that didn't
 fit), and `_fanin`. Running it again changes nothing it made, and runs one silver update.
 """
-    return folder, text.replace("{rows}", rows)
+    return folder, text
 
 
 if __name__ == "__main__":
