@@ -425,7 +425,8 @@ YB_SHIM = "lfc_yb"
 def _yb_capture(conn, schema, tables, restart):
     shim = (f"CREATE SCHEMA IF NOT EXISTS {YB_SHIM};\nCREATE OR REPLACE FUNCTION {YB_SHIM}.pg_current_wal_lsn() "
             "RETURNS pg_lsn LANGUAGE sql STABLE AS $$ SELECT coalesce(max(confirmed_flush_lsn), '0/0') FROM "
-            f"pg_catalog.pg_replication_slots WHERE slot_name = '{conn.get('slot', 'dbz_slot')}' $$;\n")
+            f"pg_catalog.pg_replication_slots WHERE slot_name = '{conn.get('slot', 'dbz_slot')}' $$;\n"
+            f"GRANT USAGE ON SCHEMA {YB_SHIM} TO PUBLIC;\n")   # any login: a schema it can't use is off its path
     return [("sql", shim, conn.get("database"))] + _pg_capture({**conn, "full": True}, schema, tables, restart)
 
 

@@ -767,6 +767,7 @@ class Yugabyte(unittest.TestCase):
         self.assertIn(f"FUNCTION {engines.YB_SHIM}.pg_current_wal_lsn() RETURNS pg_lsn", shim)
         self.assertIn("WHERE slot_name = 'dbz_slot_1'", shim)   # the connector's own slot
         self.assertIn("coalesce(max(confirmed_flush_lsn), '0/0')", shim)   # never NULL
+        self.assertIn(f"GRANT USAGE ON SCHEMA {engines.YB_SHIM} TO PUBLIC;", shim)   # a login other than yugabyte
         self.assertIn('ALTER TABLE shop1."a" REPLICA IDENTITY FULL; ALTER TABLE shop1."b" REPLICA IDENTITY FULL;', cap)
         self.assertLess(cap.index("REPLICA IDENTITY FULL"), cap.index("pg_create_logical_replication_slot"))
         props = yb.source_properties({"host": "yugabytedb", "port": 5433, "user": "yugabyte", "password": "@SRC_PW@",
