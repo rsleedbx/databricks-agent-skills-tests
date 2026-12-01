@@ -125,10 +125,13 @@ class Harness(unittest.TestCase):
         os.environ.pop("SSH_KEY", None)
         try:
             pg, crdb = (fanin_test.vm_args(e, Path("/tmp/o.md")) for e in ("postgres", "cockroachdb"))
+            kept, noout = fanin_test.vm_args("cockroachdb", None, keep=True), fanin_test.vm_args("cockroachdb", None)
         finally:
             os.environ.clear()
             os.environ.update(old)
-        self.assertIn("--keep", crdb)
+        self.assertNotIn("--keep", crdb)   # vm removes its run at the end; --keep leaves it
+        self.assertIn("--keep", kept)
+        self.assertNotIn("--out", noout)
         self.assertEqual(crdb[crdb.index("--model") + 1], "tpch")
         self.assertNotIn("--snap", crdb)
         self.assertEqual(pg[pg.index("--snap") + 1], "remote_query")

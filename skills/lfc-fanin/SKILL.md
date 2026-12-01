@@ -64,6 +64,8 @@ docs/database-connect from those results, and refuses a test that didn't pass ev
 PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> WAREHOUSE=<warehouse id> \
   python3 -I skills/lfc-fanin/scripts/fanin_test.py engine --source pg --source-type POSTGRESQL
 python3 -I skills/lfc-fanin/scripts/fanin_page.py ~/.lfc-test/results/fanin pg
+# on vm the run and its fan-in are removed at the end; engine --keep leaves them, and then:
+python3 -I skills/lfc-fanin/scripts/fanin_test.py cleanup --source crdb --source-type COCKROACHDB --epoch <run>
 ```
 
 Limit: the fan-in is held to the skill's rounds 1 and 2 (`fanin_test.ROUNDS`), not round 3, where every producer is

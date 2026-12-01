@@ -1,11 +1,13 @@
 """fanin_test.py: one database end to end through the fan-in, the test behind each docs/database-connect page.
 
-  engine   your side, zerobus-debezium-test (model tpch, kept): the database, the snapshot as of T in a Volume,
+  engine   your side, zerobus-debezium-test (model tpch): the database, the snapshot as of T in a Volume,
            Debezium Server with the Zerobus sink, the change log, and the skill's own silver checked against the
            source. An engine in VIA_VM (of those zerobus_debezium.vm runs) runs there, in this process, with a
            round hook calling `round` after rounds 1 and 2 (ROUNDS); the others through debezium-zerobus.sh (PHASE=2),
            its ROUND_HOOK running `round`. Then both silver pipelines' update times, and that run's containers
-           removed from the VM (their logs kept first when it failed).
+           removed from the VM (their logs kept first when it failed). On vm, the run is removed at its end and the
+           fan-in after it (its bundle destroyed, its schema dropped) unless --keep; the shell's run is kept.
+  cleanup  --epoch <run>: what a kept or stopped vm run left, by its names (vm --cleanup), then its fan-in.
   round    the fan-in after the skill's round ROUND: this skill's bundle (fanin_dbz_zbus) on the run's log and
            Volume, into its own schema, deployed on round 1, its job run, and every fan-in silver table against the
            skill's silver of that round (compare.py). One line a round in <source>-rounds.jsonl.
@@ -145,18 +147,18 @@ def vm_engine(source: str, skills: Path) -> str:
                  if short == source and e in settings.VM_RUNS and e in VIA_VM), "")
 
 
-def vm_args(eng: str, out: Path) -> list[str]:
-    """vm's flags for this test: the model tpch, kept for the fan-in; PostgreSQL with --snap remote_query (its only
-    snapshot there)."""
+def vm_args(eng: str, out: Path | None, keep: bool = False) -> list[str]:
+    """vm's flags for this test: the model tpch (--keep: left for a look after); PostgreSQL with --snap remote_query
+    (its only snapshot there)."""
     env = os.environ
     return ["--profile", env["PROFILE"], "--catalog", env["CATALOG"], "--vm-ip", env["VM_IP"], "--warehouse",
             env["WAREHOUSE"], "--engine", eng, "--silver", "merge", "--model", "tpch", "--nsrc", env.get("NSRC", "1"),
-            "--keep", "--out", str(out), *(["--vm-user", env["VM_USER"]] if env.get("VM_USER") else []),
+            *(["--keep"] if keep else []), *(["--out", str(out)] if out else []), *(["--vm-user", env["VM_USER"]] if env.get("VM_USER") else []),
             *(["--ssh-key", env["SSH_KEY"]] if env.get("SSH_KEY") else []),
             *(["--snap", "remote_query"] if eng == "postgres" else [])]
 
 
-def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: Path) -> int:
+def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: Path, keep: bool = False) -> int:
     """zerobus_debezium.vm from the copy, in this process, its output appended to log, with fanin_round after each
     of its rounds 1 to 3 (round_hook); its exit status. Its signal handling is put back after."""
     from zerobus_debezium import vm as zvm
@@ -174,13 +176,30 @@ def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: 
     sigs = {k: signal.getsignal(k) for k in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     with open(log, "a") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
         try:
-            return zvm.main(vm_args(eng, out), round_hook=fanin)
+            return zvm.main(vm_args(eng, out, keep), round_hook=fanin)
         finally:
             for k, h in sigs.items():
                 signal.signal(k, h)
 
 
-def engine(source: str, source_type: str) -> dict:
+def fanin_cleanup(source: str, source_type: str, schema: str) -> list[str]:
+    """The fan-in of a run (its schema ends in the run's epoch): its bundle destroyed (the job), its schema dropped.
+    What was removed, or why not."""
+    sys.path.insert(0, str(HERE.parent.parent / "lfc-rest" / "scripts"))
+    from lfc_rest import Rest, uc
+    name, fan = names(source, schema)
+    env, log, done = bundle_env(name, schema, fan, source_type), results_dir() / f"{source}-fanin.log", []
+    rc = run(["databricks", "bundle", "destroy", "--auto-approve", "-p", os.environ["PROFILE"]], log, HERE.parent / "bundle", env)
+    done.append(f"bundle destroy ({name}'s job): exit {rc}")
+    try:
+        uc.delete_schema(Rest.connect(os.environ["PROFILE"]), f"{os.environ['CATALOG']}.{fan}")
+        done.append(f"schema {fan} dropped")
+    except Exception as x:  # noqa: BLE001  said; not there is fine
+        done.append(f"schema {fan}: {str(x)[:120]}")
+    return done
+
+
+def engine(source: str, source_type: str, keep: bool = False) -> dict:
     """One database end to end (module doc): the skill with the round hook, both silvers' times, the VM cleaned."""
     for k in ("PROFILE", "CATALOG", "VM_IP", "WAREHOUSE"):
         if not os.environ.get(k):
@@ -196,7 +215,7 @@ def engine(source: str, source_type: str) -> dict:
     import pipeline_times
     t0 = time.time()
     if eng:
-        rc = run_vm(eng, source, source_type, copy, res / f"{source}-skill.log", res / f"{source}-skill.md")
+        rc = run_vm(eng, source, source_type, copy, res / f"{source}-skill.log", res / f"{source}-skill.md", keep)
     else:   # an engine vm doesn't run yet: the shell, its ROUND_HOOK this script's `round`
         hook = f"{sys.executable} -I {HERE / 'fanin_test.py'} round --source {source} --source-type {source_type}"
         rc = run(["bash", "scripts/debezium-zerobus.sh"], res / f"{source}-skill.log", copy / "skills/zerobus-debezium-test",
@@ -221,24 +240,35 @@ def engine(source: str, source_type: str) -> dict:
             (res / f"{source}-containers.log").write_text(got.stdout + got.stderr)
         vm(f"sudo podman ps -a --format '{{{{.Names}}}}' | grep -E -- '-{e}(-|$)' | xargs -r sudo podman rm -f")
     shutil.rmtree(copy, ignore_errors=True)
+    removed = fanin_cleanup(source, source_type, schema) if eng and schema and not keep else []
     rf = res / f"{source}-rounds.jsonl"
     rounds = [json.loads(x) for x in rf.read_text().splitlines() if x.strip()] if rf.exists() else []
-    return {**skill, "rounds": [{k: r[k] for k in ("round", "fanin_job", "compare")} for r in rounds],
+    return {**skill, "rounds": [{k: r[k] for k in ("round", "fanin_job", "compare")} for r in rounds], "removed": removed,
             "passed": rc == 0 and not skill["skill_fail"] and all(round_passed(r) for r in rounds)
             and [r["round"] for r in rounds] == list(ROUNDS)}   # every round it is held to, once
 
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="One database end to end through the fan-in")
-    ap.add_argument("step", choices=["engine", "round"])
+    ap.add_argument("step", choices=["engine", "round", "cleanup"])
     ap.add_argument("--source", required=True, help="zerobus-debezium-test's SOURCE: mssql, pg, mysql, oracle, db2, informix, crdb, yb")
     ap.add_argument("--source-type", required=True, help="lfc-fanin's source_type: SQLSERVER, POSTGRESQL, ...")
+    ap.add_argument("--keep", action="store_true", help="engine: leave the run and its fan-in (vm engines)")
+    ap.add_argument("--epoch", type=int, help="cleanup: the run whose leftovers go (vm's --cleanup, then its fan-in)")
     a = ap.parse_args(argv)
+    if a.step == "cleanup":   # what a kept or stopped run left: vm's own cleanup by its names, then the fan-in's
+        eng = vm_engine(a.source, HERE.parent.parent)
+        if not eng or not a.epoch:
+            sys.exit("cleanup: --epoch, and a source the fan-in runs on zerobus_debezium.vm")
+        from zerobus_debezium import vm as zvm
+        rc = zvm.main(vm_args(eng, None) + ["--cleanup", str(a.epoch)])
+        print(json.dumps({"vm_cleanup": rc, "fanin": fanin_cleanup(a.source, a.source_type, f"run_{a.epoch}")}))
+        sys.exit(rc)
     if a.step == "round":   # from the shell's ROUND_HOOK: its ROUND, CATALOG and SCHEMA
         r = fanin_round(a.source, a.source_type, os.environ["SCHEMA"], int(os.environ["ROUND"]))
         print(json.dumps(r))
         sys.exit(0 if round_passed(r) else 1)
-    r = engine(a.source, a.source_type)
+    r = engine(a.source, a.source_type, a.keep)
     print(json.dumps(r))
     sys.exit(0 if r["passed"] else 1)
 
