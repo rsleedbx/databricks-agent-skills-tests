@@ -674,7 +674,7 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
     from lfc_change_source.cdc_log import SEQUENCES, TEXT
     from .history import SUFFIX
     if session is not None:
-        tables = aligned(session, at_snapshot(session, tables))
+        tables = at_snapshot(session, aligned(session, tables))
     items = []
     for n, t in tables.items():
         src = t.src
@@ -706,7 +706,8 @@ def at_snapshot(session, tables: dict) -> dict:
     since takes the row before its first change, a key created since none), so AUTO CDC's snapshot flow gives each
     key's version at T, as MERGE's history does. Made once, at the first build (a table there already is kept: the
     versions at T are fixed then, and the log must hold every change up to the read by then); a table it doesn't
-    change is left as it is."""
+    change is left as it is. Given aligned() tables: the copy is made from the snapshot's projection (a column added
+    since: its default), and its own columns are read (a copy made before a later column: that one its default)."""
     from .history import at_position
     out = {}
     for n, t in tables.items():
@@ -714,10 +715,12 @@ def at_snapshot(session, tables: dict) -> dict:
             name = t.snapshot_table
             at = f"{name[:-1]}{AT}`" if name.endswith("`") else f"{name}{AT}"
             try:
-                session.sql(f"DESCRIBE TABLE {at}").collect()
+                rows = session.sql(f"DESCRIBE TABLE {at}").collect()
+                cols = tuple(str(r[0]).lower() for r in rows if r[0] and not str(r[0]).startswith("#"))
             except Exception:  # noqa: BLE001 -- not there yet: made now, from the snapshot and the log
                 session.sql(f"CREATE TABLE {at} AS SELECT * FROM {at_position(t, t.snapshot_from)}").collect()
-            t = replace(t, snapshot_table=at, snapshot_columns=())
+                cols = tuple(c.lower() for c in t.src.columns)
+            t = replace(t, snapshot_table=at, snapshot_columns=cols)
         out[n] = t
     return out
 
