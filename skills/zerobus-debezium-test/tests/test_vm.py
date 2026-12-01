@@ -31,6 +31,17 @@ class Refuse(unittest.TestCase):
         self.assertEqual((vm.refuse(rq), rq.rounds, rq.schema_via), ("", "3", "connection"))
         self.assertIn("remote_query only", vm.refuse(parse("--engine", "sqlserver", "--silver", "merge")))
 
+    def test_oracle_with_remote_query_and_three_rounds_runs(self):
+        o = parse("--engine", "oracle", "--silver", "merge", "--snap", "remote_query")
+        self.assertEqual(vm.refuse(o), "")
+        self.assertEqual((o.rounds, o.schema_via, o.before), ("3", "connection", True))   # the connection's schema
+        self.assertNotIn("before", o.drop_fields.split(","))
+        self.assertNotIn("source", o.drop_fields.split(","))   # its events are ordered by source.scn
+        self.assertIn("ROUNDS=3", vm.refuse(parse("--engine", "oracle", "--silver", "merge", "--snap", "remote_query",
+                                                  "--rounds", "5")))
+        self.assertIn("remote_query only", vm.refuse(parse("--engine", "oracle", "--silver", "merge")))
+        self.assertEqual(parse("--engine", "oracle").schema_via, "volume")   # the shell's: the model
+
     def test_other_engines_and_modes_go_to_the_shell(self):
         self.assertIn("only so far (yugabytedb: debezium-zerobus.sh)",
                       vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge")))
@@ -172,7 +183,8 @@ def fake_vm(work, nsrc=1, engine="cockroachdb"):
     from types import SimpleNamespace
     from zerobus_debezium import names
     destp = {i: {"postgres": f"pg{i}.rlee_pg_shop_1764400000_{i}",
-                 "mysql": f"mysql{i}.rlee_mysql_shop_1764400000_{i}"}.get(engine, f"crdb{i}.public")
+                 "mysql": f"mysql{i}.rlee_mysql_shop_1764400000_{i}",
+                 "oracle": f"oracle{i}.SHOP{i}"}.get(engine, f"crdb{i}.public")
              for i in range(1, nsrc + 1)}
     with open(os.path.join(work, "schema.yaml"), "w") as f:
         f.write("tables:\n- name: customers\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
@@ -242,6 +254,18 @@ class Silver(unittest.TestCase):
         self.assertIn("FROM dbo.audit ORDER BY seq", got[0][0])
         self.assertIn("NVARCHAR(4000)", got[0][0])   # sqlcmd shows 256 characters of a MAX value
         self.assertEqual((got[0][1:], wrote), (("d1", "dbo"), {"feed-1.tsv": "x\n"}))
+
+    def test_oracle_sources_are_ordered_by_scn_and_redo_record_as_text(self):
+        from lfc_change_source.contract import Position
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, engine="oracle")
+            v.dbs[0].t_ns = 2731465
+            c = vm.sources(v, 1)["customers"]
+            self.assertEqual((c.seq, c.replays_ns, c.destination), ("scn_rs", 0, "oracle1.SHOP1.customers"))
+            self.assertEqual(vm.snapshots(v, 1)["notes"]["position"], Position("scn_rs", "00000000000002731465"))
+            v.one = lambda q: None   # no event yet: T, in the kind's text form
+            self.assertEqual(vm.upto(v, 1).value, "00000000000002731465")
+            self.assertEqual(vm.lit(v, "00000000000002731465"), "'00000000000002731465'")
 
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
@@ -321,6 +345,21 @@ class FeedMoved(unittest.TestCase):
             self.assertNotIn("ts_ns", q)
 
 
+class FeedMovedText(unittest.TestCase):
+    def test_oracle_compares_positions_as_text_with_no_replay_window(self):
+        from lfc_change_source.contract import Position
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, engine="oracle")
+            v.moved["customers"] = "`c`.s.cdc_log_customers"
+            v.last_to = {1: Position("scn_rs", "00000000000002731465")}
+            vm.feed_moved(v, {1: Position("scn_rs", "000000000000027314990x00000a.000123.0010")})
+            q = seen[0]
+            self.assertIn("<= '000000000000027314990x00000a.000123.0010'", q)
+            self.assertIn("> '00000000000002731465'", q)
+            self.assertIn("COALESCE(value:source:rs_id::STRING, ''))), '') FROM `c`.s.cdc_log_customers", q)
+            self.assertNotIn(" - 0", q)
+
+
 class Feeds(unittest.TestCase):
     def test_postgres_reads_each_audit_table_without_changing_the_current_source(self):   # it runs on a thread
         from types import SimpleNamespace
@@ -333,6 +372,18 @@ class Feeds(unittest.TestCase):
         self.assertEqual([(d, s) for d, s, _ in got], [("d1", "d1"), ("d2", "d2")])
         self.assertIn("FROM d2.audit ORDER BY seq", got[1][2])
         self.assertEqual(sorted(wrote), ["feed-1.tsv", "feed-2.tsv"])
+
+    def test_oracle_reads_each_lfc_audit_as_json_text(self):
+        from types import SimpleNamespace
+        got = []
+        v = SimpleNamespace(s=parse("--engine", "oracle"), use=lambda i: self.fail("v.use from a thread"),
+                            dbs=[SimpleNamespace(i=1, database="shop1", schema="SHOP1")],
+                            r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
+                            write=lambda n, t: None)
+        vm.feeds(v)
+        self.assertEqual(got[0][:2], ("shop1", "SHOP1"))
+        self.assertIn("""'{"after":' || NVL(row_data, 'null') || ',"updated":"' || seq || '"}' FROM lfc_audit""",
+                      got[0][2])
 
 
 class MySql(unittest.TestCase):

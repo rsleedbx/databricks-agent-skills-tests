@@ -131,7 +131,11 @@ METHODS = {m.name: m for m in (
                                  "silver's current state equals the source, and SCD2 history keeps each key's version "
                                  "at T from CDC's update and delete rows (an unchanged VARCHAR(MAX) column of an update "
                                  "the row after's: Debezium sends it as unavailable)", _VM),
-               "oracle": Cell("to_build", "an ORACLE connection", exact=f"SELECT ... {_SCN}", exact_status="to_build"),
+               "oracle": Cell("tested", "an ORACLE connection on the PDB as LogMiner's common user, read after round 1 "
+                              "(intake.remote_query, service_name); silver's current state equals the source, and "
+                              "SCD2 history keeps each key's version at T from the events' before images (every "
+                              "column logged); strings as VARCHAR2 (LogMiner sends no CLOB value)", _VM,
+                              exact=f"SELECT ... {_SCN}", exact_status="to_build"),
            }, _NO_FED),
     Method("transport", "the transport's own snapshot: a gateway's, in its staging (intake.gateway)",
            "lfc_change_source.intake.gateway", {
