@@ -1085,17 +1085,18 @@ def feed_moved(v: Vm, tos: dict) -> None:
     its newest: an event that lands late, below one copied already, still comes, and a checkpoint's trim (at or before
     the last position) stays. One statement a table and source, only once a table moved."""
     lx, ox = (v.seqx.replace("value:", f"{a}.value:") for a in ("l", "o"))
-    # its newest, less the replay window (a text kind has none: '' sorts before every position)
-    newest = (f"(SELECT coalesce(max({v.seqx}), '') FROM {{fq}} WHERE destination = '{{d}}')" if v.e.seq in TEXT else
-              f"(SELECT coalesce(max({v.seqx}), 0) FROM {{fq}} WHERE destination = '{{d}}') - {v.replay}")
+    # its newest, less the replay window; a text kind (Oracle's scn_rs) has none, so only the last round's position
+    # bounds it below (an event landing late, below the newest copied, still comes; the anti-join drops the rest)
+    newest = ("" if v.e.seq in TEXT else
+              f" AND {{lx}} > (SELECT coalesce(max({v.seqx}), 0) FROM {{fq}} WHERE destination = '{{d}}') - {v.replay}")
     for t, fq in v.moved.items():
         for db in v.dbs:
             d, to = f"{v.destp[db.i]}.{t}", tos[db.i].value
             lo = f" AND {lx} > {lit(v, v.last_to[db.i].value)}" if db.i in v.last_to else ""
             v.wh.sql(f"INSERT INTO {fq} SELECT l.* FROM {v.log_table} l LEFT ANTI JOIN {fq} o ON o.destination = "
                      f"l.destination AND {ox} = {lx} AND o.idempotency_key <=> "
-                     f"l.idempotency_key WHERE l.destination = '{d}' AND {lx} <= {lit(v, to)} AND "
-                     f"{lx} > {newest.format(fq=fq, d=d)}{lo}")
+                     f"l.idempotency_key WHERE l.destination = '{d}' AND {lx} <= {lit(v, to)}"
+                     f"{newest.format(lx=lx, fq=fq, d=d)}{lo}")
 
 
 @tracing.traced()
@@ -1275,9 +1276,9 @@ def feeds(v: Vm) -> None:
                 "'\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;\n", db.database, db.schema))
             continue
         if v.s.engine in ("informix", "oracle"):   # lfc_audit, as JSON text (the shell's), on its thread too
-            v.write(f"feed-{db.i}.tsv", v.r.sql(
+            v.write(f"feed-{db.i}.tsv", v.r.sql(   # (Oracle: SQL*Plus takes a statement a line, so it ends one)
                 "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
-                "lfc_audit ORDER BY seq;", db.database, db.schema))
+                "lfc_audit ORDER BY seq;" + ("\n" if v.s.engine == "oracle" else ""), db.database, db.schema))
             continue
         if v.s.engine == "mysql":   # the audit table as JSON text (the shell's), raw: -B would double a backslash
             v.write(f"feed-{db.i}.tsv", v.r.vm(   # (JSON's \\"); JSON text holds no tab or newline. v.r: a thread

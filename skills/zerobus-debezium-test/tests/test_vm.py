@@ -356,7 +356,7 @@ class FeedMovedText(unittest.TestCase):
             q = seen[0]
             self.assertIn("<= '000000000000027314990x00000a.000123.0010'", q)
             self.assertIn("> '00000000000002731465'", q)
-            self.assertIn("COALESCE(value:source:rs_id::STRING, ''))), '') FROM `c`.s.cdc_log_customers", q)
+            self.assertNotIn("max(", q)   # no bound by the moved table's newest: a late event still comes (review)
             self.assertNotIn(" - 0", q)
 
 
@@ -384,6 +384,7 @@ class Feeds(unittest.TestCase):
         self.assertEqual(got[0][:2], ("shop1", "SHOP1"))
         self.assertIn("""'{"after":' || NVL(row_data, 'null') || ',"updated":"' || seq || '"}' FROM lfc_audit""",
                       got[0][2])
+        self.assertTrue(got[0][2].endswith("ORDER BY seq;\n"))   # SQL*Plus: a statement a line (sq.sh adds EXIT)
 
 
 class MySql(unittest.TestCase):
