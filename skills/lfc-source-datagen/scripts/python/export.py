@@ -4,11 +4,11 @@
 # loads at T, for an engine with no CSV export of its own that quotes values (SQL Server's bcp, Db2's EXPORT, Informix's
 # UNLOAD each write another format).
 # One connection reads every table, one after another: the caller keeps the source quiet (no writes) while it runs, so
-# the files are one consistent state. Values as text: NULL as \N (unquoted), strings quoted when they need it (a quote
-# inside doubled), timestamps as YYYY-MM-DD HH:MM:SS.ffffff, dates and times in ISO form, decimals in plain notation,
+# the files are one consistent state. Values as text: NULL as \N (unquoted), every other value quoted (a quote inside
+# doubled; an unquoted empty field would read back as NULL), timestamps as YYYY-MM-DD HH:MM:SS.ffffff, dates and times in ISO form, decimals in plain notation,
 # booleans true/false, binary as lower-case hex. Read them back with header, nullValue \N, escape ", multiLine.
 # Prints "table<TAB>rows" per table.
-import argparse, csv, datetime, decimal, os, sys
+import argparse, datetime, decimal, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drivers
 from engines import ENGINES
@@ -46,6 +46,11 @@ def text(v):
     return str(v)
 
 
+def line(values):
+    """One CSV line: \\N bare (NULL), every other value quoted, so '' stays '' (a bare empty field reads as NULL)."""
+    return ",".join(v if v == "\\N" else '"' + v.replace('"', '""') + '"' for v in values) + "\n"
+
+
 os.makedirs(a.out, exist_ok=True)
 con = drivers.connect(name, a)
 cur = con.cursor()
@@ -66,12 +71,11 @@ for t in a.tables.split(","):
     head = [d[0] for d in cur.description]
     n = 0
     with open(os.path.join(a.out, f"{t}.csv"), "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f, lineterminator="\n")
-        w.writerow(head)
+        f.write(line(head))
         while True:
             rows = cur.fetchmany(a.batch)
             if not rows:
                 break
-            w.writerows([text(v) for v in r] for r in rows); n += len(rows)
+            f.writelines(line(text(v) for v in r) for r in rows); n += len(rows)
     print(f"{t}\t{n}")
 con.close()

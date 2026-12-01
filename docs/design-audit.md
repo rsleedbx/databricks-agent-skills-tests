@@ -26,7 +26,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 <!-- snapshot:audit -->
 | Method | cockroachdb | yugabytedb | postgres | mysql | sqlserver | oracle | db2 | informix |
 |---|---|---|---|---|---|---|---|---|
-| `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ○ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
+| `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ✅ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
 | `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
 | `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 | `jdbc` | ○ | ○ | ◐ | ◐ | ◐ | ◐ | ✅ | ◐ |
@@ -36,10 +36,11 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 ✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); (exact …): the opt-in read as of T
 
 - `volume` postgres: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` sqlserver: debezium-zerobus.sh
-- `volume` oracle: debezium-zerobus.sh
+- `volume` mysql: zerobus_debezium.vm
+- `volume` sqlserver: debezium-zerobus.sh, zerobus_debezium.vm
+- `volume` oracle: debezium-zerobus.sh, zerobus_debezium.vm
 - `volume` db2: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` informix: debezium-zerobus.sh
+- `volume` informix: debezium-zerobus.sh, zerobus_debezium.vm
 - `qbc` postgres: zerobus_debezium.run, debezium-zerobus.sh, zerobus_debezium.vm
 - `qbc` mysql: zerobus_debezium.run
 - `qbc` sqlserver: zerobus_debezium.run

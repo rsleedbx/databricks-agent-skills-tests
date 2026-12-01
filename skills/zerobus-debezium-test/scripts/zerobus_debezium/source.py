@@ -307,6 +307,16 @@ class Run:
         except RuntimeError as x:
             raise Failed(f"fill of {db.database} failed: {x}") from None
 
+    def export_command(self, db: Db, tables: list[str], out: str) -> str:
+        """export.py (lfc-source-datagen) of db's tables into the host folder out, one CSV a table: fill's connection
+        (its engine, schema and login, the password from /pw) and image, fill.py's own options left out."""
+        img = MSSQL_PY if self.e == "sqlserver" else PY
+        args = self.box.fill.format(db=db.database, schema=db.schema).replace(" --sessions 1", "")
+        assert args.startswith("fill.py "), args
+        return (f"rm -rf {out} && mkdir -p {out} && " + self._cache().format(how="--rm") + f" -v {out}:/out:Z {img} "
+                f"sh -c 'pip install -q --disable-pip-version-check {self.box.pip} && python /dg/export.py "
+                f"{args[len('fill.py '):]} --tables {','.join(tables)} --out /out'")
+
     def start_client(self) -> None:
         """Db2's and Informix's client: sq.py in a container on the network, its driver installed once."""
         self.vm(self._cache().format(how=f"-d --name {self.Q}") + f" {PY} sh -c 'pip install -q "

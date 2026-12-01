@@ -20,6 +20,13 @@ def parse(*args):
     return settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", *args])
 
 
+def run_of(engine: str):
+    """The real source.Run of an engine (its export_command, fill's connection), its container calls recorded nowhere."""
+    from zerobus_debezium import names, source
+    return source.Run(lambda cmd, input=None: "", parse("--engine", engine),
+                      names.of("rlee", engine, "shop", 1764400000), log=lambda *a: None)
+
+
 class Refuse(unittest.TestCase):
     def test_crdb_merge_runs(self):
         self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge")), "")
@@ -34,7 +41,9 @@ class Refuse(unittest.TestCase):
     def test_sqlserver_with_remote_query_runs(self):
         rq = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual((vm.refuse(rq), rq.rounds, rq.schema_via), ("", "3", "connection"))
-        self.assertIn("remote_query only", vm.refuse(parse("--engine", "sqlserver", "--silver", "merge")))
+        self.assertIn("--schema-via connection", vm.refuse(parse("--engine", "sqlserver", "--silver", "merge")))
+        files = parse("--engine", "sqlserver", "--silver", "merge", "--schema-via", "connection")   # export.py's
+        self.assertEqual((vm.refuse(files), files.snap, files.before), ("", "files", False))
 
     def test_oracle_with_remote_query_and_three_rounds_runs(self):
         o = parse("--engine", "oracle", "--silver", "merge", "--snap", "remote_query")
@@ -44,7 +53,7 @@ class Refuse(unittest.TestCase):
         self.assertNotIn("source", o.drop_fields.split(","))   # its events are ordered by source.scn
         self.assertIn("ROUNDS=3", vm.refuse(parse("--engine", "oracle", "--silver", "merge", "--snap", "remote_query",
                                                   "--rounds", "5")))
-        self.assertIn("remote_query only", vm.refuse(parse("--engine", "oracle", "--silver", "merge")))
+        self.assertEqual(vm.refuse(parse("--engine", "oracle", "--silver", "merge", "--schema-via", "connection")), "")
         self.assertEqual(parse("--engine", "oracle").schema_via, "volume")   # the shell's: the model
 
     def test_yugabytedb_with_remote_query_and_zerobus_runs(self):
@@ -53,7 +62,7 @@ class Refuse(unittest.TestCase):
         self.assertIn("--sink zerobus", vm.refuse(parse(*yb)))   # the shell's default for it: Kafka Connect
         self.assertIn("--sink zerobus", settings.check(parse("--engine", "yugabytedb", "--before")))   # the shell's too
         self.assertEqual(settings.check(parse("--engine", "yugabytedb")), "")   # its Kafka route as it was
-        self.assertIn("remote_query only", vm.refuse(parse(*yb[:4], "--sink", "zerobus")))   # no EXPORT on YSQL
+        self.assertEqual(vm.refuse(parse(*yb[:4], "--sink", "zerobus")), "")   # --snap files: COPY under yb_read_time
         self.assertTrue(parse(*yb).before)
 
     def test_other_engines_and_modes_go_to_the_shell(self):
@@ -76,8 +85,10 @@ class Refuse(unittest.TestCase):
         self.assertEqual(vm.refuse(rq), "")
         self.assertEqual((rq.schema_via, rq.before, rq.rounds), ("connection", True, "5"))
         self.assertNotIn("source", rq.drop_fields.split(","))   # its events are ordered by source's binlog position
-        self.assertIn("remote_query only", vm.refuse(parse("--engine", "mysql", "--silver", "merge",
-                                                           "--schema-via", "connection")))
+        self.assertEqual(vm.refuse(parse("--engine", "mysql", "--silver", "merge", "--schema-via", "connection")), "")
+        self.assertIn("CockroachDB only", vm.refuse(parse(
+            "--engine", "mysql", "--silver", "merge", "--snap", "object_store", "--snap-store-file", "/f",
+            "--snap-location", "abfss://c@a.dfs.core.windows.net/d")))
         self.assertEqual(parse("--engine", "mysql").schema_via, "volume")   # the shell's default stays
 
 
@@ -310,6 +321,54 @@ class Kafka(unittest.TestCase):
             self.assertIn(col, ddl)
 
 
+class ExportPy(unittest.TestCase):
+    """--snap files on MySQL, SQL Server and Oracle: export.py once the producers stream, fill's login, binary as hex."""
+
+    def test_after_the_producers_before_round_1(self):
+        from types import SimpleNamespace
+        for e in ("mysql", "sqlserver", "oracle"):
+            s = parse("--engine", e, "--silver", "merge", "--schema-via", "connection")
+            self.assertTrue(vm.exports_later(SimpleNamespace(s=s)), e)
+            vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
+        self.assertFalse(vm.exports_later(SimpleNamespace(s=parse("--engine", "mysql", "--snap", "remote_query"))))
+
+    def test_fills_connection_and_image(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import source
+        db = SimpleNamespace(i=1, database="d1", schema="S1")
+        my = run_of("mysql").export_command(db, ["a", "b"], "/h/snap/1")
+        self.assertIn(f"{source.PY} sh -c 'pip install -q --disable-pip-version-check pymysql && python /dg/export.py "
+                      "mysql d1 --host mysql --port 3306 --user root --database d1 --password-file /pw --tables a,b "
+                      "--out /out'", my)
+        self.assertTrue(my.startswith("rm -rf /h/snap/1 && mkdir -p /h/snap/1 && "))
+        ms = run_of("sqlserver").export_command(db, ["a"], "/o")
+        self.assertIn(f"{source.MSSQL_PY} sh -c", ms)   # mssql-python's ODBC needs fill's image
+        self.assertIn("export.py sqlserver dbo --host mssql --port 1433 --user sa --database d1 --password-file /pw "
+                      "--trust-server-certificate --tables a", ms)
+        self.assertIn("export.py oracle S1 --host oracle --user d1 --database FREEPDB1 --password-file /pw",
+                      run_of("oracle").export_command(db, ["A"], "/o"))
+
+    def test_intake_reads_binary_as_hex(self):   # export.py writes binary as hex; PostgreSQL's COPY as \\x...
+        for e, binhex in (("mysql", True), ("db2", True), ("postgres", False)):
+            self.assertEqual("--binhex" in intake_args(e), binhex, e)
+
+
+def intake_args(engine: str) -> list:
+    """snapshot_contract's snapshot-intake.py arguments for an engine's --snap files."""
+    import contextlib
+    from types import SimpleNamespace
+    got = []
+    s = parse("--engine", engine, "--silver", "merge", *(("--schema-via", "connection") if engine == "mysql" else ()))
+    v = SimpleNamespace(s=s, n=SimpleNamespace(snapshot_schema=lambda i: f"x_snap{i}", epoch=1), vol="/Volumes/c/s/v",
+                        dbs=[SimpleNamespace(i=1, database="d1", schema="s1")], destp={1: "p1.s1"}, conn="conn",
+                        wh=SimpleNamespace(sql=lambda q: None, id="w"), snap_schemas=[], file=lambda n: f"/tmp/{n}",
+                        py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"),
+                        claim=lambda *a: None)
+    with contextlib.suppress(vm.Stop):
+        vm.snapshot_contract(v, False)
+    return got
+
+
 class Db2(unittest.TestCase):
     def test_a_char_is_typed_string(self):   # TPC-B's fillers: a bare CHAR is refused (DATATYPE_MISSING_SIZE)
         self.assertEqual(vm.db_type({"name": "b_filler", "type": "char", "length": 88}), "STRING")
@@ -366,13 +425,12 @@ class Db2(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             s = parse("--engine", "db2", "--silver", "merge")
             self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))   # Debezium first: nothing writes before round 1
-            v = SimpleNamespace(s=s, r=SimpleNamespace(_cache=lambda: "podman run {how}", box=source.BOXES["db2"]),
-                                go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
+            v = SimpleNamespace(s=s, r=run_of("db2"), go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
                                 tables=["ORDERS"], destp={1: "db21.D1"}, file=lambda n: os.path.join(w, n))
             vm.export_csv(v)
             self.assertIn("pip install -q --disable-pip-version-check ibm-db", cmds[0])
-            self.assertIn("python /dg/export.py db2 D1 --host db2 --user db2inst1 --database LFCDB --tables ORDERS "
-                          "--out /out --password-file /pw", cmds[0])
+            self.assertIn("python /dg/export.py db2 D1 --host db2 --user db2inst1 --database LFCDB --password-file "
+                          "/pw --tables ORDERS --out /out", cmds[0])
             self.assertTrue(os.path.isfile(os.path.join(w, "snap", "ORDERS", "db21.D1", "ORDERS.csv")))
 
     def test_history_reads_lfc_audit_and_orders_by_its_lsn(self):
@@ -455,13 +513,13 @@ class Informix(unittest.TestCase):
             s = parse("--engine", "informix", "--silver", "merge")
             self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))
             vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
-            v = SimpleNamespace(s=s, r=SimpleNamespace(_cache=lambda: "podman run {how}", box=source.BOXES["informix"]),
-                                go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
+            v = SimpleNamespace(s=s, r=run_of("informix"), go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
                                 tables=["customers", "orders"],
                                 destp={1: "informix1.informix"}, file=lambda n: os.path.join(w, n))
             vm.export_csv(v)
-            self.assertIn("python /dg/export.py informix d1 --host ifx --user informix --server informix --tables "
-                          "customers,orders --out /out --password-file /pw", cmds[0])
+            self.assertIn("python /dg/export.py informix d1 --host ifx --user informix --server informix "
+                          "--password-file /pw --tables customers,orders --out /out", cmds[0])
+            self.assertNotIn("--sessions", cmds[0])   # fill.py's own
             self.assertIn("-v /h/snap/1:/out:Z", cmds[0])
             self.assertTrue(os.path.isfile(os.path.join(w, "snap", "orders", "informix1.informix", "orders.csv")))
 

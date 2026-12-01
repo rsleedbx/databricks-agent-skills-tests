@@ -75,7 +75,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - cockroachdb: EXPORT INTO PARQUET, no AS OF
   - yugabytedb: COPY ... CSV
   - postgres: COPY ... CSV after the slot's LSN
-  - mysql: SELECT ... INTO OUTFILE a table at a time, after the binlog position
+  - mysql: export.py (pymysql) after the binlog position, nothing writing
   - sqlserver: export.py (mssql-python) after the log's last LSN
   - oracle: export.py (python-oracledb) after the SCN
   - db2: export.py (ibm-db) after the ASN capture's synch point
