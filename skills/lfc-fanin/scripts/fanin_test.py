@@ -107,8 +107,8 @@ def fanin_round(source: str, source_type: str, schema: str, rnd: int) -> dict:
     w = WorkspaceClient(profile=profile)
     name, fan = names(source, schema)
     env, log, bundle, t0 = bundle_env(name, schema, fan, source_type), res / f"{source}-fanin.log", HERE.parent / "bundle", time.time()
-    deployed = rnd != 1 or run(["databricks", "bundle", "deploy", "-p", profile], log, bundle, env) == 0
-    ran = deployed and run(["databricks", "bundle", "run", "fanin_job", "-p", profile], log, bundle, env) == 0
+    deployed = rnd != 1 or run(["databricks", "bundle", "deploy", "-t", "test", "-p", profile], log, bundle, env) == 0
+    ran = deployed and run(["databricks", "bundle", "run", "fanin_job", "-t", "test", "-p", profile], log, bundle, env) == 0
     # a failed run fails the round: wait_job alone could read the previous round's run
     st = wait_job(w, name) if ran else ("not deployed" if not deployed else "bundle run failed")
     sys.path.insert(0, str(HERE.parent.parent / "lfc-change-source" / "scripts"))
@@ -189,8 +189,12 @@ def fanin_cleanup(source: str, source_type: str, schema: str) -> list[str]:
     from lfc_rest import Rest, uc
     name, fan = names(source, schema)
     env, log, done = bundle_env(name, schema, fan, source_type), results_dir() / f"{source}-fanin.log", []
-    rc = run(["databricks", "bundle", "destroy", "--auto-approve", "-p", os.environ["PROFILE"]], log, HERE.parent / "bundle", env)
+    # target test: each fan-in its own state (root_path by its name), so this removes this run's job only
+    rc = run(["databricks", "bundle", "destroy", "-t", "test", "--auto-approve", "-p", os.environ["PROFILE"]], log,
+             HERE.parent / "bundle", env)
     done.append(f"bundle destroy ({name}'s job): exit {rc}")
+    if os.environ.get("FANIN_SCHEMA"):   # a schema of the caller's: not this run's to drop
+        return done + [f"schema {fan} left (FANIN_SCHEMA)"]
     try:
         uc.delete_schema(Rest.connect(os.environ["PROFILE"]), f"{os.environ['CATALOG']}.{fan}")
         done.append(f"schema {fan} dropped")
