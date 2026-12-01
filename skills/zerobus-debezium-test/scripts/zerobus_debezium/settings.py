@@ -176,8 +176,8 @@ def check(s: Settings) -> str:
         return "APP: mautic on mysql only so far"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
-    if s.pipes > 1 and s.rounds != "0":
-        return "PIPES>1: ROUNDS=0 only so far"
+    if s.pipes > 1 and s.rounds != "0" and not (s.silver == "merge" and s.split):
+        return "PIPES>1: ROUNDS=0, or SILVER=merge with SPLIT=1 (python -m zerobus_debezium.vm), only so far"
     if s.silver not in ("pipeline", "merge", "composite"):
         return "SILVER: pipeline or merge"
     if s.split and not (s.silver == "merge" and s.pipes > 1):

@@ -69,9 +69,10 @@ class Names:
     def snapshot_schema(self, i: int) -> str:
         return f"{self.schema}_snap{i}"
 
-    def silver_schema(self, i: int) -> str:
-        """Source i's silver (lfc_log_silver): its tables, their history, schema_drift and the round state."""
-        return f"{self.schema}_silver{i}"
+    def silver_schema(self, i: int, shard: int | None = None) -> str:
+        """Source i's silver (lfc_log_silver): its tables, their history, schema_drift and the round state; PIPES=K
+        with SPLIT=1 (python -m zerobus_debezium.vm): shard k's, the tables of crc32(name) % K == k."""
+        return f"{self.schema}_silver{i}" + ("" if shard is None else f"_s{shard}")
 
     def split_schema(self, k: int) -> str:
         """SPLIT: merge job k's silver schema."""
@@ -117,7 +118,7 @@ def patterns(prefix: str) -> dict[str, re.Pattern]:
         "container": rf"{p}-({src}|debezium[0-9]*|sq|[a-z]+-web[0-9]+)-{E}(-s[0-9]+)?",
         "network": rf"{p}-{src}-dbz-{E}",   # (the prefix in each: a shared VM has other users' runs)
         "host_dir": rf"/tmp/dbz-{p}-{src}-{E}",
-        "schema": rf"{p}_{src}_[a-z0-9]+_dbz_{E}(_snap[0-9]+|_s[0-9]+|_silver[0-9]+)?",
+        "schema": rf"{p}_{src}_[a-z0-9]+_dbz_{E}(_snap[0-9]+|_s[0-9]+|_silver[0-9]+(_s[0-9]+)?)?",
         "principal": rf"{p}-zerobus-dbz-{E}",
         "connection": rf"{p}-{src}-dbz-{E}",
         "folder": rf"/Users/[^/]+/{src}_dbz_{E}",

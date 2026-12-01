@@ -2,11 +2,15 @@
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
 the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
 remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far; the other engines and modes still run
-through the shell.
+through the shell. CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name)
+% K == k, each its own changefeed from T, started one at a time (each polls before the next starts). --pipes K
+--split: silver over K schemas a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own
+FlowThrough step, the K at once; the checkpoint too (zerobus_debezium.layout).
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge \\
-        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
+        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] [--dbz-shards K] \\
+        [--pipes K --split] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
         [--snap remote_query [--no-before]]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
@@ -105,7 +109,7 @@ from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
-from zerobus_debezium import audit, destination, engines, names, settings, source  # noqa: E402
+from zerobus_debezium import audit, destination, engines, layout, names, settings, source  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -239,8 +243,9 @@ def refuse(s: settings.Settings) -> str:
                      (s.schema_via == ("volume" if s.engine in SCHEMA_MODEL else "connection"),
                       "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else "--schema-via connection"),
                      (s.rounds in ("3", "5"), "--rounds 3|5"),
-                     (s.phase == 3, "--phase 3"), (s.pipes == 1 and not s.split, "one merge job (PIPES=1, no SPLIT)"),
-                     (s.dbz_shards == 1 and not s.placement, "one Debezium Server per source"),
+                     (s.phase == 3, "--phase 3"),
+                     (s.pipes == 1 or s.split, "PIPES=K with SPLIT=1 (FlowThrough keeps a schema's state in one table)"),
+                     (not s.placement, "no PLACEMENT (composite)"),
                      (not s.app and not s.mix and s.plan == "none", "a model's tables (no APP, MIX, PLAN)"),
                      (s.vm_ip and not s.lima, "--vm-ip (a VM; Lima's laptop can't be reached from serverless)"),
                      (not s.sp_client_id, "a principal of the run's own"), (not s.round_hook, "no --round-hook command (a caller passes main a round_hook function)")):
@@ -620,8 +625,9 @@ def start_producers(v: Vm, client_id: str) -> None:
     pre = names.SHORT[s.engine]
     if s.engine == "informix":
         informix_image(v)
-    for db in v.dbs:
-        name = n.producer(db.i)
+    for db, k, part in ((db, k, part) for db in v.dbs for k, part in layout.split(v.tables, s.dbz_shards).items()):
+        pk = "" if s.dbz_shards == 1 else f"-s{k}"   # DBZ_SHARDS: server k, the tables of shard k (layout)
+        name = n.producer(db.i, None if s.dbz_shards == 1 else k)
         if s.engine == "cockroachdb":
             conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
                     "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
@@ -637,8 +643,8 @@ def start_producers(v: Vm, client_id: str) -> None:
             user, port = LOGIN[s.engine]
             conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@",
                     **({"sslmode": "require"} if s.engine == "yugabytedb" else {})}   # YugabyteDB runs --secure
-        tables = e.include(db.schema, v.tables, db.database)   # Informix: database.owner.table
-        props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus", heartbeat_ms=None,
+        tables = e.include(db.schema, part, db.database)   # Informix: database.owner.table
+        props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus{pk}", heartbeat_ms=None,
                                     tables=tables, topic_prefix=f"{pre}{db.i}")
         props.update({"debezium.source.task.management.timeout.ms": str(s.dbz_start_timeout_ms),
                       "debezium.source.extended.headers.enabled": "false"})
@@ -649,12 +655,12 @@ def start_producers(v: Vm, client_id: str) -> None:
         props.update(engines.sink_properties(destination.endpoint(v.api), v.api.host, client_id, "@ZB_SECRET@",
                                              f"{s.catalog}.{n.schema}.cdc_log", max_record_bytes=10000000))
         text = engines.render(props) + "".join(x + "\n" for x in s.dbz_extra.splitlines() if x.strip())
-        tpl = f"{v.rd}/src{db.i}.template.properties"
+        tpl = f"{v.rd}/src{db.i}{pk}.template.properties"
         v.go(f"umask 077; cat > {tpl}", text)
         spec = Spec(name, f"{s.catalog}.{n.schema}.cdc_log", tuple(tables.split(",")))
         d = DebeziumServer(spec,
                            v.go, v.rd, tpl, s.dbz_image, n.network, podman=v.P, wait_s=s.dbz_start_wait,
-                           folder=f"{v.rd}/src{db.i}", seq=e.seq,
+                           folder=f"{v.rd}/src{db.i}{pk}", seq=e.seq,
                            ready="POLLING_TASKS" if s.engine == "cockroachdb" else None,
                            secrets={"@ZB_SECRET@": f"{v.rd}/zb.secret",
                                     **({"@SRC_PW@": f"{v.rd}/src.pw"} if s.engine != "cockroachdb" else {})})
@@ -662,7 +668,7 @@ def start_producers(v: Vm, client_id: str) -> None:
         try:
             d.start()
         except (RuntimeError, TimeoutError) as x:
-            raise Stop(f"Debezium start for {db.database} failed: {x}") from None
+            raise Stop(f"Debezium start for {db.database}{pk} failed: {x}") from None
     if s.engine == "mysql":   # T: the binlog position now, at or after where each began; nothing written since
         for db in v.dbs:
             try:
@@ -1057,8 +1063,40 @@ def schema_tables(v: Vm) -> list:
         return yaml.safe_load(f)["tables"]
 
 
-def silver_of(v: Vm, i: int) -> str:
-    return destination.q(v.s.catalog, v.n.silver_schema(i))
+def silver_of(v: Vm, i: int, t: str | None = None) -> str:
+    """Source i's silver schema, quoted; with PIPES=K and SPLIT=1, table t's shard's (layout)."""
+    k = layout.silver_shards(v.s)
+    return destination.q(v.s.catalog, v.n.silver_schema(i, None if k == 1 else layout.shard_of(t, k)))
+
+
+def silver_parts(v: Vm) -> dict:
+    """{shard: its tables} of silver (one shard but with PIPES=K and SPLIT=1), by the schema's names."""
+    return layout.split([t["name"] for t in schema_tables(v)], layout.silver_shards(v.s))
+
+
+def silver_schemas(v: Vm) -> list:
+    """Every silver schema the run makes (unquoted): a source's, or each of its shards' (--cleanup: every shard
+    PIPES allows, as the tables aren't known)."""
+    k = layout.silver_shards(v.s)
+    if k == 1:
+        return [v.n.silver_schema(i) for i in range(1, v.s.nsrc + 1)]
+    try:
+        parts = list(silver_parts(v)) if v.tables else range(k)
+    except OSError:   # stopped before the schema came: every shard (cleanup drops what isn't there quietly)
+        parts = range(k)
+    return [v.n.silver_schema(i, p) for i in range(1, v.s.nsrc + 1) for p in parts]
+
+
+def shards(v: Vm, fn) -> list:
+    """fn(shard, its tables) for each silver shard, the shards at once (each a FlowThrough step of its own schema):
+    their results in shard order; the first error raised once all have ended."""
+    parts = silver_parts(v)
+    if len(parts) == 1:
+        return [fn(*next(iter(parts.items())))]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(len(parts)) as ex:
+        futs = [ex.submit(tracing.child(fn), k, ts) for k, ts in parts.items()]
+    return [f.result() for f in futs]
 
 
 def sources(v: Vm, i: int) -> dict:
@@ -1141,7 +1179,7 @@ def union_views(v: Vm) -> None:
         names = ", ".join(f"`{c}`" for c in cs)
         for name, frm, more in [(t, t, "")] + ([(f"{t}{v.hs}", f"{t}_history", ", __START_AT, __END_AT")]
                                               if t in keyed else []):
-            parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i)}.`{frm}`"
+            parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]
             v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
     v.view_cols = cols
@@ -1159,17 +1197,24 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
         feed_moved(v, tos)
         for db in v.dbs:
-            sch, srcs, to = silver_of(v, db.i), sources(v, db.i), tos[db.i]
-            if db.i not in v.last_to:   # its first round
-                v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i} (lfc_log_silver; "
-                         f"zerobus_debezium.vm run {v.n.epoch})'")
-            v.ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
+            every, to, first = sources(v, db.i), tos[db.i], db.i not in v.last_to
+
+            def part(k, names, db=db, every=every, to=to, first=first):   # a shard's step (one, without SPLIT)
+                sch, srcs = silver_of(v, db.i, names[0]), {t: every[t] for t in names}
+                if first:
+                    v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i}"
+                             f"{'' if len(silver_parts(v)) == 1 else f', shard {k}'} (lfc_log_silver; "
+                             f"zerobus_debezium.vm run {v.n.epoch})'")
+                ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
+                mine = [t for t in refresh or [] if t in srcs]
+                if mine:
+                    prev = flowthrough.load(v.wh, sch)
+                    keyed = {t: silver.keyed(srcs[t]) for t in mine}   # a keyless one by its whole row (--before)
+                    silver.build(v.wh, {t: silver.Table(x, "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
+                                        for t, x in keyed.items() if x.keys}, sch, to)
+                return ran
+            v.ran = shards(v, part)
             v.last_to[db.i] = to
-            if refresh:
-                prev = flowthrough.load(v.wh, sch)
-                keyed = {t: silver.keyed(srcs[t]) for t in refresh}   # a keyless one by its whole row (--before)
-                silver.build(v.wh, {t: silver.Table(k, "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
-                                    for t, k in keyed.items() if k.keys}, sch, to)
         union_views(v)
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
@@ -1366,7 +1411,7 @@ def history(v: Vm, t: str) -> None:
 
 def drift_rows(v: Vm, t: str, i: int) -> list[str]:
     try:
-        return [r[0] for r in v.q(f"SELECT CONCAT(kind, ':', col) FROM {silver_of(v, i)}.schema_drift WHERE tbl = '{t}' "
+        return [r[0] for r in v.q(f"SELECT CONCAT(kind, ':', col) FROM {silver_of(v, i, t)}.schema_drift WHERE tbl = '{t}' "
                                   f"AND _source = '{v.destp[i]}' ORDER BY 1")]
     except (RuntimeError, OSError):
         return []
@@ -1547,9 +1592,14 @@ def checkpoint(v: Vm) -> None:
     left, made, trimmed = 0, 0, 0
     try:
         for db in v.dbs:
-            sch, srcs, to = silver_of(v, db.i), sources(v, db.i), v.last_to[db.i]
-            got = flowthrough.checkpoint(v.wh, sch, srcs, to, sch, keyed, trim=True, extra=v.extra[db.i])
-            made, trimmed = made + got["tables"], trimmed + got["trimmed"]
+            srcs, to = sources(v, db.i), v.last_to[db.i]
+
+            def part(k, names, db=db, srcs=srcs, to=to):   # a shard's tables, from its own schema
+                sch, mine = silver_of(v, db.i, names[0]), [t for t in keyed if t in names]
+                return flowthrough.checkpoint(v.wh, sch, {t: srcs[t] for t in names}, to, sch, mine, trim=True,
+                                              extra=v.extra[db.i]) if mine else {"tables": 0, "trimmed": 0}
+            for got in shards(v, part):
+                made, trimmed = made + got["tables"], trimmed + got["trimmed"]
             for t in keyed:
                 left += int(v.one(f"SELECT COUNT(*) FROM {srcs[t].fq} WHERE destination = '{srcs[t].destination}' AND "
                                   f"operation <> 'resolved' AND {v.seqx} <= {lit(v, to.value)}") or 0)
@@ -1721,9 +1771,8 @@ def cleanup(v: Vm) -> None:
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
                      ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
-                     ("schemas", lambda: [uc.delete_schema(v.api, f"{v.s.catalog}.{x}") for x in
-                                          [n.schema, *v.snap_schemas, *(n.silver_schema(i)
-                                                                        for i in range(1, v.s.nsrc + 1))]])):
+                     *((f"schema {x}", lambda x=x: uc.delete_schema(v.api, f"{v.s.catalog}.{x}")) for x in
+                       [n.schema, *v.snap_schemas, *silver_schemas(v)])):   # each its own: one missing, the rest go
         try:
             fn()
         except Exception as x:  # noqa: BLE001 -- the rest are still removed
@@ -1759,9 +1808,12 @@ def report(v: Vm) -> str:
              f"- Sources: {s.nsrc} database(s) on the one host, merged by silver; bronze shared; schema drift: "
              f"{s.on_drift}",
              f"- Model: {s.model} at SF {s.sf}, filled by lfc-source-datagen's fill.py; gold: {v.gold or 'none'}",
-             f"- Debezium: {s.dbz_image}, {feed}",
-             "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source, views "
-             "with _source in the run's schema)" + ("; round 5 ends with a checkpoint and a trim of the log"
+             f"- Debezium: {s.dbz_image}, {feed}"
+             + (f"; {s.dbz_shards} servers a source (the tables of crc32(name) % {s.dbz_shards})"
+                if s.dbz_shards > 1 else ""),
+             "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source"
+             + (f", split over {s.pipes} by crc32(name) % {s.pipes}, each its own step at once" if s.split else "")
+             + ", views with _source in the run's schema)" + ("; round 5 ends with a checkpoint and a trim of the log"
                                                      if s.rounds == "5" else f"; {s.rounds} rounds"),
              "", f"Created in Databricks ({'kept, --keep' if s.keep else 'removed at the end of the run'}):",
              *v.links, "", "| Claim | Result | Observation |", "|---|---|---|", *v.results]

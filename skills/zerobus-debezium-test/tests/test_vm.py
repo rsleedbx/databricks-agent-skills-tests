@@ -59,6 +59,13 @@ class Refuse(unittest.TestCase):
         self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
 
+    def test_shards_of_producers_and_of_silver_run(self):
+        crdb = ("--engine", "cockroachdb", "--silver", "merge")
+        self.assertEqual(vm.refuse(parse(*crdb, "--dbz-shards", "3")), "")
+        self.assertEqual(vm.refuse(parse(*crdb, "--pipes", "2", "--split")), "")
+        self.assertIn("DBZ_SHARDS", vm.refuse(parse("--engine", "postgres", "--silver", "merge", "--snap",
+                                                    "remote_query", "--dbz-shards", "2")))
+
     def test_mysql_with_remote_query_runs_its_schema_through_the_connection(self):
         rq = parse("--engine", "mysql", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(vm.refuse(rq), "")
@@ -279,7 +286,7 @@ class Secrets(unittest.TestCase):
                            secrets={"bad": "/x"}).start()
 
 
-def fake_vm(work, nsrc=1, engine="cockroachdb"):
+def fake_vm(work, nsrc=1, engine="cockroachdb", args=()):
     """What the silver steps read of a run: its files, names, sources and a warehouse that records its SQL."""
     from types import SimpleNamespace
     from zerobus_debezium import names
@@ -297,8 +304,8 @@ def fake_vm(work, nsrc=1, engine="cockroachdb"):
     wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
     e, seqx, replay = vm.ordering(engine)
     v = SimpleNamespace(
-        s=parse("--engine", engine, "--silver", "merge"), n=names.of("rlee", engine, "shop", 1764400000),
-        e=e, seqx=seqx, replay=replay, destp=destp,
+        s=parse("--engine", engine, "--silver", "merge", *args), n=names.of("rlee", engine, "shop", 1764400000),
+        e=e, seqx=seqx, replay=replay, destp=destp, tables=["customers", "notes"],
         moved={}, view_cols=None, hs="_history",
         log_table="`c`.rlee_crdb_shop_dbz_1764400000.cdc_log", T="`c`.rlee_crdb_shop_dbz_1764400000", wh=wh,
         dbs=[SimpleNamespace(i=i, t_ns=1764400000123456789) for i in range(1, nsrc + 1)],
@@ -378,6 +385,41 @@ class Silver(unittest.TestCase):
             self.assertEqual(len(seen), 3)   # customers, its history, notes (keyless: no history)
             vm.union_views(v)
             self.assertEqual(len(seen), 3)
+
+
+class Shards(unittest.TestCase):
+    def test_the_shells_rule_each_shard_with_a_table(self):
+        from canonical_sql import shard_of
+        from zerobus_debezium import layout
+        tables = ["customers", "orders", "visits", "notes", "items"]
+        got = layout.split(tables, 3)
+        self.assertEqual(sorted(t for ts in got.values() for t in ts), sorted(tables))
+        self.assertTrue(all(ts and all(shard_of(t, 3) == k for t in ts) for k, ts in got.items()))
+        self.assertEqual(layout.split(tables, 1), {0: tables})
+        self.assertEqual(list(layout.split(["customers"], 4)), [shard_of("customers", 4)])   # no empty shard
+
+    def test_silver_split_reads_each_table_from_its_shards_schema(self):
+        from canonical_sql import shard_of
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2, args=("--pipes", "2", "--split", "--nsrc", "2"))
+            k = {t: shard_of(t, 2) for t in ("customers", "notes")}
+            self.assertEqual(vm.silver_of(v, 2, "customers"),
+                             f"`c`.`rlee_crdb_shop_dbz_1764400000_silver2_s{k['customers']}`")
+            vm.union_views(v)
+            notes = next(q for q in seen if "VIEW `c`.rlee_crdb_shop_dbz_1764400000.`notes`" in q)
+            self.assertIn(f"FROM `c`.`rlee_crdb_shop_dbz_1764400000_silver1_s{k['notes']}`.`notes`", notes)
+            self.assertEqual(sorted(vm.silver_schemas(v)), sorted(f"rlee_crdb_shop_dbz_1764400000_silver{i}_s{x}"
+                                                                 for i in (1, 2) for x in set(k.values())))
+            ran = vm.shards(v, lambda shard, names: (shard, names))   # each shard its tables, in shard order
+            self.assertEqual(ran, sorted((x, [t for t in k if k[t] == x]) for x in set(k.values())))
+        v.tables = []   # --cleanup: the tables aren't known, so every shard PIPES allows
+        self.assertEqual(len(vm.silver_schemas(v)), 4)   # 2 sources x 2
+
+    def test_one_silver_schema_a_source_without_split(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w)
+            self.assertEqual(vm.silver_of(v, 1, "notes"), "`c`.`rlee_crdb_shop_dbz_1764400000_silver1`")
+            self.assertEqual(vm.silver_schemas(v), ["rlee_crdb_shop_dbz_1764400000_silver1"])
 
 
 class Cleanup(unittest.TestCase):
