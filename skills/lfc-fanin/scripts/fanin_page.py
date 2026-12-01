@@ -28,6 +28,7 @@ def your_side(src: str) -> tuple[str, str]:
     else debezium-zerobus.sh. (what keeps the run, the command)."""
     from pathlib import Path
 
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # python -I leaves the script's folder out
     import fanin_test
     skills = Path(__file__).resolve().parent.parent.parent
     eng = fanin_test.vm_engine(src, skills)
