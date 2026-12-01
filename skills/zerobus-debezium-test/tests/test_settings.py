@@ -48,10 +48,14 @@ class Defaults(unittest.TestCase):
 class Refusals(unittest.TestCase):
     def test_dropped_modes_are_named(self):
         for flag, value in (("--bronze", "per-table"), ("--bronze", "fanout"), ("--snap", "qbc"),
-                            ("--on-drift", "fail"), ("--fks", "0"), ("--phase", "1")):
+                            ("--on-drift", "fail"), ("--fks", "0")):
             why = settings.check(parse(flag, value))
             self.assertIn("dropped", why, flag)
             self.assertIn(value, why, flag)
+
+    def test_phases(self):
+        self.assertEqual(settings.check(parse("--phase", "1")), "")
+        self.assertIn("PHASE", settings.check(parse("--phase", "4")))
 
     def test_the_shells_combinations(self):
         refused = [

@@ -5,7 +5,7 @@ command-line flags, and the combinations a run refuses before it creates anythin
     why = settings.check(s)   # "" or the reason (the caller prints it and exits 2)
 
 Every mode here has a recorded run. The modes without one are refused by name: BRONZE=per-table, BRONZE=fanout
-outside a placement, SNAP=qbc (the workspace route has it), ON_DRIFT=fail, FKS=0, PHASE=1.
+outside a placement, SNAP=qbc (the workspace route has it), ON_DRIFT=fail, FKS=0.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ SNAPS = ("files", "object_store", "remote_query", "qbc")
 VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver", "oracle", "yugabytedb")
 # the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
 VM_RUNS = VM_ENGINES + ("informix", "db2")
-DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
+DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",)}
 
 
 @dataclass(frozen=True)
@@ -174,6 +174,8 @@ def check(s: Settings) -> str:
         return "NSRC: 1 or more"
     if s.app and (s.app != "mautic" or s.engine != "mysql"):
         return "APP: mautic on mysql only so far"
+    if s.phase not in (1, 2, 3):
+        return "PHASE: 1 (bronze), 2 (silver) or 3 (gold and every round)"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
     if s.pipes > 1 and s.rounds != "0" and not (s.silver == "merge" and s.split):

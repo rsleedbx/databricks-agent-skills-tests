@@ -1,16 +1,17 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
 the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
-remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far; the other engines and modes still run
-through the shell. CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name)
-% K == k, each its own changefeed from T, started one at a time (each polls before the next starts). --pipes K
---split: silver over K schemas a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own
-FlowThrough step, the K at once; the checkpoint too (zerobus_debezium.layout).
+remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far; --rounds 0, --phase 1 and 2, --mix and
+--round-hook as the shell (zerobus_debezium.modes); APP, PLAN and the other silver modes still run through the shell.
+CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
+changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
+a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
+the checkpoint too (zerobus_debezium.layout).
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge \\
-        [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] [--dbz-shards K] \\
-        [--pipes K --split] \\
+        [--rounds 0|3|5] [--phase 1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
+        [--dbz-shards K] [--pipes K --split] [--round-hook module:function | --round-hook '<command>'] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
         [--snap remote_query [--no-before]]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
@@ -109,7 +110,7 @@ from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
-from zerobus_debezium import audit, destination, engines, layout, names, settings, source  # noqa: E402
+from zerobus_debezium import audit, destination, engines, layout, modes, names, settings, source  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -242,13 +243,12 @@ def refuse(s: settings.Settings) -> str:
     for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus", "--sink zerobus"),
                      (s.schema_via == ("volume" if s.engine in SCHEMA_MODEL else "connection"),
                       "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else "--schema-via connection"),
-                     (s.rounds in ("3", "5"), "--rounds 3|5"),
-                     (s.phase == 3, "--phase 3"),
+                     (s.rounds in ("0", "3", "5"), "--rounds 0|3|5"),
                      (s.pipes == 1 or s.split, "PIPES=K with SPLIT=1 (FlowThrough keeps a schema's state in one table)"),
                      (not s.placement, "no PLACEMENT (composite)"),
-                     (not s.app and not s.mix and s.plan == "none", "a model's tables (no APP, MIX, PLAN)"),
+                     (not s.app and s.plan == "none", "a model's tables (no APP, PLAN)"),
                      (s.vm_ip and not s.lima, "--vm-ip (a VM; Lima's laptop can't be reached from serverless)"),
-                     (not s.sp_client_id, "a principal of the run's own"), (not s.round_hook, "no --round-hook command (a caller passes main a round_hook function)")):
+                     (not s.sp_client_id, "a principal of the run's own")):
         if not ok:
             return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
     return ""
@@ -319,7 +319,12 @@ class Vm:
         self.e, self.seqx, self.replay = ordering(s.engine)
         self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
-        self.model_yaml = self._model()
+        self.model_yaml = modes.mix_model(s.mix, work) if s.mix else self._model()
+        if s.engine in modes.NO_BOOLEAN:
+            self.model_yaml, nb = modes.no_boolean(self.model_yaml, os.path.join(work, "model-nobool.yaml"))
+            if nb:
+                log(f"model {s.model}: {nb} boolean column(s) as SMALLINT 0/1 ({s.engine}: Debezium can't capture "
+                    f"BOOLEAN)")
         if s.engine == "oracle":
             self.model_yaml = bounded(self.model_yaml, os.path.join(work, "model.yaml"))
         gf = os.path.join(MODELS, f"{s.model}-gold.sql")
@@ -1453,10 +1458,12 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
 
 def silver_rounds(v: Vm) -> None:
     """Silver's first run, then rounds 2 to 5 with their checks (the shell's order), a trace each (--trace)."""
-    steps = [("round-1", silver_round1), ("round-2", silver_round2), ("round-3", silver_round3)]
-    steps += [("move", move)] if v.s.move else []
-    steps += [("round-4", round4), ("round-5", round5), ("checkpoint-6", lambda v: getattr(v, "round5_done", False) and checkpoint(v))] \
-        if v.s.rounds == "5" else []
+    steps = [("round-1", silver_round1), ("round-2", silver_round2)]
+    if v.s.phase >= 3:   # --phase 2: silver and round 2, no gold
+        steps += [("round-3", silver_round3)] + ([("move", move)] if v.s.move else [])
+        steps += [("round-4", round4), ("round-5", round5),
+                  ("checkpoint-6", lambda v: getattr(v, "round5_done", False) and checkpoint(v))] \
+            if v.s.rounds == "5" else []
     for name, fn in steps:
         with round_trace(v, name):
             fn(v)
@@ -1815,29 +1822,48 @@ def report(v: Vm) -> str:
                 if s.dbz_shards > 1 else ""),
              "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source"
              + (f", split over {s.pipes} by crc32(name) % {s.pipes}, each its own step at once" if s.split else "")
-             + ", views with _source in the run's schema)" + ("; round 5 ends with a checkpoint and a trim of the log"
-                                                     if s.rounds == "5" else f"; {s.rounds} rounds"),
+             + ", views with _source in the run's schema)" + (
+                 "; none (--phase 1: bronze only)" if s.phase == 1 else
+                 "; no changes (--rounds 0): every table at T, then a round with nothing new" if s.rounds == "0" else
+                 "; rounds 1 and 2 (--phase 2: no gold)" if s.phase == 2 else
+                 "; round 5 ends with a checkpoint and a trim of the log" if s.rounds == "5" else
+                 f"; {s.rounds} rounds"),
              "", f"Created in Databricks ({'kept, --keep' if s.keep else 'removed at the end of the run'}):",
              *v.links, "", "| Claim | Result | Observation |", "|---|---|---|", *v.results]
     return "\n".join(lines) + "\n"
 
 
 def run(v: Vm) -> None:
+    """The run's parts its settings take (modes.steps: --rounds 0, --phase 1 and 2 leave some out)."""
+    do = modes.steps(v.s)
     with round_trace(v, "setup"):
         v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
         free_port(v)
         make_source(v)
-        export_snapshot(v)
+        if do["snapshot"]:
+            export_snapshot(v)
         client = make_destination(v)
         start_producers(v, client)
-        if exports_later(v):
+        if do["snapshot"] and exports_later(v):
             export_csv(v)
-        round1(v)
-        snapshot_phase(v)
-        v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
-        prepare_gold(v)
-        trace(v, "1-at-T")
-    silver_rounds(v)
+        if do["round1"]:
+            round1(v)
+        if do["snapshot"]:
+            snapshot_phase(v)
+            v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
+            if do["gold"]:
+                prepare_gold(v)
+            trace(v, "1-at-T")
+    if do["rounds"]:
+        silver_rounds(v)
+    if do["scale"]:
+        with round_trace(v, "scale"):
+            modes.scale(v, run_silver, schema_tables(v))
+    if do["producers"]:
+        with round_trace(v, "producers"):
+            if not do["scale"]:
+                time.sleep(60)   # --rounds 0 --phase 1: the producers only, a minute after they start
+            modes.producers(v)
 
 
 def exports_later(v: Vm) -> bool:
@@ -1888,7 +1914,11 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
     work = tempfile.mkdtemp(prefix="dbz-vm-")
     os.chmod(work, 0o700)
     v = Vm(s, n, source.vm_run(s), api, wh, work, me)
-    v.round_hook = round_hook
+    try:
+        v.round_hook = round_hook or modes.hook_of(s.round_hook)
+    except (ImportError, ValueError) as x:
+        print(f"--round-hook {s.round_hook}: {x}", file=sys.stderr)
+        return 2
     if epoch:
         leftovers(v)
         cleanup(v)

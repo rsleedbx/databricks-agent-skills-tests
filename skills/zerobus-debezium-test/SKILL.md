@@ -78,7 +78,9 @@ SQL Server also runs through `python -m zerobus_debezium.vm --engine sqlserver -
 
 YugabyteDB runs through it too: `--engine yugabytedb --silver merge --snap remote_query --sink zerobus`. That is Debezium Server's PostgreSQL connector on the YugabyteDB slot, in place of the shell's Kafka Connect route: [references/yugabytedb.md](references/yugabytedb.md#debezium-server-through-zerobus_debeziumvm).
 
-A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.main(argv, round_hook=f)` calls `f(round, catalog, run schema)` after rounds 1 to 3, while the source and Debezium still run, and records what it returns as `round-hook-<n>` (lfc-fanin's `fanin_test.py` runs its bundle there). The shell's `ROUND_HOOK` command does the same for the other engines.
+A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.main(argv, round_hook=f)` calls `f(round, catalog, run schema)` after rounds 1 to 3, while the source and Debezium still run, and records what it returns as `round-hook-<n>` (lfc-fanin's `fanin_test.py` runs its bundle there). From the command line, `--round-hook module:function` names such a function, and `--round-hook '<command>'` runs a shell command with `ROUND`, `CATALOG` and `SCHEMA` set, as the shell's `ROUND_HOOK`.
+
+The vm route also takes the shell's `--rounds 0` (every table at T, a round with nothing new, the producers streaming), `--phase 1` (bronze only) and `--phase 2` (silver, rounds 1 and 2, no gold), and `--mix N` (mix-models.py's N tables). `APP=mautic` and `PLAN` still run through the shell.
 
 ### Many sources and models at once: `zerobus_debezium.matrix`
 
