@@ -260,8 +260,8 @@ def gtid(v) -> int:
 
 def app_round(v, n: int) -> bool:
     """app-changes-<n>: the app's traffic on every source, one after another (traffic.py on the host), then each
-    source's last transaction (the server's GTID right after its traffic) in bronze within --wait: the log read
-    through it (GTIDs are the one server's, in order, so any event at or past it says so)."""
+    source's last transaction (the server's GTID right after its traffic: its database's) among its own events in
+    bronze within --wait (each source its own producer, each at its own pace)."""
     want = {}
     for db in v.dbs:
         v.use(db.i)
@@ -272,17 +272,18 @@ def app_round(v, n: int) -> bool:
             v.observe(f"app-traffic-{n}-{db.i}", f"{db.database}: {'; '.join(out.splitlines())[:400]}")
         want[db.i] = gtid(v)
     v.use(1)
-    t0, got = time.time(), 0
+    t0, got, of = time.time(), {}, {v.destp[i].split(".")[0]: i for i in want}   # a source by its prefix
     while True:
-        got = int(v.one(f"SELECT COALESCE(MAX(CAST(regexp_extract(value:source:gtid::STRING, ':([0-9]+)$', 1) AS "
-                        f"BIGINT)), 0) FROM {v.log_table}") or 0)
-        if got >= max(want.values()) or time.time() - t0 >= v.s.wait:
+        got = {of[r[0]]: int(r[1] or 0) for r in v.q(
+            f"SELECT substring_index(destination, '.', 1), MAX(CAST(regexp_extract(value:source:gtid::STRING, "
+            f"':([0-9]+)$', 1) AS BIGINT)) FROM {v.log_table} GROUP BY 1") if r[0] in of}   # {source: newest GTID}
+        late = [i for i, g in want.items() if got.get(i, 0) < g]
+        if not late or time.time() - t0 >= v.s.wait:
             break
         time.sleep(10)
-    late = [f"{v.destp[i]} (GTID {g})" for i, g in want.items() if got < g]
     if late:
-        v.claim(f"app-changes-{n}", False, f"the last transaction of {', '.join(late)} isn't in bronze after "
-                                           f"{v.s.wait}s (the log has {got})")
+        v.claim(f"app-changes-{n}", False, "; ".join(f"{v.destp[i]}: the last transaction, GTID {want[i]}, isn't in "
+                                                     f"bronze after {v.s.wait}s (has {got.get(i, 0)})" for i in late))
         return False
     ops = ", ".join(f"{r[0]} {r[1]}" for r in v.q(f"SELECT operation, COUNT(*) FROM {v.log_table} GROUP BY 1 ORDER BY 1"))
     v.claim(f"app-changes-{n}", True, f"round {n} of {v.s.app}'s traffic on {v.s.nsrc} source(s): each source's "

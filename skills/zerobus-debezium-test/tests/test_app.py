@@ -97,6 +97,30 @@ class FkActions(unittest.TestCase):
             self.assertIs(vm.with_fk_actions(v, 1, {"a": 1})["a"], 1)   # logged by the other engines
 
 
+class Round(unittest.TestCase):
+    def fake(self, logged):
+        from types import SimpleNamespace
+        gt = iter(["g\nuuid:1-10\n", "g\nuuid:1-20\n"])   # the server's GTID after each source's traffic
+        claims = []
+        v = SimpleNamespace(
+            s=SimpleNamespace(app="mautic", wait=0, nsrc=2), dbs=[SimpleNamespace(i=1, database="m1"),
+                                                                 SimpleNamespace(i=2, database="m2")],
+            destp={1: "mysql1.m1", 2: "mysql2.m2"}, app_ports={1: 18101, 2: 18102}, apps=["w1", "w2"], rd="/r",
+            P="podman", log_table="t", log=lambda m: None, use=lambda i: None, observe=lambda *a: None,
+            go=lambda cmd, inp=None: "pixel: 20 hits, 0 failed\n", src=lambda q: next(gt),
+            q=lambda q: logged if "substring_index" in q else [("create", 5)],   # newest GTIDs; the ops
+            claim=lambda name, ok, text: claims.append((name, ok, text)))
+        return v, claims
+
+    def test_each_source_waits_for_its_own_last_transaction(self):
+        v, claims = self.fake([("mysql1", "10"), ("mysql2", "20")])
+        self.assertTrue(app.app_round(v, 1))
+        self.assertTrue(claims[0][1])
+        v, claims = self.fake([("mysql1", "9"), ("mysql2", "20")])   # source 2 ahead: source 1 is still behind
+        self.assertFalse(app.app_round(v, 1))
+        self.assertIn("mysql1.m1: the last transaction, GTID 10", claims[0][2])
+
+
 class Collector(unittest.TestCase):
     def test_rows_null_and_header(self):
         self.assertEqual(app.rows_of("a\tb\nx\tNULL\n\n"), [["x", None]])
