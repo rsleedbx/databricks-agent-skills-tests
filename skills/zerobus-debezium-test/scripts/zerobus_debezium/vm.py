@@ -1311,15 +1311,23 @@ def with_fk_actions(v: Vm, i: int, srcs: dict) -> dict:
     """MySQL: what a parent's delete does through its foreign keys (ON DELETE CASCADE, SET NULL) isn't in the binlog
     (InnoDB applies it below it, through 9.5), so silver derives it (lfc_log_silver fk): each child's source wrapped,
     its state before its changes its snapshot. The model's keys (an app's: collected); an appended child keeps its
-    inserts. Other engines log them."""
+    inserts; its state before its changes is the snapshot silver reads (a checkpoint once there is one). Other
+    engines log them."""
     if v.s.engine != "mysql":
         return srcs
     app = getattr(v, "appended", set())
     es = {c: e for c, e in fk.edges(v.model_tables, [t for t in srcs if t not in app]).items()}
     if not es:
         return srcs
-    snaps = {t: (f"SELECT * FROM {x['snapshot_table']}", x["position"]) for t, x in v.extra.get(i, {}).items()
-             if x.get("snapshot_table")}
+    prev = {}   # after the first round: each child's state, so a checkpoint is its start as it is silver's
+    if i in getattr(v, "last_to", {}):
+        for sch in {silver_of(v, i, t) for t in es}:
+            prev.update(flowthrough.load(v.wh, sch))
+    snaps = {}
+    for t in es:   # its snapshot as silver reads it (flowthrough.snapshot_of: a checkpoint's, else T's)
+        x = flowthrough.snapshot_of(prev, t, v.extra.get(i, {}))
+        if x.get("snapshot_table") and x.get("position") is not None:
+            snaps[t] = (f"SELECT * FROM {x['snapshot_table']}", x["position"])
     return fk.with_actions(srcs, es, snaps)
 
 

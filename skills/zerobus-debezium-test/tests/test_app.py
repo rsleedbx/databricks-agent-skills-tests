@@ -90,6 +90,14 @@ class FkActions(unittest.TestCase):
             from lfc_log_silver import silver
             self.assertEqual(silver.method_of(got["notes"], "shared"), ("merge", False))   # never in a group
             self.assertNotIsInstance(got["customers"], fk.WithFkActions)
+            from unittest import mock
+            ck = {"notes": ({"checkpoint": {"snapshot_table": "`c`.`ck`.`notes`", "kind": "binlog", "position": "77"}},
+                            0, 0.0)}
+            v.last_to = {1: None}   # after a round: its checkpoint is where the child's versions start
+            with mock.patch.object(vm.flowthrough, "load", return_value=ck):
+                at = vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"]
+            self.assertEqual((at._snapshot_sql, at._position.value), ("SELECT * FROM `c`.`ck`.`notes`", "77"))
+            del v.last_to
             with open(os.path.join(w, "schema.yaml"), "w") as f:
                 f.write(keyless)
             self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)   # no key
