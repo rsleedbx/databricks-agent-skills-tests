@@ -2,7 +2,7 @@
 
   engine   your side, zerobus-debezium-test (model tpch, kept): the database, the snapshot as of T in a Volume,
            Debezium Server with the Zerobus sink, the change log, and the skill's own silver checked against the
-           source. An engine zerobus_debezium.vm runs (settings.VM_ENGINES) runs there, in this process, with a
+           source. An engine in VIA_VM (of those zerobus_debezium.vm runs) runs there, in this process, with a
            round hook calling `round` after rounds 1 and 2 (ROUNDS); the others through debezium-zerobus.sh (PHASE=2),
            its ROUND_HOOK running `round`. Then both silver pipelines' update times, and that run's containers
            removed from the VM (their logs kept first when it failed).
@@ -44,6 +44,10 @@ TERMINAL = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
 # the skill's rounds the fan-in is held to: 1 and 2. Round 3 kills and restarts the producers, and the fan-in's
 # history keeps CockroachDB's replays as versions where the skill's leaves them out (SKILL.md, Limits)
 ROUNDS = (1, 2)
+# the engines whose fan-in runs on zerobus_debezium.vm's run (of settings.VM_RUNS); the rest through the shell until
+# the fan-in is checked live on vm's Volume for them (MySQL's foreign key actions and Informix's names and CSV snapshot
+# are read from what vm writes there, not what the shell does)
+VIA_VM = ("cockroachdb", "postgres")
 
 
 def results_dir() -> Path:
@@ -137,7 +141,8 @@ def vm_engine(source: str, skills: Path) -> str:
     Importing vm first puts its sibling skills' packages ahead of any installed copy, for what imports them later."""
     sys.path.insert(0, str(skills / "zerobus-debezium-test" / "scripts"))
     from zerobus_debezium import names, settings, vm  # noqa: F401
-    return next((e for e, short in names.SHORT.items() if short == source and e in settings.VM_ENGINES), "")
+    return next((e for e, short in names.SHORT.items()
+                 if short == source and e in settings.VM_RUNS and e in VIA_VM), "")
 
 
 def vm_args(eng: str, out: Path) -> list[str]:
