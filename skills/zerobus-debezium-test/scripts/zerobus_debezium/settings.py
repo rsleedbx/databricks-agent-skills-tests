@@ -5,7 +5,7 @@ command-line flags, and the combinations a run refuses before it creates anythin
     why = settings.check(s)   # "" or the reason (the caller prints it and exits 2)
 
 Every mode here has a recorded run. The modes without one are refused by name: BRONZE=per-table, BRONZE=fanout
-outside a placement, SNAP=qbc (the workspace route has it), ON_DRIFT=fail, FKS=0.
+outside a placement, ON_DRIFT=fail, FKS=0.
 """
 from __future__ import annotations
 
@@ -35,11 +35,15 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # through an external volume (lfc_change_source.snapshot: volume and object_store); remote_query: each table read once
 # through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
 SNAPS = ("files", "object_store", "remote_query", "qbc")
+# the snapshots read after the change capture starts (a replay read: each key's last change wins over it), so before
+# images are on by default and the schema comes through the connection they read through
+REPLAY_SNAPS = ("remote_query", "qbc")
+QBC_ENGINES = ("postgres",)   # SNAP=qbc (a query-based pipeline through the run's UC connection), so far
 # the engines with SNAP=remote_query and before images (BEFORE), so far (python -m zerobus_debezium.vm)
 VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver", "oracle", "yugabytedb")
 # the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
 VM_RUNS = VM_ENGINES + ("informix", "db2")
-DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",)}
+DROPPED = {"bronze": ("per-table", "fanout"), "on_drift": ("fail",), "fks": ("0",)}
 
 
 @dataclass(frozen=True)
@@ -80,7 +84,7 @@ class Settings:
     drop_fields: str = DROP_FIELDS
     # the events carry the row before each update and delete (CockroachDB's include.diff, PostgreSQL's REPLICA
     # IDENTITY FULL on every table, MySQL's full row images; `before` not dropped), so history has each key's version
-    # at T from a replay snapshot; on by default for one (SNAP=remote_query)
+    # at T from a replay snapshot; on by default for one (REPLAY_SNAPS)
     before: bool = False
     enriched_properties: str | None = None
     dbz_extra: str = ""
@@ -138,12 +142,12 @@ def parse(argv: list[str]) -> Settings:
                "rounds": "3" if e in NO_SCHEMA_CHANGE else "5",
                "sink": "kafka" if e == "yugabytedb" else "zerobus",
                # remote_query reads through the connection, so the schema comes through it too
-               "schema_via": "volume" if e in SCHEMA_VOLUME and given.get("snap") != "remote_query" or given.get("lima")
+               "schema_via": "volume" if e in SCHEMA_VOLUME and given.get("snap") not in REPLAY_SNAPS or given.get("lima")
                else "connection"}
     if e == "cockroachdb":
         d["drop_fields"] = DROP_FIELDS + ",source"   # CockroachDB's events: silver sequences them by ts_ns
     if e in VM_ENGINES:
-        d["before"] = given.get("snap", Settings.snap) == "remote_query"
+        d["before"] = given.get("snap", Settings.snap) in REPLAY_SNAPS
     if e == "informix":   # Debezium Server has the Informix connector, not its driver and client: an image with them
         d["dbz_image"] = f"localhost/debezium-server-ifx:3.7.0-{IFX_JDBC}-{IFX_CS}"
     if given.get("app"):
@@ -209,6 +213,8 @@ def check(s: Settings) -> str:
                 "logged) only so far")
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
+    if s.snap == "qbc" and s.engine not in QBC_ENGINES:
+        return f"SNAP=qbc: {', '.join(QBC_ENGINES)} only so far (python -m zerobus_debezium.vm)"
     if s.snap == "remote_query" and s.engine not in VM_ENGINES:
         return f"SNAP=remote_query: {', '.join(VM_ENGINES)} only so far (python -m zerobus_debezium.vm)"
     if s.snap == "object_store":

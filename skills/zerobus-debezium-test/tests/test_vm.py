@@ -26,7 +26,10 @@ class Refuse(unittest.TestCase):
 
     def test_postgres_with_remote_query_runs(self):
         self.assertEqual(vm.refuse(parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")), "")
-        self.assertIn("remote_query only", vm.refuse(parse("--engine", "postgres", "--silver", "merge")))
+        self.assertEqual(vm.refuse(parse("--engine", "postgres", "--silver", "merge")), "")   # --snap files: COPY
+        self.assertIn("CockroachDB only", vm.refuse(parse(
+            "--engine", "postgres", "--silver", "merge", "--snap", "object_store", "--snap-store-file", "/f",
+            "--snap-location", "abfss://c@a.dfs.core.windows.net/d")))
 
     def test_sqlserver_with_remote_query_runs(self):
         rq = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query")
@@ -74,6 +77,120 @@ class Refuse(unittest.TestCase):
         self.assertIn("remote_query only", vm.refuse(parse("--engine", "mysql", "--silver", "merge",
                                                            "--schema-via", "connection")))
         self.assertEqual(parse("--engine", "mysql").schema_via, "volume")   # the shell's default stays
+
+
+class HostModes(unittest.TestCase):
+    """--schema-via volume (CockroachDB's schema read on the host), --lima, an existing principal, PostgreSQL's COPY."""
+
+    def test_crdb_schema_on_the_host_and_lima(self):
+        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--schema-via", "volume")), "")
+        self.assertIn("--schema-via connection", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge",
+                                                                 "--schema-via", "volume", "--snap", "remote_query")))
+        lima = settings.parse(["--catalog", "c", "--lima", "l", "--engine", "cockroachdb", "--silver", "merge"])
+        self.assertEqual((vm.refuse(lima), lima.schema_via), ("", "volume"))
+        rq = settings.parse(["--catalog", "c", "--lima", "l", "--engine", "cockroachdb", "--silver", "merge",
+                             "--snap", "remote_query", "--schema-via", "connection"])
+        self.assertIn("--lima with --schema-via volume and --snap files only", vm.refuse(rq))
+        self.assertIn("--schema-via connection", vm.refuse(parse("--engine", "mysql", "--silver", "merge",
+                                                                 "--snap", "remote_query", "--schema-via", "volume")))
+
+    def test_an_existing_principal(self):
+        with tempfile.NamedTemporaryFile("w") as f:
+            s = parse("--engine", "cockroachdb", "--silver", "merge", "--sp-client-id", "app-1", "--sp-secret-file",
+                      f.name)
+            self.assertEqual(vm.refuse(s), "")
+        self.assertIn("SP_SECRET_FILE", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge",
+                                                        "--sp-client-id", "app-1")))
+
+    def test_existing_principal_secret_goes_to_the_host_and_stays(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            sf = os.path.join(w, "sp.secret")
+            with open(sf, "w") as f:
+                f.write("s3cr3t\n")
+            sent = []
+            v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--sp-client-id", "app-1",
+                                        "--sp-secret-file", sf), n=SimpleNamespace(schema="sch", principal="p"),
+                                api=SimpleNamespace(host="https://h"), wh=None, rd="/tmp/rd", sp_id=None,
+                                go=lambda c, i=None: sent.append((c, i)), link=lambda *a: None, log=lambda m: None)
+            with mock.patch.object(vm.uc, "create_schema"), mock.patch.object(vm.destination, "new_principal") as new, \
+                    mock.patch.object(vm.destination, "change_log") as log:
+                self.assertEqual(vm.make_destination(v), "app-1")
+            new.assert_not_called()
+            self.assertEqual(log.call_args[0][3], "app-1")
+            self.assertEqual(sent, [("umask 077; mkdir -p /tmp/rd && cat > /tmp/rd/zb.secret", "s3cr3t")])
+            self.assertIsNone(v.sp_id)   # cleanup leaves it
+
+    def test_types_and_defaults_as_the_connections_query(self):
+        from zerobus_debezium import host_reads
+        self.assertEqual(host_reads.db_type("numeric", "12", "2"), "DECIMAL(12,2)")
+        self.assertEqual(host_reads.db_type("bigint", "", ""), "BIGINT")
+        self.assertEqual(host_reads.db_type("jsonb", "", ""), "STRING")
+        self.assertEqual(host_reads.literal("0:::DECIMAL"), "0")
+        self.assertEqual(host_reads.literal("0:::INT8"), "")   # FETCH's rule: a cast's name of letters only
+        self.assertEqual(host_reads.literal("'x':::STRING"), "'x'")
+        self.assertEqual(host_reads.literal("now():::TIMESTAMP"), "")
+        for k, t in vm.PG_TYPES.items():   # FETCH's CASE is made from the same map
+            self.assertIn(f"WHEN '{k}' THEN '{t}'", vm.FETCH)
+
+    def test_schema_rows_read_on_the_host(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import host_reads
+        seen = []
+        out = ("table_name\tordinal_position\tcolumn_name\tdata_type\tnumeric_precision\tnumeric_scale\tin_pk\t"
+               "column_default\norders\t1\tid\tbigint\tNULL\tNULL\t1\tunique_rowid()\n"
+               "orders\t2\tamount\tnumeric\t12\t2\t0\t0:::DECIMAL\n")
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb"),
+                            src=lambda q, srcq=False: seen.append((q, srcq)) or out)
+        rows = host_reads.schema_rows(v, SimpleNamespace(schema="public"))
+        self.assertEqual(rows, [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "amount", "DECIMAL(12,2)", 0, "0")])
+        self.assertTrue(seen[0][1])
+        self.assertIn("c.is_hidden = 'NO'", seen[0][0])
+        with self.assertRaises(RuntimeError):
+            host_reads.schema_rows(SimpleNamespace(s=parse("--engine", "postgres")), None)
+
+    def test_postgres_qbc_runs_after_round_one_and_its_pipelines_go(self):
+        q = parse("--engine", "postgres", "--silver", "merge", "--snap", "qbc")
+        self.assertEqual(vm.refuse(q), "")
+        self.assertIn("through the connection", vm.refuse(parse("--engine", "postgres", "--silver", "merge", "--snap",
+                                                                 "qbc", "--schema-via", "volume")))
+        from types import SimpleNamespace
+        from unittest import mock
+        from zerobus_debezium import names
+        v = SimpleNamespace(s=q, n=names.of("rlee", "postgres", "shop", 1764400000), api=object(), P="podman",
+                            go=lambda c: "")
+        with mock.patch.object(vm.pipeline, "find", side_effect=lambda api, name: [f"id-{name}"]), \
+                mock.patch.object(vm.destination, "find_principal", return_value=None):
+            vm.leftovers(v)   # --cleanup <epoch>: its pipelines found by name, then deleted
+        self.assertEqual(v.qbc, ["id-rlee-pg-dbz-1764400000-snap1"])
+
+    def test_postgres_copy_lands_in_silvers_layout(self):
+        import base64
+        import io
+        import tarfile
+        from types import SimpleNamespace
+        from zerobus_debezium import host_reads
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in (("./1/orders.csv", b"id\n1\n"), ("./1/", None)):
+                ti = tarfile.TarInfo(name)
+                if data is None:
+                    ti.type = tarfile.DIRTYPE
+                    tf.addfile(ti)
+                else:
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+        sql, cmds = [], []
+        with tempfile.TemporaryDirectory() as w:
+            db = SimpleNamespace(i=1, database="shop1", schema="shop1")
+            v = SimpleNamespace(dbs=[db], tables=["orders"], P="podman", n=SimpleNamespace(source="src"),
+                                destp={1: "postgres1.shop1"}, use=lambda i: None, file=lambda n: os.path.join(w, n),
+                                r=SimpleNamespace(sql=lambda t, d, sc: sql.append(t)),
+                                go=lambda c: cmds.append(c) or base64.b64encode(buf.getvalue()).decode())
+            host_reads.pg_export(v)
+            self.assertEqual(open(os.path.join(w, "snap", "orders", "postgres1.shop1", "orders.csv")).read(), "id\n1\n")
+        self.assertIn('COPY (SELECT * FROM shop1."orders") TO STDOUT WITH (FORMAT csv, HEADER, NULL \'\\N\');', sql[0])
 
 
 class Db2(unittest.TestCase):
