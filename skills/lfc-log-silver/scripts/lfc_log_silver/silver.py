@@ -62,17 +62,22 @@ class Table:
         from .combine import current_sql
         return current_sql(self.src, self.snapshot_sql, self.position, to)
 
+    def snapshot_exprs(self, typed: bool = False) -> list | None:
+        """Each column as the snapshot table gives it: its own (typed: cast to the source's type), or (one it lacks)
+        its default, else NULL; untyped, None when it has every column (or its columns weren't read: aligned())."""
+        have = set(self.snapshot_columns)
+        if not typed and (not have or all(c.lower() in have for c in self.src.columns)):
+            return None
+        defaults = getattr(self.src, "defaults", {}) or {}
+        return [(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" if typed else _q(c)) if not have or c.lower() in have else
+                f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}" for c, ty in self.src.columns.items()]
+
     @property
     def snapshot_sql(self) -> str | None:
         if not self.snapshot_table:
             return None
-        have = set(self.snapshot_columns)
-        if not have or all(c.lower() in have for c in self.src.columns):
-            return f"SELECT * FROM {self.snapshot_table}"
-        defaults = getattr(self.src, "defaults", {}) or {}
-        cols = ", ".join(_q(c) if c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
-                         for c, ty in self.src.columns.items())
-        return f"SELECT {cols} FROM {self.snapshot_table}"
+        cols = self.snapshot_exprs()
+        return f"SELECT {'*' if cols is None else ', '.join(cols)} FROM {self.snapshot_table}"
 
     @property
     def snapshot_from(self) -> str | None:
@@ -657,22 +662,48 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
         _member_views(session, shared, schema, to, threads)
     return {n: {"snapshot_table": new[n], "kind": to.kind, "position": to.value} for n in tables}
 
-def auto_cdc_tables(tables: dict, per_pipeline: int = 999) -> list:
+def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list:
     """The table lists for this skill's pipelines/auto_cdc_from_log.py, `per_pipeline` tables each (a pipeline takes
     at most 1,000 tables; its setup grows with its flows, paid once in continuous mode): [[{destination, target, keys,
-    exprs, seq, seq_type[, snapshot]}]]; a snapshot in place (snapshot_table) adds a flow streaming it in the pipeline,
-    sequenced by the same type (seq_type: the position's SQL type)."""
+    exprs, seq, seq_type, logs[, history, replays_s][, snapshot]}]]; logs: the change logs its events are in (its own
+    after a move; a Moved source's both); history: its SCD type 2 table (<target>_history, a keyed table with
+    history), replays_s: the window a producer's restart re-sends events in (src.replays_ns), dropped from the
+    history by idempotency key and row; a snapshot in place (snapshot_table) adds a flow streaming it in the
+    pipeline, sequenced by the same type (seq_type: the position's SQL type), its columns as the snapshot table gives
+    them (session: its columns read, aligned(); one it lacks, added since, is its default: the entry's "exprs")."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT
+    from .history import SUFFIX
+    if session is not None:
+        tables = aligned(session, tables)
     items = []
     for n, t in tables.items():
-        item = {"destination": t.src.destination, "target": n, "keys": list(t.src.keys),
-                "exprs": t.src.column_exprs(), "seq": SEQUENCES[t.src.seq],
-                "seq_type": "STRING" if t.src.seq in TEXT else "BIGINT"}
+        src = t.src
+        logs = [src.old.fq, src.new.fq] if hasattr(src, "old") and hasattr(src, "new") else [src.fq]
+        item = {"destination": src.destination, "target": n, "keys": list(src.keys),
+                "exprs": src.column_exprs(), "seq": SEQUENCES[src.seq],
+                "seq_type": "STRING" if src.seq in TEXT else "BIGINT", "logs": logs}
+        if t.history and src.keys:
+            item.update(history=n + SUFFIX, replays_s=int(getattr(src, "replays_ns", 0) or 0) // 10**9)
         if t.snapshot_table:
             item["snapshot"] = {"table": t.snapshot_table, "columns": list(t.src.columns),
                                 "position": "" if t.position is None else t.position.value}
+            # typed as the change flow's columns (a column retyped since: AUTO CDC takes one type a column)
+            item["snapshot"]["exprs"] = t.snapshot_exprs(typed=True)
         items.append(item)
     return [items[i:i + per_pipeline] for i in range(0, len(items), per_pipeline)]
+
+
+def auto_cdc_refresh(old: list, new: list) -> list:
+    """The pipeline's tables to fully refresh when its lists go from old to new (auto_cdc_tables'): each target, and
+    its history, whose entry changed (its columns' SQL after a schema change, its logs after a move, its snapshot),
+    so it is rebuilt from its snapshot and every event in its logs; a new entry needs none (its first update builds
+    it)."""
+    was = {x["target"]: x for part in old for x in part}
+    out = []
+    for x in (x for part in new for x in part):
+        if x["target"] in was and was[x["target"]] != x:
+            out += [x["target"]] + ([x["history"]] if x.get("history") else [])
+    return out
 
 
 DRIFT = "schema_drift"
@@ -726,7 +757,9 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     st = state(session, schema)       # one read a round: every kept position and snapshot table
     kept = positions(session, schema, st)
     mine = {n: t for n, t in tables.items() if t.method != "auto_cdc"}
-    drift = drift_statements(session, mine, schema, to, kept)   # kept positions: before this round's
+    # every table's drift, AUTO CDC's too (its pipeline applies it, this records it): an AUTO CDC table keeps no
+    # position here, so its drift is read from the log's start each round (the MERGE leaves what it has as it was)
+    drift = drift_statements(session, tables, schema, to, kept)   # kept positions: before this round's
     if drift and DRIFT not in objs:
         ensure_drift(session, schema)
     # drift reads from its table's kept position (none of its own), so it runs before that position is saved: a

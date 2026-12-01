@@ -188,7 +188,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     return {"routes": by_method, "rates": {n: float(f"{r:.4g}") for n, r in rates.items() if r},
             "moves": [{"table": n, "from": (o or {}).get("silver"), "to": w["silver"], "why": w.get("why") or "",
                        "takes": [x for _, x in routing.transitions(o or {}, w)]} for n, o, w in moves],
-            "held": held, "silver": ran, "auto_cdc": silver.auto_cdc_tables(auto) if auto else [],
+            "held": held, "silver": ran, "auto_cdc": silver.auto_cdc_tables(auto, session=session) if auto else [],
             "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc"
                                     and (o or {}).get("method") != "append" for _, o, w in moves)}   # appended: no pipeline
 

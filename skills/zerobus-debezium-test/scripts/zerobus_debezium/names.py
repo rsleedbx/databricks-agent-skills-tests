@@ -102,6 +102,10 @@ class Names:
         base = f"{self.prefix}-{self.src}-{self.model}-dbz-silver-{self.epoch}"
         return base if k is None else f"{base}-p{k}"
 
+    def silver_pipeline(self, i: int, shard: int | None = None) -> str:
+        """python -m zerobus_debezium.vm's SILVER=pipeline: source i's (with PIPES=K and SPLIT=1, its shard k's)."""
+        return f"{self.pipeline()}-p{i}" + ("" if shard is None else f"-s{shard}")
+
     def merge_job(self, k: int | None = None, group: str | None = None) -> str:
         """SILVER=merge: the job (PIPES=K: job k; a placement's group g: its own)."""
         return self.pipeline() + "-merge" + (f"-{group}" if group else "") + ("" if k is None else f"-p{k}")
@@ -126,7 +130,7 @@ def patterns(prefix: str) -> dict[str, re.Pattern]:
         "principal": rf"{p}-zerobus-dbz-{E}",
         "connection": rf"{p}-{src}-dbz-{E}",
         "folder": rf"/Users/[^/]+/{src}_dbz_{E}",
-        "pipeline": rf"{p}-{src}-[a-z0-9]+-dbz-silver-{E}(-p[0-9]+)?",
+        "pipeline": rf"{p}-{src}-[a-z0-9]+-dbz-silver-{E}(-p[0-9]+(-s[0-9]+)?)?",
         "job": rf"{p}-{src}-[a-z0-9]+-dbz-(silver-{E}-merge(-[a-z0-9_]+)?(-p[0-9]+)?|fanout-{E})",
     }
     return {k: re.compile(f"^{v}$") for k, v in rx.items()}

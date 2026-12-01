@@ -1,10 +1,14 @@
 # A Lakeflow pipeline source: a streaming table per source table, kept by an AUTO CDC flow (SCD type 1) from the shared
 # change log (lfc_change_source), all tables in one pipeline update. Configuration:
 #   cdc.logs     the change log tables, comma separated (a table moved between logs: each log's events are read;
-#                positions order them)
-#   cdc.tables   a JSON file (workspace path): [{"destination", "target", "keys": [...], "exprs": [...], "seq": ...}]:
-#                each column's SQL from an event and the position's SQL (lfc_log_silver.silver.auto_cdc_tables writes it
-#                from any lfc_change_source source)
+#                positions order them): an entry without "logs" of its own reads these
+#   cdc.tables   a JSON file (workspace path): [{"destination", "target", "keys": [...], "exprs": [...], "seq": ...,
+#                "logs": [...]}]: each column's SQL from an event, the position's SQL and the logs its events are in
+#                (lfc_log_silver.silver.auto_cdc_tables writes it from any lfc_change_source source)
+#                An entry with "history": <name> also gets that table, every version (SCD type 2, __START_AT and
+#                __END_AT), from the same events less a producer's replays: with "replays_s" > 0 (a restart re-sends
+#                the events after its offset under new positions within that many seconds), an event with the same
+#                destination, idempotency key, operation and row as one within that window is dropped
 #                An entry with "snapshot": {"table", "columns", "position"} also gets a flow streaming that snapshot,
 #                a Delta table with the source's column names and types (the snapshot contract: lfc_log_silver.silver
 #                Table.snapshot_table), its rows sorted at the snapshot's position, before every change after it;
@@ -24,19 +28,27 @@ with open(conf.get("cdc.tables")) as f:
     TABLES = json.load(f)
 
 
-def changes(t: dict):
-    """One table's events from every log, its columns typed, with _op and _seq (the gateway's cursor, then a delete
-    before an insert at one cursor); snapshot rows (operation read) are upserts that sort first (cursor '' or the
-    snapshot's own)."""
+def changes(t: dict, unreplayed: bool = False):
+    """One table's events from each of its logs, its columns typed, with _op and _seq (the gateway's cursor, then a
+    delete before an insert at one cursor); snapshot rows (operation read) are upserts that sort first (cursor '' or
+    the snapshot's own). unreplayed: a producer's replays dropped (the history's: module doc)."""
     from functools import reduce
     cols = t["exprs"]
     op = f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}"
     seq = f"named_struct('v', {t['seq']}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ}"
     dest = t["destination"].replace("'", "")
-    # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) is skipped, not a failed stream
+    # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) or a checkpoint's trim is
+    # skipped, not a failed stream
     parts = [spark.readStream.option("skipChangeCommits", "true").table(log).where(  # noqa: F821
-        f"destination = '{dest}' AND operation <> 'resolved'").selectExpr(*cols, op, seq) for log in LOGS]
-    return reduce(lambda a, b: a.unionByName(b), parts)
+        f"destination = '{dest}' AND operation <> 'resolved'") for log in t.get("logs") or LOGS]
+    events = reduce(lambda a, b: a.unionByName(b), parts)
+    w = int(t.get("replays_s") or 0)
+    if unreplayed and w:   # a replay has its original's idempotency key and row; its position is new
+        events = (events.selectExpr("*", "timestamp_micros(value:ts_ns::BIGINT DIV 1000) AS _t",
+                                    "TO_JSON(value:after) AS _after")
+                  .withWatermark("_t", f"{w} seconds")
+                  .dropDuplicatesWithinWatermark(["destination", "idempotency_key", "operation", "_after"]))
+    return events.selectExpr(*cols, op, seq)
 
 
 def snapshot(t: dict):
@@ -46,22 +58,29 @@ def snapshot(t: dict):
     # the same sequencing type as the change flow's (AUTO CDC refuses two types into one target): the position's SQL
     # type, nullable like an event field
     v = f"CAST(nullif('{pos}', '') AS {t.get('seq_type', 'STRING')})"   # no position: NULL, before every change
-    cols = ["`" + c.replace("`", "``") + "`" for c in s["columns"]]
+    # a column the snapshot table lacks (added since) comes as its default (the entry's exprs, silver.snapshot_exprs)
+    cols = s.get("exprs") or ["`" + c.replace("`", "``") + "`" for c in s["columns"]]
     return (spark.readStream.option("skipChangeCommits", "true").table(s["table"])  # noqa: F821
             .selectExpr(*cols, f"'{UPSERT}' AS {OP}", f"named_struct('v', {v}, 'o', 0) AS {SEQ}"))
 
 
 def define(t: dict) -> None:
-    view = f"_v_{t['target']}"
+    view, snap = f"_v_{t['target']}", f"_s_{t['target']}"
     dp.view(name=view)(lambda: changes(t))
-    dp.create_streaming_table(name=t["target"])
-    common = {"target": t["target"], "keys": t["keys"], "sequence_by": SEQ, "apply_as_deletes": f"{OP} = '{DELETE}'",
-              "except_column_list": [OP, SEQ], "stored_as_scd_type": 1}
-    dp.create_auto_cdc_flow(source=view, name=f"{t['target']}_changes", **common)
     if t.get("snapshot"):
-        snap = f"_s_{t['target']}"
         dp.view(name=snap)(lambda: snapshot(t))
-        dp.create_auto_cdc_flow(source=snap, name=f"{t['target']}_snapshot", **common)
+    targets = [(t["target"], 1, view)]
+    if t.get("history"):   # every version, from the events less the replays
+        hview = f"_h_{t['target']}"
+        dp.view(name=hview)(lambda: changes(t, unreplayed=True))
+        targets.append((t["history"], 2, hview))
+    for target, scd, src in targets:
+        dp.create_streaming_table(name=target)
+        common = {"target": target, "keys": t["keys"], "sequence_by": SEQ, "apply_as_deletes": f"{OP} = '{DELETE}'",
+                  "except_column_list": [OP, SEQ], "stored_as_scd_type": scd}
+        dp.create_auto_cdc_flow(source=src, name=f"{target}_changes", **common)
+        if t.get("snapshot"):
+            dp.create_auto_cdc_flow(source=snap, name=f"{target}_snapshot", **common)
 
 
 for table in TABLES:

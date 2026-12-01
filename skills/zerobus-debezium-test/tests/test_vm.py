@@ -59,7 +59,8 @@ class Refuse(unittest.TestCase):
     def test_other_engines_and_modes_go_to_the_shell(self):
         self.assertIn("--sink zerobus (kafka: CockroachDB, YugabyteDB) only so far", vm.refuse(parse(
             "--engine", "postgres", "--silver", "merge", "--snap", "remote_query", "--sink", "kafka")))
-        self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
+        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb")), "")   # SILVER=pipeline, the shell's default
+        self.assertIn("pipeline on cockroachdb only", vm.refuse(parse("--engine", "postgres", "--snap", "remote_query")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
 
     def test_shards_of_producers_and_of_silver_run(self):
@@ -658,6 +659,50 @@ class Shards(unittest.TestCase):
             v, _ = fake_vm(w)
             self.assertEqual(vm.silver_of(v, 1, "notes"), "`c`.`rlee_crdb_shop_dbz_1764400000_silver1`")
             self.assertEqual(vm.silver_schemas(v), ["rlee_crdb_shop_dbz_1764400000_silver1"])
+
+
+class Pipeline(unittest.TestCase):
+    def test_every_table_auto_cdc_with_history(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, args=("--silver", "pipeline"))
+            p = vm.policy(v, {"customers": None, "notes": None})
+            self.assertEqual((p.silver_chosen, p.history), ({"customers": "auto_cdc", "notes": "auto_cdc"}, "all"))
+            v, _ = fake_vm(w)
+            self.assertEqual(vm.policy(v, {"customers": None}).silver_chosen, {"customers": "merge_round"})
+
+    def test_lists_written_pipeline_made_once_and_changed_entries_refreshed(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import names, silver_pipeline
+        calls = []
+        old = (silver_pipeline.jobs.upload_file, silver_pipeline.pipeline.create)
+        silver_pipeline.jobs.upload_file = lambda api, path, data: calls.append(("upload", path, data))
+        silver_pipeline.pipeline.create = lambda api, spec: calls.append(("create", spec)) or "P1"
+        v = SimpleNamespace(s=parse("--silver", "pipeline"), n=names.of("rlee", "cockroachdb", "shop", 1764400000),
+                            me="me@example.com", api=SimpleNamespace(host="https://h"), pipes={}, pipe_lists={},
+                            pipe_deployed=True, log_table="`c`.s.cdc_log", link=lambda *a: None)
+        item = {"target": "customers", "history": "customers_history", "exprs": ["a"], "logs": ["`c`.s.cdc_log"]}
+        try:
+            got = silver_pipeline.keep(v, (1, None), "s_silver1", [[item, {"target": "notes", "exprs": ["t"]}]], [])
+            self.assertEqual(got, ("P1", []))   # a first update builds every table
+            spec = calls[1][1]
+            self.assertEqual((spec["name"], spec["schema"], spec["serverless"], spec["continuous"]),
+                             (v.n.silver_pipeline(1), "s_silver1", True, False))
+            self.assertEqual(spec["configuration"]["cdc.tables"],
+                             "/Workspace/Users/me@example.com/crdb_dbz_1764400000/silver/tables-1.json")
+            moved = {**item, "logs": ["`c`.s.cdc_log_customers"]}   # its own log after a move
+            got = silver_pipeline.keep(v, (1, None), "s_silver1", [[moved, {"target": "notes", "exprs": ["t"]}]],
+                                       ["notes"])
+            self.assertEqual(got, ("P1", ["customers", "customers_history", "notes"]))
+            self.assertEqual(sum(c[0] == "create" for c in calls), 1)
+        finally:
+            silver_pipeline.jobs.upload_file, silver_pipeline.pipeline.create = old
+
+    def test_no_checkpoint_of_auto_cdc_tables(self):
+        from types import SimpleNamespace
+        seen = []
+        v = SimpleNamespace(s=parse("--silver", "pipeline"), observe=lambda n, t: seen.append(n))
+        vm.checkpoint(v)
+        self.assertEqual(seen, ["checkpoint-5"])
 
 
 class Cleanup(unittest.TestCase):

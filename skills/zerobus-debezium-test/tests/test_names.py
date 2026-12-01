@@ -43,7 +43,7 @@ class Names(unittest.TestCase):
             "network": [n.network], "host_dir": [n.host_dir],
             "schema": [n.schema, n.snapshot_schema(2), n.split_schema(5), n.silver_schema(1), n.silver_schema(2, 3)],
             "principal": [n.principal], "connection": [n.connection], "folder": [n.folder("me@example.com")],
-            "pipeline": [n.pipeline(), n.pipeline(3)],
+            "pipeline": [n.pipeline(), n.pipeline(3), n.silver_pipeline(1), n.silver_pipeline(2, 1)],
             "job": [n.merge_job(), n.merge_job(1), n.merge_job(group="g_1"), n.merge_job(0, "hot"), n.fanout_job],
         }
         for kind, got in made.items():

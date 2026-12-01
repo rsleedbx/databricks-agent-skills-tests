@@ -402,6 +402,10 @@ class Drift(unittest.TestCase):
         m = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift"))
         self.assertIn("value:source:lsn::BIGINT > 5", m)                            # from its kept position
         self.assertIn("ON d.tbl = f.tbl AND d._source = f._source AND d.kind = f.kind AND d.col = f.col", m)
+        seen = []   # an AUTO CDC table's too: its pipeline applies, this records (from the log's start: no position)
+        silver.run(session(seen), {"t": silver.Table(src, "auto_cdc")}, "`c`.`s`", Position("lsn", "9"), threads=1)
+        m = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift"))
+        self.assertNotIn("value:source:lsn::BIGINT > ", m)
 
 
 class FkActions(unittest.TestCase):
@@ -496,6 +500,27 @@ class Round(unittest.TestCase):
         self.assertEqual([len(x) for x in lists], [2, 1])
         self.assertEqual(lists[0][0]["seq"], "value:cursor.sequence::STRING")
         self.assertEqual(lists[0][0]["seq_type"], "STRING")   # the snapshot flow's position takes this type
+        self.assertEqual(lists[0][0]["logs"], [tables["a"].src.fq])
+        self.assertNotIn("history", lists[0][0])
+
+    def test_auto_cdc_history_logs_and_refresh(self):
+        from dataclasses import replace
+        a = silver.Table(replace(src("a"), replays_ns=600 * 10**9), "auto_cdc", history=True)
+        item = silver.auto_cdc_tables({"a": a})[0][0]
+        self.assertEqual((item["history"], item["replays_s"]), ("a_history", 600))
+        moved = silver.Table(replace(a.src, fq="`c`.`x`.`cdc_log_a`"), "auto_cdc", history=True)
+        new = silver.auto_cdc_tables({"a": moved, "b": silver.Table(src("b"), "auto_cdc")})
+        self.assertEqual(new[0][0]["logs"], ["`c`.`x`.`cdc_log_a`"])
+        self.assertEqual(silver.auto_cdc_refresh([[item]], new), ["a", "a_history"])   # b: new, built at once
+        self.assertEqual(silver.auto_cdc_refresh(new, new), [])
+
+    def test_auto_cdc_snapshot_flow_typed_a_new_column_its_default(self):
+        t = silver.Table(src(), "auto_cdc", snapshot_table=SNAP, position=Position("gateway_cursor", "04"),
+                         snapshot_columns=("id",))   # v added since the snapshot
+        ty = t.src.columns
+        got = silver.auto_cdc_tables({"t": t})[0][0]["snapshot"]["exprs"]
+        self.assertEqual(got, [f"CAST(`id` AS {ty['id']}) AS `id`", f"CAST(NULL AS {ty['v']}) AS `v`"])
+        self.assertEqual(t.snapshot_sql, f"SELECT `id`, CAST(NULL AS {ty['v']}) AS `v` FROM {SNAP}")
 
 
 if __name__ == "__main__":
