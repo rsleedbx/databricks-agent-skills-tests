@@ -52,6 +52,9 @@ def line(values):
 
 
 os.makedirs(a.out, exist_ok=True)
+if name == "oracle":   # NUMBER as Decimal, not float: a float's text can lose digits or read 1e-05
+    import oracledb
+    oracledb.defaults.fetch_decimals = True
 con = drivers.connect(name, a)
 cur = con.cursor()
 def select_list(t):
