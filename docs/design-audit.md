@@ -56,7 +56,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `transport` oracle: a gateway n:1 run (internal notes)
 - `transport` sqlserver: a gateway n:1 run (internal notes)
 - `volume` cockroachdb, exact: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` yugabytedb, exact: debezium-zerobus.sh
+- `volume` yugabytedb, exact: debezium-zerobus.sh, zerobus_debezium.vm
 - `volume` mysql, exact: debezium-zerobus.sh
 <!-- /snapshot:audit -->
 

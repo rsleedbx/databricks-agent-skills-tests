@@ -165,8 +165,16 @@ def scale(v, run_silver, tables: list) -> None:
 
 def producers(v) -> None:
     """--rounds 0: whether each producer streams: Debezium Server's engine got to POLLING_TASKS and didn't fail (with
-    no changes, nothing else shows a dead stream); its state and the errors in its log observed."""
-    for c in v.producers:
+    no changes, nothing else shows a dead stream), or (SINK=kafka) each connector and its task RUNNING on the worker;
+    each container's state and the errors in its log observed."""
+    if getattr(v, "kafka", None):   # SINK=kafka: each connector and its task RUNNING, from the worker's REST API
+        for c in (x["name"] for x in v.kafka.connectors.values()):
+            st = v.kafka.status(c)
+            ok = st.startswith("RUNNING RUNNING")
+            v.claim(f"producer-streaming-{c}", ok,
+                    f"Kafka Connect: connector {c} and its task RUNNING over {len(v.tables)} table(s)" if ok else
+                    f"Kafka Connect status: {st[:500]}")
+    for c in ([] if getattr(v, "kafka", None) else v.producers):
         lg = v.go(f"{v.P} logs {c} 2>&1 | grep -E 'Engine state has changed|Engine has failed' || true")
         failed = "Engine has failed" in lg
         at = engine_states(lg)
@@ -175,6 +183,7 @@ def producers(v) -> None:
                 f"Debezium Server streaming over {len(v.tables)} table(s): its task started at "
                 f"{at.get('STARTING_TASKS', '?')} and polled from {at['POLLING_TASKS']}" if polled and not failed else
                 f"the engine didn't get to POLLING_TASKS, or failed: {lg.strip()[-500:]}")
+    for c in v.producers:   # each container's state and the errors in its log
         state = v.go(f"{v.P} inspect -f '{{{{.State.Status}}}} since {{{{.State.StartedAt}}}}' {c} 2>&1 || true")
         errs = v.go(f"{v.P} logs {c} 2>&1 | grep -c ERROR || true").strip()
         first = v.go(f"{v.P} logs {c} 2>&1 | grep -m2 ERROR || true").replace("\n", " ")[:700]

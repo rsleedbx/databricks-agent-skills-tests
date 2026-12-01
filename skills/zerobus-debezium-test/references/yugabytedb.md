@@ -58,3 +58,20 @@
 - The 3 tables were checkpointed with the log trimmed (37 events deleted, 0 left) and built again from the checkpoint.
 
 **Limit:** `ts_ns` is when Debezium sent the event, not the commit's position. The slot's own order, `source.lsn`, follows commit order on YugabyteDB, but ordering by it would change `lfc_change_source`'s positions for this engine. Not done.
+
+## Kafka Connect, through `zerobus_debezium.vm`
+
+`python -m zerobus_debezium.vm --engine yugabytedb --silver merge` (`--sink kafka` and `--snap files` are its defaults) runs the Kafka route above with vm's steps and claims. `--engine cockroachdb --sink kafka` runs CockroachDB's connector on it too.
+
+| Piece | How |
+|---|---|
+| Worker | `kafka_connect.KafkaConnect`: the same image, files and login as above. Each connector's file is Debezium Server's `debezium.source.*` settings with the prefix off. The worker keeps the offsets. |
+| Record shape | [`Envelope`](../scripts/kafka-connect/Envelope.java) writes the change log's row, column for column, as Debezium Server's Zerobus sink does: `destination` is the topic and `operation` comes from `op`. `key` and `value` (the whole event) are JSON text. A record that isn't a change event (a tombstone or heartbeat) is dropped. |
+| Idempotency key | The connector's source offset, as JSON. YugabyteDB's is unique per event. CockroachDB's is the last resolved cursor, which several events share. |
+| YugabyteDB's connector | Yugabyte's own, with `snapshot.mode=never` (its fork predates `no_data`) and no `pg_current_wal_lsn()` shim. |
+| YugabyteDB's order and snapshot | Events are ordered by `source.lsn` (the fork sends no `ts_ns`). The snapshot is COPY ... CSV under `yb_read_time` T, before the producer starts, at LSN 0: every event comes after the slot, so each replays over it. |
+
+Live, 5 rounds, `shop`: YugabyteDB 58 PASS / 0 FAIL, CockroachDB 58 PASS / 0 FAIL.
+- The history equals the source's for both tables: 17 of 17 versions.
+- A kill and restart of the worker replayed nothing on YugabyteDB (0 rows share an idempotency key).
+- The 2 tables were checkpointed with the log trimmed, then built again from the checkpoint.

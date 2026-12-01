@@ -170,6 +170,8 @@ Debezium Server with its Zerobus sink as a notebook's child process ([notebooks/
 
 The YugabyteDB route (`SOURCE=yb`): the logical slot and snapshot, Kafka Connect into the Zerobus Kafka endpoint, and what differs from the Debezium Server route: [references/yugabytedb.md](references/yugabytedb.md).
 
+`python -m zerobus_debezium.vm --sink kafka` runs this route for CockroachDB and YugabyteDB (YugabyteDB's default there): one Kafka Connect worker with Debezium Server's connector settings. Its `Envelope` transform ([scripts/kafka-connect/Envelope.java](scripts/kafka-connect/Envelope.java)) writes each record as the change log's row, so silver, the table move and the checkpoint trim read it unchanged. YugabyteDB runs on Yugabyte's own connector with `--snap files`: [references/yugabytedb.md](references/yugabytedb.md#kafka-connect-through-zerobus_debeziumvm).
+
 ## CockroachDB licensing
 
 `start-single-node` is enough; `cockroach demo` isn't needed. Tested on v25.4.13 with no license key (2026-10-20): a sinkless changefeed (what the connector uses), a changefeed into `nodelocal://self` with `initial_scan = 'only'`, and `EXPORT INTO PARQUET ... AS OF SYSTEM TIME` all work. Current CockroachDB has no Core edition. A cluster without a license key has a 7-day grace period, after which it's throttled to 5 concurrent open transactions, and Free and Trial licenses need telemetry. For anything that runs longer than a week, set a free Enterprise Trial key with `SET CLUSTER SETTING enterprise.license = '<key>'`.

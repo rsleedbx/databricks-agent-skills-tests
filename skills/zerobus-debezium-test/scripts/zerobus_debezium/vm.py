@@ -80,6 +80,12 @@ FULL (pgoutput refuses YugabyteDB's default, CHANGE), and pg_current_wal_lsn(), 
 reads at its start, from a function of the run's own (engines.YB_SHIM) ahead of pg_catalog on the connector's
 search_path. T is the slot's hybrid time, the events ordered by ts_ns, as CockroachDB's.
 
+--sink kafka (CockroachDB; YugabyteDB, the shell's default for it): one Kafka Connect worker into Zerobus's Kafka
+endpoint (kafka_connect) with every source's connector, on Debezium Server's settings; its Envelope transform gives
+each record cdc_log's row, so every step below reads it unchanged. YugabyteDB's is Yugabyte's own connector (it runs
+only on Kafka Connect), with --snap files: COPY under yb_read_time T before the producers, the events ordered by the
+slot's LSN (its fork sends no ts_ns), the snapshot at LSN 0 (t_position: every event replays over it).
+
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
 workspace's MLflow experiment /Users/<me>/zerobus-debezium-vm, session [engine, run-<epoch>, round], each step a span,
@@ -118,7 +124,8 @@ from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
-from zerobus_debezium import audit, destination, engines, host_reads, layout, modes, names, settings, source  # noqa: E402
+from zerobus_debezium import (  # noqa: E402
+    audit, destination, engines, host_reads, kafka_connect, layout, modes, names, settings, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -149,7 +156,8 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
                       "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
 # the engines whose snapshot is export.py's CSV files once Debezium streams (T 0: every change replays over it)
 EXPORT_CSV = ("informix", "db2")
-CSV_FILES = EXPORT_CSV + ("postgres",)   # --snap files as CSV (PostgreSQL's COPY, before the producers), not Parquet
+CSV_FILES = EXPORT_CSV + ("postgres", "yugabytedb")   # --snap files as CSV (COPY, before the producers), not Parquet
+KAFKA_ENGINES = ("cockroachdb", "yugabytedb")   # SINK=kafka (Kafka Connect, kafka_connect), so far
 # export.py's engine, schema and login (lfc-source-datagen; the password from /pw), per EXPORT_CSV engine
 EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --server informix",
                "db2": "db2 {schema} --host db2 --user db2inst1 --database LFCDB"}
@@ -251,7 +259,8 @@ def refuse(s: settings.Settings) -> str:
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
     if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap != "remote_query" \
-            and not (s.engine == "postgres" and s.snap in ("files", "qbc")):
+            and not (s.engine == "postgres" and s.snap in ("files", "qbc")) \
+            and not (s.engine == "yugabytedb" and s.sink == "kafka" and s.snap == "files"):
         return (f"vm: {s.engine} with --snap remote_query{', files or qbc' if s.engine == 'postgres' else ''} only so "
                 f"far (object_store: CockroachDB's EXPORT)")
     if s.lima and not (s.schema_via == "volume" and s.snap == "files"):   # serverless can't reach the laptop
@@ -260,7 +269,7 @@ def refuse(s: settings.Settings) -> str:
         return f"vm: --snap {s.snap} reads through the UC connection: --schema-via connection"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
-    for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus", "--sink zerobus"),
+    for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus" or s.engine in KAFKA_ENGINES, "--sink zerobus (kafka: CockroachDB, YugabyteDB)"),
                      (s.schema_via == "volume" if s.engine in SCHEMA_MODEL else
                       s.schema_via == "connection" or s.engine == "cockroachdb",
                       "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else
@@ -299,10 +308,11 @@ def db_type(c: dict) -> str:
                              else "STRING")
 
 
-def ordering(engine: str) -> tuple:
+def ordering(engine: str, sink: str = "zerobus") -> tuple:
     """(its engines.Engine, its events' order as SQL on the log: CockroachDB's ts_ns, PostgreSQL's source.lsn, how
-    far back a moved table's copy looks: CockroachDB's replays come under new ts_ns, a replayed LSN is its own)."""
-    e = engines.get(engine)
+    far back a moved table's copy looks: CockroachDB's replays come under new ts_ns, a replayed LSN is its own).
+    SINK=kafka's YugabyteDB: Yugabyte's connector, ordered by the slot's LSN."""
+    e = engines.of(engine, sink)
     return e, SEQUENCES[e.seq], REPLAY_NS if e.seq == "ts_ns" else 0
 
 
@@ -336,7 +346,7 @@ class Vm:
         self.P, self.rd = s.podman, n.host_dir
         self.T = f"{destination.q(s.catalog)}.{n.schema}"   # the run's schema, quoted
         self.log_table = f"{self.T}.cdc_log"
-        self.e, self.seqx, self.replay = ordering(s.engine)
+        self.e, self.seqx, self.replay = ordering(s.engine, s.sink)
         self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
         self.model_yaml = modes.mix_model(s.mix, work) if s.mix else self._model()
@@ -361,6 +371,7 @@ class Vm:
         self.precision = {}   # {source: {(table, column): digits of fraction}} where the schema says (MySQL's DATETIME)
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
+        self.kafka = None   # SINK=kafka: the Kafka Connect worker (start_kafka)
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         from concurrent.futures import ThreadPoolExecutor
         self.bg, self.bg2, self.pending = ThreadPoolExecutor(1), ThreadPoolExecutor(1), None   # gold; the feeds
@@ -506,7 +517,7 @@ def export_snapshot(v: Vm) -> None:
         return
     if v.s.engine in EXPORT_CSV:   # once Debezium streams (export_csv)
         return
-    if v.s.engine == "postgres":   # COPY ... CSV now: nothing writes between the slot (T) and round 1
+    if v.s.engine in ("postgres", "yugabytedb"):   # COPY ... CSV now (YugabyteDB's as of T): nothing writes yet
         try:
             host_reads.pg_export(v)
         except (RuntimeError, OSError) as x:
@@ -655,42 +666,63 @@ def make_destination(v: Vm) -> str:
     return app
 
 
+def source_props(v: Vm, db, part: list | None = None, pk: str = "") -> tuple[str, dict]:
+    """Source db's connector settings, as Debezium Server's debezium.source.* (and the slim transform): (its
+    table.include.list, the properties). Both producers run the same: Debezium Server, or Kafka Connect (SINK=kafka).
+    part, pk: DBZ_SHARDS' server's tables (default every table) and its name's suffix."""
+    s, e = v.s, v.e
+    pre = names.SHORT[s.engine]
+    if s.engine == "cockroachdb":
+        conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
+                "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
+                "diff": s.before}
+    elif s.engine == "mysql":   # a server id of its own a source (a binlog client each)
+        conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 3306, "user": "root", "password": "@SRC_PW@",
+                "server_id": 5400 + db.i}
+    elif s.engine == "oracle":   # LogMiner's common user (its password the source's), the source's schema in the PDB
+        user, port = LOGIN[s.engine]
+        conn = {"host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@", "service": PDB,
+                "owner": db.schema}
+    else:
+        user, port = LOGIN[s.engine]
+        conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@",
+                **({"sslmode": "require"} if s.engine == "yugabytedb" else {})}   # YugabyteDB runs --secure
+    tables = e.include(db.schema, v.tables if part is None else part, db.database)   # Informix: database.owner.table
+    folder = "/data" if s.sink == "kafka" else "/debezium/data"
+    props = e.source_properties(conn, folder, f"{pre}{db.i}-zerobus{pk}", heartbeat_ms=None, tables=tables,
+                                topic_prefix=f"{pre}{db.i}")
+    if s.sink == "kafka" and e.seq == "lsn" and s.engine == "yugabytedb":   # its own connector: the shim isn't read
+        props.pop("debezium.source.driver.options", None)
+    props.update({"debezium.source.task.management.timeout.ms": str(s.dbz_start_timeout_ms),
+                  "debezium.source.extended.headers.enabled": "false"})
+    if s.drop_fields:
+        props.update({"debezium.transforms": "slim",
+                      "debezium.transforms.slim.type": "org.apache.kafka.connect.transforms.ReplaceField$Value",
+                      "debezium.transforms.slim.exclude": s.drop_fields})
+    return tables, props
+
+
+def secrets_of(v: Vm) -> dict:
+    """The placeholders the producers' files hold, each its file on the host."""
+    return {"@ZB_SECRET@": f"{v.rd}/zb.secret",
+            **({"@SRC_PW@": f"{v.rd}/src.pw"} if v.s.engine != "cockroachdb" else {})}
+
+
 @tracing.traced()
 def start_producers(v: Vm, client_id: str) -> None:
     """A Debezium Server per source from its T: CockroachDB's connector a sinkless changefeed from the cursor,
     streaming once its engine polls (that connector logs no "Starting streaming"); PostgreSQL's the source's slot
-    (made at T, so it streams from there), its password put in on the VM from the source's file."""
+    (made at T, so it streams from there), its password put in on the VM from the source's file. SINK=kafka: one
+    Kafka Connect worker with every source's connector (start_kafka)."""
     s, n, e = v.s, v.n, v.e
-    pre = names.SHORT[s.engine]
+    if s.sink == "kafka":
+        return start_kafka(v, client_id)
     if s.engine == "informix":
         informix_image(v)
     for db, k, part in ((db, k, part) for db in v.dbs for k, part in layout.split(v.tables, s.dbz_shards).items()):
         pk = "" if s.dbz_shards == 1 else f"-s{k}"   # DBZ_SHARDS: server k, the tables of shard k (layout)
         name = n.producer(db.i, None if s.dbz_shards == 1 else k)
-        if s.engine == "cockroachdb":
-            conn = {"host": "cockroachdb", "port": 26257, "user": "root", "password": "", "database": db.database,
-                    "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
-                    "diff": s.before}
-        elif s.engine == "mysql":   # a server id of its own a source (a binlog client each)
-            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 3306, "user": "root", "password": "@SRC_PW@",
-                    "server_id": 5400 + db.i}
-        elif s.engine == "oracle":   # LogMiner's common user (its password the source's), the source's schema in the PDB
-            user, port = LOGIN[s.engine]
-            conn = {"host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@", "service": PDB,
-                    "owner": db.schema}
-        else:
-            user, port = LOGIN[s.engine]
-            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@",
-                    **({"sslmode": "require"} if s.engine == "yugabytedb" else {})}   # YugabyteDB runs --secure
-        tables = e.include(db.schema, part, db.database)   # Informix: database.owner.table
-        props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus{pk}", heartbeat_ms=None,
-                                    tables=tables, topic_prefix=f"{pre}{db.i}")
-        props.update({"debezium.source.task.management.timeout.ms": str(s.dbz_start_timeout_ms),
-                      "debezium.source.extended.headers.enabled": "false"})
-        if s.drop_fields:
-            props.update({"debezium.transforms": "slim",
-                          "debezium.transforms.slim.type": "org.apache.kafka.connect.transforms.ReplaceField$Value",
-                          "debezium.transforms.slim.exclude": s.drop_fields})
+        tables, props = source_props(v, db, part, pk)
         props.update(engines.sink_properties(destination.endpoint(v.api), v.api.host, client_id, "@ZB_SECRET@",
                                              f"{s.catalog}.{n.schema}.cdc_log", max_record_bytes=10000000))
         text = engines.render(props) + "".join(x + "\n" for x in s.dbz_extra.splitlines() if x.strip())
@@ -700,9 +732,7 @@ def start_producers(v: Vm, client_id: str) -> None:
         d = DebeziumServer(spec,
                            v.go, v.rd, tpl, s.dbz_image, n.network, podman=v.P, wait_s=s.dbz_start_wait,
                            folder=f"{v.rd}/src{db.i}{pk}", seq=e.seq,
-                           ready="POLLING_TASKS" if s.engine == "cockroachdb" else None,
-                           secrets={"@ZB_SECRET@": f"{v.rd}/zb.secret",
-                                    **({"@SRC_PW@": f"{v.rd}/src.pw"} if s.engine != "cockroachdb" else {})})
+                           ready="POLLING_TASKS" if s.engine == "cockroachdb" else None, secrets=secrets_of(v))
         v.producers.append(name)   # before its start: a start that fails leaves a container for cleanup
         try:
             d.start()
@@ -714,6 +744,28 @@ def start_producers(v: Vm, client_id: str) -> None:
                 v.r.position(db)
             except source.Failed as x:
                 raise Stop(str(x)) from None
+
+
+def start_kafka(v: Vm, client_id: str) -> None:
+    """SINK=kafka: one Kafka Connect worker (kafka_connect) with every source's connector, Debezium Server's settings
+    (source_props, extra lines too), each record the change log's row by the Envelope transform, all into cdc_log."""
+    s, n = v.s, v.n
+    log = f"{s.catalog}.{n.schema}.cdc_log"
+    conns = {}
+    for db in v.dbs:
+        _, props = source_props(v, db)
+        props.update(x.strip().split("=", 1) for x in s.dbz_extra.splitlines() if "=" in x)   # debezium.source.* too
+        conns[db.i] = kafka_connect.connector_properties(props, ".*", log)
+    worker = kafka_connect.worker_properties(destination.endpoint(v.api), client_id, v.api.host, [log], s.engine)
+    k = kafka_connect.KafkaConnect(v.go, f"{v.rd}/connect", n.producer(1), n.network, v.P, s.engine, conns, worker,
+                                   secrets_of(v), os.path.join(SCRIPTS, "kafka-connect"), s.dbz_image,
+                                   wait_s=s.dbz_start_wait)
+    v.producers.append(n.producer(1))
+    v.kafka = k   # --rounds 0 asks it whether each connector streams (modes.producers)
+    try:
+        k.start()
+    except (RuntimeError, TimeoutError, OSError) as x:
+        raise Stop(f"Kafka Connect start failed: {str(x)[:400]}") from None
 
 
 def informix_image(v: Vm) -> None:
@@ -949,7 +1001,8 @@ def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
            f"{snap_location(v)}" if store else f"export.py through ibm-db at T ({v.dbs[0].t_hlc}) once Debezium streams, "
            "nothing written since" if v.s.engine == "db2" else "export.py through informix-driver once Debezium streams: "
            "every change it sends replays over the snapshot" if v.s.engine == "informix" else "COPY ... CSV in one "
-           "psql session after the slot (T), before the producers: nothing written since" if fmt == "csv" else
+           "session after the slot (T), before the producers: nothing written since"
+           + (" (under yb_read_time T)" if v.s.engine == "yugabytedb" else "") if fmt == "csv" else
            "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
             f"the tables as of T ({how}), {nlocal} {fmt} files in {v.vol} "
@@ -1196,13 +1249,22 @@ def sources(v: Vm, i: int) -> dict:
     return out
 
 
+def t_position(v: Vm, i: int) -> str:
+    """Source i's T as its log's position: the snapshot's, and where its log starts. SINK=kafka's YugabyteDB: 0 (the
+    slot's LSN order has no T in it: T is the slot's hybrid time, the snapshot's read time; every event comes after
+    the slot, so each replays over the snapshot, each key's last winning, as the shell's)."""
+    if v.s.engine == "yugabytedb" and v.e.seq == "lsn":
+        return position_of("lsn", 0)
+    return position_of(v.e.seq, v.dbs[i - 1].t_ns)
+
+
 def snapshots(v: Vm, i: int) -> dict:
     """{table: {snapshot_table, position}}: intake's Delta table of source i's rows as of T (_snapshot.tsv: those with
     rows), at T; a table without one is built from the log alone."""
     have = {r.split("\t")[0] for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]}
     sch = destination.q(v.s.catalog, v.n.snapshot_schema(i))
     return {t["name"]: {"snapshot_table": f"{sch}.`{t['name']}`" if t["name"] in have else None,
-                        "position": Position(v.e.seq, position_of(v.e.seq, v.dbs[i - 1].t_ns))}
+                        "position": Position(v.e.seq, t_position(v, i))}
             for t in schema_tables(v)}
 
 
@@ -1217,7 +1279,7 @@ def upto(v: Vm, i: int) -> Position:
     any. With --dbz-shards a source has K producers, each its own order; a round runs silver only once every
     source's expected changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
     got = v.one(f"SELECT max({v.seqx}) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
-    return Position(v.e.seq, str(got) if got is not None else position_of(v.e.seq, v.dbs[i - 1].t_ns))
+    return Position(v.e.seq, str(got) if got is not None else t_position(v, i))
 
 
 def lit(v: Vm, value) -> str:

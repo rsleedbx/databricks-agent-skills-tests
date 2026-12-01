@@ -67,5 +67,8 @@ CHANGEFEED = {"sample": "object_store/changefeed_orders.ndjson", "position": "hl
               "resolved": "<time>.RESOLVED files: {resolved: <hlc>}, every change up to it arrived",
               "formats": "object_store/changefeed_formats.json"}
 
-KAFKA_CONNECT = {"sample": None, "note": "YugabyteDB through Kafka Connect's Zerobus endpoint: another row layout "
-                                         "(the Kafka record), read by zerobus-debezium-test's silver only; not recorded"}
+KAFKA_CONNECT = {"sample": None, "note": "Kafka Connect into Zerobus's Kafka endpoint (zerobus-debezium-test's "
+                                         "SINK=kafka): the same row as Debezium Server's (its Envelope transform), "
+                                         "idempotency_key and source_position the connector's source offset as JSON; "
+                                         "YugabyteDB's own connector sends no ts_ns (ordered by source.lsn). The shell's "
+                                         "older layout (destination, value) is read by its silver only; not recorded"}

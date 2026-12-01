@@ -124,6 +124,18 @@ def debezium_properties(text: str, tables=None, log: str | None = None, slot: st
     return text
 
 
+def put_secrets(run: Callable, path: str, secrets: dict, who: str = "") -> None:
+    """Each placeholder (@NAME@) in the file at path, on the host, replaced by the value in its file there: a secret
+    never passes through this process or a command line (a value with sed's specials, a quote or a backslash, is
+    refused there: exit 3)."""
+    import shlex
+    for ph, src in secrets.items():
+        if not re.fullmatch(r"@[A-Z_]+@", ph):
+            raise ValueError(f"{who}: a secret placeholder is @NAME@: {ph}")
+        run(f"v=$(cat {shlex.quote(src)}) && case $v in *[\\\\'|&']*) exit 3;; esac && "
+            f"sed -i \"s|{ph}|$v|g\" {shlex.quote(path)}")
+
+
 class DebeziumServer:
     """A Debezium Server in a container, as a Producer. Its folder <home>/<name> holds its application.properties
     (the template's, retargeted to its tables, log and slot) and its data (the offsets): a restart under the same name
@@ -172,11 +184,7 @@ class DebeziumServer:
             self.prepare(self.tables)
         f = self.folder
         self.run(f"umask 077; mkdir -p {f}/data && cat > {f}/application.properties <<'LFC_PROPS'\n{text}LFC_PROPS")
-        for ph, src in self.secrets.items():   # the value read on the host; sed's specials refused there
-            if not re.fullmatch(r"@[A-Z_]+@", ph):
-                raise ValueError(f"{self.name}: a secret placeholder is @NAME@: {ph}")
-            self.run(f"v=$(cat {shlex.quote(src)}) && case $v in *[\\\\'|&']*) exit 3;; esac && "
-                     f"sed -i \"s|{ph}|$v|g\" {f}/application.properties")
+        put_secrets(self.run, f"{f}/application.properties", self.secrets, self.name)
         self.run(f"{self.podman} rm -f --ignore {shlex.quote(self.name)} >/dev/null")
         self.run(f"{self.podman} run -d --name {shlex.quote(self.name)} --network {self.network} "
                  f"-v {f}/application.properties:/debezium/config/application.properties:ro,U "
