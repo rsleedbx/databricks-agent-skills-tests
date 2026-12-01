@@ -66,6 +66,9 @@ class Models(unittest.TestCase):
                 t = yaml.safe_load(f)["tables"]
             self.assertEqual(len(t), 30)
             self.assertTrue(t[0]["name"].startswith("tpcb001_"))
+            text = yaml.safe_dump(t)   # shape.py's {rows:<table>} names the copy
+            self.assertIn("{rows:tpcb001_teller}", text)
+            self.assertNotIn("{rows:teller}", text)
 
     def test_no_boolean_on_oracle_and_db2(self):
         with tempfile.TemporaryDirectory() as w:
