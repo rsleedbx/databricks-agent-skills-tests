@@ -48,6 +48,7 @@ class Refuse(unittest.TestCase):
         yb = ("--engine", "yugabytedb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(vm.refuse(parse(*yb, "--sink", "zerobus")), "")
         self.assertIn("--sink zerobus", vm.refuse(parse(*yb)))   # the shell's default for it: Kafka Connect
+        self.assertIn("remote_query only", vm.refuse(parse(*yb[:4], "--sink", "zerobus")))   # no EXPORT on YSQL
         self.assertTrue(parse(*yb).before)
 
     def test_other_engines_and_modes_go_to_the_shell(self):

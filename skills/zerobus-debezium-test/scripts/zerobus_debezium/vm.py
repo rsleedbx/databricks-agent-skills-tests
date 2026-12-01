@@ -231,7 +231,7 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine in ("postgres", "mysql", "sqlserver", "oracle") and s.snap != "remote_query":
+    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap != "remote_query":
         return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
