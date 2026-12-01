@@ -749,8 +749,9 @@ class Composite(unittest.TestCase):
     def test_engines_with_a_server_each(self):   # several Debezium Servers a source: COMPOSITE_ENGINES
         mysql = parse("--engine", "mysql", "--snap", "remote_query", "--placement", self.PLACE)
         self.assertEqual(vm.refuse(mysql), "")
-        self.assertIn("--placement on cockroachdb, mysql, sqlserver only",
+        self.assertIn("--placement on cockroachdb, mysql only",
                       vm.refuse(parse("--engine", "postgres", "--snap", "remote_query", "--placement", self.PLACE)))
+        self.assertTrue(vm.refuse(parse("--engine", "sqlserver", "--snap", "remote_query", "--placement", self.PLACE)))
 
     def test_mysql_servers_have_their_own_server_id(self):   # a binlog client each
         from types import SimpleNamespace

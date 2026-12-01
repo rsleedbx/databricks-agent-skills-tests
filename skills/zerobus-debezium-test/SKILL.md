@@ -87,7 +87,7 @@ A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.
 
 The vm route also takes the shell's `--rounds 0` (every table at T, a round with nothing new, the producers streaming), `--phase 1` (bronze only) and `--phase 2` (silver, rounds 1 and 2, no gold), and `--mix N` (mix-models.py's N tables). `APP=mautic` and `PLAN` still run through the shell.
 
-Its silver is `--silver merge` (MERGE on the SQL warehouse) or `--silver pipeline` (the shell's default: lfc_log_silver's AUTO CDC route in a serverless pipeline a silver schema), on every engine, each sequenced by the engine's own position. With a replay read (`--snap remote_query` or `qbc`) and before images, the pipeline streams each snapshot as of T, so its history is claimed as MERGE's is. `--placement <file>` (composite) runs on CockroachDB, MySQL and SQL Server, whose sources take a Debezium Server for each group (a MySQL server id each); PostgreSQL and YugabyteDB would need a slot each.
+Its silver is `--silver merge` (MERGE on the SQL warehouse) or `--silver pipeline` (the shell's default: lfc_log_silver's AUTO CDC route in a serverless pipeline a silver schema), on every engine, each sequenced by the engine's own position. With a replay read (`--snap remote_query` or `qbc`) and before images, the pipeline streams each snapshot as of T, so its history is claimed as MERGE's is. `--placement <file>` (composite, 5 rounds) runs on CockroachDB and MySQL, whose sources take a Debezium Server for each group (a MySQL server id each); PostgreSQL and YugabyteDB would need a slot each, and the 3-round engines (SQL Server, Oracle, Db2, Informix) aren't taken by a placement yet.
 
 ### Many sources and models at once: `zerobus_debezium.matrix`
 

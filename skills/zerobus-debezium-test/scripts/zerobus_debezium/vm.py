@@ -168,9 +168,10 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
 EXPORT_CSV = ("informix", "db2")
 CSV_FILES = EXPORT_CSV + ("postgres", "yugabytedb")   # --snap files as CSV (COPY, before the producers), not Parquet
 KAFKA_ENGINES = ("cockroachdb", "yugabytedb")   # SINK=kafka (Kafka Connect, kafka_connect), so far
-# --placement: engines whose source takes several Debezium Servers each from T (a changefeed each, a binlog client each
-# with its own server id, SQL Server's change tables read by each); PostgreSQL and YugabyteDB would need a slot each
-COMPOSITE_ENGINES = ("cockroachdb", "mysql", "sqlserver")
+# --placement (ROUNDS=5): engines whose source takes several Debezium Servers each from T (a changefeed each, a binlog
+# client each with its own server id); PostgreSQL and YugabyteDB would need a slot each; SQL Server, Oracle, Db2 and
+# Informix run 3 rounds (no schema change round), which a placement doesn't take yet
+COMPOSITE_ENGINES = ("cockroachdb", "mysql")
 # export.py's engine, schema and login (lfc-source-datagen; the password from /pw), per EXPORT_CSV engine
 EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --server informix",
                "db2": "db2 {schema} --host db2 --user db2inst1 --database LFCDB"}
