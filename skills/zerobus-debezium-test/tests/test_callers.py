@@ -95,6 +95,21 @@ class Runs(unittest.TestCase):
                 rs.close()
             self.assertFalse(os.path.exists(rs.copy))
 
+    def test_the_next_start_waits_for_the_last_epoch(self):   # a run's epoch comes after its sign-in
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "skills"))
+            rs = runs.Runs(os.path.join(d, "out"), os.path.join(d, "skills"))
+            try:
+                rs.last_name = "one"
+                e = int(time.time()) + 5
+                open(os.path.join(rs.results, "one.log"), "w").write(f"x\nrun {e}: schema c.s\n")
+                slept = []
+                rs.after_last_epoch(sleep=slept.append)
+                self.assertGreater(slept[-1], 4)   # until the second after its epoch
+            finally:
+                rs.close()
+
     def test_close_stops_what_still_runs_first(self):   # a Ctrl-C between starts: no run left under a removed copy
         import subprocess
         with tempfile.TemporaryDirectory() as d:

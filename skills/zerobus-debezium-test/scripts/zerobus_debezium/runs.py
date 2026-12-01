@@ -27,7 +27,8 @@ from zerobus_debezium import names, settings
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 REPO = os.path.dirname(SKILLS)
-GAP_S = 2   # between two runs' starts (each run's epoch: the second it starts)
+GAP_S = 2   # at least, between two runs' starts
+EPOCH_WAIT_S = 300   # for a run to say its epoch before the next starts
 PORTS = (30040, 30063)   # the shared firewall group's range for the callers' runs (vm.free_port's top)
 ENGINE = {**{e: e for e in settings.ENGINES}, **{v: k for k, v in names.SHORT.items()}}   # crdb or cockroachdb, ...
 
@@ -127,15 +128,19 @@ class Runs:
         self.running: dict[str, tuple] = {}
         self.done: dict[str, Result] = {}
         self.last = 0.0
+        self.last_name = ""
 
     def start(self, name: str, argv: list[str], port: int) -> None:
         """python -m zerobus_debezium.vm argv --src-port port --out <results>/<name>.md, its output in <name>.log.
-        At least GAP_S after the last start: a run's names hold its epoch, the second it starts, so two runs started
-        in one second would share containers and schemas and stop each other."""
+        Once the run started last has said its epoch ("run <epoch>: ...", taken after its sign-in), and in a later
+        second: a run's names hold its epoch, so two runs with one epoch would share their principal, containers and
+        schemas and stop each other."""
         if name in self.running or name in self.done:
             raise ValueError(f"a run named {name} already: one name a run (its log and result file)")
+        self.after_last_epoch()
         time.sleep(max(0.0, self.last + GAP_S - time.time()))
         self.last = time.time()
+        self.last_name = name
         md, log = (os.path.join(self.results, f"{name}.{x}") for x in ("md", "log"))
         env = {**os.environ, "PYTHONPATH": os.path.join(self.copy, "skills", "zerobus-debezium-test", "scripts")}
         f = open(log, "w")
@@ -143,6 +148,24 @@ class Runs:
                               "--out", md], stdout=f, stderr=subprocess.STDOUT, env=env, cwd=self.copy,
                              start_new_session=True)   # a terminal's Ctrl-C reaches it once, from wait()
         self.running[name] = (p, f, md, log, time.time())
+
+    def after_last_epoch(self, sleep=time.sleep) -> None:
+        """Until the run started last has said its epoch (or ended, or EPOCH_WAIT_S passed), then until a second
+        after it."""
+        if not self.last_name:
+            return
+        log = os.path.join(self.results, f"{self.last_name}.log")
+        end = time.time() + EPOCH_WAIT_S
+        while time.time() < end:
+            text = open(log, errors="replace").read() if os.path.exists(log) else ""
+            got = re.search(r"^run ([0-9]{10}):", text, re.M)
+            if got:
+                sleep(max(0.0, int(got.group(1)) + 1 - time.time()))
+                return
+            run = self.running.get(self.last_name)
+            if run is None or run[0].poll() is not None:
+                return
+            sleep(1)
 
     def reap(self) -> list[Result]:
         """The runs that ended since the last call."""
