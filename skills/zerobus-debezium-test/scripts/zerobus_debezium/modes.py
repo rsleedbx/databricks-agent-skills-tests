@@ -90,18 +90,18 @@ def steps(s) -> dict:
     changes = s.rounds in ("3", "5")
     return {"snapshot": s.phase >= 2, "round1": changes, "rounds": changes and s.phase >= 2,
             "gold": changes and s.phase >= 3, "scale": s.rounds == "0" and s.phase >= 2,
-            "producers": s.rounds == "0"}
+            "producers": s.rounds == "0", "app": s.rounds == "app" and s.phase >= 2}
 
 
 # --- --rounds 0 -------------------------------------------------------------------------------------------------------
-def want(tables: list, hs: str) -> dict:
+def want(tables: list, hs: str, hist: set | None = None) -> dict:
     """{silver table: its columns, lower case, sorted} as the run's schema shows it (tables: the schema's): <t> with
     _source, and for a table with a key <t><hs> with _source, __start_at and __end_at (vm's union views)."""
     out = {}
     for t in tables:
         cols = [c["name"].lower() for c in t["columns"]]
         out[t["name"].lower()] = sorted(cols + ["_source"])
-        if any(c.get("primary_key") for c in t["columns"]):
+        if any(c.get("primary_key") for c in t["columns"]) and (hist is None or t["name"] in hist):
             out[f"{t['name']}{hs}".lower()] = sorted(cols + ["_source", "__start_at", "__end_at"])
     return out
 
@@ -109,7 +109,7 @@ def want(tables: list, hs: str) -> dict:
 def every_table(v, tables: list) -> None:
     """Every silver table at once, against every source (tables: the schema's): each with the source's columns
     (information_schema), and each source's rows at T in it (no changes since), counted BATCH tables a query."""
-    w = want(tables, v.hs)
+    w = want(tables, v.hs, getattr(v, "hist", None))   # --plan: its scd2 tables' history only
     try:
         rows = v.q(f"SELECT lower(table_name), CONCAT_WS(',', ARRAY_SORT(COLLECT_LIST(LOWER(column_name)))) FROM "
                    f"`{v.s.catalog}`.information_schema.columns WHERE table_schema = '{v.n.schema}' GROUP BY 1")

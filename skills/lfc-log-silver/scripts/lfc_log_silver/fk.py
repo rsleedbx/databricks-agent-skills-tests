@@ -10,6 +10,7 @@ group (a group reads the raw log with one statement for every member): routing k
 
     from lfc_log_silver import fk
     srcs = fk.with_actions(sources, edges, snapshots)   # edges: {child: [{cols, parent, parent_cols, on_delete}]}
+    edges = fk.edges(schema["tables"])                   # ... from statschema's canonical fk_constraints
 """
 from __future__ import annotations
 
@@ -77,6 +78,20 @@ class WithFkActions:
                 f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {keys}, c._dseq ORDER BY v.{SEQ} DESC) = 1")
         return (f"SELECT {out}, {op} AS {OP}, named_struct('v', v._at, 'o', {o}) AS {SEQ} FROM ({last}) v "
                 f"WHERE v.{OP} <> '{DELETE}' AND {still}")
+
+
+def edges(tables: list, names=None) -> dict:
+    """with_actions' edges from statschema's canonical tables (their fk_constraints): {child: its foreign keys whose
+    ON DELETE acts}, children (and parents) among `names` (default: every table)."""
+    names = set(names if names is not None else (t["name"] for t in tables))
+    out = {}
+    for t in tables:
+        es = [{"cols": f["columns"], "parent": f["parent_table"], "parent_cols": f["parent_columns"],
+               "on_delete": f["on_delete"]} for f in t.get("fk_constraints") or []
+              if str(f.get("on_delete") or "").upper().replace("_", " ") in ACTIONS and f["parent_table"] in names]
+        if es and t["name"] in names:
+            out[t["name"]] = es
+    return out
 
 
 def with_actions(sources: dict, edges: dict, snapshots: dict | None = None, depth: int = 4) -> dict:
