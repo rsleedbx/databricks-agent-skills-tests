@@ -39,6 +39,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(runs.route("yugabytedb", ["--silver", "merge"]), ["--snap", "remote_query", "--sink", "zerobus"])
         self.assertEqual(runs.route("informix", []), ["--silver", "merge"])   # files: export.py's CSV
         self.assertEqual(runs.route("postgres", ["--snap", "remote_query", "--silver", "merge"]), [])
+        self.assertEqual(runs.route("postgres", ["--silver=pipeline", "--snap=files"]), [])   # the = form too
         for e in settings.VM_RUNS:   # every engine's route is one vm.py runs
             from zerobus_debezium import vm
             argv = ["--catalog", "c", "--vm-ip", "203.0.113.1", "--engine", e, *runs.route(e, [])]
@@ -88,9 +89,28 @@ class Runs(unittest.TestCase):
                 self.assertGreaterEqual(starts[1] - starts[0], runs.GAP_S - 0.01)   # their epochs differ
                 rs.wait(every=0.1, say=lambda _: None)
                 self.assertEqual(sorted(rs.done), ["one", "two"])
+                with self.assertRaises(ValueError):
+                    rs.start("one", [], 30042)   # one name a run
             finally:
                 rs.close()
             self.assertFalse(os.path.exists(rs.copy))
+
+    def test_close_stops_what_still_runs_first(self):   # a Ctrl-C between starts: no run left under a removed copy
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "skills"))
+            rs = runs.Runs(os.path.join(d, "out"), os.path.join(d, "skills"))
+            real = subprocess.Popen
+            subprocess.Popen = lambda *a, **k: real(["sleep", "60"], **{x: k[x] for x in ("stdout", "start_new_session")})
+            try:
+                rs.start("long", [], 30040)
+            finally:
+                subprocess.Popen = real
+            p = rs.running["long"][0]
+            rs.close()
+            self.assertIsNotNone(p.poll())
+            self.assertEqual(rs.running, {})
+            self.assertIn("long", rs.done)
 
 
 class Matrix(unittest.TestCase):
@@ -209,8 +229,15 @@ class Sweep(unittest.TestCase):
         out, _ = self.run_sweep("--apply", go=go)
         self.assertIn(f"removed  container rlee-debezium2-{OLD}-s1", out)
         self.assertIn(f"removed  host dir /tmp/dbz-rlee-pg-{OLD}", out)
+        self.assertIn(f"podman run --rm -v /tmp:/p docker.io/library/alpine:3 rm -rf /p/dbz-rlee-pg-{OLD}", ran)
+        self.assertFalse([c for c in ran if "sudo" in c])
         self.assertNotIn(f"removed  container rlee-pg-{NEW}", out)
         self.assertFalse([c for c in ran if "other-" in c])
+
+    def test_rm_only_below_a_folder(self):
+        for bad in ("/", "/tmp", "tmp/x", "/tmp/.."):
+            with self.assertRaises(ValueError):
+                sweep.rm_from_container("podman", bad)
 
     def test_epoch_of(self):
         self.assertEqual(names.epoch_of(f"rlee_pg_tpch_dbz_{OLD}_silver1"), OLD)

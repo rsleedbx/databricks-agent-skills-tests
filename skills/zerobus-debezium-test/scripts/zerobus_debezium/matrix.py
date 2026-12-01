@@ -73,8 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         print(why, file=sys.stderr)
         return 2
     try:
-        grid = [(runs.engine(s), m, int(n)) for s, m, n in
-                itertools.product(a.sources.split(), a.models.split(), a.nsrcs.split())]
+        grid = list(dict.fromkeys((runs.engine(s), m, int(n)) for s, m, n in   # a combination once
+                                  itertools.product(a.sources.split(), a.models.split(), a.nsrcs.split())))
     except ValueError as x:
         print(f"matrix: {x}", file=sys.stderr)
         return 2

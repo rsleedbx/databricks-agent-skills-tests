@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         print(why or "run_all: --vm-ip (a cloud VM) or --lima (a local Lima instance)", file=sys.stderr)
         return 2
     try:
-        engines = [runs.engine(s) for s in (a.sources or ("crdb" if a.lima else "crdb yb")).split()]
+        engines = list(dict.fromkeys(runs.engine(s) for s in (a.sources or ("crdb" if a.lima else "crdb yb")).split()))
     except ValueError as x:
         print(f"run_all: {x}", file=sys.stderr)
         return 2

@@ -43,12 +43,14 @@ def route(e: str, given: list[str]) -> list[str]:
     """The flags each engine runs with through vm.py, unless given: SILVER=merge, remote_query where it reads the
     snapshot through the connection (files for CockroachDB's EXPORT, Informix's and Db2's export.py), and
     YugabyteDB through Debezium Server's Zerobus sink."""
+    def has(f: str) -> bool:   # --flag value or --flag=value
+        return any(x == f or x.startswith(f + "=") for x in given)
     out = []
-    if "--silver" not in given:
+    if not has("--silver"):
         out += ["--silver", "merge"]
-    if "--snap" not in given and e in settings.VM_ENGINES and e != "cockroachdb":
+    if not has("--snap") and e in settings.VM_ENGINES and e != "cockroachdb":
         out += ["--snap", "remote_query"]
-    if "--sink" not in given and e == "yugabytedb":
+    if not has("--sink") and e == "yugabytedb":
         out += ["--sink", "zerobus"]
     return out
 
@@ -130,6 +132,8 @@ class Runs:
         """python -m zerobus_debezium.vm argv --src-port port --out <results>/<name>.md, its output in <name>.log.
         At least GAP_S after the last start: a run's names hold its epoch, the second it starts, so two runs started
         in one second would share containers and schemas and stop each other."""
+        if name in self.running or name in self.done:
+            raise ValueError(f"a run named {name} already: one name a run (its log and result file)")
         time.sleep(max(0.0, self.last + GAP_S - time.time()))
         self.last = time.time()
         md, log = (os.path.join(self.results, f"{name}.{x}") for x in ("md", "log"))
@@ -163,14 +167,27 @@ class Runs:
                     time.sleep(every)
         except KeyboardInterrupt:
             say("stopping: the runs clean up before they end")
-            for p, *_ in self.running.values():
-                p.terminate()
-            for p, *_ in self.running.values():
-                p.wait()
-            self.reap()
+            self.stop()
             raise
 
+    def stop(self) -> None:
+        """SIGTERM to each run still running (vm.py takes it as Ctrl-C: its report and cleanup still run), and wait
+        for it. A Ctrl-C while waiting doesn't cut a cleanup short."""
+        for p, *_ in self.running.values():
+            p.terminate()
+        for p, *_ in self.running.values():
+            while True:
+                try:
+                    p.wait()
+                    break
+                except KeyboardInterrupt:
+                    continue
+        self.reap()
+
     def close(self) -> None:
+        """The runs stopped if any are left (a Ctrl-C between starts), then the copy removed: never under a run."""
+        if self.running:
+            self.stop()
         shutil.rmtree(self.copy, ignore_errors=True)
 
 

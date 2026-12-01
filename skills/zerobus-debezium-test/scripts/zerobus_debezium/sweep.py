@@ -68,6 +68,15 @@ def host(a: argparse.Namespace):
                                            ssh_key=a.ssh_key))
 
 
+def rm_from_container(podman: str, d: str) -> str:
+    """The command that removes d from a container through podman (no sudo); d an absolute path below a folder."""
+    parent, base = os.path.split(d.rstrip("/"))
+    if not d.startswith("/") or not parent.strip("/") or not base or base in (".", ".."):
+        raise ValueError(f"{d!r} isn't an absolute path below a folder")
+    return (f"{podman} run --rm -v {shlex.quote(parent)}:/p docker.io/library/alpine:3 rm -rf "
+            f"{shlex.quote('/p/' + base)}")
+
+
 def sweep_host(sw: Sweep, go, pat: dict, podman: str) -> None:
     def names_of(cmd: str) -> list[str]:
         try:
@@ -82,9 +91,8 @@ def sweep_host(sw: Sweep, go, pat: dict, podman: str) -> None:
         if pat["network"].match(x) and sw.old(x):
             sw.act(f"network {x}", lambda x=x: go(f"{podman} network rm {shlex.quote(x)}"))
     for d in names_of("ls -d /tmp/dbz-* 2>/dev/null || true"):
-        if pat["host_dir"].match(d) and sw.old(d):   # a producer's data/ is its container user's: sudo where needed
-            q = shlex.quote(d)
-            sw.act(f"host dir {d}", lambda q=q: go(f"rm -rf -- {q} 2>/dev/null || sudo -n rm -rf -- {q}"))
+        if pat["host_dir"].match(d) and sw.old(d):   # files containers wrote as their own user: removed from one
+            sw.act(f"host dir {d}", lambda d=d: go(rm_from_container(podman, d)))
 
 
 def sweep_workspace(sw: Sweep, api, pat: dict, prefix: str, me: str, catalog: str) -> None:
