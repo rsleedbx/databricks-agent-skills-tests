@@ -1062,6 +1062,10 @@ def qbc_pipelines(v: Vm) -> None:
             got = qbc.snapshot(v.api, name, v.conn, v.s.catalog, v.n.snapshot_schema(db.i), nm["catalog"],
                                nm["schema"], qbc.keys_from_tsv(v.file(f"schema-{db.i}.tsv")))
         except Exception as x:  # noqa: BLE001 -- the pipeline's create or run: the claim says which
+            try:   # made before its run failed: found by name, so cleanup deletes it
+                v.qbc += [p for p in pipeline.find(v.api, name) if p not in v.qbc]
+            except Exception as y:  # noqa: BLE001 -- said; the stop goes on (--cleanup <epoch> finds it later)
+                v.log(f"the query-based pipeline {name}: not found after its failure: {str(y)[:200]}")
             v.claim("snapshot-contract", False, f"the query-based pipeline {name}: {str(x)[:300]}")
             raise Stop("snapshot-contract", 1) from None
         v.qbc.append(got["pipeline_id"])

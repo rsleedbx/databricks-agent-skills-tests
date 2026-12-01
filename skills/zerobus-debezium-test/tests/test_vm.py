@@ -165,6 +165,23 @@ class HostModes(unittest.TestCase):
             vm.leftovers(v)   # --cleanup <epoch>: its pipelines found by name, then deleted
         self.assertEqual(v.qbc, ["id-rlee-pg-dbz-1764400000-snap1"])
 
+    def test_a_qbc_pipeline_that_fails_its_run_is_still_deleted(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from zerobus_debezium import names
+        claims = []
+        v = SimpleNamespace(s=parse("--engine", "postgres", "--silver", "merge", "--snap", "qbc"), api=object(),
+                            n=names.of("rlee", "postgres", "shop", 1764400000), conn="c", qbc=[], log=lambda m: None,
+                            dbs=[SimpleNamespace(i=1, database="shop1", schema="shop1")], file=lambda n: n,
+                            claim=lambda *a: claims.append(a))
+        from lfc_change_source import qbc
+        with mock.patch.object(qbc, "snapshot", side_effect=RuntimeError("run failed")), \
+                mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
+                mock.patch.object(vm.pipeline, "find", return_value=["p1"]):
+            with self.assertRaises(vm.Stop):
+                vm.qbc_pipelines(v)
+        self.assertEqual((v.qbc, claims[0][:2]), (["p1"], ("snapshot-contract", False)))
+
     def test_postgres_copy_lands_in_silvers_layout(self):
         import base64
         import io
