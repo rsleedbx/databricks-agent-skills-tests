@@ -108,6 +108,7 @@ each batch of statements one span, a statement of 1 s or more its own; kept afte
 """
 from __future__ import annotations
 
+import decimal
 import io
 import json
 import os
@@ -310,6 +311,18 @@ def tsv(rows) -> str:
 
 def sorted_lines(text: str) -> list[str]:
     return sorted((x for x in text.splitlines() if x.strip()), key=lambda x: x.encode())   # LC_ALL=C sort
+
+
+NUMBER = re.compile(r"-?(\d+\.?\d*|\.\d+)")
+
+
+def by_value(text: str) -> str:
+    """Each tab-separated field that is a number written as its value (Decimal, normalized), the rest as it is: a
+    client prints a number its own way (SQL Server's sqlcmd and Oracle's SQL*Plus 0.05 as .05, SQL*Plus 0.00 as 0),
+    Databricks at the column's scale."""
+    def one(f: str) -> str:
+        return format(decimal.Decimal(f).normalize(), "f") if NUMBER.fullmatch(f) else f
+    return "\n".join("\t".join(one(f) for f in x.split("\t")) for x in text.splitlines())
 
 
 def tsv_of(schema_yaml: str) -> str:
@@ -1505,7 +1518,7 @@ def gold(v: Vm, rnd, observe: bool = False) -> None:
         lines = v.src(v.gold_q + ";", srcq=True).splitlines()[1:]
         a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in lines]
     v.use(1)
-    v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines("\n".join(a)), "observe": observe}
+    v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines(by_value("\n".join(a))), "observe": observe}
     if "future" not in v.pending:   # no refresh running (silver failed): the MV as it is
         settle(v)
 
@@ -1531,7 +1544,7 @@ def settle(v: Vm) -> None:
         v.claim(f"gold-{rnd}", False, f"{v.gold} refresh failed: {err}")
         return
     try:
-        b = sorted_lines(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}"))
+        b = sorted_lines(by_value(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}")))
     except (RuntimeError, OSError) as x:
         v.claim(f"gold-{rnd}", False, f"{v.gold} not read: {str(x)[:300]}")
         return

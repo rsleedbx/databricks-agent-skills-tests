@@ -545,6 +545,17 @@ class Informix(unittest.TestCase):
         self.assertEqual(json.loads(vm.CSV), {"nullValue": "\\N", "escape": '"', "multiLine": "true"})
 
 
+class GoldByValue(unittest.TestCase):
+    """Gold's rows compared by their numbers' values: a client prints a number its own way."""
+
+    def test_sqlcmd_and_sqlplus_against_databricks(self):
+        src = "2\tr1\tsilver\t1\t.05\n6\trc\trc\t0\t0"            # sqlcmd's .05, SQL*Plus' 0
+        gold = "2\tr1\tsilver\t1\t0.05\n6\trc\trc\t0\t0.00"     # DECIMAL(12,2)
+        self.assertEqual(vm.sorted_lines(vm.by_value(src)), vm.sorted_lines(vm.by_value(gold)))
+        self.assertEqual(vm.by_value("0002c81e\t1E5\t-.5\t10"), "0002c81e\t1E5\t-0.5\t10")   # text as it is
+        self.assertNotEqual(vm.by_value("1\t0.05"), vm.by_value("1\t0.5"))
+
+
 class TsvOf(unittest.TestCase):
     def test_types_and_keys(self):
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
