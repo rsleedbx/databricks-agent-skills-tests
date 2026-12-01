@@ -514,6 +514,14 @@ class Round(unittest.TestCase):
         self.assertEqual(silver.auto_cdc_refresh([[item]], new), ["a", "a_history"])   # b: new, built at once
         self.assertEqual(silver.auto_cdc_refresh(new, new), [])
 
+    def test_auto_cdc_moved_reads_each_log_on_its_side_of_the_cut(self):   # review: no overlap read twice
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.moved import Moved
+        old, new = (CdcLog("pg1", fq, "t", "pg1.s.t", ["id"], {"id": "INT"}, seq="lsn") for fq in ("`o`", "`n`"))
+        logs = silver.auto_cdc_tables({"t": silver.Table(Moved(old, new, Position("lsn", "40")), "auto_cdc")})[0][0]
+        self.assertEqual(logs["logs"], [{"fq": "`o`", "where": "value:source:lsn::BIGINT <= 40"},
+                                        {"fq": "`n`", "where": "value:source:lsn::BIGINT > 40"}])
+
     def test_auto_cdc_snapshot_flow_typed_a_new_column_its_default(self):
         t = silver.Table(src(), "auto_cdc", snapshot_table=SNAP, position=Position("gateway_cursor", "04"),
                          snapshot_columns=("id",))   # v added since the snapshot

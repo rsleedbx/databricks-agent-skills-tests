@@ -8,7 +8,11 @@
 #                An entry with "history": <name> also gets that table, every version (SCD type 2, __START_AT and
 #                __END_AT), from the same events less a producer's replays: with "replays_s" > 0 (a restart re-sends
 #                the events after its offset under new positions within that many seconds), an event with the same
-#                destination, idempotency key, operation and row as one within that window is dropped
+#                destination, idempotency key, operation and row as one within that window is dropped. That window
+#                is a watermark on value:ts_ns: an event arriving more than replays_s behind the newest one read
+#                before it, in an earlier update, is dropped too. A producer's own events come in ts_ns order (its
+#                send time), so only a replay comes so late; replays_s is 0 (no watermark) where a replay keeps its
+#                position (an LSN, a binlog position)
 #                An entry with "snapshot": {"table", "columns", "position"} also gets a flow streaming that snapshot,
 #                a Delta table with the source's column names and types (the snapshot contract: lfc_log_silver.silver
 #                Table.snapshot_table), its rows sorted at the snapshot's position, before every change after it;
@@ -39,8 +43,10 @@ def changes(t: dict, unreplayed: bool = False):
     dest = t["destination"].replace("'", "")
     # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) or a checkpoint's trim is
     # skipped, not a failed stream
-    parts = [spark.readStream.option("skipChangeCommits", "true").table(log).where(  # noqa: F821
-        f"destination = '{dest}' AND operation <> 'resolved'") for log in t.get("logs") or LOGS]
+    logs = [x if isinstance(x, dict) else {"fq": x} for x in t.get("logs") or LOGS]   # {fq, where}: a part of one
+    parts = [spark.readStream.option("skipChangeCommits", "true").table(x["fq"]).where(  # noqa: F821
+        f"destination = '{dest}' AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
+        for x in logs]
     events = reduce(lambda a, b: a.unionByName(b), parts)
     w = int(t.get("replays_s") or 0)
     if unreplayed and w:   # a replay has its original's idempotency key and row; its position is new

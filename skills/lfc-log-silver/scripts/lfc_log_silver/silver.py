@@ -666,7 +666,7 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
     """The table lists for this skill's pipelines/auto_cdc_from_log.py, `per_pipeline` tables each (a pipeline takes
     at most 1,000 tables; its setup grows with its flows, paid once in continuous mode): [[{destination, target, keys,
     exprs, seq, seq_type, logs[, history, replays_s][, snapshot]}]]; logs: the change logs its events are in (its own
-    after a move; a Moved source's both); history: its SCD type 2 table (<target>_history, a keyed table with
+    after a move; a Moved source's both, each {fq, where}: the old up to the cut, the new after it); history: its SCD type 2 table (<target>_history, a keyed table with
     history), replays_s: the window a producer's restart re-sends events in (src.replays_ns), dropped from the
     history by idempotency key and row; a snapshot in place (snapshot_table) adds a flow streaming it in the
     pipeline, sequenced by the same type (seq_type: the position's SQL type), its columns as the snapshot table gives
@@ -678,7 +678,11 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
     items = []
     for n, t in tables.items():
         src = t.src
-        logs = [src.old.fq, src.new.fq] if hasattr(src, "old") and hasattr(src, "new") else [src.fq]
+        logs = [src.fq]
+        if all(hasattr(src, x) for x in ("old", "new", "cut")):   # a Moved: the old log up to its cut, the new after
+            cut = src.new._kind(src.cut)
+            logs = [{"fq": src.old.fq, "where": f"{SEQUENCES[src.seq]} <= {cut}"},
+                    {"fq": src.new.fq, "where": f"{SEQUENCES[src.seq]} > {cut}"}]
         item = {"destination": src.destination, "target": n, "keys": list(src.keys),
                 "exprs": src.column_exprs(), "seq": SEQUENCES[src.seq],
                 "seq_type": "STRING" if src.seq in TEXT else "BIGINT", "logs": logs}

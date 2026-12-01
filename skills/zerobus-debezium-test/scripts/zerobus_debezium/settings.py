@@ -182,12 +182,12 @@ def check(s: Settings) -> str:
         return "PHASE: 1 (bronze), 2 (silver) or 3 (gold and every round)"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
-    if s.pipes > 1 and s.rounds != "0" and not (s.silver == "merge" and s.split):
-        return "PIPES>1: ROUNDS=0, or SILVER=merge with SPLIT=1 (python -m zerobus_debezium.vm), only so far"
+    if s.pipes > 1 and s.rounds != "0" and not (s.silver in ("merge", "pipeline") and s.split):
+        return "PIPES>1: ROUNDS=0, or SPLIT=1 (python -m zerobus_debezium.vm), only so far"
     if s.silver not in ("pipeline", "merge", "composite"):
         return "SILVER: pipeline or merge"
-    if s.split and not (s.silver == "merge" and s.pipes > 1):
-        return "SPLIT: SILVER=merge and PIPES>1 only so far"
+    if s.split and not (s.pipes > 1 and (s.silver == "merge" or s.silver == "pipeline" and s.rounds != "0")):
+        return "SPLIT: PIPES>1 with SILVER=merge (or pipeline, python -m zerobus_debezium.vm) only so far"
     if s.placement:
         if not os.path.isfile(s.placement):
             return f"PLACEMENT: no file {s.placement}"

@@ -89,6 +89,7 @@ class Refusals(unittest.TestCase):
             for args in ([], ["--engine", "postgres", "--rounds", "5"], ["--silver", "merge"],
                          ["--silver", "merge", "--rounds", "0", "--pipes", "4", "--split"],
                          ["--silver", "merge", "--pipes", "2", "--split"],   # the vm's rounds, a schema a shard
+                         ["--pipes", "2", "--split"],                        # SILVER=pipeline: a pipeline a shard
                          ["--dbz-shards", "4", "--rounds", "0"], ["--engine", "mysql", "--app", "mautic"],
                          ["--engine", "db2"], ["--engine", "yugabytedb"], ["--placement", f.name],
                          ["--sp-client-id", "app", "--sp-secret-file", f.name]):
