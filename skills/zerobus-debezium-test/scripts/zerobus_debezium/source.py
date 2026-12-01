@@ -402,9 +402,11 @@ class Run:
         if e == "yugabytedb":
             db.t_us = int(v) >> 12
 
-    def moved_position(self, db: Db, tries: int = 30, every: int = 5) -> str:
-        """Db2: the register's synch point once it moved past the reinit."""
-        eng, t0 = engines.get(self.e), None
+    def moved_position(self, db: Db, tries: int = 30, every: int = 5, stable: int = 6) -> str:
+        """Db2: the register's synch point once it moved past the reinit, or once it held for `stable` reads (the
+        reinit can move it before the first read, and with nothing writing it moves no more). Either is at or below
+        the log's end, so no captured change comes below it: nothing writes until round 1."""
+        eng, t0, same = engines.get(self.e), None, 0
         for _ in range(tries):
             self.sleep(every)
             try:
@@ -417,6 +419,11 @@ class Run:
                 t0 = v
             elif v != t0:
                 return v
+            else:
+                same += 1
+                if same >= stable:
+                    self.log(f"{self.e}: the capture synch point held at {v} for {same * every}s: T")
+                    return v
         raise Failed(f"{self.e}: no capture synch point")
 
 

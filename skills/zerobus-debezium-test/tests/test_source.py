@@ -112,6 +112,10 @@ class Start(unittest.TestCase):
         self.assertFalse(vm.has(r"GRANT DBADM ON DATABASE TO USER DB2INST1"))   # the owner: SQL0554N
         self.assertEqual({d.t_ns for d in src.dbs}, {0x1A0C8})
 
+    def test_db2_takes_a_synch_point_that_holds(self):   # the reinit moved it before the first read
+        src, _ = run("db2", answers=[(r"IBMSNAP_REGISTER", "SP\n0000000000001689000000000004B984\n")])
+        self.assertEqual(src.dbs[0].t_ns, 0x4B984)
+
     def test_informix_starts_its_client_first_and_t_is_debeziums_start(self):
         src, vm = run("informix")
         self.assertLess(vm.index(rf"run -d --name rlee-sq-{E}"), vm.index(r"SELECT 1 AS ok FROM sysmaster"))

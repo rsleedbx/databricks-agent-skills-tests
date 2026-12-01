@@ -40,6 +40,11 @@ Debezium streams; T is 0, so every change Debezium sends replays over the snapsh
 are ordered by source.change_lsn; Debezium Server gets the Informix JDBC driver and change-stream client (an image
 built once per host); lfc_audit (zerobus_debezium.audit's triggers) is the history check's truth.
 
+Db2 (--snap files, ROUNDS=3: its ASN capture needs a reinit to follow a schema change), as Informix: one database,
+LFCDB, a schema a source; T the ASN capture's synch point once it moved, the events ordered by source.change_lsn's
+low 8 bytes (db2_lsn); the schema the model in its names (upper case); the snapshot export.py's CSV files through
+ibm-db, read once Debezium streams, still at T (nothing writes before round 1); LFC_AUDIT the history check's truth.
+
 MySQL (--snap remote_query only): the binlog in row format with full row images (before images on by default), the
 events ordered by binlog file, position and row, T the binlog position read once each producer streams (nothing
 written since its start: snapshot.mode=no_data starts it at the position then), its rows at T read before round 1,
@@ -99,17 +104,18 @@ from zerobus_debezium import audit, destination, engines, names, settings, sourc
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
 SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix", "mysql": "mysql",
-        "sqlserver": "mssql", "oracle": "oracle"}   # model-sql.py's dialect
+        "sqlserver": "mssql", "oracle": "oracle", "db2": "db2"}   # model-sql.py's dialect
 LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix", "mysql": "MySQL",
-         "sqlserver": "SQL Server", "oracle": "Oracle"}
+         "sqlserver": "SQL Server", "oracle": "Oracle", "db2": "Db2"}
 # how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT; Oracle:
 # ddl.py's names unquoted, kept in upper case)
-QUOTE = {"informix": "", "mysql": "`", "oracle": ""}
-SCHEMA_MODEL = ("informix",)   # no UC connection type reads it: its schema is the model, in its names
+QUOTE = {"informix": "", "mysql": "`", "oracle": "", "db2": ""}
+SCHEMA_MODEL = ("informix", "db2")   # no UC connection type reads it: its schema is the model, in its names
+UPPER = ("oracle", "db2")   # the engines that keep a model's unquoted names in upper case (Informix: lower)
 # Debezium Server's login per engine (CockroachDB's is set in start_producers): user, port; the password from src.pw;
 # the UC connection's user too (MySQL's root)
 LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088), "sqlserver": ("sa", 1433),
-         "oracle": ("c##dbzuser", 1521)}   # Oracle's: LogMiner's common user, which reads every source
+         "oracle": ("c##dbzuser", 1521), "db2": ("db2inst1", 50000)}   # Oracle's: LogMiner's common user, which reads every source
 CONN_TYPE = {"mysql": "MYSQL", "sqlserver": "SQLSERVER", "oracle": "ORACLE"}   # the UC connection's type, else POSTGRESQL
 # the schema query's filter and data_type per engine: CockroachDB's hidden rowid; SQL Server's CDC table in dbo, and
 # its type names as PostgreSQL's (FETCH's CASE)
@@ -120,11 +126,14 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
                       "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
                       "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
 # the engines whose snapshot is export.py's CSV files once Debezium streams (T 0: every change replays over it)
-EXPORT_CSV = ("informix",)
+EXPORT_CSV = ("informix", "db2")
+# export.py's engine, schema and login (lfc-source-datagen; the password from /pw), per EXPORT_CSV engine
+EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --server informix",
+               "db2": "db2 {schema} --host db2 --user db2inst1 --database LFCDB"}
 CSV = r'{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}'   # export.py's CSV, as snapshot-intake reads it
 PDB = "FREEPDB1"   # Oracle's: every source's user (schema) is there; the UC connection's service_name
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
-         "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
+         "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "STRING", "time": "TIME",
          "timetz": "TIMETZ"}
 # a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
 FETCH = """SELECT table_name, ordinal_position, column_name,
@@ -249,7 +258,8 @@ def tsv_of(schema_yaml: str) -> str:
 
 
 def db_type(c: dict) -> str:
-    """A canonical column's Databricks type (as silver and the checks type it)."""
+    """A canonical column's Databricks type (as silver and the checks type it): a char as STRING (its padded text, as
+    Debezium sends it; a bare CHAR is refused, DATATYPE_MISSING_SIZE, and the checks RTRIM a char either way)."""
     ty = c.get("type")
     return TYPES.get(ty) or (f"DECIMAL({c.get('precision') or 38},{c.get('scale') or 0})" if ty == "decimal"
                              else "STRING")
@@ -364,8 +374,9 @@ class Vm:
 
     def msql(self, *args: str, schema: str | None = None) -> str:
         """model-sql.py on the model (the rounds' changes) or a source's schema (schema: its file)."""
-        pre = () if "--prefix" in args else ("--prefix", self.db.schema if self.s.engine == "sqlserver"
-                                             else self.db.database)   # SQL Server's client is in the database
+        pre = () if "--prefix" in args else ("--prefix", self.db.schema if self.s.engine in ("sqlserver", "db2")
+                                             else self.db.database)   # SQL Server's client is in the database; Db2's
+        # sources are schemas of LFCDB
         return self.py("model-sql.py", schema or self.model_yaml, *args, *pre, "--dialect", SQLD[self.s.engine]).stdout
 
     def q(self, sql: str, **kw) -> list:
@@ -397,8 +408,9 @@ class Vm:
 
 # --- source: made, filled, T ------------------------------------------------------------------------------------------
 def counts(v: Vm) -> list[tuple[str, int]]:
-    qt = QUOTE.get(v.s.engine, '"')
-    sql = "".join(f"SELECT '{t['name']}' AS tbl, COUNT(*) AS n FROM {qt}{t['name']}{qt};\n" for t in v.model_tables)
+    qt, named = QUOTE.get(v.s.engine, '"'), {x.upper(): x for x in v.tables}   # as the source names it
+    sql = "".join(f"SELECT '{named.get(t['name'].upper(), t['name'])}' AS tbl, COUNT(*) AS n FROM {qt}{t['name']}{qt};\n"
+                  for t in v.model_tables)
     out = []
     for x in v.src(sql, srcq=True).splitlines():
         p = x.split("\t")
@@ -498,17 +510,18 @@ def export_snapshot(v: Vm) -> None:
 
 @tracing.traced()
 def export_csv(v: Vm) -> None:
-    """Informix: every table of every source by export.py (lfc-source-datagen, through the engine's driver), one CSV a
-    table in <work>/snap/<table>/<destination prefix>/, once Debezium streams (T is 0: a change made while it reads
-    replays over it); the rows at T for the history check are make_source's, read before (nothing wrote since)."""
+    """Informix and Db2: every table of every source by export.py (lfc-source-datagen, through the engine's driver),
+    one CSV a table in <work>/snap/<table>/<destination prefix>/, once Debezium streams (Informix's T is 0: a change
+    made while it reads replays over it; Db2's is the synch point, and nothing has written since); the rows at T for
+    the history check are make_source's, read before (nothing wrote since)."""
     t0, r = time.time(), v.r
     for db in v.dbs:
         out = f"{v.rd}/snap/{db.i}"
         try:
             v.go(f"rm -rf {out} && mkdir -p {out} && " + r._cache().format(how="--rm") + f" -v {out}:/out:Z {source.PY} "
-                 f"sh -c 'pip install -q --disable-pip-version-check {r.box.pip} && python /dg/export.py informix "
-                 f"{db.database} --tables {','.join(v.tables)} --out /out --host ifx --user informix --server informix "
-                 f"--password-file /pw'")
+                 f"sh -c 'pip install -q --disable-pip-version-check {r.box.pip} && python /dg/export.py "
+                 f"{EXPORT_ARGS[v.s.engine].format(database=db.database, schema=db.schema)} --tables "
+                 f"{','.join(v.tables)} --out /out --password-file /pw'")
         except (RuntimeError, OSError) as x:
             raise Stop(f"export in {db.database} failed: {str(x)[-300:]}") from None
         raw = v.go(f"tar -C {out} -cf - . | base64 -w0")
@@ -807,16 +820,21 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
 
 
 def model_schema(v: Vm, i: int) -> None:
-    """Source i's schema from the model it was made from (shaped.yaml, ddl.py's), in Informix's names: lower case
-    (unquoted names fold to it), a time's precision 0 (Debezium sends a DATETIME HOUR TO SECOND as milliseconds)."""
+    """Source i's schema from the model it was made from (shaped.yaml, ddl.py's), in the engine's names: unquoted
+    names fold to lower case on Informix, upper on Db2 (its foreign keys' too); a time's precision 0 (Debezium sends
+    Informix's DATETIME HOUR TO SECOND and Db2's TIME as milliseconds)."""
     with open(v.file("shaped.yaml")) as f:
         m = yaml.safe_load(f)
+    fold = str.upper if v.s.engine in UPPER else str.lower
     for t in m["tables"]:
-        t["name"] = t["name"].lower()
+        t["name"] = fold(t["name"])
         for c in t["columns"]:
-            c["name"] = c["name"].lower()
+            c["name"] = fold(c["name"])
             if c.get("type") == "time":
                 c["precision"] = 0
+        for fk in t.get("fk_constraints") or []:
+            fk.update(parent_table=fold(fk["parent_table"]), columns=[fold(x) for x in fk["columns"]],
+                      parent_columns=[fold(x) for x in fk["parent_columns"]])
     v.write(f"schema-{i}.yaml", yaml.safe_dump(m, sort_keys=False))
     v.write(f"schema-{i}.tsv", tsv_of(v.file(f"schema-{i}.yaml")))
 
@@ -873,8 +891,9 @@ def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
     nvol = int(v.one(f"SELECT COUNT(*) FROM read_files('{v.vol}', format => 'binaryFile', recursiveFileLookup => true, "
                      f"pathGlobFilter => '*.{fmt}')") or 0) if nlocal else 0
     how = (f"EXPORT INTO PARQUET '{store}/...' ... AS OF SYSTEM TIME, read through an external volume on "
-           f"{snap_location(v)}" if store else "export.py through informix-driver once Debezium streams: every change "
-           "it sends replays over the snapshot" if fmt == "csv" else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
+           f"{snap_location(v)}" if store else f"export.py through ibm-db at T ({v.dbs[0].t_hlc}) once Debezium streams, "
+           "nothing written since" if v.s.engine == "db2" else "export.py through informix-driver once Debezium streams: "
+           "every change it sends replays over the snapshot" if fmt == "csv" else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
             f"the tables as of T ({how}), {nlocal} {fmt} files in {v.vol} "
             f"(snapshot {v.snap_s}s, {'listing' if store else 'upload'} {v.up_s}s)"
@@ -1276,7 +1295,7 @@ def feeds(v: Vm) -> None:
                 "SELECT tbl, '', CAST(CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, "
                 "'\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;\n", db.database, db.schema))
             continue
-        if v.s.engine in ("informix", "oracle"):   # lfc_audit, as JSON text (the shell's), on its thread too
+        if v.s.engine in ("informix", "oracle", "db2"):   # lfc_audit, as JSON text (the shell's), on its thread too
             v.write(f"feed-{db.i}.tsv", v.r.sql(   # (Oracle: SQL*Plus takes a statement a line, so it ends one)
                 "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
                 "lfc_audit ORDER BY seq;" + ("\n" if v.s.engine == "oracle" else ""), db.database, db.schema))
@@ -1719,6 +1738,7 @@ def report(v: Vm) -> str:
             else "MySQL connector, the binlog (row format, full row images, GTIDs)" if s.engine == "mysql"
             else "SQL Server connector, CDC change tables (SQL Server Agent's capture job)" if s.engine == "sqlserver"
             else "Oracle connector, LogMiner (online catalog), every column logged" if s.engine == "oracle"
+            else "Db2 connector, ASN capture (SQL Replication), a schema a source in LFCDB" if s.engine == "db2"
             else f"PostgreSQL connector, pgoutput, a slot a source"
                  f"{', every table REPLICA IDENTITY FULL' if s.before else ''}")
     lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",
@@ -1755,7 +1775,7 @@ def run(v: Vm) -> None:
 
 
 def exports_later(v: Vm) -> bool:
-    """The snapshot comes once Debezium streams (Informix's export.py), not before the producers."""
+    """The snapshot comes once Debezium streams (Informix's and Db2's export.py), not before the producers."""
     return v.s.engine in EXPORT_CSV and v.s.snap == "files"
 
 

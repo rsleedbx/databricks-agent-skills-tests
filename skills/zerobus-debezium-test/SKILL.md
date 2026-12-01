@@ -70,6 +70,8 @@ Oracle does too, with `--engine oracle` and the same flags, for 3 rounds (LogMin
 
 Informix also runs through `python -m zerobus_debezium.vm --engine informix --silver merge --model tpch` (`--snap files`, 3 rounds, as the shell): its schema is the model in Informix's names, and its snapshot is export.py's CSV files, read once Debezium streams. The `shop` model's strings have no length, which Informix makes `LVARCHAR(32739)`: two in one table pass its row size (error -499).
 
+Db2 also runs through `python -m zerobus_debezium.vm --engine db2 --silver merge --model tpcb` (`--snap files`, 3 rounds, as the shell): one database, LFCDB, a schema a source; its schema is the model in Db2's upper-case names, and its snapshot is export.py's CSV files through ibm-db, still at T (nothing writes before round 1). The `shop` model's strings have no length, which Db2 makes `CLOB(1M)`: ASN capture can't write a LOB to its change table (SQLCODE -804), stops, and no event comes. `tpch`'s fill fails on Db2 (SQL0138N in fill.py's CUSTOMER and SUPPLIER).
+
 MySQL runs through it as PostgreSQL does (`--engine mysql --snap remote_query`), with the binlog's full row images as its before images, the schema and the read through a `MYSQL` connection, and T the binlog position once each producer streams. `APP=mautic` stays on the shell: its `ON DELETE` actions aren't in the binlog through 9.5, and silver applies them there (the models' foreign keys have no actions).
 
 SQL Server also runs through `python -m zerobus_debezium.vm --engine sqlserver --silver merge --snap remote_query` (ROUNDS=3): the schema and the snapshot through a SQLSERVER connection, the events ordered by `source.change_lsn`, and CDC's update and delete rows as the before images.

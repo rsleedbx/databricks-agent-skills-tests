@@ -315,10 +315,17 @@ def _db2_capture(conn, schema, tables, restart):
     fetch = "mkdir -p /asncdctools/src && cd /asncdctools/src && " + " && ".join(
         f"curl -sfL -o {f} {DB2_INIT}/{f}" for f in DB2_FILES) + " && chmod -R 755 /asncdctools && chown -R db2inst1 /asncdctools"
     have = "db2 connect to LFCDB >/dev/null && db2 -x \"SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABSCHEMA = 'ASNCDC'\""
+    # the offline backup archive logging needs (until then the database is backup pending, and dbsetup.sh waits for a
+    # connection forever): this shell's own connection (the check above) closed and any other forced off first, and
+    # a backup that still fails stops here; dbsetup.sh bounded too
+    backup = ("db2 connect reset >/dev/null; db2 terminate >/dev/null; ok=; for k in 1 2 3 4 5 6; do "
+              "db2 force applications all >/dev/null; sleep 5; "
+              "if db2 backup db LFCDB to /dev/null >/tmp/lfc-backup.out; then ok=1; break; fi; done; "
+              "[ -n \"$ok\" ] || { echo \"LFCDB backup failed: $(tail -2 /tmp/lfc-backup.out)\" >&2; exit 1; }")
     install = ("mkdir -p ~/archive && db2 update db cfg for LFCDB using LOGARCHMETH1 DISK:$HOME/archive "
-               ">/dev/null && db2 backup db LFCDB to /dev/null >/dev/null; "
+               f">/dev/null && {backup}; "
                "db2 update db cfg for LFCDB using PCKCACHESZ 16384 LOGSECOND 200 >/dev/null; "
-               "bash /asncdctools/src/dbsetup.sh LFCDB")
+               "timeout 900 bash /asncdctools/src/dbsetup.sh LFCDB")
     guard = (f"n=$({have} | tr -d ' '); if [ \"${{n:-0}}\" -gt 0 ]; then echo 'ASN capture is installed'; "
              + (f"else {install}; fi" if restart else
                 "else echo 'ASN capture needs dbsetup.sh, which restarts the database: capture restart=True' >&2; exit 1; fi"))

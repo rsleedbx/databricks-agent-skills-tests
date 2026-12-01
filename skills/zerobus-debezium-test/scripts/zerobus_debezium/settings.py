@@ -25,7 +25,7 @@ ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracl
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
 # silver by a pipeline only, so far (MySQL's, SQL Server's and Oracle's merge: python -m zerobus_debezium.vm; the shell refuses
 # it itself)
-PIPELINE_ONLY = ("db2",)
+PIPELINE_ONLY = ()
 # where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
 SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
@@ -38,7 +38,7 @@ SNAPS = ("files", "object_store", "remote_query", "qbc")
 # the engines with SNAP=remote_query and before images (BEFORE), so far (python -m zerobus_debezium.vm)
 VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver", "oracle")
 # the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
-VM_RUNS = VM_ENGINES + ("informix",)
+VM_RUNS = VM_ENGINES + ("informix", "db2")
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
 
 

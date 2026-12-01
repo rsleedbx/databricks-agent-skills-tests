@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
@@ -58,6 +60,94 @@ class Refuse(unittest.TestCase):
         self.assertEqual(parse("--engine", "mysql").schema_via, "volume")   # the shell's default stays
 
 
+class Db2(unittest.TestCase):
+    def test_a_char_is_typed_string(self):   # TPC-B's fillers: a bare CHAR is refused (DATATYPE_MISSING_SIZE)
+        self.assertEqual(vm.db_type({"name": "b_filler", "type": "char", "length": 88}), "STRING")
+
+    def test_merge_runs_with_files_the_models_schema_and_three_rounds(self):
+        s = parse("--engine", "db2", "--silver", "merge")
+        self.assertEqual((vm.refuse(s), s.snap, s.schema_via, s.rounds, s.before), ("", "files", "volume", "3", False))
+        for snap in ("remote_query", "object_store"):
+            self.assertTrue(vm.refuse(parse("--engine", "db2", "--silver", "merge", "--snap", snap)), snap)
+        self.assertIn("BEFORE", vm.refuse(parse("--engine", "db2", "--silver", "merge", "--before")))
+        self.assertIn("ROUNDS=3", vm.refuse(parse("--engine", "db2", "--silver", "merge", "--rounds", "5")))
+        self.assertEqual(settings.check(parse("--engine", "db2")), "")   # the shell's pipeline route as before
+
+    def test_schema_is_the_model_in_upper_case_with_its_foreign_keys(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as w:
+            with open(os.path.join(w, "shaped.yaml"), "w") as f:
+                f.write("tables:\n- name: orders\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
+                        "  - {name: at, type: time}\n  - {name: customer_id, type: long}\n  fk_constraints:\n"
+                        "  - {parent_table: customers, columns: [customer_id], parent_columns: [id]}\n")
+            vm.model_schema(SimpleNamespace(s=parse("--engine", "db2"), file=lambda n: os.path.join(w, n),
+                                            write=lambda n, t: open(os.path.join(w, n), "w").write(t)), 1)
+            self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read().splitlines()[:2],
+                             ["ORDERS\t1\tID\tBIGINT\t1", "ORDERS\t2\tAT\tTIME\t0"])
+            with open(os.path.join(w, "schema-1.yaml")) as f:
+                fk = yaml.safe_load(f)["tables"][0]["fk_constraints"][0]
+            self.assertEqual(fk, {"parent_table": "CUSTOMERS", "columns": ["CUSTOMER_ID"], "parent_columns": ["ID"]})
+
+    def test_counts_unquoted_named_as_the_source_names_them(self):   # its snapshot files' names
+        from types import SimpleNamespace
+        seen = []
+        v = SimpleNamespace(s=parse("--engine", "db2"), model_tables=[{"name": "orders"}], tables=["ORDERS"],
+                            src=lambda q, srcq: seen.append(q) or "TBL\tN\nORDERS\t3\n")
+        self.assertEqual(vm.counts(v), [("ORDERS", 3)])
+        self.assertEqual(seen[0], "SELECT 'ORDERS' AS tbl, COUNT(*) AS n FROM orders;\n")
+
+    def test_export_py_in_its_schema_of_lfcdb(self):
+        import base64
+        import io
+        import tarfile
+        from types import SimpleNamespace
+
+        from zerobus_debezium import source
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            ti = tarfile.TarInfo("./ORDERS.csv")
+            ti.size = 4
+            tf.addfile(ti, io.BytesIO(b"1,a\n"))
+        cmds = []
+
+        def go(cmd, input=None):
+            cmds.append(cmd)
+            return base64.b64encode(buf.getvalue()).decode() if cmd.startswith("tar ") else ""
+        with tempfile.TemporaryDirectory() as w:
+            s = parse("--engine", "db2", "--silver", "merge")
+            self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))   # Debezium first: nothing writes before round 1
+            v = SimpleNamespace(s=s, r=SimpleNamespace(_cache=lambda: "podman run {how}", box=source.BOXES["db2"]),
+                                go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
+                                tables=["ORDERS"], destp={1: "db21.D1"}, file=lambda n: os.path.join(w, n))
+            vm.export_csv(v)
+            self.assertIn("pip install -q --disable-pip-version-check ibm-db", cmds[0])
+            self.assertIn("python /dg/export.py db2 D1 --host db2 --user db2inst1 --database LFCDB --tables ORDERS "
+                          "--out /out --password-file /pw", cmds[0])
+            self.assertTrue(os.path.isfile(os.path.join(w, "snap", "ORDERS", "db21.D1", "ORDERS.csv")))
+
+    def test_history_reads_lfc_audit_and_orders_by_its_lsn(self):
+        from types import SimpleNamespace
+        got = []
+        v = SimpleNamespace(s=parse("--engine", "db2"), use=lambda i: self.fail("v.use from a thread"),
+                            dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
+                            r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
+                            write=lambda n, t: None)
+        vm.feeds(v)
+        self.assertEqual(got[0][:2], ("d1", "D1"))
+        self.assertIn("FROM lfc_audit ORDER BY seq", got[0][2])
+        e, seqx, replay = vm.ordering("db2")
+        self.assertEqual((e.seq, replay), ("db2_lsn", 0))   # a replay keeps its change_lsn
+        self.assertEqual(vm.LOGIN["db2"], ("db2inst1", 50000))
+
+    def test_capture_setup_checks_its_backup_and_bounds_dbsetup(self):   # a backup pending made dbsetup.sh wait forever
+        from zerobus_debezium import engines
+        guard = next(t for k, t in engines.get("db2").capture({"user": "db2inst1"}, "S", ["T"], restart=True)
+                     if "bash /asncdctools/src/dbsetup.sh" in t)
+        self.assertLess(guard.index("db2 terminate"), guard.index("db2 backup db LFCDB"))
+        self.assertIn("LFCDB backup failed", guard)
+        self.assertIn("timeout 900 bash /asncdctools/src/dbsetup.sh LFCDB", guard)
+
+
 class Informix(unittest.TestCase):
     def test_merge_runs_with_files_the_models_schema_and_three_rounds(self):
         s = parse("--engine", "informix", "--silver", "merge")
@@ -87,7 +177,7 @@ class Informix(unittest.TestCase):
     def test_counts_name_tables_unquoted(self):   # "x" is a string to Informix (no DELIMIDENT)
         from types import SimpleNamespace
         seen = []
-        v = SimpleNamespace(s=parse("--engine", "informix"), model_tables=[{"name": "orders"}],
+        v = SimpleNamespace(s=parse("--engine", "informix"), model_tables=[{"name": "orders"}], tables=["orders"],
                             src=lambda q, srcq: seen.append(q) or "tbl\tn\norders\t3\n")
         self.assertEqual(vm.counts(v), [("orders", 3)])
         self.assertIn("COUNT(*) AS n FROM orders;", seen[0])
@@ -116,10 +206,12 @@ class Informix(unittest.TestCase):
             self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))
             vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
             v = SimpleNamespace(s=s, r=SimpleNamespace(_cache=lambda: "podman run {how}", box=source.BOXES["informix"]),
-                                go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1")], tables=["customers", "orders"],
+                                go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
+                                tables=["customers", "orders"],
                                 destp={1: "informix1.informix"}, file=lambda n: os.path.join(w, n))
             vm.export_csv(v)
-            self.assertIn("python /dg/export.py informix d1 --tables customers,orders --out /out", cmds[0])
+            self.assertIn("python /dg/export.py informix d1 --host ifx --user informix --server informix --tables "
+                          "customers,orders --out /out --password-file /pw", cmds[0])
             self.assertIn("-v /h/snap/1:/out:Z", cmds[0])
             self.assertTrue(os.path.isfile(os.path.join(w, "snap", "orders", "informix1.informix", "orders.csv")))
 
@@ -428,7 +520,7 @@ class MySql(unittest.TestCase):
         self.assertIn("table_schema = 'shop1'", q)
         from types import SimpleNamespace
         seen = []
-        v = SimpleNamespace(s=parse("--engine", "mysql"), model_tables=[{"name": "orders"}],
+        v = SimpleNamespace(s=parse("--engine", "mysql"), model_tables=[{"name": "orders"}], tables=["orders"],
                             src=lambda q, srcq=False: seen.append(q) or "tbl\tn\norders\t5\n")
         self.assertEqual(vm.counts(v), [("orders", 5)])
         self.assertIn("FROM `orders`;", seen[0])
