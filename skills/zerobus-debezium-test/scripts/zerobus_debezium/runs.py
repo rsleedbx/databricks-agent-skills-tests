@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from zerobus_debezium import names, settings
 
@@ -97,6 +97,7 @@ class Result:
     version: str = ""
     minutes: int = 0
     gold: str = ""   # the gold view's name, "" with none
+    failures: list = field(default_factory=list)   # every failed claim, "<claim>: <observation>" (300 characters)
 
 
 def result(name: str, md: str, log: str, rc: int | None, minutes: int = 0) -> Result:
@@ -113,7 +114,8 @@ def result(name: str, md: str, log: str, rc: int | None, minutes: int = 0) -> Re
     gold = re.search(r"; gold: (\S+)$", text, re.MULTILINE)
     return Result(name, rc, sum(r == "PASS" for _, r, _ in rows), sum(r == "FAIL" for _, r, _ in rows),
                   (fails[0] if fails else "")[:200].replace("|", " ").replace("\t", " "), epoch,
-                  ver.group(1) if ver else "", minutes, gold.group(1) if gold and gold.group(1) != "none" else "")
+                  ver.group(1) if ver else "", minutes, gold.group(1) if gold and gold.group(1) != "none" else "",
+                  [x[:300] for x in fails])
 
 
 class Runs:

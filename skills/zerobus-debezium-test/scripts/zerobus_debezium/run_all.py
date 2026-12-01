@@ -102,7 +102,7 @@ def summary(a, rest, commit, dirty, check_rc, check_txt, done, links) -> str:
     out += [f"| {k} | {r.passed} | {r.failed} | {r.epoch} | {r.rc} |" for k, r in done.items()]
     for k, r in done.items():
         if r.failed or r.rc:
-            out += ["", f"## {k} failures", "", f"- {r.first_failure or f'exit {r.rc}'}"]
+            out += ["", f"## {k} failures", "", *(f"- {x}" for x in (r.failures or [f"exit {r.rc}"]))]
     if links:
         out += ["", "## Cloud resources", "", *(f"- {w}: <{u}>" for w, u in links)]
     out += ["", "Each run's Databricks objects, with links, are in <source>.md (removed at the end of the run unless "
@@ -145,8 +145,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     results = a.results or runs.default_results("zerobus")
     os.makedirs(results, exist_ok=True)
-    commit = git("rev-parse", "--short", "HEAD")
-    dirty = git("status", "--porcelain", "--", *CHECKED)
+    commit = git("rev-parse", "--short", "HEAD") or "unknown"   # a copy with no .git: no commit to record
+    dirty = git("status", "--porcelain", "--", *CHECKED) if commit != "unknown" else "not a git checkout"
     if dirty and not a.allow_dirty:
         print("uncommitted changes in the skills; commit them, or run from a clean checkout (git worktree add <dir> "
               f"HEAD):\n{dirty}", file=sys.stderr)

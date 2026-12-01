@@ -54,6 +54,7 @@ class Runs(unittest.TestCase):
         self.assertEqual((r.passed, r.failed, r.epoch, r.rc, r.minutes, r.gold), (2, 1, "1795989963", 1, 12,
                                                                                  "customer_orders"))
         self.assertEqual(r.first_failure, "history: 2 of 17 versions differ")
+        self.assertEqual(r.failures, ["history: 2 of 17 versions differ"])
         self.assertTrue(r.version.startswith("CockroachDB CockroachDB CCL v25.4.13"))
 
     def test_no_report_the_logs_first_stop(self):
@@ -160,6 +161,15 @@ class RunAll(unittest.TestCase):
         self.assertEqual(got[3], "|---|")   # the table above the section is left alone
         self.assertEqual(got[got.index("| Date |") + 2], new[0])
         self.assertEqual(got[got.index("| Date |") + 3], "| old |")
+
+
+class Summary(unittest.TestCase):
+    def test_every_failure_listed(self):
+        a = run_all.args(["--profile", "p", "--catalog", "c", "--vm-ip", "x"])[0]
+        r = runs.Result("pg", 1, 54, 2, "a: x", "1", "", failures=["a: x", "b: y"])
+        text = run_all.summary(a, [], "unknown", "not a git checkout", 0, "\nPASS z", {"pg": r}, [])
+        self.assertIn("## pg failures\n\n- a: x\n- b: y", text)
+        self.assertIn("`unknown` (with uncommitted changes)", text)
 
 
 class FakeApi:
