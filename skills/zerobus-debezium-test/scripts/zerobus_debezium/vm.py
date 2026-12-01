@@ -233,8 +233,9 @@ FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
        FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name <> 'audit'")
      ORDER BY 1, 2"""
 # Oracle's, through an ORACLE connection on the PDB: the same columns from all_tab_columns (an INT is NUMBER with no
-# precision; DATE, TIMESTAMP(0) and TIME aren't told apart from a timestamp here: a model without them so far). Its
-# numbers arrive as DECIMAL(38,10), so each is cast to INT before it becomes text
+# precision; DATE, TIMESTAMP(0) and TIME aren't told apart from a timestamp here). Its numbers arrive as
+# DECIMAL(38,10), so each is cast to INT before it becomes text. Last, a DATE's or TIMESTAMP's digits of fraction as
+# Debezium sends it: a DATE as epoch milliseconds (3), a TIMESTAMP(p) by p (data_scale)
 ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
        CASE WHEN data_type = 'NUMBER' AND data_precision IS NULL AND data_scale = 0 THEN 'BIGINT'
          WHEN data_type = 'NUMBER' AND data_precision IS NULL THEN 'DECIMAL(38,10)'
@@ -245,7 +246,8 @@ ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
          WHEN data_type IN ('FLOAT', 'BINARY_DOUBLE') THEN 'DOUBLE' WHEN data_type = 'BINARY_FLOAT' THEN 'FLOAT'
          WHEN data_type LIKE 'TIMESTAMP%WITH%' THEN 'TIMESTAMP'
          WHEN data_type = 'DATE' OR data_type LIKE 'TIMESTAMP%' THEN 'TIMESTAMP_NTZ'
-         WHEN data_type IN ('RAW', 'BLOB') THEN 'BINARY' ELSE 'STRING' END, CAST(in_pk AS INT), ''
+         WHEN data_type IN ('RAW', 'BLOB') THEN 'BINARY' ELSE 'STRING' END, CAST(in_pk AS INT), '',
+       CASE WHEN data_type = 'DATE' THEN 3 WHEN data_type LIKE 'TIMESTAMP%' THEN CAST(data_scale AS INT) END
      FROM remote_query('{conn}', service_name => '{pdb}', query => "
        SELECT c.table_name, c.column_id AS ordinal_position, c.column_name, c.data_type, c.data_precision,
               c.data_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk
@@ -942,9 +944,9 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
                                 dtype=DTYPE.get(v.s.engine, "c.data_type")))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
-        if v.s.engine == "mysql":   # a DATETIME's digits of fraction: Debezium sends 0 to 3 as milliseconds
+        if v.s.engine in ("mysql", "oracle"):   # a DATETIME's, DATE's, TIMESTAMP's digits of fraction: 0 to 3 come
+            # as milliseconds; also the schema's (schema-tsv-to-canonical.py), which the fan-in decodes by
             v.precision[db.i] = {(r[0], r[2]): int(r[6]) for r in rows if r[6] is not None}
-            rows = [r[:6] for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         via = "read on the host" if v.s.schema_via == "volume" else f"through the UC connection {v.conn}"
         y = v.py("schema-tsv-to-canonical.py", v.file(f"schema-{db.i}.tsv"),

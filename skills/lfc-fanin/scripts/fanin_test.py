@@ -77,6 +77,16 @@ def bundle_env(name: str, schema: str, fan_schema: str, source_type: str) -> dic
             "BUNDLE_VAR_source_type": source_type, "BUNDLE_VAR_tests_repo_archive": os.environ.get("ARCHIVE") or ARCHIVE}
 
 
+def bundle_dir(name: str) -> Path:
+    """The fan-in's own copy of this skill's bundle, <results>/bundles/<name>: the CLI keeps a bundle's deployment
+    state in its folder (.databricks), so fan-ins deployed from one folder side by side would update each other's job.
+    Made once (its state kept for the next round and cleanup), from the bundle without that state."""
+    d = results_dir() / "bundles" / name
+    if not d.exists():
+        shutil.copytree(HERE.parent / "bundle", d, ignore=shutil.ignore_patterns(".databricks"))
+    return d
+
+
 def wait_job(w, name: str, timeout: int = 3600) -> str:
     """The latest run of the job whose name ends in `name`, waited for: "<life cycle> <result>". The CLI's own wait
     can drop on a network blip; this reads the run's state."""
@@ -102,7 +112,7 @@ def fanin_round(source: str, source_type: str, schema: str, rnd: int) -> dict:
     profile, res = os.environ["PROFILE"], results_dir()
     w = WorkspaceClient(profile=profile)
     name, fan = names(source, schema)
-    env, log, bundle, t0 = bundle_env(name, schema, fan, source_type), res / f"{source}-fanin.log", HERE.parent / "bundle", time.time()
+    env, log, bundle, t0 = bundle_env(name, schema, fan, source_type), res / f"{source}-fanin.log", bundle_dir(name), time.time()
     deployed = rnd != 1 or run(["databricks", "bundle", "deploy", "-t", "test", "-p", profile], log, bundle, env) == 0
     ran = deployed and run(["databricks", "bundle", "run", "fanin_job", "-t", "test", "-p", profile], log, bundle, env) == 0
     # a failed run fails the round: wait_job alone could read the previous round's run
@@ -200,7 +210,7 @@ def fanin_cleanup(source: str, source_type: str, schema: str) -> list[str]:
     env, log, done = bundle_env(name, schema, fan, source_type), results_dir() / f"{source}-fanin.log", []
     # target test: each fan-in its own state (root_path by its name), so this removes this run's job only
     rc = run(["databricks", "bundle", "destroy", "-t", "test", "--auto-approve", "-p", os.environ["PROFILE"]], log,
-             HERE.parent / "bundle", env)
+             bundle_dir(name), env)
     done.append(f"bundle destroy ({name}'s job): exit {rc}")
     if os.environ.get("FANIN_SCHEMA"):   # a schema of the caller's: not this run's to drop
         return done + [f"schema {fan} left (FANIN_SCHEMA)"]

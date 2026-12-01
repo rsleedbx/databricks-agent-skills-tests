@@ -150,6 +150,23 @@ class Harness(unittest.TestCase):
         for src, eng in (("db2", "db2"), ("yb", "yugabytedb"), ("pg", "postgres")):   # the page shows what ran
             self.assertIn(" ".join(fanin_test.engine_args(eng)), fanin_page.your_side(src)[1])
 
+    def test_each_fanin_deploys_from_its_own_bundle_folder(self):   # the CLI's state is in the folder
+        import tempfile
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("FANIN_RESULTS")
+            os.environ["FANIN_RESULTS"] = d
+            try:
+                a, b = fanin_test.bundle_dir("fanin-crdb-1"), fanin_test.bundle_dir("fanin-mysql-2")
+                (a / ".databricks").mkdir()
+                self.assertEqual(fanin_test.bundle_dir("fanin-crdb-1"), a)   # its state kept for the next round
+                self.assertTrue((a / ".databricks").exists())
+            finally:
+                os.environ.pop("FANIN_RESULTS") if old is None else os.environ.__setitem__("FANIN_RESULTS", old)
+            self.assertNotEqual(a, b)
+            self.assertTrue((b / "databricks.yml").exists() and not (b / ".databricks").exists())
+
     def test_a_round_that_raised_is_a_failed_round(self):
         import json
         import tempfile
