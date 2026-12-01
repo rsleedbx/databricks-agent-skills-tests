@@ -146,19 +146,25 @@ def vm_engine(source: str, skills: Path) -> str:
 MODEL = {"db2": "tpcb"}
 
 
-def vm_args(eng: str, out: Path | None, keep: bool = False) -> list[str]:
-    """vm's flags for this test: the model tpch (MODEL), --keep left for a look after; the snapshot vm takes for the
-    engine (--snap remote_query where it needs it, else its files); YugabyteDB through Debezium Server's Zerobus sink
-    (vm's only route there)."""
+def engine_args(eng: str) -> list[str]:
+    """The engine's part of vm's flags for this test (the docs page shows the same): --engine, --silver merge, the
+    model (MODEL, else tpch), the snapshot vm takes for it (--snap remote_query where it needs it, else its files),
+    YugabyteDB through Debezium Server's Zerobus sink (vm's only route there)."""
     from zerobus_debezium import settings
+    return ["--engine", eng, "--silver", "merge", "--model", MODEL.get(eng, "tpch"),
+            *(["--snap", "remote_query"] if eng in settings.VM_ENGINES and eng != "cockroachdb" else []),
+            *(["--sink", "zerobus"] if eng == "yugabytedb" else [])]
+
+
+def vm_args(eng: str, out: Path | None, keep: bool = False) -> list[str]:
+    """vm's flags for this test: the run's (from the environment), the engine's (engine_args), --keep left for a look
+    after."""
     env = os.environ
-    snap = ["--snap", "remote_query"] if eng in settings.VM_ENGINES and eng != "cockroachdb" else []
     return ["--profile", env["PROFILE"], "--catalog", env["CATALOG"], "--vm-ip", env["VM_IP"], "--warehouse",
-            env["WAREHOUSE"], "--engine", eng, "--silver", "merge", "--model", MODEL.get(eng, "tpch"),
-            "--nsrc", env.get("NSRC", "1"),
+            env["WAREHOUSE"], *engine_args(eng), "--nsrc", env.get("NSRC", "1"),
             *(["--keep"] if keep else []), *(["--out", str(out)] if out else []), *(["--vm-user", env["VM_USER"]] if env.get("VM_USER") else []),
-            *(["--ssh-key", env["SSH_KEY"]] if env.get("SSH_KEY") else []), *snap,
-            *(["--sink", "zerobus"] if eng == "yugabytedb" else []), *(["--src-port", env["SRC_PORT"]] if env.get("SRC_PORT") else [])]
+            *(["--ssh-key", env["SSH_KEY"]] if env.get("SSH_KEY") else []),
+            *(["--src-port", env["SRC_PORT"]] if env.get("SRC_PORT") else [])]
 
 
 def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: Path, keep: bool = False) -> int:

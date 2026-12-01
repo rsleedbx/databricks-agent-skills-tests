@@ -92,6 +92,18 @@ def dbz_schema(w, volume: str) -> dict:
     return out
 
 
+def snapshotted(w, volume: str) -> set | None:
+    """{(table, source prefix)} with a snapshot table: <volume>/_snapshot.tsv (intake's record: the tables with rows
+    at T), or None without one (every table then has its snapshot table)."""
+    try:
+        text = w.files.download(f"{volume}/_snapshot.tsv").contents.read().decode()
+    except Exception as e:  # noqa: BLE001  not written
+        if not_yet(e) or type(e).__name__ in ("NotFound", "ResourceDoesNotExist"):
+            return None
+        raise
+    return {tuple(r.split("\t")[:2]) for r in text.splitlines() if r.count("\t") >= 1}
+
+
 def dbz_sources(w, p: dict) -> list:
     """Each source in _sources.yaml: {label (its destination prefix, its rows' _source), tag (a name for its schema),
     sources: {table: a change source over the customer's log}, extra: {table: its snapshot table and position},
@@ -110,6 +122,7 @@ def dbz_sources(w, p: dict) -> list:
     part, st = p["parts"], p["parts"]["source_type"]
     schema, seq = dbz_schema(w, part["volume"]), DBZ_SEQ[st]
     fks = _read_yaml(w, f"{part['volume']}/_schema/schema.yaml")["tables"] if st in DBZ_FK_ACTIONS else []
+    have = snapshotted(w, part["volume"])
     out = []
     for s in _read_yaml(w, f"{part['volume']}/_sources.yaml")["sources"]:
         sources, extra = {}, {}
@@ -122,8 +135,9 @@ def dbz_sources(w, p: dict) -> list:
                                 binhex=st in DBZ_BINHEX, kinds=tem, cast="TRY_CAST",
                                 defaults={c["name"]: c["default"] for c in cols if c.get("default")},
                                 replays_ns=int(s.get("replays_ns") or 0), before=bool(s.get("before")))
-            if s.get("snapshot_table"):
-                extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}",
+            if s.get("snapshot_table"):   # a table with no snapshot (no rows at T): built from the log alone
+                made = have is None or (t, s["prefix"]) in have
+                extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}" if made else None,
                             "position": Position(seq, position_of(seq, s.get("t_ns", 0)))}
         edges = {t["name"]: [{"cols": f["columns"], "parent": f["parent_table"], "parent_cols": f["parent_columns"],
                               "on_delete": f["on_delete"]} for f in t.get("fk_constraints") or []
@@ -169,7 +183,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
     for src in srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
-        snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()}
+        snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
+                 if e["snapshot_table"]}
         sources = fk.with_actions(src["sources"], src["edges"], snaps)
         policy = routing.Policy(shared_log=p["log"], history="all",
                                 own_table={t: "foreign key actions" for t in src["edges"]})

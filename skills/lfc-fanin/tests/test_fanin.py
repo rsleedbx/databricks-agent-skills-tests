@@ -80,7 +80,7 @@ class Page(unittest.TestCase):
             self.assertIn("| 2 | 190 (120) | 185 (118) | 300 |", text)
             self.assertIn("engine --source pg --source-type POSTGRESQL", text)
             self.assertIn("zerobus_debezium.vm", text)   # your side: vm runs PostgreSQL
-            self.assertIn("--engine postgres --silver merge --model tpch --keep --snap remote_query", text)
+            self.assertIn("--engine postgres --silver merge --model tpch --snap remote_query --keep", text)
             w("pg-rounds.jsonl", json.dumps(r(1, 2)) + "\n" + json.dumps(r(2, 1)) + "\n")   # round 2 differs
             with self.assertRaises(SystemExit):
                 fanin_page.page(d, "pg")
@@ -146,6 +146,9 @@ class Harness(unittest.TestCase):
         self.assertEqual(every["db2"][every["db2"].index("--model") + 1], "tpcb")   # tpch's fill fails there
         self.assertNotIn("--snap", every["informix"])                                # its export's CSV files
         self.assertEqual(every["yugabytedb"][every["yugabytedb"].index("--sink") + 1], "zerobus")
+        import fanin_page
+        for src, eng in (("db2", "db2"), ("yb", "yugabytedb"), ("pg", "postgres")):   # the page shows what ran
+            self.assertIn(" ".join(fanin_test.engine_args(eng)), fanin_page.your_side(src)[1])
 
     def test_a_round_that_raised_is_a_failed_round(self):
         import json
@@ -180,6 +183,8 @@ class DebeziumSources(unittest.TestCase):
     columns: [{name: x, type: integer}]
 """}
         def download(path):
+            if path not in files:
+                raise Exception(f"[PATH_NOT_FOUND] {path}")   # no _snapshot.tsv: the shell's Volume
             return types.SimpleNamespace(contents=io.BytesIO(files[path].encode()))
         def ls(path):
             raise Exception("[PATH_NOT_FOUND] no such folder")
@@ -201,6 +206,7 @@ class DebeziumSources(unittest.TestCase):
         files = {"/V/_sources.yaml": "sources:\n  - {prefix: crdb1.public, t_ns: 42, snapshot_table: c.s_snap1, "
                                      "replays_ns: 600000000000, before: true}\n",
                  "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"}
+        files["/V/_snapshot.tsv"] = "o\tcrdb1.public\ttable\t1\n"
         w = types.SimpleNamespace(files=types.SimpleNamespace(
             download=lambda path: types.SimpleNamespace(contents=io.BytesIO(files[path].encode())),
             list_directory_contents=lambda path: []))
@@ -208,6 +214,20 @@ class DebeziumSources(unittest.TestCase):
         o = src["sources"]["o"]
         self.assertEqual((o.seq, o.replays_ns, o.before), ("ts_ns", 600000000000, True))
         self.assertEqual(fanin.DBZ_SEQ["YUGABYTEDB"], "ts_ns")
+
+    def test_a_table_without_rows_at_t_has_no_snapshot_table(self):   # as vm.snapshots: _snapshot.tsv's tables only
+        import io
+        files = {"/V/_sources.yaml": "sources:\n  - {prefix: db2a1.dbz, t_ns: 7, snapshot_table: c.s_snap1}\n",
+                 "/V/_snapshot.tsv": "o\tdb2a1.dbz\ttable\t5\nh\tother.x\ttable\t1\n",
+                 "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"
+                                           "  - name: h\n    columns: [{name: id, type: integer, primary_key: true}]\n"}
+        w = types.SimpleNamespace(files=types.SimpleNamespace(
+            download=lambda path: types.SimpleNamespace(contents=io.BytesIO(files[path].encode())),
+            list_directory_contents=lambda path: []))
+        (src,) = fanin.dbz_sources(w, {"log": "`c`.`zb`.`cdc_log`", "parts": {"volume": "/V", "source_type": "DB2"}})
+        self.assertEqual(src["extra"]["o"]["snapshot_table"], "`c`.`s_snap1`.`o`")
+        self.assertIsNone(src["extra"]["h"]["snapshot_table"])   # another source's row doesn't count
+        self.assertEqual(src["extra"]["h"]["position"].value, "7")
 
 
 if __name__ == "__main__":
