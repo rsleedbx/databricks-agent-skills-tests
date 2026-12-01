@@ -8,7 +8,7 @@
 #                An entry with "history": <name> also gets that table, every version (SCD type 2, __START_AT and
 #                __END_AT), from the same events less a producer's replays: with "replays_s" > 0 (a restart re-sends
 #                the events after its offset under new positions within that many seconds), an event with the same
-#                destination, idempotency key, operation and row as one within that window is dropped. That window
+#                destination, idempotency key, key, operation and row as one within that window is dropped. That window
 #                is a watermark on value:ts_ns: an event arriving more than replays_s behind the newest one read
 #                before it, in an earlier update, is dropped too. A producer's own events come in ts_ns order (its
 #                send time), so only a replay comes so late; replays_s is 0 (no watermark) where a replay keeps its
@@ -51,9 +51,9 @@ def changes(t: dict, unreplayed: bool = False):
     w = int(t.get("replays_s") or 0)
     if unreplayed and w:   # a replay has its original's idempotency key and row; its position is new
         events = (events.selectExpr("*", "timestamp_micros(value:ts_ns::BIGINT DIV 1000) AS _t",
-                                    "TO_JSON(value:after) AS _after")
-                  .withWatermark("_t", f"{w} seconds")
-                  .dropDuplicatesWithinWatermark(["destination", "idempotency_key", "operation", "_after"]))
+                                    "TO_JSON(key) AS _key", "TO_JSON(value:after) AS _after")
+                  .withWatermark("_t", f"{w} seconds")   # the row's key too: a delete's after is NULL
+                  .dropDuplicatesWithinWatermark(["destination", "idempotency_key", "_key", "operation", "_after"]))
     return events.selectExpr(*cols, op, seq)
 
 

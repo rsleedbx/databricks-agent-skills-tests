@@ -697,12 +697,53 @@ class Pipeline(unittest.TestCase):
         finally:
             silver_pipeline.jobs.upload_file, silver_pipeline.pipeline.create = old
 
+    def test_history_views_give_the_position_and_a_refresh_updates_the_rest(self):   # review
+        from types import SimpleNamespace
+        from zerobus_debezium import silver_pipeline
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, args=("--silver", "pipeline"))
+            vm.union_views(v)
+            hist = next(q for q in seen if "`customers_history`" in q.split(" AS ")[0])
+            self.assertIn("__START_AT.v AS __START_AT, __END_AT.v AS __END_AT", hist)
+        bodies = []
+        old = silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update
+        silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
+        silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
+        v = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "a", "history": "a_history"},
+                                                              {"target": "b", "history": "b_history"}]]})
+        try:
+            self.assertEqual(silver_pipeline.run(v, {(1, None): ("P", ["a", "a_history"])}, 60), ("COMPLETED", ""))
+        finally:
+            silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
+        self.assertEqual(bodies, [(["a", "a_history"], {"refresh_selection": ["b", "b_history"]})])
+
     def test_no_checkpoint_of_auto_cdc_tables(self):
         from types import SimpleNamespace
         seen = []
         v = SimpleNamespace(s=parse("--silver", "pipeline"), observe=lambda n, t: seen.append(n))
         vm.checkpoint(v)
         self.assertEqual(seen, ["checkpoint-5"])
+
+
+class Composite(unittest.TestCase):
+    PLACE = os.path.join(HERE, "..", "placements", "shop-busy-quiet.yaml")
+
+    def test_each_groups_producer_bronze_and_silver(self):
+        from zerobus_debezium import layout
+        s = parse("--placement", self.PLACE)
+        self.assertEqual((s.silver, s.move), ("composite", False))
+        self.assertEqual(vm.refuse(s), "")
+        self.assertEqual(layout.servers(s, ["customers", "orders"]), {0: ["customers"], 1: ["orders"]})
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, args=("--placement", self.PLACE))
+            v.s = s
+            self.assertEqual(vm.policy(v, {"customers": None, "notes": None}).silver_chosen,
+                             {"customers": "auto_cdc", "notes": "merge_round"})
+            vm.own_logs(v)   # customers' own bronze, made once
+            vm.own_logs(v)
+            self.assertEqual(v.moved, {"customers": f"{v.T}.cdc_log_customers"})
+            self.assertEqual(len(seen), 1)
+            self.assertIn("CREATE TABLE `c`.rlee_crdb_shop_dbz_1764400000.cdc_log_customers AS SELECT", seen[0])
 
 
 class Cleanup(unittest.TestCase):

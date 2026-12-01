@@ -60,7 +60,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   flow reads its source as a stream, so a batch view is refused), sequenced by the snapshot's position in the change
   flow's type (`seq_type`), its columns cast to the change flow's (one it lacks: its default; session given).
   A table with history gets `<table>_history` (SCD type 2) from the same events, a producer's replays left out
-  (`replays_s`: the same destination, idempotency key, operation and row within that many seconds). Drift is
+  (`replays_s`: the same destination, idempotency key, key, operation and row within that many seconds). Drift is
   recorded for AUTO CDC tables too, by `run` on the warehouse (from the log's start each round: they keep no
   position there); they aren't checkpointed.
 - A snapshot read in place is a Delta table with the source's column names and types (`snapshot_table`): whatever

@@ -31,11 +31,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # canonical_sql
 from canonical_sql import shard_of
 
 
-def main():
-    with open(sys.argv[1]) as f:
-        groups = yaml.safe_load(f)["groups"]
-    with open(sys.argv[2]) as f:
-        tables = [t.strip() for t in f if t.strip()]
+def place(groups: list, tables: list) -> tuple:
+    """(rows, servers): each table's row (the output's columns, as text) and how many producer servers in all; a table
+    no group takes raises ValueError."""
     base, starts = 0, []
     for g in groups:
         starts.append(base)
@@ -54,7 +52,19 @@ def main():
         else:
             missing.append(t)
     if missing:
-        sys.exit(f"placement: no group takes {', '.join(missing[:5])}{' ...' if len(missing) > 5 else ''}")
+        raise ValueError(f"placement: no group takes {', '.join(missing[:5])}{' ...' if len(missing) > 5 else ''}")
+    return out, base
+
+
+def main():
+    with open(sys.argv[1]) as f:
+        groups = yaml.safe_load(f)["groups"]
+    with open(sys.argv[2]) as f:
+        tables = [t.strip() for t in f if t.strip()]
+    try:
+        out, base = place(groups, tables)
+    except ValueError as x:
+        sys.exit(str(x))
     for r in out:
         print("\t".join(r))
     counts = {}

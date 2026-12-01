@@ -668,7 +668,7 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
     exprs, seq, seq_type, logs[, history, replays_s][, snapshot]}]]; logs: the change logs its events are in (its own
     after a move; a Moved source's both, each {fq, where}: the old up to the cut, the new after it); history: its SCD type 2 table (<target>_history, a keyed table with
     history), replays_s: the window a producer's restart re-sends events in (src.replays_ns), dropped from the
-    history by idempotency key and row; a snapshot in place (snapshot_table) adds a flow streaming it in the
+    history by idempotency key, key and row; a snapshot in place (snapshot_table) adds a flow streaming it in the
     pipeline, sequenced by the same type (seq_type: the position's SQL type), its columns as the snapshot table gives
     them (session: its columns read, aligned(); one it lacks, added since, is its default: the entry's "exprs")."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT

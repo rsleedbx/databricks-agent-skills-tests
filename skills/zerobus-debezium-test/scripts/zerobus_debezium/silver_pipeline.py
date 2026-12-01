@@ -82,8 +82,14 @@ def keep(v, key: tuple, schema: str, lists: list, refresh: list) -> tuple:
 
 def run(v, todo: dict, timeout: int) -> tuple:
     """One update of each pipeline at once (todo: {key: (id, tables to fully refresh)}), waited for: ("COMPLETED",
-    "") or the first other state and its errors."""
-    ups = {key: pipeline.start_update(v.api, pid, refresh=r or None) for key, (pid, r) in todo.items()}
+    "") or the first other state and its errors. An update with a full refresh selection names every other table
+    of its pipeline for a plain refresh, so they take the round's events too."""
+    ups = {}
+    for key, (pid, r) in todo.items():
+        rest = [n for x in (x for part in v.pipe_lists.get(key, []) for x in part)
+                for n in [x["target"]] + ([x["history"]] if x.get("history") else []) if n not in r]
+        ups[key] = pipeline.start_update(v.api, pid, refresh=r or None, **({"refresh_selection": rest}
+                                                                             if r and rest else {}))
     t0, st = time.time(), {}
     while len(st) < len(ups) and time.time() - t0 < timeout:
         for key, u in ups.items():
