@@ -1087,12 +1087,12 @@ def silver_schemas(v: Vm) -> list:
     return [v.n.silver_schema(i, p) for i in range(1, v.s.nsrc + 1) for p in parts]
 
 
-def shards(v: Vm, fn) -> list:
-    """fn(shard, its tables) for each silver shard, the shards at once (each a FlowThrough step of its own schema):
-    their results in shard order; the first error raised once all have ended."""
+def shards(v: Vm, fn, together: bool = True) -> list:
+    """fn(shard, its tables) for each silver shard, the shards at once (each a FlowThrough step of its own schema;
+    together=False: one after another): their results in shard order; the first error raised once all have ended."""
     parts = silver_parts(v)
-    if len(parts) == 1:
-        return [fn(*next(iter(parts.items())))]
+    if len(parts) == 1 or not together:
+        return [fn(k, ts) for k, ts in parts.items()]
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(len(parts)) as ex:
         futs = [ex.submit(tracing.child(fn), k, ts) for k, ts in parts.items()]
@@ -1135,8 +1135,9 @@ def policy(v: Vm, srcs: dict) -> Policy:
 
 
 def upto(v: Vm, i: int) -> Position:
-    """The round's position for source i: its newest event (Debezium sends each key's changes in order, one producer
-    a source), or T before any."""
+    """The round's position for source i: its newest event (Debezium sends each key's changes in order), or T before
+    any. With --dbz-shards a source has K producers, each its own order; a round runs silver only once every
+    source's expected changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
     got = v.one(f"SELECT max({v.seqx}) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
     return Position(v.e.seq, str(got) if got is not None else position_of(v.e.seq, v.dbs[i - 1].t_ns))
 
@@ -1170,13 +1171,14 @@ def feed_moved(v: Vm, tos: dict) -> None:
 @tracing.traced()
 def union_views(v: Vm) -> None:
     """The run's schema reads like the shell's: <t> and <t><hs> as views of every source's silver, with _source (the
-    checks and gold read them); made again only when the columns changed."""
-    cols = {t["name"]: [c["name"] for c in t["columns"]] for t in schema_tables(v)}
+    checks and gold read them); made again only when the columns or their types changed (a view keeps the types it
+    was made with: a column retyped wider on one source would not fit it)."""
+    cols = {t["name"]: [(c["name"], db_type(c)) for c in t["columns"]] for t in schema_tables(v)}
     if cols == v.view_cols:
         return
     keyed = {t["name"] for t in schema_tables(v) if any(c.get("primary_key") for c in t["columns"])}
     for t, cs in cols.items():
-        names = ", ".join(f"`{c}`" for c in cs)
+        names = ", ".join(f"`{c}`" for c, _ in cs)
         for name, frm, more in [(t, t, "")] + ([(f"{t}{v.hs}", f"{t}_history", ", __START_AT, __END_AT")]
                                               if t in keyed else []):
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
@@ -1598,7 +1600,7 @@ def checkpoint(v: Vm) -> None:
                 sch, mine = silver_of(v, db.i, names[0]), [t for t in keyed if t in names]
                 return flowthrough.checkpoint(v.wh, sch, {t: srcs[t] for t in names}, to, sch, mine, trim=True,
                                               extra=v.extra[db.i]) if mine else {"tables": 0, "trimmed": 0}
-            for got in shards(v, part):
+            for got in shards(v, part, together=False):   # each trims the one cdc_log: no two DELETEs at once
                 made, trimmed = made + got["tables"], trimmed + got["trimmed"]
             for t in keyed:
                 left += int(v.one(f"SELECT COUNT(*) FROM {srcs[t].fq} WHERE destination = '{srcs[t].destination}' AND "

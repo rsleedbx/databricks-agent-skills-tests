@@ -385,6 +385,12 @@ class Silver(unittest.TestCase):
             self.assertEqual(len(seen), 3)   # customers, its history, notes (keyless: no history)
             vm.union_views(v)
             self.assertEqual(len(seen), 3)
+            with open(v.file("schema.yaml")) as f:   # round 5: a column retyped (wider): the views made again
+                retyped = f.read().replace("{name: tier, type: string}", "{name: tier, type: long}")
+            with open(v.file("schema.yaml"), "w") as f:
+                f.write(retyped)
+            vm.union_views(v)
+            self.assertEqual(len(seen), 6)
 
 
 class Shards(unittest.TestCase):
