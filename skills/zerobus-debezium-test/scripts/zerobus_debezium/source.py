@@ -286,7 +286,11 @@ class Run:
                 f"&& {pw} {self.rd}/datagen.pw", base64.b64encode(buf.getvalue()).decode())
 
     def _cache(self) -> str:
-        return (f"C=$HOME/.cache/dbz-zerobus; mkdir -p $C/pip; {self.P} run {{how}} --network {self.n.network} "
+        """The datagen container's run: pip's cache on the host; the caller's PIP_INDEX_URL, when set, its index (a
+        host that reaches packages only through a mirror, as a laptop's Lima VM may)."""
+        idx = os.environ.get("PIP_INDEX_URL", "")
+        env = f"-e PIP_INDEX_URL={shlex.quote(idx)} " if idx else ""
+        return (f"C=$HOME/.cache/dbz-zerobus; mkdir -p $C/pip; {self.P} run {{how}} --network {self.n.network} {env}"
                 f"-v {self.rd}/datagen:/dg:ro,Z -v {self.rd}/datagen.pw:/pw:ro,Z -v $C/pip:/root/.cache/pip:Z")
 
     def fill(self, db: Db) -> None:
@@ -501,7 +505,7 @@ def vm_run(s: settings.Settings):
             p = subprocess.run(["limactl", "shell", s.lima, "--", "bash", "-c", cmd], input=input, text=True,
                                capture_output=True)
             if p.returncode:
-                raise RuntimeError(f"lima: {cmd[:80]}: {(p.stderr or '').strip()[:300]}")
+                raise RuntimeError(f"lima: {cmd[:80]}: {(p.stderr or '').strip()[-300:]}")   # its end: a pull's progress comes first
             return p.stdout
         return go
     return slot.ssh_run(s.vm_ip, os.path.expanduser(s.ssh_key), s.vm_user, sudo=False)

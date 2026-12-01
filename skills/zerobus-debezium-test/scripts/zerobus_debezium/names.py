@@ -69,6 +69,10 @@ class Names:
     def snapshot_schema(self, i: int) -> str:
         return f"{self.schema}_snap{i}"
 
+    def snapshot_pipeline(self, i: int) -> str:
+        """SNAP=qbc: source i's query-based snapshot pipeline."""
+        return f"{self.connection}-snap{i}"
+
     def silver_schema(self, i: int, shard: int | None = None) -> str:
         """Source i's silver (lfc_log_silver): its tables, their history, schema_drift and the round state; PIPES=K
         with SPLIT=1 (python -m zerobus_debezium.vm): shard k's, the tables of crc32(name) % K == k."""

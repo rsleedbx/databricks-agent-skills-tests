@@ -47,7 +47,7 @@ class Defaults(unittest.TestCase):
 
 class Refusals(unittest.TestCase):
     def test_dropped_modes_are_named(self):
-        for flag, value in (("--bronze", "per-table"), ("--bronze", "fanout"), ("--snap", "qbc"),
+        for flag, value in (("--bronze", "per-table"), ("--bronze", "fanout"),
                             ("--on-drift", "fail"), ("--fks", "0")):
             why = settings.check(parse(flag, value))
             self.assertIn("dropped", why, flag)
@@ -56,6 +56,11 @@ class Refusals(unittest.TestCase):
     def test_phases(self):
         self.assertEqual(settings.check(parse("--phase", "1")), "")
         self.assertIn("PHASE", settings.check(parse("--phase", "4")))
+
+    def test_qbc_is_postgres_and_a_replay_read(self):   # zerobus_debezium.vm's: a pipeline after round 1
+        self.assertIn("SNAP=qbc: postgres only", settings.check(parse("--snap", "qbc")))
+        pg = parse("--engine", "postgres", "--snap", "qbc")
+        self.assertEqual((settings.check(pg), pg.before, pg.schema_via), ("", True, "connection"))
 
     def test_the_shells_combinations(self):
         refused = [
@@ -91,7 +96,7 @@ class Refusals(unittest.TestCase):
 
     def test_main_exits_2_on_a_refusal(self):
         with unittest.mock.patch("sys.stderr"):
-            self.assertEqual(settings.main([*BASE, "--snap", "qbc"]), 2)
+            self.assertEqual(settings.main([*BASE, "--snap", "qbc"]), 2)   # (CockroachDB: no query-based read)
 
 
 if __name__ == "__main__":

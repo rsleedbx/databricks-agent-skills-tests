@@ -8,6 +8,13 @@ changefeed from T, started one at a time (each polls before the next starts). --
 a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
 the checkpoint too (zerobus_debezium.layout).
 
+Hosts and identities: --vm-ip (a VM over ssh) or --lima <instance> (Podman in a local Lima VM: no UC connection
+reaches it, so --snap files and --schema-via volume only; a caller's PIP_INDEX_URL goes to the datagen container,
+for a laptop that reaches packages through a mirror). --schema-via volume on CockroachDB: each source's
+information_schema read on the host (host_reads), mapped as the connection's query maps it, its schema.yaml put in
+the volume's _schema/. --sp-client-id with --sp-secret-file: someone else's service principal (its secret from the
+file to the host, as the run's own; the principal kept at the end).
+
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge \\
         [--rounds 0|3|5] [--phase 1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
@@ -34,7 +41,8 @@ so nothing here names a table. Every claim is printed as it is made ("PASS <clai
 end; exit 0 when all passed, 1 when one failed, 2 when a prerequisite is missing. Everything the run made is removed
 at the end unless --keep, also on SIGINT, SIGTERM or SIGHUP.
 
-PostgreSQL (--snap remote_query only): its slot made at T, the events ordered by source.lsn, every table REPLICA
+PostgreSQL (--snap remote_query, or files: COPY ... CSV of every table in one psql session after the slot, before
+the producers and round 1, so nothing has written since T; host_reads.pg_export): its slot made at T, the events ordered by source.lsn, every table REPLICA
 IDENTITY FULL with --before (on by default), its rows at T read before round 1, and its audit table (the
 triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed. source.lsn is the
 change's, not its commit's: interleaved transactions can land below a round's position (references/trade-offs.md).
@@ -100,7 +108,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
             "lfc-routing", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import debezium, tracing  # noqa: E402
+from lfc_change_source import debezium, pipeline, tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
@@ -110,7 +118,7 @@ from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
-from zerobus_debezium import audit, destination, engines, layout, modes, names, settings, source  # noqa: E402
+from zerobus_debezium import audit, destination, engines, host_reads, layout, modes, names, settings, source  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -141,6 +149,7 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
                       "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
 # the engines whose snapshot is export.py's CSV files once Debezium streams (T 0: every change replays over it)
 EXPORT_CSV = ("informix", "db2")
+CSV_FILES = EXPORT_CSV + ("postgres",)   # --snap files as CSV (PostgreSQL's COPY, before the producers), not Parquet
 # export.py's engine, schema and login (lfc-source-datagen; the password from /pw), per EXPORT_CSV engine
 EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --server informix",
                "db2": "db2 {schema} --host db2 --user db2inst1 --database LFCDB"}
@@ -149,28 +158,33 @@ PDB = "FREEPDB1"   # Oracle's: every source's user (schema) is there; the UC con
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "STRING", "time": "TIME",
          "timetz": "TIMETZ"}
-# a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
-FETCH = """SELECT table_name, ordinal_position, column_name,
-       CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'integer' THEN 'INT' WHEN 'smallint' THEN 'SMALLINT'
-         WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')')
-         WHEN 'boolean' THEN 'BOOLEAN'
-         WHEN 'double precision' THEN 'DOUBLE' WHEN 'real' THEN 'FLOAT' WHEN 'date' THEN 'DATE'
-         WHEN 'timestamp without time zone' THEN 'TIMESTAMP_NTZ' WHEN 'timestamp with time zone' THEN 'TIMESTAMP'
-         WHEN 'time without time zone' THEN 'TIME' WHEN 'time with time zone' THEN 'TIMETZ'
-         WHEN 'character' THEN 'CHAR' ELSE 'STRING' END, in_pk,
-       COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '^-?[0-9.]+(:::?[A-Za-z ]+)?$'
-                     THEN REGEXP_REPLACE(column_default, ':::?[A-Za-z ]+$', '') END, '')
-     FROM remote_query('{conn}', database => '{db}', query => "
-       SELECT c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, c.numeric_precision, c.numeric_scale,
-              CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, c.column_default
+# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale); anything else STRING), as the
+# schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
+PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boolean": "BOOLEAN", "double precision": "DOUBLE",
+            "real": "FLOAT", "date": "DATE", "timestamp without time zone": "TIMESTAMP_NTZ",
+            "timestamp with time zone": "TIMESTAMP", "time without time zone": "TIME", "time with time zone": "TIMETZ",
+            "character": "CHAR"}
+# a column default kept only when it's a literal (quoted, or a number), its cast cut off
+LITERAL_DEFAULT = (r"^-?[0-9.]+(:::?[A-Za-z ]+)?$", r":::?[A-Za-z ]+$")
+# a source's columns from its information_schema: table, ordinal, column, data_type, precision, scale, 1 in the key,
+# default (run through the UC connection, or on the host with SCHEMA_VIA=volume)
+FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, c.numeric_precision,
+              c.numeric_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, c.column_default
        FROM information_schema.columns c
        LEFT JOIN information_schema.table_constraints tc
          ON tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
        LEFT JOIN information_schema.key_column_usage k
          ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
         AND k.column_name = c.column_name
-       WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}")
-     ORDER BY 1, 2"""
+       WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}"""
+# a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
+FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_type "
+         + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
+         + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END, in_pk,"
+         + f"\n       COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
+         + f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')"
+         + "\n     FROM remote_query('{conn}', database => '{db}', query => \"\n       " + FETCH_INNER
+         + "\")\n     ORDER BY 1, 2")
 FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
        CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'int' THEN 'INT' WHEN 'mediumint' THEN 'INT'
          WHEN 'smallint' THEN 'SMALLINT' WHEN 'tinyint' THEN IF(column_type = 'tinyint(1)', 'BOOLEAN', 'SMALLINT')
@@ -236,19 +250,25 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap != "remote_query":
-        return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
+    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap != "remote_query" \
+            and not (s.engine == "postgres" and s.snap in ("files", "qbc")):
+        return (f"vm: {s.engine} with --snap remote_query{', files or qbc' if s.engine == 'postgres' else ''} only so "
+                f"far (object_store: CockroachDB's EXPORT)")
+    if s.lima and not (s.schema_via == "volume" and s.snap == "files"):   # serverless can't reach the laptop
+        return "vm: --lima with --schema-via volume and --snap files only (no UC connection reaches a Lima VM)"
+    if s.schema_via == "volume" and s.snap in settings.REPLAY_SNAPS:
+        return f"vm: --snap {s.snap} reads through the UC connection: --schema-via connection"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
     for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus", "--sink zerobus"),
-                     (s.schema_via == ("volume" if s.engine in SCHEMA_MODEL else "connection"),
-                      "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else "--schema-via connection"),
+                     (s.schema_via == "volume" if s.engine in SCHEMA_MODEL else
+                      s.schema_via == "connection" or s.engine == "cockroachdb",
+                      "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else
+                      "--schema-via connection (volume: CockroachDB's, read on the host)"),
                      (s.rounds in ("0", "3", "5"), "--rounds 0|3|5"),
                      (s.pipes == 1 or s.split, "PIPES=K with SPLIT=1 (FlowThrough keeps a schema's state in one table)"),
                      (not s.placement, "no PLACEMENT (composite)"),
-                     (not s.app and s.plan == "none", "a model's tables (no APP, PLAN)"),
-                     (s.vm_ip and not s.lima, "--vm-ip (a VM; Lima's laptop can't be reached from serverless)"),
-                     (not s.sp_client_id, "a principal of the run's own")):
+                     (not s.app and s.plan == "none", "a model's tables (no APP, PLAN)")):
         if not ok:
             return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
     return ""
@@ -340,7 +360,7 @@ class Vm:
         self.sp_id = self.conn = self.view_cols = None
         self.precision = {}   # {source: {(table, column): digits of fraction}} where the schema says (MySQL's DATETIME)
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
-        self.producers, self.snap_schemas, self.gold, self.gold_q = [], [], "", ""
+        self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         from concurrent.futures import ThreadPoolExecutor
         self.bg, self.bg2, self.pending = ThreadPoolExecutor(1), ThreadPoolExecutor(1), None   # gold; the feeds
@@ -481,10 +501,18 @@ def export_snapshot(v: Vm) -> None:
     schema>/ (the external connection's bucket; the Volume over it comes later). DECIMAL goes out as STRING: v25.4.13
     writes DECIMAL as BYTE_ARRAY filled with the number's text."""
     t0, store = time.time(), object_store(v)
-    if v.s.snap == "remote_query":   # read later through the connection, after the change capture runs (replay)
+    if v.s.snap in settings.REPLAY_SNAPS:   # read later through the connection, after the change capture (replay)
         v.snap_s = 0
         return
     if v.s.engine in EXPORT_CSV:   # once Debezium streams (export_csv)
+        return
+    if v.s.engine == "postgres":   # COPY ... CSV now: nothing writes between the slot (T) and round 1
+        try:
+            host_reads.pg_export(v)
+        except (RuntimeError, OSError) as x:
+            raise Stop(f"COPY in {v.db.database} failed: {str(x)[:200]}") from None
+        v.use(1)
+        v.snap_s = int(time.time() - t0)
         return
     if store:
         make_store(v)
@@ -609,16 +637,22 @@ def make_destination(v: Vm) -> str:
     s, n = v.s, v.n
     uc.create_schema(v.api, s.catalog, n.schema)
     v.link(f"schema {s.catalog}.{n.schema}", f"{v.api.host}/explore/data/{s.catalog}/{n.schema}")
-    sp, secret = destination.new_principal(v.api, n.principal)
-    v.sp_id = sp["id"]
-    v.link(f"service principal {n.principal}",
-           f"{v.api.host}/settings/workspace/identity-and-access/service-principals/{sp['id']}")
+    if s.sp_client_id:   # someone else's principal: its application ID, and its secret from SP_SECRET_FILE (kept)
+        app = s.sp_client_id
+        with open(os.path.expanduser(s.sp_secret_file)) as f:
+            secret = f.read().strip()
+        v.log(f"service principal: the existing {app} (not removed at the end)")
+    else:
+        sp, secret = destination.new_principal(v.api, n.principal)
+        v.sp_id, app = sp["id"], sp["application_id"]
+        v.link(f"service principal {n.principal}",
+               f"{v.api.host}/settings/workspace/identity-and-access/service-principals/{sp['id']}")
     v.go(f"umask 077; mkdir -p {v.rd} && cat > {v.rd}/zb.secret", secret)   # on stdin: no command line holds it
     del secret
-    destination.change_log(v.wh, s.catalog, n.schema, sp["application_id"])
+    destination.change_log(v.wh, s.catalog, n.schema, app)
     v.link(f"change log (bronze) {s.catalog}.{n.schema}.cdc_log",
            f"{v.api.host}/explore/data/{s.catalog}/{n.schema}/cdc_log")
-    return sp["application_id"]
+    return app
 
 
 @tracing.traced()
@@ -808,7 +842,7 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
         if v.s.engine in SCHEMA_MODEL:
             model_schema(v, db.i)
             continue
-        rows = v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
+        rows = host_reads.schema_rows(v, db) if v.s.schema_via == "volume" else v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
                    FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema) if v.s.engine == "mysql" else
                    FETCH.format(conn=v.conn, db=db.database, schema=db.schema, hidden=HIDDEN.get(v.s.engine, ""),
                                 dtype=DTYPE.get(v.s.engine, "c.data_type")))
@@ -818,9 +852,9 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
             v.precision[db.i] = {(r[0], r[2]): int(r[6]) for r in rows if r[6] is not None}
             rows = [r[:6] for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
+        via = "read on the host" if v.s.schema_via == "volume" else f"through the UC connection {v.conn}"
         y = v.py("schema-tsv-to-canonical.py", v.file(f"schema-{db.i}.tsv"),
-                 f"{LABEL[v.s.engine]} {v.version}, {db.database}'s information_schema through the UC connection "
-                 f"{v.conn}").stdout
+                 f"{LABEL[v.s.engine]} {v.version}, {db.database}'s information_schema {via}").stdout
         v.write(f"schema-{db.i}.yaml", y)
     v.use(1)
     changed = v.file("changed")
@@ -873,7 +907,7 @@ def brief(v: Vm) -> str:
 @tracing.traced()
 def snapshot_phase(v: Vm) -> None:
     s, n = v.s, v.n
-    store, rq = object_store(v), s.snap == "remote_query"
+    store, rq = object_store(v), s.snap in settings.REPLAY_SNAPS
     v.wh.sql(f"CREATE {'EXTERNAL ' if store else ''}VOLUME {v.T}.{n.volume}"
              + (f" LOCATION '{snap_location(v)}'" if store else "")
              + (" COMMENT 'Snapshot lists of the run (_sources.yaml, _snapshot.tsv)'" if rq else
@@ -881,7 +915,7 @@ def snapshot_phase(v: Vm) -> None:
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}" + (f" (external: {snap_location(v)})" if store else ""),
            f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
     if not rq:
-        snapshot_files(v, store, "csv" if s.engine in EXPORT_CSV else "parquet")
+        snapshot_files(v, store, "csv" if s.engine in CSV_FILES else "parquet")
     contract(v, rq)
 
 
@@ -914,7 +948,9 @@ def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
     how = (f"EXPORT INTO PARQUET '{store}/...' ... AS OF SYSTEM TIME, read through an external volume on "
            f"{snap_location(v)}" if store else f"export.py through ibm-db at T ({v.dbs[0].t_hlc}) once Debezium streams, "
            "nothing written since" if v.s.engine == "db2" else "export.py through informix-driver once Debezium streams: "
-           "every change it sends replays over the snapshot" if fmt == "csv" else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
+           "every change it sends replays over the snapshot" if v.s.engine == "informix" else "COPY ... CSV in one "
+           "psql session after the slot (T), before the producers: nothing written since" if fmt == "csv" else
+           "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
             f"the tables as of T ({how}), {nlocal} {fmt} files in {v.vol} "
             f"(snapshot {v.snap_s}s, {'listing' if store else 'upload'} {v.up_s}s)"
@@ -934,10 +970,17 @@ def contract(v: Vm, rq: bool) -> None:
     v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
                                         f"destination = <prefix>.<table>\nsource_key: "
                                         f"{'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}").encode())
-    if s.engine in SCHEMA_MODEL:   # no UC connection type reads it: the model, in its names
-        fetch_schemas(v)
-        v.claim("schema-in-volume", True, f"statschema schema.yaml (the model in {LABEL[s.engine]}'s names, each "
-                                          f"source, then schema-union.py) for {v.vol}/_schema: {brief(v)}")
+    if s.engine in SCHEMA_MODEL or s.schema_via == "volume":   # the model in its names, or read on the host
+        try:
+            fetch_schemas(v)
+        except (RuntimeError, OSError) as x:
+            v.claim("schema-in-volume", False, str(x)[:300])
+            raise Stop("schema-in-volume", 1) from None
+        what = (f"the model in {LABEL[s.engine]}'s names" if s.engine in SCHEMA_MODEL else
+                f"{LABEL[s.engine]}'s information_schema read on the host")
+        v.upload(f"{v.vol}/_schema/schema.yaml", v.read("schema.yaml").encode())
+        v.claim("schema-in-volume", True, f"statschema schema.yaml ({what}, each source, then schema-union.py) in "
+                                          f"{v.vol}/_schema: {brief(v)}")
     else:
         connection_schemas(v)
     snapshot_contract(v, rq)
@@ -980,12 +1023,15 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
                  f"(zerobus_debezium.vm run {n.epoch})'")
         v.snap_schemas.append(sch)
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
-        if rq:   # Oracle's database: the PDB (remote_query's service_name)
+        if rq and s.snap == "remote_query":   # Oracle's database: the PDB (remote_query's service_name)
             args[-1] += f"={PDB if s.engine == 'oracle' else db.database}.{db.schema}"
-    how = (("--mode", "remote_query", "--connection", v.conn,
+    if s.snap == "qbc":
+        qbc_pipelines(v)
+    how = (("--mode", "table") if s.snap == "qbc" else
+           ("--mode", "remote_query", "--connection", v.conn,
             *(("--quote", "backtick") if s.engine == "mysql" else ()),
-            *(("--db-option", "service_name") if s.engine == "oracle" else ())) if rq else
-           ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV) if s.engine in EXPORT_CSV else
+            *(("--db-option", "service_name") if s.engine == "oracle" else ())) if s.snap == "remote_query" else
+           ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV) if s.engine in CSV_FILES else
            ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
              "--out", v.file("_snapshot.tsv"), check=False)
@@ -1002,6 +1048,33 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
                                        f"{', '.join(f'{k} {h}' for h, k in hows.items())}), "
                                        f"{sum(int(r[3]) for r in rows)} rows, in {int(time.time() - t0)}s: silver "
                                        f"reads tables only")
+
+
+def qbc_pipelines(v: Vm) -> None:
+    """--snap qbc: a Lakeflow Connect query-based pipeline a source (lfc_change_source.qbc) through the run's UC
+    connection, each table SCD type 1 on its key, run once into <schema>_snap<i> (after round 1: a replay read, as
+    remote_query); each its link, deleted at the end. A run that doesn't complete stops the run: snapshot-contract."""
+    from lfc_change_source import qbc
+    for db in v.dbs:
+        name = v.n.snapshot_pipeline(db.i)
+        nm = qbc.source_names(v.s.engine, db.database, db.schema, "")
+        try:
+            got = qbc.snapshot(v.api, name, v.conn, v.s.catalog, v.n.snapshot_schema(db.i), nm["catalog"],
+                               nm["schema"], qbc.keys_from_tsv(v.file(f"schema-{db.i}.tsv")))
+        except Exception as x:  # noqa: BLE001 -- the pipeline's create or run: the claim says which
+            try:   # made before its run failed: found by name, so cleanup deletes it
+                v.qbc += [p for p in pipeline.find(v.api, name) if p not in v.qbc]
+            except Exception as y:  # noqa: BLE001 -- said; the stop goes on (--cleanup <epoch> finds it later)
+                v.log(f"the query-based pipeline {name}: not found after its failure: {str(y)[:200]}")
+            v.claim("snapshot-contract", False, f"the query-based pipeline {name}: {str(x)[:300]}")
+            raise Stop("snapshot-contract", 1) from None
+        v.qbc.append(got["pipeline_id"])
+        v.link(f"query-based snapshot pipeline {name}", f"{v.api.host}/pipelines/{got['pipeline_id']}")
+        if got["state"] != "COMPLETED":
+            v.claim("snapshot-contract", False, f"the query-based pipeline {name}: {got['state']} after "
+                                                f"{got['seconds']}s")
+            raise Stop("snapshot-contract", 1)
+        v.log(f"query-based snapshot of {db.database}: {got['state']} in {got['seconds']}s")
 
 
 # --- silver by lfc_log_silver on the warehouse, gold by SQL ---------------------------------------------------------
@@ -1403,7 +1476,7 @@ def history(v: Vm, t: str) -> None:
     if t not in v.keyed:
         return
     name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
-    if v.s.snap != "remote_query" or v.s.before:   # with before images, each key's version at T is the row before
+    if v.s.snap not in settings.REPLAY_SNAPS or v.s.before:   # with before images, each key's version at T is the row before
         each(v, name, what, cmp_hist, t, f"{t}{v.hs}")   # its first change after T (lfc_log_silver history)
         return
     for db in v.dbs:   # observed, not claimed: the versions at T can differ by the limit; history-current-* is claimed
@@ -1778,6 +1851,7 @@ def cleanup(v: Vm) -> None:
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
     for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
+                     ("query-based pipelines", lambda: [pipeline.delete(v.api, p) for p in v.qbc]),
                      ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
                      *((f"schema {x}", lambda x=x: uc.delete_schema(v.api, f"{v.s.catalog}.{x}")) for x in
@@ -1877,8 +1951,8 @@ def stopped(signum, frame):
 
 
 def leftovers(v: Vm) -> None:
-    """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection
-    and its schemas, and --snap object_store's files (cleanup drops what isn't there quietly)."""
+    """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection,
+    its query-based snapshot pipelines and its schemas, and --snap object_store's files (cleanup drops what isn't there quietly)."""
     n = v.n
     got = v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E '^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' "
                f"|| true")
@@ -1887,6 +1961,8 @@ def leftovers(v: Vm) -> None:
     v.conn = n.connection
     v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
+    v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
+        if v.s.snap == "qbc" else []
 
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:
