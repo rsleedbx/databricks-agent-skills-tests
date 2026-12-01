@@ -555,6 +555,14 @@ class GoldByValue(unittest.TestCase):
         self.assertEqual(vm.by_value("0002c81e\t1E5\t-.5\t10"), "0002c81e\t1E5\t-0.5\t10")   # text as it is
         self.assertNotEqual(vm.by_value("1\t0.05"), vm.by_value("1\t0.5"))
 
+    def test_the_query_reaches_the_client_with_a_newline(self):   # Oracle's sq.sh appends EXIT on the next line
+        got = []
+        r = run_of("oracle")
+        r.go = lambda cmd, input=None: got.append(input) or ""
+        r.sql("SELECT 1 FROM dual;", "shop1", "SHOP1", "srcq")
+        r.sql("SELECT 2 FROM dual;\n", "shop1", "SHOP1")
+        self.assertEqual(got, ["SELECT 1 FROM dual;\n", "SELECT 2 FROM dual;\n"])
+
 
 class TsvOf(unittest.TestCase):
     def test_types_and_keys(self):

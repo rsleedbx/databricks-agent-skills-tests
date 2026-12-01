@@ -220,6 +220,10 @@ class Run:
                 f"{db or 'sysmaster'} --password-file /pw")
 
     def sql(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
+        """text on the source's client; it ends in a newline: a client script that appends its own last line (Oracle's
+        EXIT) would join it to a statement without one, which SQL*Plus then never runs (no rows, no error)."""
+        if not text.endswith("\n"):
+            text += "\n"
         if how == "srcq" and self.e in ("postgres", "yugabytedb"):
             text = f"SET search_path TO {db};\n" + text
         return self.vm("set -o pipefail; " + self.client(db, schema, how), text)   # psql's status, not tr's
