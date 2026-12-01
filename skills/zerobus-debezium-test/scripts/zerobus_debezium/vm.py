@@ -1,6 +1,7 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL and SQL Server (--snap remote_query) and Informix
+the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server and Oracle (--snap remote_query) and
+Informix
 (--snap files, ROUNDS=3) with SILVER=merge so far; the other engines and modes still run through the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
@@ -50,6 +51,11 @@ T the log's last LSN (fn_dblog) before the producer starts, the events ordered b
 the change's LSN, not its commit's), its update and delete rows the before images, its rows at T read before round 1,
 the schema and the snapshot through a SQLSERVER connection (as sa), and its audit table the history check's truth.
 
+Oracle (--snap remote_query, ROUNDS=3: LogMiner's online catalog doesn't follow a schema change): a user (schema) a
+source in FREEPDB1, names in upper case, LogMiner with every column logged (its events carry the row before), ordered
+by SCN and redo record (scn_rs, compared as text); the schema and each table's rows through an ORACLE connection on
+the PDB as LogMiner's common user, C##DBZUSER; its LFC_AUDIT table the history check's truth.
+
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
 workspace's MLflow experiment /Users/<me>/zerobus-debezium-vm, session [engine, run-<epoch>, round], each step a span,
@@ -79,28 +85,32 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
 from lfc_change_source import debezium, tracing  # noqa: E402
-from lfc_change_source.cdc_log import SEQUENCES, CdcLog  # noqa: E402
+from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 from lfc_log_silver import flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
+from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium import audit, destination, engines, names, settings, source  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
 SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix", "mysql": "mysql",
-        "sqlserver": "mssql"}   # model-sql.py's dialect
+        "sqlserver": "mssql", "oracle": "oracle"}   # model-sql.py's dialect
 LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix", "mysql": "MySQL",
-         "sqlserver": "SQL Server"}
-QUOTE = {"informix": "", "mysql": "`"}   # how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT)
+         "sqlserver": "SQL Server", "oracle": "Oracle"}
+# how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT; Oracle:
+# ddl.py's names unquoted, kept in upper case)
+QUOTE = {"informix": "", "mysql": "`", "oracle": ""}
 SCHEMA_MODEL = ("informix",)   # no UC connection type reads it: its schema is the model, in its names
 # Debezium Server's login per engine (CockroachDB's is set in start_producers): user, port; the password from src.pw;
 # the UC connection's user too (MySQL's root)
-LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088), "sqlserver": ("sa", 1433)}
-CONN_TYPE = {"mysql": "MYSQL", "sqlserver": "SQLSERVER"}   # the UC connection's type, else POSTGRESQL
+LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088), "sqlserver": ("sa", 1433),
+         "oracle": ("c##dbzuser", 1521)}   # Oracle's: LogMiner's common user, which reads every source
+CONN_TYPE = {"mysql": "MYSQL", "sqlserver": "SQLSERVER", "oracle": "ORACLE"}   # the UC connection's type, else POSTGRESQL
 # the schema query's filter and data_type per engine: CockroachDB's hidden rowid; SQL Server's CDC table in dbo, and
 # its type names as PostgreSQL's (FETCH's CASE)
 HIDDEN = {"cockroachdb": " AND c.is_hidden = 'NO'", "sqlserver": " AND c.table_name <> 'systranschemas'"}
@@ -112,6 +122,7 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
 # the engines whose snapshot is export.py's CSV files once Debezium streams (T 0: every change replays over it)
 EXPORT_CSV = ("informix",)
 CSV = r'{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}'   # export.py's CSV, as snapshot-intake reads it
+PDB = "FREEPDB1"   # Oracle's: every source's user (schema) is there; the UC connection's service_name
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
          "timetz": "TIMETZ"}
@@ -156,6 +167,31 @@ FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
                    CHAR(39))), CHAR(39)) END AS dflt
        FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name <> 'audit'")
      ORDER BY 1, 2"""
+# Oracle's, through an ORACLE connection on the PDB: the same columns from all_tab_columns (an INT is NUMBER with no
+# precision; DATE, TIMESTAMP(0) and TIME aren't told apart from a timestamp here: a model without them so far). Its
+# numbers arrive as DECIMAL(38,10), so each is cast to INT before it becomes text
+ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
+       CASE WHEN data_type = 'NUMBER' AND data_precision IS NULL AND data_scale = 0 THEN 'BIGINT'
+         WHEN data_type = 'NUMBER' AND data_precision IS NULL THEN 'DECIMAL(38,10)'
+         WHEN data_type = 'NUMBER' AND data_scale = 0 AND data_precision <= 9 THEN 'INT'
+         WHEN data_type = 'NUMBER' AND data_scale = 0 AND data_precision <= 18 THEN 'BIGINT'
+         WHEN data_type = 'NUMBER'
+           THEN CONCAT('DECIMAL(', CAST(data_precision AS INT), ',', CAST(data_scale AS INT), ')')
+         WHEN data_type IN ('FLOAT', 'BINARY_DOUBLE') THEN 'DOUBLE' WHEN data_type = 'BINARY_FLOAT' THEN 'FLOAT'
+         WHEN data_type LIKE 'TIMESTAMP%WITH%' THEN 'TIMESTAMP'
+         WHEN data_type = 'DATE' OR data_type LIKE 'TIMESTAMP%' THEN 'TIMESTAMP_NTZ'
+         WHEN data_type IN ('RAW', 'BLOB') THEN 'BINARY' ELSE 'STRING' END, CAST(in_pk AS INT), ''
+     FROM remote_query('{conn}', service_name => '{pdb}', query => "
+       SELECT c.table_name, c.column_id AS ordinal_position, c.column_name, c.data_type, c.data_precision,
+              c.data_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk
+       FROM all_tab_columns c
+       LEFT JOIN (SELECT cc.table_name, cc.column_name FROM all_constraints p JOIN all_cons_columns cc
+                    ON cc.owner = p.owner AND cc.constraint_name = p.constraint_name
+                  WHERE p.owner = '{schema}' AND p.constraint_type = 'P') k
+         ON k.table_name = c.table_name AND k.column_name = c.column_name
+       WHERE c.owner = '{schema}' AND SUBSTR(c.table_name, 1, 4) <> 'LFC_'
+         AND c.table_name IN (SELECT table_name FROM all_tables WHERE owner = '{schema}')")
+     ORDER BY 1, 2"""
 REFRESH_SQL = """SELECT CONCAT(details:planning_information:incrementalization_status::STRING, ' ', CONCAT_WS(',',
     TRANSFORM(FILTER(FROM_JSON(details:planning_information:technique_information::STRING,
     'ARRAY<STRUCT<maintenance_type STRING, is_chosen BOOLEAN>>'), x -> x.is_chosen), x -> x.maintenance_type)))
@@ -177,7 +213,7 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine in ("postgres", "mysql", "sqlserver") and s.snap != "remote_query":
+    if s.engine in ("postgres", "mysql", "sqlserver", "oracle") and s.snap != "remote_query":
         return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
@@ -226,6 +262,21 @@ def ordering(engine: str) -> tuple:
     return e, SEQUENCES[e.seq], REPLAY_NS if e.seq == "ts_ns" else 0
 
 
+def bounded(model_yaml: str, out: str) -> str:
+    """Oracle's copy of the model (out): each string without a length VARCHAR2(4000), not ddl.py's CLOB. LogMiner sends
+    no CLOB value (lob.enabled off), and with it on an update that leaves a CLOB as it was sends a placeholder
+    (__debezium_unavailable_value) for it, so silver would lose the value. The workaround a customer schema needs too."""
+    with open(model_yaml) as f:
+        m = yaml.safe_load(f)
+    for t in m["tables"]:
+        for c in t["columns"]:
+            if str(c.get("type", "string")).lower() in ("string", "varchar", "text") and not c.get("length"):
+                c["length"] = 4000
+    with open(out, "w") as f:
+        yaml.safe_dump(m, f, sort_keys=False)
+    return out
+
+
 class Vm:
     """One run: its settings and names, the VM (go), the workspace (api, wh), a work folder, and its claims."""
 
@@ -245,6 +296,8 @@ class Vm:
         self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
         self.model_yaml = self._model()
+        if s.engine == "oracle":
+            self.model_yaml = bounded(self.model_yaml, os.path.join(work, "model.yaml"))
         gf = os.path.join(MODELS, f"{s.model}-gold.sql")
         self.gold_file = gf if os.path.exists(gf) else ""
         with open(self.model_yaml) as f:
@@ -377,13 +430,15 @@ def make_source(v: Vm) -> None:
             raise Stop("model-fill", 1)
         v.write(f"state-{db.i}.tsv", v.src(v.msql("state")))   # the key maxima: new keys come after them
         if s.engine != "cockroachdb":   # its rows at T for the history check, now: it can't read as of T later
+            model = {x["name"].upper(): x["name"] for x in v.model_tables}   # Oracle's: the model's, folded
             for t in v.tables:
-                v.write(f"snapT-{db.i}-{t}.tsv", v.src(v.msql("select", t, "--side", "source")))
+                v.write(f"snapT-{db.i}-{t}.tsv", v.src(v.msql("select", model.get(t.upper(), t), "--side", "source")))
         filled.append(f"{db.database}: " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
                                              f"{nt} tables, {sum(k for _, k in c)} rows"))
     v.use(1)
     v.claim("model-fill", True, f"{s.model} at SF {s.sf} (shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}), "
                                 f"{s.nsrc} database(s): {'; '.join(filled)}")
+    v.nodedup = next((t for t in v.tables if t.upper() == v.nodedup.upper()), v.nodedup)   # as the source names it
     v.hs = "__history" if any(f"{t.lower()}_history" in {x.lower() for x in v.tables} for t in v.tables) else "_history"
 
 
@@ -552,6 +607,10 @@ def start_producers(v: Vm, client_id: str) -> None:
         elif s.engine == "mysql":   # a server id of its own a source (a binlog client each)
             conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 3306, "user": "root", "password": "@SRC_PW@",
                     "server_id": 5400 + db.i}
+        elif s.engine == "oracle":   # LogMiner's common user (its password the source's), the source's schema in the PDB
+            user, port = LOGIN[s.engine]
+            conn = {"host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@", "service": PDB,
+                    "owner": db.schema}
         else:
             user, port = LOGIN[s.engine]
             conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@"}
@@ -715,7 +774,8 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
         if v.s.engine in SCHEMA_MODEL:
             model_schema(v, db.i)
             continue
-        rows = v.q(FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema) if v.s.engine == "mysql" else
+        rows = v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
+                   FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema) if v.s.engine == "mysql" else
                    FETCH.format(conn=v.conn, db=db.database, schema=db.schema, hidden=HIDDEN.get(v.s.engine, ""),
                                 dtype=DTYPE.get(v.s.engine, "c.data_type")))
         if not rows:
@@ -852,15 +912,19 @@ def connection_schemas(v: Vm) -> None:
     ctype = CONN_TYPE.get(s.engine, "POSTGRESQL")
     user, pw = (("root", "unused-insecure-node") if s.engine == "cockroachdb" else
                 ("root" if s.engine == "mysql" else LOGIN[s.engine][0], v.go(f"cat {v.rd}/src.pw").strip()))
-    uc.create_connection(v.api, {"name": v.conn, "connection_type": ctype, "options": {
-        "host": s.vm_ip, "port": str(s.src_port), "user": user, "password": pw, "trustServerCertificate": "true"}})
+    if s.engine == "oracle":   # an ORACLE connection on the PDB, as LogMiner's common user (it reads every source)
+        uc.create_connection(v.api, federation.body(v.conn, "oracle", s.vm_ip, s.src_port, user, pw, service=PDB))
+    else:
+        uc.create_connection(v.api, {"name": v.conn, "connection_type": ctype, "options": {
+            "host": s.vm_ip, "port": str(s.src_port), "user": user, "password": pw, "trustServerCertificate": "true"}})
     v.link(f"connection {v.conn}", f"{v.api.host}/explore/connections/{v.conn}")
     try:
         fetch_schemas(v)
     except (RuntimeError, OSError) as x:
         v.claim("schema-from-connection", False, str(x)[:300])
         raise Stop("schema-from-connection", 1) from None
-    v.claim("schema-from-connection", True, f"remote_query on a {ctype} connection, each source, then "
+    v.claim("schema-from-connection", True, f"remote_query on {'an' if ctype == 'ORACLE' else 'a'} {ctype} connection, "
+                                            f"each source, then "
                                             f"schema-union.py: {brief(v)}")
 
 
@@ -876,10 +940,11 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
                  f"(zerobus_debezium.vm run {n.epoch})'")
         v.snap_schemas.append(sch)
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
-        if rq:
-            args[-1] += f"={db.database}.{db.schema}"
+        if rq:   # Oracle's database: the PDB (remote_query's service_name)
+            args[-1] += f"={PDB if s.engine == 'oracle' else db.database}.{db.schema}"
     how = (("--mode", "remote_query", "--connection", v.conn,
-            *(("--quote", "backtick") if s.engine == "mysql" else ())) if rq else
+            *(("--quote", "backtick") if s.engine == "mysql" else ()),
+            *(("--db-option", "service_name") if s.engine == "oracle" else ())) if rq else
            ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV) if s.engine in EXPORT_CSV else
            ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
@@ -991,7 +1056,8 @@ def snapshots(v: Vm, i: int) -> dict:
     have = {r.split("\t")[0] for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]}
     sch = destination.q(v.s.catalog, v.n.snapshot_schema(i))
     return {t["name"]: {"snapshot_table": f"{sch}.`{t['name']}`" if t["name"] in have else None,
-                        "position": Position(v.e.seq, str(v.dbs[i - 1].t_ns))} for t in schema_tables(v)}
+                        "position": Position(v.e.seq, position_of(v.e.seq, v.dbs[i - 1].t_ns))}
+            for t in schema_tables(v)}
 
 
 def policy(v: Vm, srcs: dict) -> Policy:
@@ -1004,7 +1070,12 @@ def upto(v: Vm, i: int) -> Position:
     """The round's position for source i: its newest event (Debezium sends each key's changes in order, one producer
     a source), or T before any."""
     got = v.one(f"SELECT max({v.seqx}) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
-    return Position(v.e.seq, str(got if got is not None else v.dbs[i - 1].t_ns))
+    return Position(v.e.seq, str(got) if got is not None else position_of(v.e.seq, v.dbs[i - 1].t_ns))
+
+
+def lit(v: Vm, value) -> str:
+    """A position as SQL to compare with seqx: quoted where its kind compares as text (Oracle's scn_rs)."""
+    return f"'{value}'" if v.e.seq in TEXT else str(value)
 
 
 @tracing.traced()
@@ -1014,15 +1085,18 @@ def feed_moved(v: Vm, tos: dict) -> None:
     its newest: an event that lands late, below one copied already, still comes, and a checkpoint's trim (at or before
     the last position) stays. One statement a table and source, only once a table moved."""
     lx, ox = (v.seqx.replace("value:", f"{a}.value:") for a in ("l", "o"))
+    # its newest, less the replay window; a text kind (Oracle's scn_rs) has none, so only the last round's position
+    # bounds it below (an event landing late, below the newest copied, still comes; the anti-join drops the rest)
+    newest = ("" if v.e.seq in TEXT else
+              f" AND {{lx}} > (SELECT coalesce(max({v.seqx}), 0) FROM {{fq}} WHERE destination = '{{d}}') - {v.replay}")
     for t, fq in v.moved.items():
         for db in v.dbs:
             d, to = f"{v.destp[db.i]}.{t}", tos[db.i].value
-            lo = f" AND {lx} > {v.last_to[db.i].value}" if db.i in v.last_to else ""
+            lo = f" AND {lx} > {lit(v, v.last_to[db.i].value)}" if db.i in v.last_to else ""
             v.wh.sql(f"INSERT INTO {fq} SELECT l.* FROM {v.log_table} l LEFT ANTI JOIN {fq} o ON o.destination = "
                      f"l.destination AND {ox} = {lx} AND o.idempotency_key <=> "
-                     f"l.idempotency_key WHERE l.destination = '{d}' AND {lx} <= {to} AND "
-                     f"{lx} > (SELECT coalesce(max({v.seqx}), 0) FROM {fq} WHERE "
-                     f"destination = '{d}') - {v.replay}{lo}")
+                     f"l.idempotency_key WHERE l.destination = '{d}' AND {lx} <= {lit(v, to)}"
+                     f"{newest.format(lx=lx, fq=fq, d=d)}{lo}")
 
 
 @tracing.traced()
@@ -1201,10 +1275,10 @@ def feeds(v: Vm) -> None:
                 "SELECT tbl, '', CAST(CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, "
                 "'\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;\n", db.database, db.schema))
             continue
-        if v.s.engine == "informix":   # lfc_audit, as JSON text (the shell's), on its thread too
-            v.write(f"feed-{db.i}.tsv", v.r.sql(
+        if v.s.engine in ("informix", "oracle"):   # lfc_audit, as JSON text (the shell's), on its thread too
+            v.write(f"feed-{db.i}.tsv", v.r.sql(   # (Oracle: SQL*Plus takes a statement a line, so it ends one)
                 "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
-                "lfc_audit ORDER BY seq;", db.database, db.schema))
+                "lfc_audit ORDER BY seq;" + ("\n" if v.s.engine == "oracle" else ""), db.database, db.schema))
             continue
         if v.s.engine == "mysql":   # the audit table as JSON text (the shell's), raw: -B would double a backslash
             v.write(f"feed-{db.i}.tsv", v.r.vm(   # (JSON's \\"); JSON text holds no tab or newline. v.r: a thread
@@ -1429,7 +1503,7 @@ def checkpoint(v: Vm) -> None:
             made, trimmed = made + got["tables"], trimmed + got["trimmed"]
             for t in keyed:
                 left += int(v.one(f"SELECT COUNT(*) FROM {srcs[t].fq} WHERE destination = '{srcs[t].destination}' AND "
-                                  f"operation <> 'resolved' AND {v.seqx} <= {to.value}") or 0)
+                                  f"operation <> 'resolved' AND {v.seqx} <= {lit(v, to.value)}") or 0)
     except (RuntimeError, OSError, ValueError) as x:
         v.claim("checkpoint-5", False, f"the checkpoint failed: {str(x)[:300]}")
         return
@@ -1623,6 +1697,7 @@ def report(v: Vm) -> str:
             "Informix connector, the CDC API (with the Informix JDBC and change-stream jars)" if s.engine == "informix"
             else "MySQL connector, the binlog (row format, full row images, GTIDs)" if s.engine == "mysql"
             else "SQL Server connector, CDC change tables (SQL Server Agent's capture job)" if s.engine == "sqlserver"
+            else "Oracle connector, LogMiner (online catalog), every column logged" if s.engine == "oracle"
             else f"PostgreSQL connector, pgoutput, a slot a source"
                  f"{', every table REPLICA IDENTITY FULL' if s.before else ''}")
     lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",

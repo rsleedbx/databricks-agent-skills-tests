@@ -66,6 +66,7 @@ Foreign key actions that MySQL through 9.5 and MariaDB don't log, how silver app
 Each engine's change capture, T and sequence, snapshot, rounds, and what the tests found in its clients and types: [references/engines.md](references/engines.md).
 
 PostgreSQL also runs through `python -m zerobus_debezium.vm --engine postgres --silver merge --snap remote_query`, with before images (every table `REPLICA IDENTITY FULL`) on by default, so a keyless table is kept by its whole row.
+Oracle does too, with `--engine oracle` and the same flags, for 3 rounds (LogMiner's online catalog doesn't follow a schema change). Every column is logged, so the events carry before images. The schema and the rows are read through an ORACLE connection on the PDB. Each unbounded string becomes `VARCHAR2(4000)`, because LogMiner sends no CLOB value.
 
 Informix also runs through `python -m zerobus_debezium.vm --engine informix --silver merge --model tpch` (`--snap files`, 3 rounds, as the shell): its schema is the model in Informix's names, and its snapshot is export.py's CSV files, read once Debezium streams. The `shop` model's strings have no length, which Informix makes `LVARCHAR(32739)`: two in one table pass its row size (error -499).
 

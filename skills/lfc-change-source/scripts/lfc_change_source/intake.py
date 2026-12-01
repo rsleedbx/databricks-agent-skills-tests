@@ -115,14 +115,16 @@ def files(session, path: str, fmt: str, target: str, columns: list, options: dic
     return _done(session, target, t0, f"{fmt} files copied")
 
 
-def remote_query(session, connection: str, database: str, source_table: str, target: str, columns: list) -> dict:
+def remote_query(session, connection: str, database: str, source_table: str, target: str, columns: list,
+                 option: str = "database") -> dict:
     """A source table read once through a UC connection's remote_query (SELECT * of it, on the session's SQL
     warehouse) into `target`, typed as the source's like files(): the source's values arrive typed, and a temporal
     one goes through its text (a TIME arrives as a timestamp on 1970-01-01: its time of day). source_table: as the
-    source names it, quoted ("public"."orders"). A replay read: no position of its own (the change capture runs
-    first, and its log replays over the rows read)."""
+    source names it, quoted ("public"."orders"). option: the argument database goes in (Oracle's: service_name, its
+    PDB). A replay read: no position of its own (the change capture runs first, and its log replays over the rows
+    read)."""
     t0, target = time.time(), quoted(target)
-    reader = (f"remote_query({_lit(connection)}, database => {_lit(database)}, "
+    reader = (f"remote_query({_lit(connection)}, {option} => {_lit(database)}, "
               f"query => {_lit(f'SELECT * FROM {source_table}')})")
     _copy(session, reader, _columns_of(session, reader), target, columns)
     return _done(session, target, t0, f"remote_query through {connection}")

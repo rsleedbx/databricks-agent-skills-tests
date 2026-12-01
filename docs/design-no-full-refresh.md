@@ -111,7 +111,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - postgres: a POSTGRESQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (every table REPLICA IDENTITY FULL)
   - mysql: a MYSQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the binlog's full row images
   - sqlserver: a SQLSERVER connection (as sa), read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from CDC's update and delete rows (an unchanged VARCHAR(MAX) column of an update the row after's: Debezium sends it as unavailable)
-  - oracle: an ORACLE connection
+  - oracle: an ORACLE connection on the PDB as LogMiner's common user, read after round 1 (intake.remote_query, service_name); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (every column logged); strings as VARCHAR2 (LogMiner sends no CLOB value)
   - cockroachdb, exact: no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS OF SYSTEM TIME only on a top-level statement, and remote_query refuses prepareQuery; use volume or object_store
   - oracle, exact: SELECT ... AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)
   - db2, informix: no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc

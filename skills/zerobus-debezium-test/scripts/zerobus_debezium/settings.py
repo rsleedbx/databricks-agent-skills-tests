@@ -23,9 +23,9 @@ from lfc_vm import engines as vm_engines  # noqa: E402
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
-# silver by a pipeline only, so far (MySQL's and SQL Server's merge: python -m zerobus_debezium.vm; the shell refuses
+# silver by a pipeline only, so far (MySQL's, SQL Server's and Oracle's merge: python -m zerobus_debezium.vm; the shell refuses
 # it itself)
-PIPELINE_ONLY = ("oracle", "db2")
+PIPELINE_ONLY = ("db2",)
 # where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
 SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
@@ -36,7 +36,7 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
 SNAPS = ("files", "object_store", "remote_query", "qbc")
 # the engines with SNAP=remote_query and before images (BEFORE), so far (python -m zerobus_debezium.vm)
-VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver")
+VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver", "oracle")
 # the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
 VM_RUNS = VM_ENGINES + ("informix",)
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
@@ -200,7 +200,8 @@ def check(s: Settings) -> str:
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
     if s.before and s.engine not in VM_ENGINES:
         return ("BEFORE: CockroachDB (include.diff), PostgreSQL (REPLICA IDENTITY FULL), MySQL "
-                "(binlog_row_image=FULL) and SQL Server (CDC's update and delete rows) only so far")
+                "(binlog_row_image=FULL), SQL Server (CDC's update and delete rows) and Oracle (every column "
+                "logged) only so far")
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
     if s.snap == "remote_query" and s.engine not in VM_ENGINES:

@@ -37,7 +37,8 @@ class RegistryTest(unittest.TestCase):
     def test_replay_first_exact_where_only_it_runs(self):
         self.assertEqual(snapshot.read("volume", "postgres"), "replay")
         self.assertEqual(snapshot.read("volume", "cockroachdb"), "exact")   # the runs so far: AS OF SYSTEM TIME
-        self.assertEqual(snapshot.read("remote_query", "oracle"), "")
+        self.assertEqual(snapshot.read("remote_query", "oracle"), "replay")   # read after round 1 (zerobus_debezium.vm)
+        self.assertEqual(snapshot.read("remote_query", "db2"), "")   # no connection type remote_query reads
 
     def test_defaults(self):
         self.assertEqual(snapshot.default(""), "qbc")
