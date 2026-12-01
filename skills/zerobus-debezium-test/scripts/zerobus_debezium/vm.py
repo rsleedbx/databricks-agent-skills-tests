@@ -133,7 +133,7 @@ EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --ser
 CSV = r'{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}'   # export.py's CSV, as snapshot-intake reads it
 PDB = "FREEPDB1"   # Oracle's: every source's user (schema) is there; the UC connection's service_name
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
-         "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
+         "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "STRING", "time": "TIME",
          "timetz": "TIMETZ"}
 # a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
 FETCH = """SELECT table_name, ordinal_position, column_name,
@@ -258,7 +258,8 @@ def tsv_of(schema_yaml: str) -> str:
 
 
 def db_type(c: dict) -> str:
-    """A canonical column's Databricks type (as silver and the checks type it)."""
+    """A canonical column's Databricks type (as silver and the checks type it): a char as STRING (its padded text, as
+    Debezium sends it; a bare CHAR is refused, DATATYPE_MISSING_SIZE, and the checks RTRIM a char either way)."""
     ty = c.get("type")
     return TYPES.get(ty) or (f"DECIMAL({c.get('precision') or 38},{c.get('scale') or 0})" if ty == "decimal"
                              else "STRING")

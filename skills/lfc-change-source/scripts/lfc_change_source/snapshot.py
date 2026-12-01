@@ -79,7 +79,7 @@ METHODS = {m.name: m for m in (
                "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _SHELL),
                "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", _SHELL, exact=_SCN,
                               exact_status="to_build"),
-               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", _SHELL),
+               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", f"{_SHELL}, {_VM}"),
                "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0", _SHELL)}),
     Method("object_store", "the source writes its tables straight to cloud object storage with its own credential; "
            "Databricks reads them through a UC external location the workspace and the run's principal can read "

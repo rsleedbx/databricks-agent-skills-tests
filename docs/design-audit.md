@@ -38,7 +38,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `volume` postgres: debezium-zerobus.sh
 - `volume` sqlserver: debezium-zerobus.sh
 - `volume` oracle: debezium-zerobus.sh
-- `volume` db2: debezium-zerobus.sh
+- `volume` db2: debezium-zerobus.sh, zerobus_debezium.vm
 - `volume` informix: debezium-zerobus.sh
 - `qbc` postgres: zerobus_debezium.run, debezium-zerobus.sh
 - `qbc` mysql: zerobus_debezium.run

@@ -61,6 +61,9 @@ class Refuse(unittest.TestCase):
 
 
 class Db2(unittest.TestCase):
+    def test_a_char_is_typed_string(self):   # TPC-B's fillers: a bare CHAR is refused (DATATYPE_MISSING_SIZE)
+        self.assertEqual(vm.db_type({"name": "b_filler", "type": "char", "length": 88}), "STRING")
+
     def test_merge_runs_with_files_the_models_schema_and_three_rounds(self):
         s = parse("--engine", "db2", "--silver", "merge")
         self.assertEqual((vm.refuse(s), s.snap, s.schema_via, s.rounds, s.before), ("", "files", "volume", "3", False))
