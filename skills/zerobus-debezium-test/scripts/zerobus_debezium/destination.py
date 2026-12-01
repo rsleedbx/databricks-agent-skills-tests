@@ -62,10 +62,15 @@ def new_principal(api, name: str) -> tuple[dict, str]:
     return {"id": sp["id"], "application_id": sp["applicationId"], "name": name}, sec["secret"]
 
 
+def principals(api, name: str, op: str = "eq") -> list:
+    """The service principals whose name is `name` (op "eq") or starts with it ("sw"): [{"id", "displayName"}]."""
+    got = api.get("/api/2.0/preview/scim/v2/ServicePrincipals", filter=f'displayName {op} "{name}"')
+    return [{"id": r["id"], "displayName": r.get("displayName", "")} for r in got.get("Resources") or []]
+
+
 def find_principal(api, name: str) -> str | None:
     """The id of the service principal named `name` (a run's own, to remove it by name), or None."""
-    got = api.get("/api/2.0/preview/scim/v2/ServicePrincipals", filter=f'displayName eq "{name}"')
-    rows = got.get("Resources") or []
+    rows = principals(api, name)
     return rows[0]["id"] if rows else None
 
 

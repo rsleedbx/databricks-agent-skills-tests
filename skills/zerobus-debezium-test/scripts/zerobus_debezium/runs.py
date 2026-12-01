@@ -1,0 +1,190 @@
+"""runs: what the callers (run_all, matrix) share: python -m zerobus_debezium.vm runs as child processes, each from
+one copy of the skills folder, each on its own port, and what each one's result file says.
+
+    rs = runs.Runs(results_dir)
+    rs.start("crdb", ["--profile", p, "--catalog", c, "--vm-ip", ip], port=30040)
+    rs.wait()   # each run: rs.done[name] = Result(...)
+
+A run is a child process (its own signal handlers, its own cleanup on SIGINT/SIGTERM, its stdout in <name>.log),
+not a thread: vm.main installs signal handlers, which only a main thread can. The copy is taken once, when Runs is
+made, so editing the checkout during a matrix changes no run in it (vm.py's steps start model-sql.py and the other
+scripts as files, read when each step runs).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+
+from zerobus_debezium import names, settings
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILLS = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+REPO = os.path.dirname(SKILLS)
+GAP_S = 2   # between two runs' starts (each run's epoch: the second it starts)
+PORTS = (30040, 30063)   # the shared firewall group's range for the callers' runs (vm.free_port's top)
+ENGINE = {**{e: e for e in settings.ENGINES}, **{v: k for k, v in names.SHORT.items()}}   # crdb or cockroachdb, ...
+
+
+def engine(name: str) -> str:
+    """The engine's full name from it or its short name (the shell's SOURCE: crdb, yb, pg, mssql, ...)."""
+    if name not in ENGINE:
+        raise ValueError(f"engine {name}: one of {', '.join(sorted(ENGINE))}")
+    return ENGINE[name]
+
+
+def route(e: str, given: list[str]) -> list[str]:
+    """The flags each engine runs with through vm.py, unless given: SILVER=merge, remote_query where it reads the
+    snapshot through the connection (files for CockroachDB's EXPORT, Informix's and Db2's export.py), and
+    YugabyteDB through Debezium Server's Zerobus sink."""
+    out = []
+    if "--silver" not in given:
+        out += ["--silver", "merge"]
+    if "--snap" not in given and e in settings.VM_ENGINES and e != "cockroachdb":
+        out += ["--snap", "remote_query"]
+    if "--sink" not in given and e == "yugabytedb":
+        out += ["--sink", "zerobus"]
+    return out
+
+
+def parser(prog: str, doc: str) -> argparse.ArgumentParser:
+    """A caller's flags for where the runs go, which every caller has: the workspace (--profile, --catalog) and the
+    host (--vm-ip or --lima, --vm-user, --ssh-key)."""
+    ap = argparse.ArgumentParser(prog=f"python -m zerobus_debezium.{prog}", description=doc.split("\n\n")[0],
+                                 allow_abbrev=False)
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--catalog", required=True)
+    ap.add_argument("--vm-ip", default=None)
+    ap.add_argument("--lima", default=None)
+    ap.add_argument("--vm-user", default=settings.Settings.vm_user)
+    ap.add_argument("--ssh-key", default=settings.Settings.ssh_key)
+    return ap
+
+
+def host_argv(a) -> list[str]:
+    """The host flags for vm.py (and sweep) from a caller's parsed flags."""
+    return ["--lima", a.lima] if a.lima else ["--vm-ip", a.vm_ip, "--vm-user", a.vm_user, "--ssh-key", a.ssh_key]
+
+
+def need_python() -> str:
+    """Why this interpreter can't run vm.py's steps, or ""."""
+    try:
+        import sqlglot  # noqa: F401
+        import yaml  # noqa: F401
+    except ImportError as x:
+        return (f"python {sys.executable} can't import {x.name}: make the venv (python3 -m venv ~/.venvs/lfc && "
+                f"~/.venvs/lfc/bin/pip install pyyaml sqlglot) and run with it")
+    return ""
+
+
+@dataclass
+class Result:
+    name: str
+    rc: int | None
+    passed: int = 0
+    failed: int = 0
+    first_failure: str = ""
+    epoch: str = ""
+    version: str = ""
+    minutes: int = 0
+    gold: str = ""   # the gold view's name, "" with none
+
+
+def result(name: str, md: str, log: str, rc: int | None, minutes: int = 0) -> Result:
+    """A run's claims from its result file (vm.report: "| `claim` | PASS |" rows, the source's version), and its
+    epoch from the log's first line ("run <epoch>: ...")."""
+    text = open(md).read() if os.path.exists(md) else ""
+    lines = open(log, errors="replace").read().splitlines() if os.path.exists(log) else []
+    rows = re.findall(r"^\| `([^`]*)` \| (PASS|FAIL) \| (.*) \|$", text, re.MULTILINE)
+    fails = [f"{c}: {o}" for c, r, o in rows if r == "FAIL"]
+    if not rows:   # no report (a prerequisite missing): the log's first error says why
+        fails = [x for x in lines if x.startswith(("FAIL", "stopped", "vm:"))][:1]
+    epoch = next((m.group(1) for x in lines for m in [re.match(r"run ([0-9]{10}):", x)] if m), "")
+    ver = re.search(r"^- Source: (.*), image ", text, re.MULTILINE)
+    gold = re.search(r"; gold: (\S+)$", text, re.MULTILINE)
+    return Result(name, rc, sum(r == "PASS" for _, r, _ in rows), sum(r == "FAIL" for _, r, _ in rows),
+                  (fails[0] if fails else "")[:200].replace("|", " ").replace("\t", " "), epoch,
+                  ver.group(1) if ver else "", minutes, gold.group(1) if gold and gold.group(1) != "none" else "")
+
+
+class Runs:
+    """vm.py runs, in parallel, from one copy of the skills folder; logs and result files in results."""
+
+    def __init__(self, results: str, skills: str = SKILLS):
+        self.results = results
+        os.makedirs(results, exist_ok=True)
+        self.copy = tempfile.mkdtemp(prefix="dbz-runs-")
+        shutil.copytree(skills, os.path.join(self.copy, "skills"),
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"))
+        self.running: dict[str, tuple] = {}
+        self.done: dict[str, Result] = {}
+        self.last = 0.0
+
+    def start(self, name: str, argv: list[str], port: int) -> None:
+        """python -m zerobus_debezium.vm argv --src-port port --out <results>/<name>.md, its output in <name>.log.
+        At least GAP_S after the last start: a run's names hold its epoch, the second it starts, so two runs started
+        in one second would share containers and schemas and stop each other."""
+        time.sleep(max(0.0, self.last + GAP_S - time.time()))
+        self.last = time.time()
+        md, log = (os.path.join(self.results, f"{name}.{x}") for x in ("md", "log"))
+        env = {**os.environ, "PYTHONPATH": os.path.join(self.copy, "skills", "zerobus-debezium-test", "scripts")}
+        f = open(log, "w")
+        p = subprocess.Popen([sys.executable, "-u", "-m", "zerobus_debezium.vm", *argv, "--src-port", str(port),
+                              "--out", md], stdout=f, stderr=subprocess.STDOUT, env=env, cwd=self.copy,
+                             start_new_session=True)   # a terminal's Ctrl-C reaches it once, from wait()
+        self.running[name] = (p, f, md, log, time.time())
+
+    def reap(self) -> list[Result]:
+        """The runs that ended since the last call."""
+        out = []
+        for name, (p, f, md, log, t0) in list(self.running.items()):
+            if p.poll() is None:
+                continue
+            f.close()
+            del self.running[name]
+            self.done[name] = r = result(name, md, log, p.returncode, int((time.time() - t0) // 60))
+            out.append(r)
+        return out
+
+    def wait(self, every: float = 10, upto: int = 0, say=print) -> None:
+        """Until at most upto runs are left running; a run's end said as it ends. Ctrl-C: SIGTERM to each run (vm.py
+        takes it as Ctrl-C: its report and cleanup still run), then waited for."""
+        try:
+            while len(self.running) > upto:
+                for r in self.reap():
+                    say(f"done {r.name}: exit {r.rc}, {r.passed} passed, {r.failed} failed ({r.minutes} min)")
+                if len(self.running) > upto:
+                    time.sleep(every)
+        except KeyboardInterrupt:
+            say("stopping: the runs clean up before they end")
+            for p, *_ in self.running.values():
+                p.terminate()
+            for p, *_ in self.running.values():
+                p.wait()
+            self.reap()
+            raise
+
+    def close(self) -> None:
+        shutil.rmtree(self.copy, ignore_errors=True)
+
+
+def ports(first: int = PORTS[0]):
+    """Ports from first, wrapping within the range (vm.free_port takes the next free one if one is held)."""
+    p = first
+    while True:
+        yield p
+        p = p + 1 if p < PORTS[1] else PORTS[0]
+
+
+def stamp() -> str:
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def default_results(kind: str) -> str:
+    return os.path.expanduser(f"~/.lfc-test/results/{kind}-{stamp()}")

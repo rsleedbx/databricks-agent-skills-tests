@@ -64,12 +64,13 @@ Images, digests and versions for each run are in its result table (`~/.lfc-test/
 
 ```bash
 # from the repo root, with no uncommitted changes in the skills
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> bash skills/zerobus-debezium-test/scripts/run-all.sh
+PYTHONPATH=skills/zerobus-debezium-test/scripts ~/.venvs/lfc/bin/python -m zerobus_debezium.run_all \
+  --profile <cli-profile> --catalog <catalog> --vm-ip <vm-ip>
 ```
 
 1. **A VM with Podman**, from **lfc-source-cloud-vm**, reachable over SSH from this laptop's IP. Or a laptop with Lima: see the skill.
-2. **A workspace prepared for Zerobus.** Check it with **zerobus-workspace-setup** `check.sh`, and turn on missing previews with `enable.sh` (the Kafka endpoint for YugabyteDB: error 4062 until it's on).
-3. **`run-all.sh`** runs the workspace check, then both databases in parallel, and writes a summary with the commit. It exits 0 only when every claim passed.
+2. **A workspace prepared for Zerobus.** Check it with **zerobus-workspace-setup** `check.py`, and turn on missing previews with `enable.py` (the Kafka endpoint for YugabyteDB: error 4062 until it's on).
+3. **`zerobus_debezium.run_all`** runs the workspace check, then both databases in parallel, and writes a summary with the commit. It exits 0 only when every claim passed.
 
 | Skill | What it does |
 |---|---|

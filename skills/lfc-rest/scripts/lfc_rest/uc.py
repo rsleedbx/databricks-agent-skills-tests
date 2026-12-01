@@ -81,6 +81,10 @@ def ensure_schema(api, catalog_name: str, name: str) -> bool:
     return True
 
 
+def schemas(api, catalog_name: str, limit: int | None = None):
+    yield from api.pages(f"{UC}/schemas", "schemas", limit, catalog_name=catalog_name)
+
+
 def delete_schema(api, full_name: str, force: bool = True) -> None:
     """The schema and (force) everything in it."""
     api.delete(f"{UC}/schemas/{_n(full_name)}", **({"force": "true"} if force else {}))

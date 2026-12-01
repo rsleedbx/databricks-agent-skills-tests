@@ -80,16 +80,16 @@ YugabyteDB runs through it too: `--engine yugabytedb --silver merge --snap remot
 
 A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.main(argv, round_hook=f)` calls `f(round, catalog, run schema)` after rounds 1 to 3, while the source and Debezium still run, and records what it returns as `round-hook-<n>` (lfc-fanin's `fanin_test.py` runs its bundle there). The shell's `ROUND_HOOK` command does the same for the other engines.
 
-### Many sources and models at once: `matrix.sh`
+### Many sources and models at once: `zerobus_debezium.matrix`
 
-[scripts/matrix.sh](scripts/matrix.sh) runs every combination of `SOURCES` × `MODELS` × `NSRCS` (how many source databases merge into one silver), at most `PARALLEL` at once:
+[zerobus_debezium/matrix.py](scripts/zerobus_debezium/matrix.py) runs `python -m zerobus_debezium.vm` for every combination of `--sources` × `--models` × `--nsrcs` (how many source databases merge into one silver), at most `--parallel` at once. Flags it doesn't know (`--rounds`, `--sf`, `--keep`, ...) go to every run:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCES="pg mssql oracle" MODELS="tpch tpcb tpcc" NSRCS="1 2 4" PARALLEL=2 \
-  bash skills/zerobus-debezium-test/scripts/matrix.sh
+PYTHONPATH=skills/zerobus-debezium-test/scripts ~/.venvs/lfc/bin/python -m zerobus_debezium.matrix \
+  --profile <cli-profile> --catalog <catalog> --vm-ip <vm-ip> --sources "pg mssql oracle" --models "tpch tpcb" --nsrcs "1 2" --parallel 4
 ```
 
-Isolation, output, coverage records, choosing `PARALLEL`, and the laptop-sleep caveat: [references/matrix.md](references/matrix.md).
+Isolation, output, coverage records, choosing `--parallel`, and the laptop-sleep caveat: [references/matrix.md](references/matrix.md).
 
 ## Trade-offs
 
@@ -120,24 +120,25 @@ The Debezium settings that matter, the event size each setting saved, and the co
 
 After silver, the run prints "Components created:" and a text diagram of the model, the source and its capture, the producer, Zerobus and bronze (**lfc-pipeline-diagram**), and saves it with the Mermaid as `diagram.md` in its work folder; `DIAGRAM=0` skips it.
 
-Every Databricks object a run creates gets a clickable link, printed as `LINK <what>: <url>` when it's created: the schema, the change log, the service principal, the snapshot volume, the UC connection, the pipeline and its source folder, and the silver and gold tables. The result file lists them under "Created in Databricks". The run removes them when it ends, so to inspect them, run with `KEEP=1`; the links are printed again at the end, and `sweep.sh` removes the run later. On a VM, `run-all.sh` also writes **lfc-source-cloud-vm**'s `cloud-links.sh` links (the VM, its network rules, its disks) into `summary.md`.
+Every Databricks object a run creates gets a clickable link, printed as `LINK <what>: <url>` when it's created: the schema, the change log, the service principal, the snapshot volume, the UC connection, the pipeline and its source folder, and the silver and gold tables. The result file lists them under "Created in Databricks". The run removes them when it ends, so to inspect them, run with `KEEP=1`; the links are printed again at the end, and `zerobus_debezium.sweep` removes the run later. On a VM, `zerobus_debezium.run_all` also writes **lfc-source-cloud-vm**'s `cloud-links.sh` links (the VM, its network rules, its disks) into `summary.md`.
 
 ## The repeatable test
 
-[scripts/run-all.sh](scripts/run-all.sh) runs the committed skills unchanged and records which commit passed. Use it after any change, and before relying on these skills:
+[zerobus_debezium/run_all.py](scripts/zerobus_debezium/run_all.py) runs the committed skills unchanged, through `python -m zerobus_debezium.vm`, and records which commit passed. Use it after any change, and before relying on these skills:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> bash skills/zerobus-debezium-test/scripts/run-all.sh   # from the repo root
+PYTHONPATH=skills/zerobus-debezium-test/scripts ~/.venvs/lfc/bin/python -m zerobus_debezium.run_all \
+  --profile <cli-profile> --catalog <catalog> --vm-ip <vm-ip> [--sources "crdb yb"]   # from the repo root
 ```
 
-On the laptop, with no cloud VM or storage: `PROFILE=... CATALOG=... LIMA=<instance> SP_CLIENT_ID=<application id> SP_SECRET_FILE=<file> bash skills/zerobus-debezium-test/scripts/run-all.sh` (CockroachDB only so far).
+On the laptop: `--lima <instance>` (vm.py doesn't run on Lima or with an existing principal yet: the shell's `LIMA` and `SP_CLIENT_ID` route, [references/laptop.md](references/laptop.md)).
 
-1. **Pre-flight.** It refuses to run with uncommitted changes in `zerobus-debezium-test`, `zerobus-workspace-setup`, `lfc-source-statschema`, `lfc-source-datagen` or `lfc-source-podman`: commit them, or run from a clean checkout (`git worktree add <dir> HEAD`). `ALLOW_DIRTY=1` runs anyway and marks it in the summary. It also checks SSH to the VM first. When the laptop's public IP changes, the VM's firewall drops SSH, every source query comes back empty, and every claim fails. It runs **lfc-source-podman**'s `ensure-podman-socket.sh` on the VM (on the laptop, `ensure-lima-podman.sh`, which runs it inside Lima). So every container runs rootful through the root Podman socket (`$PODMAN`, default `podman --remote --url unix:///run/podman/podman.sock`), in the same store as the database sources, and with no `sudo` anywhere in the test. Files that containers write are removed from a container. `PODMAN=podman` runs rootless, on a host with no rootful store. `SWEEP=1` first removes what earlier runs left behind ([`sweep.sh`](scripts/sweep.sh) below).
-2. **The workspace.** **zerobus-workspace-setup** `check.sh`: the Zerobus previews, and TCP 443 and 9092 from the VM to the endpoint.
-3. **Every source**, `SOURCES="crdb yb"` by default, in parallel on their own ports (CockroachDB 30026, YugabyteDB 30031). Each run cleans up after itself.
-4. **The results**, in `~/.lfc-test/results/zerobus-<UTC time>/`: `check.txt`, `<source>.md` (the result table, with images and digests), `<source>.log`, and `summary.md` (the commit, claims passed and failed per source). The exit code is 0 only when everything passed. When everything passed, it also writes one row per source into the "Successful runs" table of [docs/lakeflow-connect-zerobus.md](../../docs/lakeflow-connect-zerobus.md), newest first (`RECORD=0` to skip): commit that change with the run.
+1. **Pre-flight.** It refuses to run with uncommitted changes in the skills it runs (`zerobus-debezium-test`, `zerobus-workspace-setup`, `lfc-source-statschema`, `lfc-source-datagen`, `lfc-source-podman` and the packages vm.py imports): commit them, or run from a clean checkout (`git worktree add <dir> HEAD`). `--allow-dirty` runs anyway and marks it in the summary. It also checks SSH to the VM first. When the laptop's public IP changes, the VM's firewall drops SSH, every source query comes back empty, and every claim fails. It runs **lfc-source-podman**'s `ensure-podman-socket.sh` on the VM (on the laptop, `ensure-lima-podman.sh`, which runs it inside Lima). So every container runs rootful through the root Podman socket (`$PODMAN`, default `podman --remote --url unix:///run/podman/podman.sock`), in the same store as the database sources, and with no `sudo` anywhere in the test. Files that containers write are removed from a container. `--sweep` first removes what earlier runs left behind ([`zerobus_debezium.sweep`](scripts/zerobus_debezium/sweep.py) below).
+2. **The workspace.** **zerobus-workspace-setup** `check.py`: the Zerobus previews, and TCP 443 from the VM to the endpoint.
+3. **Every source**, `--sources "crdb yb"` by default, in parallel on their own ports from `--port` (30040), from one copy of the skills folder, started at least 2 seconds apart (a run's names hold its epoch). Each run cleans up after itself. Each engine runs its vm.py route (`--silver merge`, `--snap remote_query` where the snapshot is read through the connection, YugabyteDB with `--sink zerobus`) unless the flags say otherwise; other flags go to every run.
+4. **The results**, in `~/.lfc-test/results/zerobus-<UTC time>/`: `check.txt`, `<source>.md` (the result table, with images), `<source>.log`, and `summary.md` (the commit, claims passed and failed per source). The exit code is 0 only when everything passed. When everything passed, it also writes one row per source into the "Successful runs" table of [docs/lakeflow-connect-zerobus.md](../../docs/lakeflow-connect-zerobus.md), newest first (`--no-record` to skip): commit that change with the run.
 
-Leftovers from killed or kept runs, and `sweep.sh`: [references/leftovers.md](references/leftovers.md).
+Leftovers from killed or kept runs, and `zerobus_debezium.sweep`: [references/leftovers.md](references/leftovers.md).
 
 ## Without cloud storage or service principal permissions: the laptop
 

@@ -117,7 +117,7 @@ def patterns(prefix: str) -> dict[str, re.Pattern]:
         "container": rf"{p}-({src}|debezium[0-9]*|sq|[a-z]+-web[0-9]+)-{E}(-s[0-9]+)?",
         "network": rf"{p}-{src}-dbz-{E}",   # (the prefix in each: a shared VM has other users' runs)
         "host_dir": rf"/tmp/dbz-{p}-{src}-{E}",
-        "schema": rf"{p}_{src}_[a-z0-9]+_dbz_{E}(_snap[0-9]+|_s[0-9]+)?",
+        "schema": rf"{p}_{src}_[a-z0-9]+_dbz_{E}(_snap[0-9]+|_s[0-9]+|_silver[0-9]+)?",
         "principal": rf"{p}-zerobus-dbz-{E}",
         "connection": rf"{p}-{src}-dbz-{E}",
         "folder": rf"/Users/[^/]+/{src}_dbz_{E}",
@@ -125,3 +125,9 @@ def patterns(prefix: str) -> dict[str, re.Pattern]:
         "job": rf"{p}-{src}-[a-z0-9]+-dbz-(silver-{E}-merge(-[a-z0-9_]+)?(-p[0-9]+)?|fanout-{E})",
     }
     return {k: re.compile(f"^{v}$") for k, v in rx.items()}
+
+
+def epoch_of(name: str) -> int | None:
+    """The run's epoch in a name the patterns match (the last 10 digits standing alone), or None."""
+    got = re.findall(r"(?<![0-9])[0-9]{10}(?![0-9])", name)
+    return int(got[-1]) if got else None

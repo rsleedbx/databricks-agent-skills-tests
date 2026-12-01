@@ -45,6 +45,11 @@ def get_job(api, job_id: int) -> dict:
     return api.get("/api/2.1/jobs/get", job_id=job_id)
 
 
+def listed(api, limit: int | None = None):
+    """Every job: {"job_id", "settings": {"name", ...}, ...}."""
+    yield from api.pages("/api/2.1/jobs/list", "jobs", limit)
+
+
 def find_job(api, name: str) -> int | None:
     """The id of the first job named exactly name (None: none)."""
     return next((j["job_id"] for j in api.pages("/api/2.1/jobs/list", "jobs", name=name)), None)
@@ -106,6 +111,17 @@ def upload_file(api, path: str, data: bytes) -> str:
                                            "content": base64.b64encode(data).decode()})
     return path
 
+
+
+def folder_entries(api, path: str) -> list:
+    """A workspace folder's entries, one level ({"path", "object_type", ...}); none when it isn't there."""
+    from lfc_rest import not_found
+    try:
+        return api.get("/api/2.0/workspace/list", path=path).get("objects") or []
+    except Exception as e:  # noqa: BLE001
+        if not_found(e):
+            return []
+        raise
 
 
 def delete_folder(api, path: str) -> None:

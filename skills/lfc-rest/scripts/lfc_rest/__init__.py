@@ -49,7 +49,7 @@ class Rest:
     IDEMPOTENT = frozenset({"GET", "PUT", "PATCH", "DELETE"})
     CONNECTION_WAITS = (2, 5, 15, 30, 60, 60, 120)   # about 5 minutes: a laptop waking, a VPN reconnecting
 
-    def call(self, method: str, path: str, body=None, **query):
+    def call(self, method: str, path: str, body=None, /, **query):
         """The JSON answer. When the SDK gave up retrying, its last answer is raised (the API's own error), not its
         "Timed out after ..." (seen: clusters list-zones' BadRequest "no associated worker environments", retried).
         A connection error on an idempotent method is retried (CONNECTION_WAITS)."""
@@ -69,22 +69,22 @@ class Rest:
 
     _sleep = staticmethod(time.sleep)
 
-    def get(self, path: str, **query):
+    def get(self, path: str, /, **query):   # /: a query argument may be named path
         return self.call("GET", path, **query)
 
-    def post(self, path: str, body=None, **query):
+    def post(self, path: str, body=None, /, **query):
         return self.call("POST", path, body, **query)
 
-    def put(self, path: str, body=None, **query):
+    def put(self, path: str, body=None, /, **query):
         return self.call("PUT", path, body, **query)
 
-    def patch(self, path: str, body=None, **query):
+    def patch(self, path: str, body=None, /, **query):
         return self.call("PATCH", path, body, **query)
 
-    def delete(self, path: str, **query):
+    def delete(self, path: str, /, **query):
         return self.call("DELETE", path, **query)
 
-    def pages(self, path: str, key: str, limit: int | None = None, **query):
+    def pages(self, path: str, key: str, /, limit: int | None = None, **query):
         """Each item of `key` across pages (next_page_token), up to limit."""
         n, token = 0, None
         while True:
