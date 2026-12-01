@@ -1065,7 +1065,8 @@ def contract(v: Vm, rq: bool) -> None:
     remote_query."""
     s, n = v.s, v.n
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
-                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}"}}\n' for db in v.dbs)
+                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}", replays_ns: {v.replay}, '
+                   f'before: {"true" if s.before else "false"}}}\n' for db in v.dbs)   # how silver reads its log
     v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
                                         f"destination = <prefix>.<table>\nsource_key: "
                                         f"{'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}").encode())

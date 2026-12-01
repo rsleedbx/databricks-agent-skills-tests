@@ -25,9 +25,9 @@ from __future__ import annotations
 import json
 
 # each source_type's position in its Debezium events (lfc-change-source cdc_log SEQUENCES); MySQL: binary values as
-# hex text. YugabyteDB isn't here: its log comes through Kafka Connect, another layout
+# hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
 DBZ_SEQ = {"SQLSERVER": "change_lsn", "POSTGRESQL": "lsn", "MYSQL": "binlog", "ORACLE": "scn_rs", "DB2": "db2_lsn",
-           "INFORMIX": "ifx_lsn", "COCKROACHDB": "ts_ns"}
+           "INFORMIX": "ifx_lsn", "COCKROACHDB": "ts_ns", "YUGABYTEDB": "ts_ns"}
 DBZ_BINHEX = {"MYSQL"}
 DBZ_FK_ACTIONS = {"MYSQL"}   # a log without its foreign keys' ON DELETE actions: silver derives them (lfc-log-silver fk)
 
@@ -97,7 +97,10 @@ def dbz_sources(w, p: dict) -> list:
     sources: {table: a change source over the customer's log}, extra: {table: its snapshot table and position},
     edges: {child: its foreign keys with an ON DELETE action}}. Columns typed by the canonical schema (lfc_medallion's
     types, Debezium's encodings), a value that doesn't fit NULL and recorded (drift), a missing one its default;
-    ordered by the source type's position; foreign key actions where the log lacks them (DBZ_FK_ACTIONS)."""
+    ordered by the source type's position; foreign key actions where the log lacks them (DBZ_FK_ACTIONS). The log as
+    the source's entry says the skill reads it: replays_ns (a producer's restart re-sends events under new positions
+    within this many: left out of the history) and before (its events carry the row before); 0 and false if not
+    given."""
     import re
 
     from lfc_change_source.cdc_log import CdcLog, position_of
@@ -117,7 +120,8 @@ def dbz_sources(w, p: dict) -> list:
                                 {c["name"]: spark_type(c) for c in cols}, seq=seq,
                                 precision={c["name"]: c.get("precision") for c in cols if c["name"] in tem},
                                 binhex=st in DBZ_BINHEX, kinds=tem, cast="TRY_CAST",
-                                defaults={c["name"]: c["default"] for c in cols if c.get("default")})
+                                defaults={c["name"]: c["default"] for c in cols if c.get("default")},
+                                replays_ns=int(s.get("replays_ns") or 0), before=bool(s.get("before")))
             if s.get("snapshot_table"):
                 extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}",
                             "position": Position(seq, position_of(seq, s.get("t_ns", 0)))}

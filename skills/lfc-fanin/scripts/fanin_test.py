@@ -1,16 +1,16 @@
 """fanin_test.py: one database end to end through the fan-in, the test behind each docs/database-connect page.
 
-  engine   your side, zerobus-debezium-test (model tpch): the database, the snapshot as of T in a Volume,
+  engine   your side, zerobus-debezium-test (model tpch; Db2 tpcb): the database, the snapshot as of T in a Volume,
            Debezium Server with the Zerobus sink, the change log, and the skill's own silver checked against the
-           source. An engine in VIA_VM (of those zerobus_debezium.vm runs) runs there, in this process, with a
-           round hook calling `round` after rounds 1 and 2 (ROUNDS); the others through debezium-zerobus.sh (PHASE=2),
-           its ROUND_HOOK running `round`. Then both silver pipelines' update times, and that run's containers
-           removed from the VM (their logs kept first when it failed). On vm, the run is removed at its end and the
-           fan-in after it (its bundle destroyed, its schema dropped) unless --keep; the shell's run is kept.
-  cleanup  --epoch <run>: what a kept or stopped vm run left, by its names (vm --cleanup), then its fan-in.
+           source: zerobus_debezium.vm, in this process, with a round hook calling `round` after rounds 1 to 3
+           (ROUNDS). Then the fan-in silver's update times, and that run's containers removed from the VM (their logs
+           kept first when it failed). The run is removed at its end and the fan-in after it (its bundle destroyed,
+           its schema dropped) unless --keep.
+  cleanup  --epoch <run>: what a kept or stopped run left, by its names (vm --cleanup), then its fan-in.
   round    the fan-in after the skill's round ROUND: this skill's bundle (fanin_dbz_zbus) on the run's log and
            Volume, into its own schema, deployed on round 1, its job run, and every fan-in silver table against the
-           skill's silver of that round (compare.py). One line a round in <source>-rounds.jsonl.
+           skill's silver of that round (compare.py). One line a round in <source>-rounds.jsonl. engine calls it in
+           process; as a step it reads ROUND, CATALOG and SCHEMA from the environment (a caller's own round hook).
 
     PROFILE=<cli profile> CATALOG=<catalog> VM_IP=<vm> WAREHOUSE=<warehouse id> \\
       python3 -I skills/lfc-fanin/scripts/fanin_test.py engine --source pg --source-type POSTGRESQL
@@ -43,13 +43,9 @@ from lfc_packages import archive  # noqa: E402
 
 ARCHIVE = archive("refs/heads/main")
 TERMINAL = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
-# the skill's rounds the fan-in is held to: 1 and 2. Round 3 kills and restarts the producers, and the fan-in's
-# history keeps CockroachDB's replays as versions where the skill's leaves them out (SKILL.md, Limits)
-ROUNDS = (1, 2)
-# the engines whose fan-in runs on zerobus_debezium.vm's run (of settings.VM_RUNS); the rest through the shell until
-# the fan-in is checked live on vm's Volume for them (MySQL's foreign key actions, Informix's names and CSV snapshot,
-# and SQL Server's, Oracle's and MySQL's remote_query reads are what vm writes there, not what the shell does)
-VIA_VM = ("cockroachdb", "postgres")
+# the skill's rounds the fan-in follows: every round its round hook is called after (round 3 kills and restarts
+# the producers; the fan-in reads each source's replays_ns from _sources.yaml, as the skill's history leaves them out)
+ROUNDS = (1, 2, 3)
 
 
 def results_dir() -> Path:
@@ -143,19 +139,26 @@ def vm_engine(source: str, skills: Path) -> str:
     Importing vm first puts its sibling skills' packages ahead of any installed copy, for what imports them later."""
     sys.path.insert(0, str(skills / "zerobus-debezium-test" / "scripts"))
     from zerobus_debezium import names, settings, vm  # noqa: F401
-    return next((e for e, short in names.SHORT.items()
-                 if short == source and e in settings.VM_RUNS and e in VIA_VM), "")
+    return next((e for e, short in names.SHORT.items() if short == source and e in settings.VM_RUNS), "")
+
+
+# Db2's model: tpch's fill fails there (SQL0138N, lfc-source-datagen), so tpcb
+MODEL = {"db2": "tpcb"}
 
 
 def vm_args(eng: str, out: Path | None, keep: bool = False) -> list[str]:
-    """vm's flags for this test: the model tpch (--keep: left for a look after); PostgreSQL with --snap remote_query
-    (its only snapshot there)."""
+    """vm's flags for this test: the model tpch (MODEL), --keep left for a look after; the snapshot vm takes for the
+    engine (--snap remote_query where it needs it, else its files); YugabyteDB through Debezium Server's Zerobus sink
+    (vm's only route there)."""
+    from zerobus_debezium import settings
     env = os.environ
+    snap = ["--snap", "remote_query"] if eng in settings.VM_ENGINES and eng != "cockroachdb" else []
     return ["--profile", env["PROFILE"], "--catalog", env["CATALOG"], "--vm-ip", env["VM_IP"], "--warehouse",
-            env["WAREHOUSE"], "--engine", eng, "--silver", "merge", "--model", "tpch", "--nsrc", env.get("NSRC", "1"),
+            env["WAREHOUSE"], "--engine", eng, "--silver", "merge", "--model", MODEL.get(eng, "tpch"),
+            "--nsrc", env.get("NSRC", "1"),
             *(["--keep"] if keep else []), *(["--out", str(out)] if out else []), *(["--vm-user", env["VM_USER"]] if env.get("VM_USER") else []),
-            *(["--ssh-key", env["SSH_KEY"]] if env.get("SSH_KEY") else []),
-            *(["--snap", "remote_query"] if eng == "postgres" else [])]
+            *(["--ssh-key", env["SSH_KEY"]] if env.get("SSH_KEY") else []), *snap,
+            *(["--sink", "zerobus"] if eng == "yugabytedb" else []), *(["--src-port", env["SRC_PORT"]] if env.get("SRC_PORT") else [])]
 
 
 def run_vm(eng: str, source: str, source_type: str, copy: Path, log: Path, out: Path, keep: bool = False) -> int:
@@ -214,17 +217,13 @@ def engine(source: str, source_type: str, keep: bool = False) -> dict:
     shutil.copytree(skills, copy / "skills", ignore=shutil.ignore_patterns("__pycache__"))
     (res / f"{source}-skill.log").unlink(missing_ok=True)
     eng = vm_engine(source, copy / "skills")   # before anything imports the sibling packages (vm_engine)
+    if not eng:
+        sys.exit(f"--source {source}: one of zerobus_debezium.vm's engines (names.SHORT)")
     from databricks.sdk import WorkspaceClient
 
     import pipeline_times
     t0 = time.time()
-    if eng:
-        rc = run_vm(eng, source, source_type, copy, res / f"{source}-skill.log", res / f"{source}-skill.md", keep)
-    else:   # an engine vm doesn't run yet: the shell, its ROUND_HOOK this script's `round`
-        hook = f"{sys.executable} -I {HERE / 'fanin_test.py'} round --source {source} --source-type {source_type}"
-        rc = run(["bash", "scripts/debezium-zerobus.sh"], res / f"{source}-skill.log", copy / "skills/zerobus-debezium-test",
-                 {"SOURCE": source, "MODEL": "tpch", "NSRC": os.environ.get("NSRC", "1"), "PHASE": "2", "KEEP": "1",
-                  "OUT": str(res / f"{source}-skill.md"), "ROUND_HOOK": hook, "FANIN_RESULTS": str(res)})
+    rc = run_vm(eng, source, source_type, copy, res / f"{source}-skill.log", res / f"{source}-skill.md", keep)
     text = (res / f"{source}-skill.log").read_text(errors="replace")
     e = (re.search(r"run (\d+):", text) or [None, ""])[1]
     schema = (re.search(rf"schema {re.escape(os.environ['CATALOG'])}\.([a-z0-9_]+)", text) or [None, ""])[1]
@@ -263,12 +262,12 @@ def main(argv=None) -> None:
     if a.step == "cleanup":   # what a kept or stopped run left: vm's own cleanup by its names, then the fan-in's
         eng = vm_engine(a.source, HERE.parent.parent)
         if not eng or not a.epoch:
-            sys.exit("cleanup: --epoch, and a source the fan-in runs on zerobus_debezium.vm")
+            sys.exit("cleanup: --epoch, and a source zerobus_debezium.vm runs")
         from zerobus_debezium import vm as zvm
         rc = zvm.main(vm_args(eng, None) + ["--cleanup", str(a.epoch)])
         print(json.dumps({"vm_cleanup": rc, "fanin": fanin_cleanup(a.source, a.source_type, f"run_{a.epoch}")}))
         sys.exit(rc)
-    if a.step == "round":   # from the shell's ROUND_HOOK: its ROUND, CATALOG and SCHEMA
+    if a.step == "round":   # from a caller's round hook command: its ROUND, CATALOG and SCHEMA
         r = fanin_round(a.source, a.source_type, os.environ["SCHEMA"], int(os.environ["ROUND"]))
         print(json.dumps(r))
         sys.exit(0 if round_passed(r) else 1)
