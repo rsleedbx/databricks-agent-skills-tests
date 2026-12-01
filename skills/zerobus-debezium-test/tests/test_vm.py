@@ -48,6 +48,8 @@ class Refuse(unittest.TestCase):
         yb = ("--engine", "yugabytedb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(vm.refuse(parse(*yb, "--sink", "zerobus")), "")
         self.assertIn("--sink zerobus", vm.refuse(parse(*yb)))   # the shell's default for it: Kafka Connect
+        self.assertIn("--sink zerobus", settings.check(parse("--engine", "yugabytedb", "--before")))   # the shell's too
+        self.assertEqual(settings.check(parse("--engine", "yugabytedb")), "")   # its Kafka route as it was
         self.assertIn("remote_query only", vm.refuse(parse(*yb[:4], "--sink", "zerobus")))   # no EXPORT on YSQL
         self.assertTrue(parse(*yb).before)
 

@@ -198,6 +198,9 @@ def check(s: Settings) -> str:
     if s.schema_via == "volume" and s.engine in ("postgres", "yugabytedb"):   # (Lima's default: Databricks can't
         return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
+    if s.engine == "yugabytedb" and s.sink == "kafka" and (s.before or s.snap == "remote_query"):
+        return ("yugabytedb: BEFORE and SNAP=remote_query with --sink zerobus only so far (python -m "
+                "zerobus_debezium.vm; the Kafka Connect route has neither)")
     if s.before and s.engine not in VM_ENGINES:
         return ("BEFORE: CockroachDB (include.diff), PostgreSQL and YugabyteDB (REPLICA IDENTITY FULL), MySQL "
                 "(binlog_row_image=FULL), SQL Server (CDC's update and delete rows) and Oracle (every column "
