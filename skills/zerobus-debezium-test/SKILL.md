@@ -65,7 +65,7 @@ Foreign key actions that MySQL through 9.5 and MariaDB don't log, how silver app
 
 Each engine's change capture, T and sequence, snapshot, rounds, and what the tests found in its clients and types: [references/engines.md](references/engines.md).
 
-PostgreSQL also runs through `python -m zerobus_debezium.vm --engine postgres --silver merge --snap remote_query`, with before images (every table `REPLICA IDENTITY FULL`) on by default, so a keyless table is kept by its whole row.
+PostgreSQL also runs through `python -m zerobus_debezium.vm --engine postgres --silver merge --snap remote_query`, with before images (every table `REPLICA IDENTITY FULL`) on by default, so a keyless table is kept by its whole row. `--snap files` is COPY ... CSV of every table right after the slot, before the producers start; `--snap qbc` is a query-based pipeline through the run's UC connection, after round 1, with before images on, as for remote_query.
 Oracle does too, with `--engine oracle` and the same flags, for 3 rounds (LogMiner's online catalog doesn't follow a schema change). Every column is logged, so the events carry before images. The schema and the rows are read through an ORACLE connection on the PDB. Each unbounded string becomes `VARCHAR2(4000)`, because LogMiner sends no CLOB value.
 
 Informix also runs through `python -m zerobus_debezium.vm --engine informix --silver merge --model tpch` (`--snap files`, 3 rounds, as the shell): its schema is the model in Informix's names, and its snapshot is export.py's CSV files, read once Debezium streams. The `shop` model's strings have no length, which Informix makes `LVARCHAR(32739)`: two in one table pass its row size (error -499).
@@ -77,6 +77,11 @@ MySQL runs through it as PostgreSQL does (`--engine mysql --snap remote_query`),
 SQL Server also runs through `python -m zerobus_debezium.vm --engine sqlserver --silver merge --snap remote_query` (ROUNDS=3): the schema and the snapshot through a SQLSERVER connection, the events ordered by `source.change_lsn`, and CDC's update and delete rows as the before images.
 
 YugabyteDB runs through it too: `--engine yugabytedb --silver merge --snap remote_query --sink zerobus`. That is Debezium Server's PostgreSQL connector on the YugabyteDB slot, in place of the shell's Kafka Connect route: [references/yugabytedb.md](references/yugabytedb.md#debezium-server-through-zerobus_debeziumvm).
+
+Hosts and principals in `zerobus_debezium.vm`:
+- `--lima <instance>` runs on Podman in a local Lima VM. No UC connection reaches it, so it needs `--snap files` and `--schema-via volume`. If packages come only through a mirror, set `PIP_INDEX_URL`: the datagen container gets it.
+- `--schema-via volume` on CockroachDB reads each source's information_schema on the host. Its schema.yaml goes in the volume's `_schema/`.
+- `--sp-client-id` with `--sp-secret-file` uses an existing service principal, which is kept at the end.
 
 A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.main(argv, round_hook=f)` calls `f(round, catalog, run schema)` after rounds 1 to 3, while the source and Debezium still run, and records what it returns as `round-hook-<n>` (lfc-fanin's `fanin_test.py` runs its bundle there). From the command line, `--round-hook module:function` names such a function, and `--round-hook '<command>'` runs a shell command with `ROUND`, `CATALOG` and `SCHEMA` set, as the shell's `ROUND_HOOK`.
 

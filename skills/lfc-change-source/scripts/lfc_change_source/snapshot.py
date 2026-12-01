@@ -73,7 +73,7 @@ METHODS = {m.name: m for m in (
                                    exact_status="tested", exact_ran=f"{_SHELL}, {_VM}"),
                "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
                                   exact_ran=_SHELL),
-               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", _SHELL),
+               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", f"{_SHELL}, {_VM}"),
                "mysql": Cell("to_build", "SELECT ... INTO OUTFILE a table at a time, after the binlog position",
                              exact=_MYSQL, exact_status="tested", exact_ran=_SHELL),
                "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _SHELL),
@@ -99,7 +99,7 @@ METHODS = {m.name: m for m in (
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
                e: Cell("tested", "a pipeline through the engine's own connection type",
-                       f"{_RUN}" + (f", {_SHELL}" if e == "postgres" else ""))
+                       f"{_RUN}" + (f", {_SHELL}, {_VM}" if e == "postgres" else ""))
                for e in ("postgres", "mysql", "sqlserver", "oracle")}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {

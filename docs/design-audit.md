@@ -35,12 +35,12 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 
 ✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); (exact …): the opt-in read as of T
 
-- `volume` postgres: debezium-zerobus.sh
+- `volume` postgres: debezium-zerobus.sh, zerobus_debezium.vm
 - `volume` sqlserver: debezium-zerobus.sh
 - `volume` oracle: debezium-zerobus.sh
 - `volume` db2: debezium-zerobus.sh, zerobus_debezium.vm
 - `volume` informix: debezium-zerobus.sh
-- `qbc` postgres: zerobus_debezium.run, debezium-zerobus.sh
+- `qbc` postgres: zerobus_debezium.run, debezium-zerobus.sh, zerobus_debezium.vm
 - `qbc` mysql: zerobus_debezium.run
 - `qbc` sqlserver: zerobus_debezium.run
 - `qbc` oracle: zerobus_debezium.run
