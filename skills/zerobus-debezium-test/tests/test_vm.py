@@ -283,6 +283,20 @@ class Kafka(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "isn't running"):   # an exited worker: said at once, its log
             gone.wait()
 
+    def test_rounds_0_asks_the_worker_whether_each_connector_streams(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import modes
+        claims = []
+        k = SimpleNamespace(connectors={1: {"name": "crdb1-zerobus"}}, status=lambda c: "RUNNING RUNNING")
+        v = SimpleNamespace(kafka=k, producers=["w"], tables=["a", "b"], P="podman", go=lambda c: "",
+                            claim=lambda *a: claims.append(a), observe=lambda *a: None)
+        modes.producers(v)
+        self.assertEqual(claims, [("producer-streaming-crdb1-zerobus", True,
+                                   "Kafka Connect: connector crdb1-zerobus and its task RUNNING over 2 table(s)")])
+        k.status, claims[:] = (lambda c: "RUNNING FAILED boom"), []
+        modes.producers(v)
+        self.assertFalse(claims[0][1])
+
     def test_envelope_names_cdc_logs_columns(self):   # the transform's row is the table's, column for column
         with open(os.path.join(HERE, "..", "scripts", "kafka-connect", "Envelope.java")) as f:
             java = f.read()

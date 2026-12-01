@@ -371,6 +371,7 @@ class Vm:
         self.precision = {}   # {source: {(table, column): digits of fraction}} where the schema says (MySQL's DATETIME)
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
+        self.kafka = None   # SINK=kafka: the Kafka Connect worker (start_kafka)
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         from concurrent.futures import ThreadPoolExecutor
         self.bg, self.bg2, self.pending = ThreadPoolExecutor(1), ThreadPoolExecutor(1), None   # gold; the feeds
@@ -760,6 +761,7 @@ def start_kafka(v: Vm, client_id: str) -> None:
                                    secrets_of(v), os.path.join(SCRIPTS, "kafka-connect"), s.dbz_image,
                                    wait_s=s.dbz_start_wait)
     v.producers.append(n.producer(1))
+    v.kafka = k   # --rounds 0 asks it whether each connector streams (modes.producers)
     try:
         k.start()
     except (RuntimeError, TimeoutError, OSError) as x:
