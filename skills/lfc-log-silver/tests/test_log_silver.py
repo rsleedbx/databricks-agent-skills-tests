@@ -530,6 +530,36 @@ class Round(unittest.TestCase):
         self.assertEqual(got, [f"CAST(`id` AS {ty['id']}) AS `id`", f"CAST(NULL AS {ty['v']}) AS `v`"])
         self.assertEqual(t.snapshot_sql, f"SELECT `id`, CAST(NULL AS {ty['v']}) AS `v` FROM {SNAP}")
 
+    def test_auto_cdc_snapshot_as_of_t_from_before_images(self):   # a replay read's rows at T (at_snapshot)
+        from lfc_change_source.cdc_log import CdcLog
+
+        class Session:   # the warehouse: DESCRIBE fails until the copy is made
+            def __init__(self):
+                self.seen, self.made = [], set()
+
+            def sql(self, q):
+                self.seen.append(q)
+                name = q.split()[2]
+                if q.startswith("DESCRIBE") and name not in self.made:
+                    raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND")
+                if q.startswith("CREATE TABLE"):
+                    self.made.add(name)
+                return types.SimpleNamespace(collect=lambda: [("id", "int"), ("v", "string")])
+        pg = CdcLog("pg1", "`c`.s.cdc_log", "t", "pg1.s.t", ["id"], {"id": "INT", "v": "STRING"}, seq="lsn",
+                    before=True)
+        t = silver.Table(pg, "auto_cdc", snapshot_table="`c`.`snap`.`t`", position=Position("lsn", "100"), history=True)
+        ses = Session()
+        got = silver.auto_cdc_tables({"t": t}, session=ses)[0][0]
+        self.assertEqual(got["snapshot"]["table"], "`c`.`snap`.`t__at`")
+        made = [q for q in ses.seen if q.startswith("CREATE TABLE")]
+        self.assertEqual(len(made), 1)
+        self.assertIn("`c`.`snap`.`t__at` AS SELECT * FROM (SELECT CASE WHEN b._was = 1", made[0])
+        silver.auto_cdc_tables({"t": t}, session=ses)   # the next round: kept, the versions at T fixed
+        self.assertEqual(len([q for q in ses.seen if q.startswith("CREATE TABLE")]), 1)
+        plain = silver.Table(replace(pg, before=False), "auto_cdc", snapshot_table="`c`.`snap`.`t`",
+                             position=Position("lsn", "100"))
+        self.assertEqual(silver.at_snapshot(ses, {"t": plain})["t"].snapshot_table, "`c`.`snap`.`t`")
+
 
 if __name__ == "__main__":
     unittest.main()
