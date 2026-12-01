@@ -103,6 +103,8 @@ def with_actions(sources: dict, edges: dict, snapshots: dict | None = None, dept
     for _ in range(depth):   # each level: a child's parents as wrapped so far
         nxt = dict(sources)
         for child, es in edges.items():
+            if not sources[child].keys:   # keyless (appended): nothing to match a derived change on
+                continue
             mine = [{**e, "parent": out[e["parent"]]} for e in es
                     if e["on_delete"].upper().replace("_", " ") in ACTIONS]
             if mine:

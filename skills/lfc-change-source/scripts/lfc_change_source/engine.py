@@ -138,10 +138,7 @@ class Warehouse:
         body = {"statement": query, "warehouse_id": self.id, "wait_timeout": "10s", "on_wait_timeout": "CONTINUE",
                 "disposition": "INLINE", "format": "JSON_ARRAY", **({"parameters": params} if params else {}),
                 **({"catalog": catalog} if catalog else {}), **({"schema": schema} if schema else {})}
-        try:
-            r = self.api.post("/api/2.0/sql/statements", body)
-        except OSError as e:   # refused before it ran (the API's 400): which statement, by its start and length
-            raise RuntimeError(f"{e} (the statement of {len(query)} characters: {query[:300]})") from None
+        r = self.api.post("/api/2.0/sql/statements", body)
         sid, end = r.get("statement_id"), None if timeout_s is None else time.time() + timeout_s
         try:
             while (r.get("status") or {}).get("state") in ("PENDING", "RUNNING"):
@@ -158,9 +155,7 @@ class Warehouse:
         st = r.get("status") or {}
         if st.get("state") != "SUCCEEDED":
             e = st.get("error") or {}
-            # no message (a statement the API refuses before it runs): which one, by its start and length
-            why = e.get("message") or f"(no message) the statement of {len(query)} characters: {query[:300]}"
-            raise RuntimeError(f"{e.get('error_code') or st.get('state')}: {why}")
+            raise RuntimeError(f"{e.get('error_code') or st.get('state')}: {e.get('message') or ''}")
         cols = ((r.get("manifest") or {}).get("schema") or {}).get("columns") or []
         names = [c.get("name") for c in cols]
         types = [c.get("type_name") or "STRING" for c in cols]

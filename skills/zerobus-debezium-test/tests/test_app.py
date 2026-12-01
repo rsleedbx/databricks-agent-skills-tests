@@ -74,6 +74,11 @@ class FkActions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="mysql", args=("--snap", "remote_query"))
             v.keyed, v.extra = {"customers"}, {1: {}}
+            with open(os.path.join(w, "schema.yaml")) as f:
+                keyless = f.read()
+            with open(os.path.join(w, "schema.yaml"), "w") as f:   # notes with a key
+                f.write(keyless.replace("  - {name: text, type: string}\n",
+                                        "  - {name: nid, type: long, primary_key: true}\n  - {name: text, type: string}\n"))
             v.model_tables = [{"name": "customers", "columns": []},
                               {"name": "notes", "columns": [], "fk_constraints": [
                                   {"columns": ["cid"], "parent_table": "customers", "parent_columns": ["id"],
@@ -83,6 +88,9 @@ class FkActions(unittest.TestCase):
             self.assertIsInstance(got["notes"], fk.WithFkActions)
             self.assertEqual([e["cols"] for e in got["notes"].edges], [["cid"]])   # only the key that acts
             self.assertNotIsInstance(got["customers"], fk.WithFkActions)
+            with open(os.path.join(w, "schema.yaml"), "w") as f:
+                f.write(keyless)
+            self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)   # no key
             v.appended = {"notes"}   # appended: its inserts, nothing derived
             self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)
             v.s = vm.settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "postgres"])

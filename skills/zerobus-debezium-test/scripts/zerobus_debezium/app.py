@@ -260,7 +260,9 @@ def gtid(v) -> int:
 
 def app_round(v, n: int) -> bool:
     """app-changes-<n>: the app's traffic on every source, one after another (traffic.py on the host), then each
-    source's last transaction (its GTID) in bronze within --wait."""
+    source's last transaction (the server's GTID right after its traffic) in bronze within --wait: the log read
+    through it (GTIDs are the one server's, in order, so any event at or past it says so)."""
+    want = {}
     for db in v.dbs:
         v.use(db.i)
         out = v.go(f"BASE=http://127.0.0.1:{v.app_ports[db.i]} AUTH='{AUTH}' WEB={v.apps[db.i - 1]} PODMAN='{v.P}' "
@@ -268,20 +270,20 @@ def app_round(v, n: int) -> bool:
         v.log("\n".join(f"  {db.database}: {x}" for x in out.splitlines() if not x.endswith(" ok")))
         if any(x.endswith("failed") and not x.endswith(" 0 failed") for x in out.splitlines()):
             v.observe(f"app-traffic-{n}-{db.i}", f"{db.database}: {'; '.join(out.splitlines())[:400]}")
+        want[db.i] = gtid(v)
     v.use(1)
-    want, t0 = gtid(v), time.time()
-    for db in v.dbs:
-        got = 0
-        while True:
-            got = int(v.one(f"SELECT COALESCE(MAX(CAST(regexp_extract(value:source:gtid::STRING, ':([0-9]+)$', 1) AS "
-                            f"BIGINT)), 0) FROM {v.log_table} WHERE startswith(destination, '{v.destp[db.i]}.')") or 0)
-            if got >= want or time.time() - t0 >= v.s.wait:
-                break
-            time.sleep(10)
-        if got < want:
-            v.claim(f"app-changes-{n}", False, f"{v.destp[db.i]}: the last transaction, GTID {want}, isn't in bronze "
-                                               f"after {v.s.wait}s (has {got})")
-            return False
+    t0, got = time.time(), 0
+    while True:
+        got = int(v.one(f"SELECT COALESCE(MAX(CAST(regexp_extract(value:source:gtid::STRING, ':([0-9]+)$', 1) AS "
+                        f"BIGINT)), 0) FROM {v.log_table}") or 0)
+        if got >= max(want.values()) or time.time() - t0 >= v.s.wait:
+            break
+        time.sleep(10)
+    late = [f"{v.destp[i]} (GTID {g})" for i, g in want.items() if got < g]
+    if late:
+        v.claim(f"app-changes-{n}", False, f"the last transaction of {', '.join(late)} isn't in bronze after "
+                                           f"{v.s.wait}s (the log has {got})")
+        return False
     ops = ", ".join(f"{r[0]} {r[1]}" for r in v.q(f"SELECT operation, COUNT(*) FROM {v.log_table} GROUP BY 1 ORDER BY 1"))
     v.claim(f"app-changes-{n}", True, f"round {n} of {v.s.app}'s traffic on {v.s.nsrc} source(s): each source's "
                                       f"last transaction in bronze within {int(time.time() - t0)}s; {ops} events in "
