@@ -1,7 +1,7 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB and PostgreSQL (--snap remote_query) with SILVER=merge so far; the
-other engines and modes still run through the shell.
+the shell's claims, round by round. CockroachDB, PostgreSQL (--snap remote_query) and Informix (--snap files,
+ROUNDS=3) with SILVER=merge so far; the other engines and modes still run through the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres --silver merge \\
         [--rounds 5] [--nsrc 1] [--model shop] [--keep] [--trace] [--out result.md] \\
@@ -31,6 +31,12 @@ PostgreSQL (--snap remote_query only): its slot made at T, the events ordered by
 IDENTITY FULL with --before (on by default), its rows at T read before round 1, and its audit table (the
 triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed. source.lsn is the
 change's, not its commit's: interleaved transactions can land below a round's position (references/trade-offs.md).
+
+Informix (--snap files, ROUNDS=3, as the shell): no UC connection type reads it, so its schema is the model in its
+names (lower case) and its snapshot export.py's CSV files (lfc-source-datagen, through informix-driver), read once
+Debezium streams; T is 0, so every change Debezium sends replays over the snapshot (each key's last wins). Its events
+are ordered by source.change_lsn; Debezium Server gets the Informix JDBC driver and change-stream client (an image
+built once per host); lfc_audit (zerobus_debezium.audit's triggers) is the history check's truth.
 
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
@@ -73,8 +79,15 @@ from zerobus_debezium import destination, engines, names, settings, source  # no
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
-SQLD = {"cockroachdb": "crdb", "postgres": "pg"}   # model-sql.py's dialect
-LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL"}
+SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix"}   # model-sql.py's dialect
+LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix"}
+QUOTE = {"informix": ""}   # how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT)
+SCHEMA_MODEL = ("informix",)   # no UC connection type reads it: its schema is the model, in its names
+# Debezium Server's login per engine (CockroachDB's is set in start_producers): user, port; the password from src.pw
+LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088)}
+# the engines whose snapshot is export.py's CSV files once Debezium streams (T 0: every change replays over it)
+EXPORT_CSV = ("informix",)
+CSV = r'{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}'   # export.py's CSV, as snapshot-intake reads it
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "CHAR", "time": "TIME",
          "timetz": "TIMETZ"}
@@ -119,12 +132,15 @@ def refuse(s: settings.Settings) -> str:
     why = settings.check(s)
     if why:
         return why
-    if s.engine not in settings.VM_ENGINES:
-        return f"vm: --engine {' or '.join(settings.VM_ENGINES)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine != "cockroachdb" and s.snap != "remote_query":
+    if s.engine not in settings.VM_RUNS:
+        return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
+    if s.engine == "postgres" and s.snap != "remote_query":
         return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
+    if s.engine in EXPORT_CSV and s.snap != "files":
+        return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
     for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus", "--sink zerobus"),
-                     (s.schema_via == "connection", "--schema-via connection"),
+                     (s.schema_via == ("volume" if s.engine in SCHEMA_MODEL else "connection"),
+                      "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else "--schema-via connection"),
                      (s.rounds in ("3", "5"), "--rounds 3|5"),
                      (s.phase == 3, "--phase 3"), (s.pipes == 1 and not s.split, "one merge job (PIPES=1, no SPLIT)"),
                      (s.dbz_shards == 1 and not s.placement, "one Debezium Server per source"),
@@ -282,7 +298,8 @@ class Vm:
 
 # --- source: made, filled, T ------------------------------------------------------------------------------------------
 def counts(v: Vm) -> list[tuple[str, int]]:
-    sql = "".join(f"SELECT '{t['name']}' AS tbl, COUNT(*) AS n FROM \"{t['name']}\";\n" for t in v.model_tables)
+    qt = QUOTE.get(v.s.engine, '"')
+    sql = "".join(f"SELECT '{t['name']}' AS tbl, COUNT(*) AS n FROM {qt}{t['name']}{qt};\n" for t in v.model_tables)
     out = []
     for x in v.src(sql, srcq=True).splitlines():
         p = x.split("\t")
@@ -335,6 +352,8 @@ def export_snapshot(v: Vm) -> None:
     if v.s.snap == "remote_query":   # read later through the connection, after the change capture runs (replay)
         v.snap_s = 0
         return
+    if v.s.engine in EXPORT_CSV:   # once Debezium streams (export_csv)
+        return
     if store:
         make_store(v)
     for db in v.dbs:
@@ -373,6 +392,34 @@ def export_snapshot(v: Vm) -> None:
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, f), "wb") as out:
                 out.write(tf.extractfile(m).read())
+    v.snap_s = int(time.time() - t0)
+
+
+@tracing.traced()
+def export_csv(v: Vm) -> None:
+    """Informix: every table of every source by export.py (lfc-source-datagen, through the engine's driver), one CSV a
+    table in <work>/snap/<table>/<destination prefix>/, once Debezium streams (T is 0: a change made while it reads
+    replays over it); the rows at T for the history check are make_source's, read before (nothing wrote since)."""
+    t0, r = time.time(), v.r
+    for db in v.dbs:
+        out = f"{v.rd}/snap/{db.i}"
+        try:
+            v.go(f"rm -rf {out} && mkdir -p {out} && " + r._cache().format(how="--rm") + f" -v {out}:/out:Z {source.PY} "
+                 f"sh -c 'pip install -q --disable-pip-version-check {r.box.pip} && python /dg/export.py informix "
+                 f"{db.database} --tables {','.join(v.tables)} --out /out --host ifx --user informix --server informix "
+                 f"--password-file /pw'")
+        except (RuntimeError, OSError) as x:
+            raise Stop(f"export in {db.database} failed: {str(x)[-300:]}") from None
+        raw = v.go(f"tar -C {out} -cf - . | base64 -w0")
+        with tarfile.open(fileobj=io.BytesIO(__import__("base64").b64decode(raw))) as tf:
+            for m in tf.getmembers():
+                f = os.path.basename(m.name)
+                if not m.isfile() or not f.endswith(".csv"):
+                    continue
+                d = os.path.join(v.file("snap"), f[:-4], v.destp[db.i])
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, f), "wb") as fh:
+                    fh.write(tf.extractfile(m).read())
     v.snap_s = int(time.time() - t0)
 
 
@@ -448,6 +495,8 @@ def start_producers(v: Vm, client_id: str) -> None:
     (made at T, so it streams from there), its password put in on the VM from the source's file."""
     s, n, e = v.s, v.n, v.e
     pre = names.SHORT[s.engine]
+    if s.engine == "informix":
+        informix_image(v)
     for db in v.dbs:
         name = n.producer(db.i)
         if s.engine == "cockroachdb":
@@ -455,8 +504,9 @@ def start_producers(v: Vm, client_id: str) -> None:
                     "server_name": f"crdb{db.i}", "cursor": db.t_hlc, "enriched": s.enriched_properties,
                     "diff": s.before}
         else:
-            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 5432, "user": "postgres", "password": "@SRC_PW@"}
-        tables = e.include(db.schema, v.tables)
+            user, port = LOGIN[s.engine]
+            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@"}
+        tables = e.include(db.schema, v.tables, db.database)   # Informix: database.owner.table
         props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus", heartbeat_ms=None,
                                     tables=tables, topic_prefix=f"{pre}{db.i}")
         props.update({"debezium.source.task.management.timeout.ms": str(s.dbz_start_timeout_ms),
@@ -482,6 +532,19 @@ def start_producers(v: Vm, client_id: str) -> None:
             d.start()
         except (RuntimeError, TimeoutError) as x:
             raise Stop(f"Debezium start for {db.database} failed: {x}") from None
+
+
+def informix_image(v: Vm) -> None:
+    """Debezium Server with the Informix JDBC driver and change-stream client in lib/ (Maven Central, from the VM),
+    built once per host as --dbz-image (the shell's)."""
+    m, (jdbc, cs) = "https://repo1.maven.org/maven2/com/ibm/informix", (settings.IFX_JDBC, settings.IFX_CS)
+    try:
+        v.go(f"{v.P} image exists {v.s.dbz_image} || {{ d=$(mktemp -d) && cd $d && curl -sfLO {m}/jdbc/{jdbc}/"
+             f"jdbc-{jdbc}.jar && curl -sfLO {m}/ifx-changestream-client/{cs}/ifx-changestream-client-{cs}.jar && "
+             f"printf 'FROM {settings.DBZ_IMAGE}\\nCOPY --chmod=644 *.jar /debezium/lib/\\n' > Containerfile && "
+             f"{v.P} build -q -t {v.s.dbz_image} . >/dev/null; r=$?; cd / && rm -rf \"${{d:?}}\"; exit $r; }}")
+    except (RuntimeError, OSError) as x:
+        raise Stop(f"the Debezium image with the Informix jars failed: {str(x)[:200]}") from None
 
 
 # --- bronze checks ---------------------------------------------------------------------------------------------------
@@ -594,6 +657,9 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt."""
     for db in v.dbs:
         v.use(db.i)
+        if v.s.engine in SCHEMA_MODEL:
+            model_schema(v, db.i)
+            continue
         rows = v.q(FETCH.format(conn=v.conn, db=db.database, schema=db.schema,
                                 hidden=" AND c.is_hidden = 'NO'" if v.s.engine == "cockroachdb" else ""))
         if not rows:
@@ -621,6 +687,21 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     v.keyed = {x.split("\t")[0] for x in v.read("schema.tsv").splitlines() if x.split("\t")[4] == "1"}
 
 
+def model_schema(v: Vm, i: int) -> None:
+    """Source i's schema from the model it was made from (shaped.yaml, ddl.py's), in Informix's names: lower case
+    (unquoted names fold to it), a time's precision 0 (Debezium sends a DATETIME HOUR TO SECOND as milliseconds)."""
+    with open(v.file("shaped.yaml")) as f:
+        m = yaml.safe_load(f)
+    for t in m["tables"]:
+        t["name"] = t["name"].lower()
+        for c in t["columns"]:
+            c["name"] = c["name"].lower()
+            if c.get("type") == "time":
+                c["precision"] = 0
+    v.write(f"schema-{i}.yaml", yaml.safe_dump(m, sort_keys=False))
+    v.write(f"schema-{i}.tsv", tsv_of(v.file(f"schema-{i}.yaml")))
+
+
 def brief(v: Vm) -> str:
     cols = {}
     for x in v.read("schema.tsv").splitlines():
@@ -642,13 +723,13 @@ def snapshot_phase(v: Vm) -> None:
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}" + (f" (external: {snap_location(v)})" if store else ""),
            f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
     if not rq:
-        snapshot_files(v, store)
+        snapshot_files(v, store, "csv" if s.engine in EXPORT_CSV else "parquet")
     contract(v, rq)
 
 
-def snapshot_files(v: Vm, store: str) -> None:
-    """The export's Parquet files in the run's volume (copied there, or listed where the source wrote them), counted
-    against the tables with rows: snapshot-in-volume."""
+def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
+    """The export's files (Parquet; Informix's CSV) in the run's volume (copied there, or listed where the source wrote
+    them), counted against the tables with rows: snapshot-in-volume."""
     s = v.s
     t0, local = time.time(), {}
     if store:   # CockroachDB wrote them there: listed through the Files API, then read_files counts them below
@@ -659,7 +740,7 @@ def snapshot_files(v: Vm, store: str) -> None:
     snap = v.file("snap")
     for root, _, files in os.walk(snap):
         for f in files:
-            if f.endswith(".parquet"):
+            if f.endswith(f".{fmt}"):
                 rel = os.path.relpath(os.path.join(root, f), snap)
                 with open(os.path.join(root, f), "rb") as fh:
                     v.upload(f"{v.vol}/{rel}", fh.read())
@@ -671,27 +752,41 @@ def snapshot_files(v: Vm, store: str) -> None:
                (x.split("\t") for x in v.read(f"counts-{i}.tsv").splitlines())
                if int(k) > 0 and f"{t}/{v.destp[i]}" not in local]
     nvol = int(v.one(f"SELECT COUNT(*) FROM read_files('{v.vol}', format => 'binaryFile', recursiveFileLookup => true, "
-                     f"pathGlobFilter => '*.parquet')") or 0) if nlocal else 0
+                     f"pathGlobFilter => '*.{fmt}')") or 0) if nlocal else 0
     how = (f"EXPORT INTO PARQUET '{store}/...' ... AS OF SYSTEM TIME, read through an external volume on "
-           f"{snap_location(v)}" if store else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
+           f"{snap_location(v)}" if store else "export.py through informix-driver once Debezium streams: every change "
+           "it sends replays over the snapshot" if fmt == "csv" else "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
-            f"the tables as of T ({how}), {nlocal} parquet files in {v.vol} "
+            f"the tables as of T ({how}), {nlocal} {fmt} files in {v.vol} "
             f"(snapshot {v.snap_s}s, {'listing' if store else 'upload'} {v.up_s}s)"
             if not nofiles and nvol == nlocal else
-            f"tables with rows but no parquet file: {' '.join(nofiles[:5]) or 'none'}; files here {nlocal}, "
+            f"tables with rows but no {fmt} file: {' '.join(nofiles[:5]) or 'none'}; files here {nlocal}, "
             f"in the volume {nvol}" + (f" (--snap-store and --snap-location the same folder? {store} read as "
                                       f"{snap_location(v)})" if store else ""))
 
 
 def contract(v: Vm, rq: bool) -> None:
-    """The connection, each source's schema through it, then the snapshot contract: a Delta table a source table in
-    <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's remote_query."""
+    """The connection, each source's schema through it (Informix: the model), then the snapshot contract: a Delta
+    table a source table in <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's
+    remote_query."""
     s, n = v.s, v.n
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
                    f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}"}}\n' for db in v.dbs)
     v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
                                         f"destination = <prefix>.<table>\nsource_key: "
                                         f"{'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}").encode())
+    if s.engine in SCHEMA_MODEL:   # no UC connection type reads it: the model, in its names
+        fetch_schemas(v)
+        v.claim("schema-in-volume", True, f"statschema schema.yaml (the model in {LABEL[s.engine]}'s names, each "
+                                          f"source, then schema-union.py) for {v.vol}/_schema: {brief(v)}")
+    else:
+        connection_schemas(v)
+    snapshot_contract(v, rq)
+
+
+def connection_schemas(v: Vm) -> None:
+    """The run's UC connection, then each source's schema through it: schema-from-connection."""
+    s, n = v.s, v.n
     # the schema: each source's information_schema through a POSTGRESQL connection (CockroachDB runs --insecure;
     # PostgreSQL's password read from the source's file on the VM, as the shell does, and kept in the connection only)
     v.conn = n.connection
@@ -707,6 +802,11 @@ def contract(v: Vm, rq: bool) -> None:
         raise Stop("schema-from-connection", 1) from None
     v.claim("schema-from-connection", True, f"remote_query on a POSTGRESQL connection, each source, then "
                                             f"schema-union.py: {brief(v)}")
+
+
+def snapshot_contract(v: Vm, rq: bool) -> None:
+    """A Delta table a source table in <schema>_snap<i> (snapshot-intake.py): snapshot-contract."""
+    s, n = v.s, v.n
     # the snapshot contract: every source's files copied once into <schema>_snap<i>, typed by its schema (rq: each
     # table read through the connection instead)
     t0, args = time.time(), []
@@ -719,6 +819,7 @@ def contract(v: Vm, rq: bool) -> None:
         if rq:
             args[-1] += f"={db.database}.{db.schema}"
     how = (("--mode", "remote_query", "--connection", v.conn) if rq else
+           ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV) if s.engine in EXPORT_CSV else
            ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
              "--out", v.file("_snapshot.tsv"), check=False)
@@ -1033,6 +1134,11 @@ def feeds(v: Vm) -> None:
     FEED_SECONDS; PostgreSQL's audit table (zerobus_debezium.audit's triggers) in the changefeed's form, as the shell
     reads it: table, key, \\x hex of {"after": row, "updated": its order}."""
     for db in v.dbs:
+        if v.s.engine == "informix":   # lfc_audit, as JSON text (the shell's), on its thread too
+            v.write(f"feed-{db.i}.tsv", v.r.sql(
+                "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
+                "lfc_audit ORDER BY seq;", db.database, db.schema))
+            continue
         if v.s.engine != "cockroachdb":   # on a thread of its own: v.r.sql, the current source (v.use) left alone
             v.write(f"feed-{db.i}.tsv", v.r.sql(
                 "SELECT tbl, '', '\\x' || encode(convert_to(jsonb_build_object('after', row_data, 'updated', "
@@ -1391,9 +1497,10 @@ def cleanup(v: Vm) -> None:
     n, P = v.n, v.P
     left = "?"
     try:
-        v.go(f"{P} rm -f --ignore {' '.join(v.producers)} {n.source} >/dev/null 2>&1; "
+        v.go(f"{P} rm -f --ignore {' '.join(v.producers)} {n.source} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {shlex.quote(v.rd)}; true")
-        left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({'|'.join([n.source, *v.producers])})$' "
+        mine = "|".join([n.source, n.client, *v.producers])   # the client: Db2's and Informix's sq.py
+        left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
@@ -1423,7 +1530,9 @@ def report(v: Vm) -> str:
     s = v.s
     lab = LABEL[s.engine]
     feed = ("CockroachDB connector, sinkless changefeed" if s.engine == "cockroachdb" else
-            f"PostgreSQL connector, pgoutput, a slot a source{', every table REPLICA IDENTITY FULL' if s.before else ''}")
+            "Informix connector, the CDC API (with the Informix JDBC and change-stream jars)" if s.engine == "informix"
+            else f"PostgreSQL connector, pgoutput, a slot a source"
+                 f"{', every table REPLICA IDENTITY FULL' if s.before else ''}")
     lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",
              f"- Date (UTC): {time.strftime('%Y-%m-%d', time.gmtime())}",
              f"- Source: {lab} {v.version}, image {s.src_image}",
@@ -1432,7 +1541,8 @@ def report(v: Vm) -> str:
              f"- Model: {s.model} at SF {s.sf}, filled by lfc-source-datagen's fill.py; gold: {v.gold or 'none'}",
              f"- Debezium: {s.dbz_image}, {feed}",
              "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source, views "
-             "with _source in the run's schema); round 5 ends with a checkpoint and a trim of the log",
+             "with _source in the run's schema)" + ("; round 5 ends with a checkpoint and a trim of the log"
+                                                     if s.rounds == "5" else f"; {s.rounds} rounds"),
              "", f"Created in Databricks ({'kept, --keep' if s.keep else 'removed at the end of the run'}):",
              *v.links, "", "| Claim | Result | Observation |", "|---|---|---|", *v.results]
     return "\n".join(lines) + "\n"
@@ -1446,12 +1556,19 @@ def run(v: Vm) -> None:
         export_snapshot(v)
         client = make_destination(v)
         start_producers(v, client)
+        if exports_later(v):
+            export_csv(v)
         round1(v)
         snapshot_phase(v)
         v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
         prepare_gold(v)
         trace(v, "1-at-T")
     silver_rounds(v)
+
+
+def exports_later(v: Vm) -> bool:
+    """The snapshot comes once Debezium streams (Informix's export.py), not before the producers."""
+    return v.s.engine in EXPORT_CSV and v.s.snap == "files"
 
 
 def stopped(signum, frame):
