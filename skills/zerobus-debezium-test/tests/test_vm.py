@@ -717,6 +717,26 @@ class Pipeline(unittest.TestCase):
         finally:
             silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
         self.assertEqual(bodies, [(["a", "a_history"], {"refresh_selection": ["b", "b_history"]})])
+        upper = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "TELLER", "history": "TELLER_history"},
+                                                                  {"target": "BRANCH"}]]})
+        bodies.clear()
+        silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
+        silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
+        try:   # Db2's and Oracle's upper-case tables: the pipeline keeps their names in lower case
+            silver_pipeline.run(upper, {(1, None): ("P", ["TELLER", "TELLER_history"])}, 60)
+        finally:
+            silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
+        self.assertEqual(bodies, [(["teller", "teller_history"], {"refresh_selection": ["branch"]})])
+
+    def test_an_updates_error_names_its_exception(self):   # the update's event says FAILED, its exception why
+        from types import SimpleNamespace
+        from zerobus_debezium import silver_pipeline
+        ev = [{"message": "Update 1 is FAILED.", "origin": {"update_id": "u1"},
+               "error": {"exceptions": [{"message": "[INVALID_REFRESH_SELECTION.TABLE_NOT_FOUND] TELLER"}]}},
+              {"message": "another update's", "origin": {"update_id": "u0"}}]
+        v = SimpleNamespace(api=SimpleNamespace(pages=lambda *a, **k: iter(ev)))
+        self.assertEqual(silver_pipeline.errors(v, "P", "u1"),
+                         "Update 1 is FAILED. [INVALID_REFRESH_SELECTION.TABLE_NOT_FOUND] TELLER")
 
     def test_no_checkpoint_of_auto_cdc_tables(self):
         from types import SimpleNamespace
