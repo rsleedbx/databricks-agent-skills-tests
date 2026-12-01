@@ -120,7 +120,10 @@ METHODS = {m.name: m for m in (
                                          "OF SYSTEM TIME only on a top-level statement, and remote_query refuses "
                                          "prepareQuery; use volume or object_store",
                                    exact_status="no"),
-               "yugabytedb": Cell("to_build", "a POSTGRESQL connection"),
+               "yugabytedb": Cell("tested", "a POSTGRESQL connection (port 5433, TLS), read after round 1 "
+                                  "(intake.remote_query); silver's current state equals the source, and SCD2 history "
+                                  "keeps each key's version at T from the events' before images (every table REPLICA "
+                                  "IDENTITY FULL)", _VM),
                "postgres": Cell("tested", "a POSTGRESQL connection, read after round 1 (intake.remote_query); "
                                 "silver's current state equals the source, and SCD2 history keeps each key's version "
                                 "at T from the events' before images (every table REPLICA IDENTITY FULL)", _VM),

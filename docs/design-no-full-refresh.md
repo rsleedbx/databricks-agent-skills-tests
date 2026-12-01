@@ -107,7 +107,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - yugabytedb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
 - `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.
   - cockroachdb: a POSTGRESQL connection (CockroachDB started --insecure), read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (include.diff: the replay limit, module doc); federation types an unbounded NUMERIC as DECIMAL(38,18), so more than 20 integer digits don't fit
-  - yugabytedb: a POSTGRESQL connection
+  - yugabytedb: a POSTGRESQL connection (port 5433, TLS), read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (every table REPLICA IDENTITY FULL)
   - postgres: a POSTGRESQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (every table REPLICA IDENTITY FULL)
   - mysql: a MYSQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the binlog's full row images
   - sqlserver: a SQLSERVER connection (as sa), read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from CDC's update and delete rows (an unchanged VARCHAR(MAX) column of an update the row after's: Debezium sends it as unavailable)
