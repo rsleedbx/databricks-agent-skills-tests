@@ -23,7 +23,8 @@ from lfc_vm import engines as vm_engines  # noqa: E402
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
-PIPELINE_ONLY = ("sqlserver", "oracle", "db2", "mysql")   # silver by a pipeline only, so far
+# silver by a pipeline only, so far (MySQL's merge: python -m zerobus_debezium.vm; the shell refuses it itself)
+PIPELINE_ONLY = ("sqlserver", "oracle", "db2")
 # where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
 SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
@@ -34,7 +35,7 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 # through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
 SNAPS = ("files", "object_store", "remote_query", "qbc")
 # the engines with SNAP=remote_query and before images (BEFORE), so far (python -m zerobus_debezium.vm)
-VM_ENGINES = ("cockroachdb", "postgres")
+VM_ENGINES = ("cockroachdb", "postgres", "mysql")
 # the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
 VM_RUNS = VM_ENGINES + ("informix",)
 DROPPED = {"bronze": ("per-table", "fanout"), "snap": ("qbc",), "on_drift": ("fail",), "fks": ("0",), "phase": ("1",)}
@@ -77,8 +78,8 @@ class Settings:
     dbz_image: str = DBZ_IMAGE
     drop_fields: str = DROP_FIELDS
     # the events carry the row before each update and delete (CockroachDB's include.diff, PostgreSQL's REPLICA
-    # IDENTITY FULL on every table; `before` not dropped), so history has each key's version at T from a replay
-    # snapshot; on by default for one (SNAP=remote_query)
+    # IDENTITY FULL on every table, MySQL's full row images; `before` not dropped), so history has each key's version
+    # at T from a replay snapshot; on by default for one (SNAP=remote_query)
     before: bool = False
     enriched_properties: str | None = None
     dbz_extra: str = ""
@@ -135,7 +136,9 @@ def parse(argv: list[str]) -> Settings:
     d: dict = {"src_image": vm_engines.get(e).image,
                "rounds": "3" if e in NO_SCHEMA_CHANGE else "5",
                "sink": "kafka" if e == "yugabytedb" else "zerobus",
-               "schema_via": "volume" if e in SCHEMA_VOLUME or given.get("lima") else "connection"}
+               # remote_query reads through the connection, so the schema comes through it too
+               "schema_via": "volume" if e in SCHEMA_VOLUME and given.get("snap") != "remote_query" or given.get("lima")
+               else "connection"}
     if e == "cockroachdb":
         d["drop_fields"] = DROP_FIELDS + ",source"   # CockroachDB's events: silver sequences them by ts_ns
     if e in VM_ENGINES:
@@ -195,7 +198,8 @@ def check(s: Settings) -> str:
         return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
     if s.before and s.engine not in VM_ENGINES:
-        return "BEFORE: CockroachDB (include.diff) and PostgreSQL (REPLICA IDENTITY FULL) only so far"
+        return ("BEFORE: CockroachDB (include.diff), PostgreSQL (REPLICA IDENTITY FULL) and MySQL "
+                "(binlog_row_image=FULL) only so far")
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
     if s.snap == "remote_query" and s.engine not in VM_ENGINES:

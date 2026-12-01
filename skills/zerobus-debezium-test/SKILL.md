@@ -69,6 +69,8 @@ PostgreSQL also runs through `python -m zerobus_debezium.vm --engine postgres --
 
 Informix also runs through `python -m zerobus_debezium.vm --engine informix --silver merge --model tpch` (`--snap files`, 3 rounds, as the shell): its schema is the model in Informix's names, and its snapshot is export.py's CSV files, read once Debezium streams. The `shop` model's strings have no length, which Informix makes `LVARCHAR(32739)`: two in one table pass its row size (error -499).
 
+MySQL runs through it as PostgreSQL does (`--engine mysql --snap remote_query`), with the binlog's full row images as its before images, the schema and the read through a `MYSQL` connection, and T the binlog position once each producer streams. `APP=mautic` stays on the shell: its `ON DELETE` actions aren't in the binlog through 9.5, and silver applies them there (the models' foreign keys have no actions).
+
 ### Many sources and models at once: `matrix.sh`
 
 [scripts/matrix.sh](scripts/matrix.sh) runs every combination of `SOURCES` × `MODELS` × `NSRCS` (how many source databases merge into one silver), at most `PARALLEL` at once:

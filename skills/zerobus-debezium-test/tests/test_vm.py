@@ -32,6 +32,15 @@ class Refuse(unittest.TestCase):
         self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
 
+    def test_mysql_with_remote_query_runs_its_schema_through_the_connection(self):
+        rq = parse("--engine", "mysql", "--silver", "merge", "--snap", "remote_query")
+        self.assertEqual(vm.refuse(rq), "")
+        self.assertEqual((rq.schema_via, rq.before, rq.rounds), ("connection", True, "5"))
+        self.assertNotIn("source", rq.drop_fields.split(","))   # its events are ordered by source's binlog position
+        self.assertIn("remote_query only", vm.refuse(parse("--engine", "mysql", "--silver", "merge",
+                                                           "--schema-via", "connection")))
+        self.assertEqual(parse("--engine", "mysql").schema_via, "volume")   # the shell's default stays
+
 
 class Informix(unittest.TestCase):
     def test_merge_runs_with_files_the_models_schema_and_three_rounds(self):
@@ -157,7 +166,8 @@ def fake_vm(work, nsrc=1, engine="cockroachdb"):
     """What the silver steps read of a run: its files, names, sources and a warehouse that records its SQL."""
     from types import SimpleNamespace
     from zerobus_debezium import names
-    destp = {i: f"pg{i}.rlee_pg_shop_1764400000_{i}" if engine == "postgres" else f"crdb{i}.public"
+    destp = {i: {"postgres": f"pg{i}.rlee_pg_shop_1764400000_{i}",
+                 "mysql": f"mysql{i}.rlee_mysql_shop_1764400000_{i}"}.get(engine, f"crdb{i}.public")
              for i in range(1, nsrc + 1)}
     with open(os.path.join(work, "schema.yaml"), "w") as f:
         f.write("tables:\n- name: customers\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
@@ -199,6 +209,16 @@ class Silver(unittest.TestCase):
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns), ("lsn", 0))   # a replay keeps its event's LSN
             self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "lsn")
+
+    def test_mysql_sources_are_ordered_by_binlog_with_binary_as_hex(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, engine="mysql")
+            c = vm.sources(v, 1)["customers"]
+            self.assertEqual((c.seq, c.replays_ns, c.binhex), ("binlog", 0, True))   # a replay keeps its position
+            self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "binlog")
+            self.assertFalse(vm.sources(fake_vm(w)[0], 1)["customers"].binhex)
+            v.precision = {1: {("customers", "tier"): 3, ("notes", "tier"): 6}}   # a DATETIME(3): milliseconds
+            self.assertEqual(vm.sources(v, 1)["customers"].precision, {"tier": 3})
 
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
@@ -292,6 +312,52 @@ class Feeds(unittest.TestCase):
         self.assertEqual(sorted(wrote), ["feed-1.tsv", "feed-2.tsv"])
 
 
+class MySql(unittest.TestCase):
+    def test_reads_its_audit_table_as_json_text(self):
+        from types import SimpleNamespace
+        got, wrote = [], {}
+        client = "podman exec -i c sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD exec mysql -uroot -B --x=y d1'"
+        v = SimpleNamespace(s=parse("--engine", "mysql"), use=lambda i: self.fail("v.use from a thread"),
+                            dbs=[SimpleNamespace(i=1, database="d1", schema="d1")],
+                            r=SimpleNamespace(client=lambda db: client if db == "d1" else "?",
+                                              vm=lambda c, q: got.append((c, q)) or "h\n"),
+                            write=lambda n, t: wrote.update({n: t}))
+        vm.feeds(v)
+        self.assertIn("mysql -uroot -B -r --x=y d1", got[0][0])   # raw: -B alone doubles JSON's backslashes
+        self.assertIn("CONCAT('{\"after\":', COALESCE(row_data, 'null')", got[0][1])
+        self.assertIn("FROM audit ORDER BY seq", got[0][1])
+        self.assertEqual(list(wrote), ["feed-1.tsv"])
+
+    def test_audit_triggers_made_again_from_the_columns_now(self):
+        from types import SimpleNamespace
+        sent, obs = [], []
+        cols = "column_name\tdata_type\nid\tint\ntier\tvarchar\npaid\tboolean\n"
+        v = SimpleNamespace(s=parse("--engine", "mysql"), db=SimpleNamespace(schema="shop1"),
+                            src=lambda q: sent.append(q) or (cols if len(sent) == 1 else ""),
+                            observe=lambda n, t: obs.append(n))
+        vm.audit_redo(v, "customers")
+        self.assertIn("table_schema = 'shop1' AND table_name = 'customers'", sent[0])
+        self.assertIn("DROP TRIGGER IF EXISTS `customers_ai`;", sent[1])
+        self.assertIn("'tier', NEW.`tier`", sent[1])
+        self.assertIn("IF(NEW.`paid` IS NULL", sent[1])   # a boolean as JSON true/false
+        self.assertNotIn("CREATE TABLE audit", sent[1])
+        self.assertEqual(obs, [])
+        vm.audit_redo(SimpleNamespace(s=parse("--engine", "postgres")), "customers")   # MySQL's only
+
+    def test_schema_query_and_names_in_mysql_quoting(self):
+        q = vm.FETCH_MYSQL.format(conn="c", db="shop1", schema="shop1")
+        self.assertIn("database => 'shop1'", q)
+        self.assertIn("IF(column_key = 'PRI', 1, 0)", q)
+        self.assertIn("IF(data_type = 'datetime', datetime_precision, NULL)", q)   # MySQL names every primary key PRIMARY: no join on it
+        self.assertIn("table_schema = 'shop1'", q)
+        from types import SimpleNamespace
+        seen = []
+        v = SimpleNamespace(s=parse("--engine", "mysql"), model_tables=[{"name": "orders"}],
+                            src=lambda q, srcq=False: seen.append(q) or "tbl\tn\norders\t5\n")
+        self.assertEqual(vm.counts(v), [("orders", 5)])
+        self.assertIn("FROM `orders`;", seen[0])
+
+
 class GoldInTheBackground(unittest.TestCase):
     def test_checked_after_its_refresh_against_the_source_read_before(self):   # the refresh overlaps the next round
         from concurrent.futures import Future
@@ -338,7 +404,7 @@ class ObjectStore(unittest.TestCase):
         rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(settings.check(parse(*rq)), "")
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "postgres")), "")
-        self.assertIn("cockroachdb, postgres only", settings.check(parse(*rq[2:], "--engine", "yugabytedb")))
+        self.assertIn("only so far", settings.check(parse(*rq[2:], "--engine", "yugabytedb")))
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         vm.export_snapshot(v)   # read later through the connection
         self.assertEqual(v.snap_s, 0)
@@ -369,8 +435,8 @@ class ObjectStore(unittest.TestCase):
         files = parse("--engine", "cockroachdb", "--silver", "merge")
         self.assertFalse(files.before)
         self.assertIn("before", files.drop_fields.split(","))
-        self.assertIn("BEFORE: CockroachDB (include.diff) and PostgreSQL",
-                      settings.check(parse("--engine", "mysql", "--before")))
+        self.assertIn("BEFORE: CockroachDB (include.diff), PostgreSQL",
+                      settings.check(parse("--engine", "yugabytedb", "--before")))
         pg = parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")   # before images on too
         self.assertTrue(pg.before)
         self.assertNotIn("before", pg.drop_fields.split(","))

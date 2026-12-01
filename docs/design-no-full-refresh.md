@@ -109,7 +109,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - cockroachdb: a POSTGRESQL connection (CockroachDB started --insecure), read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (include.diff: the replay limit, module doc); federation types an unbounded NUMERIC as DECIMAL(38,18), so more than 20 integer digits don't fit
   - yugabytedb: a POSTGRESQL connection
   - postgres: a POSTGRESQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the events' before images (every table REPLICA IDENTITY FULL)
-  - mysql: a MYSQL connection
+  - mysql: a MYSQL connection, read after round 1 (intake.remote_query); silver's current state equals the source, and SCD2 history keeps each key's version at T from the binlog's full row images
   - sqlserver: a SQLSERVER connection
   - oracle: an ORACLE connection
   - cockroachdb, exact: no: Spark wraps the query (SELECT * FROM (<query>) ...), CockroachDB takes AS OF SYSTEM TIME only on a top-level statement, and remote_query refuses prepareQuery; use volume or object_store

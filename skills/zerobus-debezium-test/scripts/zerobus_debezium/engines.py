@@ -186,6 +186,13 @@ def _mysql_capture(conn, schema, tables, restart):
     return [("sql", "SELECT @@log_bin, @@binlog_format, @@binlog_row_image;\n")]
 
 
+def _mysql_binlog(v: str) -> tuple[int, str]:
+    """SHOW BINARY LOG STATUS's row (file, position, ...) as T in SEQUENCES' binlog: before every event at or after the
+    position (file << 44 + pos << 12 + row), after every one before it."""
+    f, pos = v.split("\t")[:2]
+    return int(f.rsplit(".", 1)[1]) * 17592186044416 + int(pos) * 4096 - 1, f"binlog {f}:{pos}"
+
+
 MYSQL = Engine(
     "mysql", "io.debezium.connector.mysql.MySqlConnector", "dbz", f"dbz.{TABLE}", "id",
     "binlog",
@@ -193,7 +200,11 @@ MYSQL = Engine(
                "binary.handling.mode": "hex"},
     _mysql_setup, _mysql_capture, lambda stmts: "".join(f"{s};\n" for s in stmts),
     source=lambda c: {"database": c.get("database", "dbz"), "schema": c.get("database", "dbz"), "table": TABLE,
-                      "login": c["user"]})
+                      "login": c["user"]},
+    # read once the producer streams, nothing written since its start (zerobus_debezium.vm); the shell's T is its
+    # snapshot session's instead (source.start reads none)
+    position_sql=lambda c: "SHOW BINARY LOG STATUS;\n",
+    position_of=_mysql_binlog)
 
 
 # --- Oracle: LogMiner. ARCHIVELOG and supplemental logging (restarts the instance once), a common user for Debezium

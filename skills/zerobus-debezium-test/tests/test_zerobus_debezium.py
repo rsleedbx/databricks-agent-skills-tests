@@ -120,6 +120,7 @@ class RunEngineTest(unittest.TestCase):
             "db2": ("0000000000000000000000000001F4A0", 0x1F4A0, "ASN synch point"),
             "cockroachdb": ("1764400000123456789.0000000001", 1764400000123456789, "cluster time"),
             "informix": ("", 0, "Debezium's start"),
+            "mysql": ("binlog.000002\t1234\t\t\tuuid:1-9", 2 * 17592186044416 + 1234 * 4096 - 1, "binlog.000002:1234"),
         }
         for name, (value, ns, label) in cases.items():
             got = engines.get(name).position_of(value)
@@ -127,7 +128,7 @@ class RunEngineTest(unittest.TestCase):
             self.assertIn(label, got[1], name)
         self.assertTrue(engines.get("db2").position_moves)
         self.assertTrue(engines.get("sqlserver").position_sql({"database": "tpch1"}).startswith("USE [tpch1];"))
-        self.assertIsNone(engines.get("mysql").position_sql)   # MySQL's T is the snapshot's binlog position
+        self.assertIn("SHOW BINARY LOG STATUS", engines.get("mysql").position_sql({}))   # MySQL 8.4's name
         self.assertIn("dbz_slot_2", engines.get("yugabytedb").position_sql({"slot": "dbz_slot_2"}))
 
     def test_postgres_slot_made_with_the_publication(self):
