@@ -439,6 +439,15 @@ YUGABYTE = dataclasses.replace(
     position_of=lambda v: ((int(v) >> 12) * 1000, f"hybrid time {v.strip()} ({int(v) >> 12} us)"))
 
 
+# YugabyteDB through Kafka Connect (SINK=kafka): Yugabyte's own connector (its fork of Debezium's, which runs only on
+# Kafka Connect) on the run's slot, with no snapshot of its own (snapshot.mode=never: its fork predates no_data) and no
+# shim (it reads YSQL's position itself); its events are ordered by the slot's LSN, which follows commit order (the
+# fork's events carry no ts_ns)
+YUGABYTE_KAFKA = dataclasses.replace(
+    YUGABYTE, connector="io.debezium.connector.postgresql.YugabyteDBConnector", seq="lsn",
+    props=lambda c: {**POSTGRES.props(c), "snapshot.mode": "never"})
+
+
 # --- CockroachDB: its connector reads a sinkless changefeed from a cursor (T, the cluster time, an HLC), with no
 #     snapshot of its own; rangefeeds on. The insecure node takes any password; events ordered by ts_ns ----------------
 def _crdb_capture(conn, schema, tables, restart):
@@ -501,6 +510,11 @@ ENGINES = {e.name: e for e in (SQLSERVER, MYSQL, ORACLE, DB2, POSTGRES, INFORMIX
 # Debezium Server's log lines: streaming has started; the engine stopped on an error (lfc_change_source's
 # DebeziumServer waits for the same two)
 READY, FAILED = "Starting streaming", "Engine has failed"
+
+
+def of(name: str, sink: str = "zerobus") -> Engine:
+    """Engine name as its producer runs it: SINK=kafka's YugabyteDB is Yugabyte's own connector (YUGABYTE_KAFKA)."""
+    return YUGABYTE_KAFKA if (name, sink) == ("yugabytedb", "kafka") else get(name)
 
 
 def get(name: str) -> Engine:

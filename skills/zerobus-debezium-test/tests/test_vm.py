@@ -57,7 +57,7 @@ class Refuse(unittest.TestCase):
         self.assertTrue(parse(*yb).before)
 
     def test_other_engines_and_modes_go_to_the_shell(self):
-        self.assertIn("--sink zerobus only so far", vm.refuse(parse(
+        self.assertIn("--sink zerobus (kafka: CockroachDB, YugabyteDB) only so far", vm.refuse(parse(
             "--engine", "postgres", "--silver", "merge", "--snap", "remote_query", "--sink", "kafka")))
         self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
@@ -202,12 +202,96 @@ class HostModes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             db = SimpleNamespace(i=1, database="shop1", schema="shop1")
             v = SimpleNamespace(dbs=[db], tables=["orders"], P="podman", n=SimpleNamespace(source="src"),
+                                s=parse("--engine", "postgres"),
                                 destp={1: "postgres1.shop1"}, use=lambda i: None, file=lambda n: os.path.join(w, n),
                                 r=SimpleNamespace(sql=lambda t, d, sc: sql.append(t)),
                                 go=lambda c: cmds.append(c) or base64.b64encode(buf.getvalue()).decode())
             host_reads.pg_export(v)
             self.assertEqual(open(os.path.join(w, "snap", "orders", "postgres1.shop1", "orders.csv")).read(), "id\n1\n")
         self.assertIn('COPY (SELECT * FROM shop1."orders") TO STDOUT WITH (FORMAT csv, HEADER, NULL \'\\N\', FORCE_QUOTE *);', sql[0])
+
+
+class Kafka(unittest.TestCase):
+    """SINK=kafka: Kafka Connect with Debezium Server's connector settings, each record cdc_log's row (Envelope)."""
+
+    def test_crdb_and_yugabytes_own_connector_run(self):
+        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--sink", "kafka")), "")
+        yb = parse("--engine", "yugabytedb", "--silver", "merge")   # the shell's default for it: kafka, --snap files
+        self.assertEqual((vm.refuse(yb), yb.sink, yb.snap, yb.before), ("", "kafka", "files", False))
+        self.assertIn("--sink zerobus", vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge", "--snap",
+                                                        "remote_query")))   # its connector: no before images
+        e, seqx, replay = vm.ordering("yugabytedb", "kafka")
+        self.assertEqual((e.connector, e.seq, seqx, replay),
+                         ("io.debezium.connector.postgresql.YugabyteDBConnector", "lsn", "value:source:lsn::BIGINT", 0))
+        self.assertEqual(vm.ordering("yugabytedb")[0].seq, "ts_ns")   # Debezium Server's PostgreSQL connector
+
+    def test_yugabytes_snapshot_is_at_lsn_zero(self):
+        from types import SimpleNamespace
+        v = SimpleNamespace(s=parse("--engine", "yugabytedb", "--silver", "merge"), e=vm.ordering("yugabytedb", "kafka")[0],
+                            dbs=[SimpleNamespace(t_ns=1796134486905281623)])
+        self.assertEqual(vm.t_position(v, 1), "0")   # T is a hybrid time; the log is in LSN order
+        v.e = vm.ordering("cockroachdb")[0]
+        self.assertEqual(vm.t_position(v, 1), "1796134486905281623")
+
+    def test_connector_file_from_debezium_servers_settings(self):
+        from zerobus_debezium import kafka_connect
+        props = {"debezium.source.connector.class": "X", "debezium.source.name": "crdb1-zerobus",
+                 "debezium.source.offset.storage": "o", "debezium.source.offset.storage.file.filename": "/data/o",
+                 "debezium.source.table.include.list": "public.a", "debezium.transforms": "slim",
+                 "debezium.transforms.slim.type": "R", "debezium.transforms.slim.exclude": "before"}
+        p = kafka_connect.connector_properties(props, ".*", "c.s.cdc_log")
+        self.assertEqual(p["connector.class"], "X")
+        self.assertNotIn("offset.storage", p)   # the worker's
+        self.assertEqual((p["transforms"], p["transforms.slim.exclude"]), ("slim,envelope", "before"))
+        self.assertEqual((p["transforms.envelope.type"], p["transforms.envelope.target.replacement"]),
+                         ("lfc.connect.Envelope", "c.s.cdc_log"))
+
+    def test_worker_logs_in_with_a_placeholder_only(self):
+        from zerobus_debezium import kafka_connect
+        w = kafka_connect.worker_properties("https://123.zerobus.eastus.azuredatabricks.net", "app-1", "https://h",
+                                            ["c.s.cdc_log"], "yugabytedb")
+        self.assertEqual(w["producer.bootstrap.servers"], "123.zerobus.eastus.azuredatabricks.net:9092")
+        self.assertIn('clientSecret="@ZB_SECRET@" workspaceUrl="https://h" workspaceId="123" tables="c.s.cdc_log"',
+                      w["admin.sasl.jaas.config"])
+        self.assertEqual(w["plugin.path"], "/plugins/yugabytedb,/plugins/lfc")
+
+    def test_files_secrets_container_and_wait(self):
+        from zerobus_debezium import kafka_connect
+        ran, status = [], iter(['{"connector": {"state": "RUNNING"}, "tasks": [{"state": "UNASSIGNED"}]}',
+                                '{"connector": {"state": "RUNNING"}, "tasks": [{"state": "RUNNING"}]}'])
+
+        def run(cmd, input=None):
+            ran.append((cmd, input))
+            return next(status) if "/status" in cmd else "running" if " inspect " in cmd else ""
+        k = kafka_connect.KafkaConnect(run, "/tmp/rd/connect", "w", "net", "podman", "cockroachdb",
+                                       {1: {"name": "crdb1-zerobus", "x": "1"}}, {"a": "b"},
+                                       {"@ZB_SECRET@": "/tmp/rd/zb.secret"}, "/nowhere", "img", sleep=lambda s: None)
+        self.assertEqual(k.files(), ["/cfg/worker.properties", "/cfg/connector1.properties"])
+        self.assertEqual([c for c, i in ran if i], ["umask 077; cat > /tmp/rd/connect/cfg/worker.properties",
+                                                    "umask 077; cat > /tmp/rd/connect/cfg/connector1.properties"])
+        self.assertTrue(all("sed -i" in c for c, _ in ran if "zb.secret" in c))   # put in on the host
+        k.wait()
+        self.assertEqual(sum("/status" in c for c, _ in ran), 2)
+        failed = kafka_connect.KafkaConnect(lambda c, i=None: '{"connector": {"state": "RUNNING"}, "tasks": [{"state": '
+                                            '"FAILED", "trace": "boom"}]}', "/h", "w", "n", "p", "cockroachdb",
+                                            {1: {"name": "c1"}}, {}, {}, "/x", "img", sleep=lambda s: None)
+        with self.assertRaises(RuntimeError):
+            failed.wait()
+        gone = kafka_connect.KafkaConnect(lambda c, i=None: "exited" if " inspect " in c else "NONE refused", "/h", "w",
+                                          "n", "p", "cockroachdb", {1: {"name": "c1"}}, {}, {}, "/x", "img",
+                                          sleep=lambda s: None)
+        with self.assertRaisesRegex(RuntimeError, "isn't running"):   # an exited worker: said at once, its log
+            gone.wait()
+
+    def test_envelope_names_cdc_logs_columns(self):   # the transform's row is the table's, column for column
+        with open(os.path.join(HERE, "..", "scripts", "kafka-connect", "Envelope.java")) as f:
+            java = f.read()
+        from lfc_change_source.producer import zerobus_log_sql
+        ddl = zerobus_log_sql("`c`.`s`.`cdc_log`", "app")[0]   # the table both producers write
+        for col in ("target_table", "destination", "partition", "operation", "idempotency_key", "key", "value",
+                    "source_position", "headers"):
+            self.assertIn(f'.field("{col}"', java)
+            self.assertIn(col, ddl)
 
 
 class Db2(unittest.TestCase):

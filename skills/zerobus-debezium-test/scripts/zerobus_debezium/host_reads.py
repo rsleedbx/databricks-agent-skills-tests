@@ -1,6 +1,7 @@
 """host_reads: what zerobus_debezium.vm reads from the source on its host (the VM over ssh, or a Lima VM) instead of
 through a UC connection: the schema with SCHEMA_VIA=volume (the source's information_schema, mapped as the
-connection's query maps it), and PostgreSQL's SNAP=files export (COPY ... CSV, while nothing writes, as the shell).
+connection's query maps it), and PostgreSQL's and YugabyteDB's SNAP=files export (COPY ... CSV, while nothing
+writes, as the shell).
 
     rows = host_reads.schema_rows(v, db)   # [(table, ordinal, column, Databricks type, in_pk, default)]
     host_reads.pg_export(v)                # <work>/snap/<table>/<destination prefix>/<table>.csv
@@ -52,15 +53,17 @@ def schema_rows(v, db) -> list[tuple]:
 
 
 def pg_export(v) -> None:
-    """PostgreSQL's SNAP=files: every table of every source by COPY ... CSV (a header, NULL as \\N, every other value
-    quoted: Spark reads an unquoted empty field as NULL) in one psql session, inside the container, then one copy off
-    the host into <work>/snap/<table>/<destination prefix>/. It runs before the producers start and before round 1:
-    nothing writes between the slot (T) and the copy."""
+    """PostgreSQL's and YugabyteDB's SNAP=files: every table of every source by COPY ... CSV (a header, NULL as \\N,
+    every other value quoted: Spark reads an unquoted empty field as NULL) in one session, inside the container, then
+    one copy off the host into <work>/snap/<table>/<destination prefix>/. It runs before the producers start and
+    before round 1: nothing writes between the slot (T) and the copy; YugabyteDB's reads as of T too (yb_read_time,
+    the slot's hybrid time), as the shell's."""
     for db in v.dbs:
         v.use(db.i)
         d = f"/tmp/snap/{db.i}"
-        stmts = "".join(f"\\o {d}/{t}.csv\nCOPY (SELECT * FROM {db.schema}.\"{t}\") TO STDOUT WITH "
-                        f"(FORMAT csv, HEADER, NULL '{NULL}', FORCE_QUOTE *);\n" for t in v.tables)
+        at = f"SET yb_read_time TO {db.t_us};\n" if v.s.engine == "yugabytedb" else ""
+        stmts = at + "".join(f"\\o {d}/{t}.csv\nCOPY (SELECT * FROM {db.schema}.\"{t}\") TO STDOUT WITH "
+                             f"(FORMAT csv, HEADER, NULL '{NULL}', FORCE_QUOTE *);\n" for t in v.tables)
         v.go(f"{v.P} exec {v.n.source} sh -c 'rm -rf {d} && mkdir -p {d}'")
         v.r.sql(stmts, db.database, db.schema)
     raw = v.go(f"{v.P} exec {v.n.source} tar -C /tmp/snap -cf - . | base64 -w0")
