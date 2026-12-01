@@ -51,12 +51,18 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   only the newest snapshot and the changes after it, a MERGE table whose snapshot is newer than the one it was built
   from is rebuilt from the log, and so is a shared group when a member's is (the state keeps each one's snapshot).
 - A schema change (a table's columns, by name and type, differ from its source's now): its view is recreated, its
-  MERGE table rebuilt from the log, a shared member's view recreated. Never a read of the source. AUTO CDC tables
-  don't do either yet: a new snapshot or a type change there needs that table restarted from the log.
+  MERGE table rebuilt from the log, a shared member's view recreated. Never a read of the source. An AUTO CDC
+  table's entry in its pipeline's list changes instead (its columns' SQL), and `auto_cdc_refresh(old, new)` names
+  it and its history for the update's full refresh; so does a move (its logs) or a new snapshot.
 - `auto_cdc_tables` writes the lists for `pipelines/auto_cdc_from_log.py`, at most 999 tables a pipeline (a pipeline
-  takes up to 1,000 tables, and its setup grows with its flows). A snapshot read in place adds a second flow that
-  streams its snapshot table (an AUTO CDC flow reads its source as a stream, so a batch view is refused), sequenced by
-  the snapshot's position in the change flow's type (`seq_type`).
+  takes up to 1,000 tables, and its setup grows with its flows). Each entry names its own logs (a moved table's, a
+  `Moved` source's both). A snapshot read in place adds a second flow that streams its snapshot table (an AUTO CDC
+  flow reads its source as a stream, so a batch view is refused), sequenced by the snapshot's position in the change
+  flow's type (`seq_type`), its columns cast to the change flow's (one it lacks: its default; session given).
+  A table with history gets `<table>_history` (SCD type 2) from the same events, a producer's replays left out
+  (`replays_s`: the same destination, idempotency key, key, operation and row within that many seconds). Drift is
+  recorded for AUTO CDC tables too, by `run` on the warehouse (from the log's start each round: they keep no
+  position there); they aren't checkpointed.
 - A snapshot read in place is a Delta table with the source's column names and types (`snapshot_table`): whatever
   took it, lfc-change-source `intake` or `qbc` made it one, so no cell reads files.
 - FlowThrough's runner (`flowthrough.step`) measures each table's rate from the log, routes it and moves it when its

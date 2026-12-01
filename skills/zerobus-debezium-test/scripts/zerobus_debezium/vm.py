@@ -1,12 +1,20 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
 the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
-remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far; --rounds 0, --phase 1 and 2, --mix and
---round-hook as the shell (zerobus_debezium.modes); APP, PLAN and the other silver modes still run through the shell.
+remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far (CockroachDB: pipeline too); --rounds
+0, --phase 1 and 2, --mix and --round-hook as the shell (zerobus_debezium.modes); APP and PLAN still run through the
+shell.
 CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
 changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
 a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
-the checkpoint too (zerobus_debezium.layout).
+the checkpoint too (zerobus_debezium.layout). CockroachDB with --silver pipeline (the shell's default): every table
+routed to AUTO CDC, kept by a serverless triggered pipeline a silver schema (lfc-log-silver's auto_cdc_from_log.py: SCD
+type 1 and 2, a restart's replays out of the history; drift recorded on the warehouse), one update of each a round, a
+table whose entry changed fully refreshed; no checkpoint (AUTO CDC keeps its own state)
+(zerobus_debezium.silver_pipeline). --placement <yaml> (composite, CockroachDB with Debezium Server, ROUNDS=5, no
+move): each group's servers, bronze (own: cdc_log_<table>, made at the first round and fed each round as a moved
+table's) and silver (pipeline: AUTO CDC, merge: MERGE) by placement.py's rule (layout.placed); the checkpoint takes
+the MERGEd tables only.
 
 Hosts and identities: --vm-ip (a VM over ssh) or --lima <instance> (Podman in a local Lima VM: no UC connection
 reaches it, so --snap files and --schema-via volume only; a caller's PIP_INDEX_URL goes to the datagen container,
@@ -16,9 +24,10 @@ the volume's _schema/. --sp-client-id with --sp-secret-file: someone else's serv
 file to the host, as the run's own; the principal kept at the end).
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
-        --silver merge \\
+        --silver merge|pipeline \\
         [--rounds 0|3|5] [--phase 1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
-        [--dbz-shards K] [--pipes K --split] [--round-hook module:function | --round-hook '<command>'] \\
+        [--dbz-shards K] [--pipes K --split] [--placement placements/<file>.yaml] \\
+        [--round-hook module:function | --round-hook '<command>'] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
         [--snap remote_query [--no-before]]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
@@ -125,7 +134,7 @@ from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium import (  # noqa: E402
-    audit, destination, engines, host_reads, kafka_connect, layout, modes, names, settings, source)
+    audit, destination, engines, host_reads, kafka_connect, layout, modes, names, settings, silver_pipeline, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -269,14 +278,17 @@ def refuse(s: settings.Settings) -> str:
         return f"vm: --snap {s.snap} reads through the UC connection: --schema-via connection"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
-    for ok, what in ((s.silver == "merge", "--silver merge"), (s.sink == "zerobus" or s.engine in KAFKA_ENGINES, "--sink zerobus (kafka: CockroachDB, YugabyteDB)"),
+    if s.silver in ("pipeline", "composite") and s.engine != "cockroachdb":
+        return f"vm: --silver {s.silver} on cockroachdb only so far ({s.engine}: --silver merge)"
+    if s.placement and s.sink != "zerobus":
+        return "vm: --placement with --sink zerobus only so far (its servers are Debezium Servers)"
+    for ok, what in ((s.silver in ("merge", "pipeline", "composite"), "--silver merge, pipeline or a --placement"), (s.sink == "zerobus" or s.engine in KAFKA_ENGINES, "--sink zerobus (kafka: CockroachDB, YugabyteDB)"),
                      (s.schema_via == "volume" if s.engine in SCHEMA_MODEL else
                       s.schema_via == "connection" or s.engine == "cockroachdb",
                       "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else
                       "--schema-via connection (volume: CockroachDB's, read on the host)"),
                      (s.rounds in ("0", "3", "5"), "--rounds 0|3|5"),
                      (s.pipes == 1 or s.split, "PIPES=K with SPLIT=1 (FlowThrough keeps a schema's state in one table)"),
-                     (not s.placement, "no PLACEMENT (composite)"),
                      (not s.app and s.plan == "none", "a model's tables (no APP, PLAN)")):
         if not ok:
             return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
@@ -373,6 +385,7 @@ class Vm:
         self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
         self.kafka = None   # SINK=kafka: the Kafka Connect worker (start_kafka)
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
+        self.pipes, self.pipe_lists = {}, {}   # SILVER=pipeline: {(source, shard): its id, its lists}
         from concurrent.futures import ThreadPoolExecutor
         self.bg, self.bg2, self.pending = ThreadPoolExecutor(1), ThreadPoolExecutor(1), None   # gold; the feeds
 
@@ -719,9 +732,11 @@ def start_producers(v: Vm, client_id: str) -> None:
         return start_kafka(v, client_id)
     if s.engine == "informix":
         informix_image(v)
-    for db, k, part in ((db, k, part) for db in v.dbs for k, part in layout.split(v.tables, s.dbz_shards).items()):
-        pk = "" if s.dbz_shards == 1 else f"-s{k}"   # DBZ_SHARDS: server k, the tables of shard k (layout)
-        name = n.producer(db.i, None if s.dbz_shards == 1 else k)
+    parts = layout.servers(s, v.tables)   # DBZ_SHARDS' shards or a placement's servers (layout)
+    one = s.dbz_shards == 1 and not s.placement
+    for db, k, part in ((db, k, part) for db in v.dbs for k, part in parts.items()):
+        pk = "" if one else f"-s{k}"   # server k, its tables
+        name = n.producer(db.i, None if one else k)
         tables, props = source_props(v, db, part, pk)
         props.update(engines.sink_properties(destination.endpoint(v.api), v.api.host, client_id, "@ZB_SECRET@",
                                              f"{s.catalog}.{n.schema}.cdc_log", max_record_bytes=10000000))
@@ -1200,6 +1215,11 @@ def silver_of(v: Vm, i: int, t: str | None = None) -> str:
     return destination.q(v.s.catalog, v.n.silver_schema(i, None if k == 1 else layout.shard_of(t, k)))
 
 
+def key_of(v: Vm, i: int, k: int) -> tuple:
+    """A silver pipeline's key: (source, shard; None without SPLIT)."""
+    return i, None if len(silver_parts(v)) == 1 else k
+
+
 def silver_parts(v: Vm) -> dict:
     """{shard: its tables} of silver (one shard but with PIPES=K and SPLIT=1), by the schema's names."""
     return layout.split([t["name"] for t in schema_tables(v)], layout.silver_shards(v.s))
@@ -1269,9 +1289,34 @@ def snapshots(v: Vm, i: int) -> dict:
 
 
 def policy(v: Vm, srcs: dict) -> Policy:
-    """Every table by MERGE, every keyed one's history kept: the shell's silver, through routing."""
+    """Every table by MERGE (SILVER=merge) or AUTO CDC (pipeline), every keyed one's history kept: the shell's
+    silver, through routing."""
     return Policy(shared_log=v.log_table, engine=v.s.engine, history="all",
-                  silver_chosen={t: "merge_round" for t in srcs})
+                  silver_chosen={t: "auto_cdc" if piped(v, t) else "merge_round" for t in srcs})
+
+
+def piped(v: Vm, t: str) -> bool:
+    """t kept by AUTO CDC in a pipeline: every table with SILVER=pipeline, its group's choice with a placement."""
+    if v.s.silver == "composite":
+        return layout.placed(v.s.placement, v.tables).get(t, {}).get("silver") == "pipeline"
+    return v.s.silver == "pipeline"
+
+
+def own_logs(v: Vm) -> None:
+    """A placement's own bronze: each such table's events in cdc_log_<table>, from the log's beginning, made at its
+    first round (one statement), which its change source reads from then on (feed_moved copies the next ones)."""
+    if v.s.silver != "composite":
+        return
+    for t, r in layout.placed(v.s.placement, v.tables).items():
+        if r["bronze"] == "own" and t not in v.moved:
+            v.moved[t] = own_log(v, t)
+
+
+def own_log(v: Vm, t: str) -> str:
+    """cdc_log_<t>: the log's events of t so far (a move's, or a placement's own bronze); its name."""
+    fq = f"{v.T}.cdc_log_{t}"
+    v.wh.sql(f"CREATE TABLE {fq} AS SELECT * FROM {v.log_table} WHERE substring_index(destination, '.', -1) = '{t}'")
+    return fq
 
 
 def upto(v: Vm, i: int) -> Position:
@@ -1319,8 +1364,9 @@ def union_views(v: Vm) -> None:
     keyed = {t["name"] for t in schema_tables(v) if any(c.get("primary_key") for c in t["columns"])}
     for t, cs in cols.items():
         names = ", ".join(f"`{c}`" for c, _ in cs)
-        for name, frm, more in [(t, t, "")] + ([(f"{t}{v.hs}", f"{t}_history", ", __START_AT, __END_AT")]
-                                              if t in keyed else []):
+        when = (", __START_AT.v AS __START_AT, __END_AT.v AS __END_AT" if piped(v, t)   # AUTO CDC's: (v, o)
+                else ", __START_AT, __END_AT")   # as MERGE's history has them: the position
+        for name, frm, more in [(t, t, "")] + ([(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed else []):
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]
             v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
@@ -1336,7 +1382,9 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     settle(v)
     t0 = time.time()
     try:
+        own_logs(v)   # a placement's own bronze, before the round's copy into it
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
+        todo = {}   # SILVER=pipeline: {(source, shard): (pipeline id, tables to fully refresh)}
         feed_moved(v, tos)
         for db in v.dbs:
             every, to, first = sources(v, db.i), tos[db.i], db.i not in v.last_to
@@ -1353,10 +1401,19 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                     prev = flowthrough.load(v.wh, sch)
                     keyed = {t: silver.keyed(srcs[t]) for t in mine}   # a keyless one by its whole row (--before)
                     silver.build(v.wh, {t: silver.Table(x, "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
-                                        for t, x in keyed.items() if x.keys}, sch, to)
+                                        for t, x in keyed.items() if x.keys and   # an AUTO CDC one: its pipeline's
+                                        (not piped(v, t) or getattr(x, "whole_row", False))}, sch, to)
+                if ran["auto_cdc"] or key_of(v, db.i, k) in v.pipes:   # its pipeline on the lists now, what it refreshes
+                    key = key_of(v, db.i, k)
+                    todo[key] = silver_pipeline.keep(v, key, sch.replace("`", "").split(".", 1)[1], ran["auto_cdc"],
+                                                     mine)
                 return ran
             v.ran = shards(v, part)
             v.last_to[db.i] = to
+        if todo:
+            st, err = silver_pipeline.run(v, todo, v.s.silver_wait)
+            if st != "COMPLETED":
+                return st, err
         union_views(v)
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
@@ -1538,7 +1595,8 @@ def history(v: Vm, t: str) -> None:
     if t not in v.keyed:
         return
     name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
-    if v.s.snap not in settings.REPLAY_SNAPS or v.s.before:   # with before images, each key's version at T is the row before
+    if v.s.snap not in settings.REPLAY_SNAPS or v.s.before and v.s.silver == "merge":   # with before images (MERGE's
+        # history), each key's version at T is the row before (AUTO CDC's history takes the read's rows as the versions at T)
         each(v, name, what, cmp_hist, t, f"{t}{v.hs}")   # its first change after T (lfc_log_silver history)
         return
     for db in v.dbs:   # observed, not claimed: the versions at T can differ by the limit; history-current-* is claimed
@@ -1702,9 +1760,7 @@ def move(v: Vm) -> None:
     mv = v.s.move_table or v.nodedup
     fq = f"{v.T}.cdc_log_{mv}"
     try:
-        v.wh.sql(f"CREATE TABLE {fq} AS SELECT * FROM {v.log_table} WHERE substring_index(destination, '.', -1) = "
-                 f"'{mv}'")
-        v.moved[mv] = fq
+        v.moved[mv] = own_log(v, mv)
     except (RuntimeError, OSError) as x:
         v.claim(f"move-{mv}", False, f"the table's own log not made: {str(x)[:200]}")
         return
@@ -1730,9 +1786,16 @@ def checkpoint(v: Vm) -> None:
     """Round 5's end: every keyed table (a keyless one too with --before: keyed by its whole row) checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
     a DEEP CLONE of each silver table, from silver, never the source) and the log trimmed up to it; one more change
     (round 6); the checks; then every table built again from its checkpoint and the log after it."""
+    if v.s.silver == "pipeline":
+        v.observe("checkpoint-5", "not taken: AUTO CDC tables keep their own state in their pipeline "
+                                  "(lfc_log_silver checkpoints the tables it MERGEs)")
+        return
     settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
-    srcs1 = sources(v, 1)   # the tables flowthrough.checkpoint takes: a key, or keyed by the whole row
-    keyed = [t for t in v.tables if t in v.keyed or silver.keyed(srcs1[t]).keys]
+    srcs1 = sources(v, 1)   # the tables flowthrough.checkpoint takes: a key, or keyed by the whole row; MERGEd
+    keyed = [t for t in v.tables if (t in v.keyed or silver.keyed(srcs1[t]).keys) and not piped(v, t)]
+    if len(keyed) < len([t for t in v.tables if t in v.keyed]):
+        v.observe("checkpoint-auto-cdc", "not taken of the AUTO CDC tables (their pipeline keeps their state): "
+                                         + " ".join(t for t in v.tables if piped(v, t)))
     left, made, trimmed = 0, 0, 0
     try:
         for db in v.dbs:
@@ -1912,7 +1975,8 @@ def cleanup(v: Vm) -> None:
                     f"|| true").strip()
     except (RuntimeError, OSError) as x:
         v.log(f"cleanup on the VM: {x}")
-    for what, fn in (("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
+    for what, fn in (("pipelines", lambda: v.s.silver in ("pipeline", "composite") and silver_pipeline.cleanup(v)),
+                     ("principal", lambda: v.sp_id and destination.delete_principal(v.api, v.sp_id)),
                      ("query-based pipelines", lambda: [pipeline.delete(v.api, p) for p in v.qbc]),
                      ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
@@ -1956,13 +2020,20 @@ def report(v: Vm) -> str:
              f"- Debezium: {s.dbz_image}, {feed}"
              + (f"; {s.dbz_shards} servers a source (the tables of crc32(name) % {s.dbz_shards})"
                 if s.dbz_shards > 1 else ""),
-             "- Silver: lfc_log_silver FlowThrough rounds, MERGE on the SQL warehouse (a schema a source"
+             "- Silver: lfc_log_silver FlowThrough rounds, "
+             + ("AUTO CDC in a serverless pipeline a schema (SCD type 1 and 2), drift recorded on the SQL warehouse"
+                if s.silver == "pipeline" else
+                f"by placement {os.path.basename(s.placement or '')}: AUTO CDC in a pipeline a schema for its pipeline "
+                f"groups ({' '.join(t for t in v.tables if piped(v, t)) or 'none'}), MERGE on the SQL warehouse for "
+                "the rest, own bronze cdc_log_<table> for its own groups" if s.silver == "composite" else
+                "MERGE on the SQL warehouse") + " (a schema a source"
              + (f", split over {s.pipes} by crc32(name) % {s.pipes}, each its own step at once" if s.split else "")
              + ", views with _source in the run's schema)" + (
                  "; none (--phase 1: bronze only)" if s.phase == 1 else
                  "; no changes (--rounds 0): every table at T, then a round with nothing new" if s.rounds == "0" else
                  "; rounds 1 and 2 (--phase 2: no gold)" if s.phase == 2 else
-                 "; round 5 ends with a checkpoint and a trim of the log" if s.rounds == "5" else
+                 "; round 5 ends with a checkpoint and a trim of the log" if s.rounds == "5" and
+                 s.silver != "pipeline" else
                  f"; {s.rounds} rounds"),
              "", f"Created in Databricks ({'kept, --keep' if s.keep else 'removed at the end of the run'}):",
              *v.links, "", "| Claim | Result | Observation |", "|---|---|---|", *v.results]

@@ -1,0 +1,14 @@
+# A composite placement for MODEL=shop (placement.py; python -m zerobus_debezium.vm --placement): customers on its
+# own producer, its own bronze (cdc_log_customers) and the AUTO CDC pipeline; orders on another producer, the shared
+# log and MERGE.
+groups:
+  - name: busy
+    tables: [customers]
+    producer: {servers: 1}
+    bronze: own
+    silver: {mode: pipeline}
+  - name: quiet
+    match: ".*"
+    producer: {servers: 1}
+    bronze: shared
+    silver: {mode: merge}
