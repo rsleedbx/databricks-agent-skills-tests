@@ -72,7 +72,7 @@ METHODS = {m.name: m for m in (
                "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET, no AS OF", exact=f"EXPORT ... {_AOST}",
                                    exact_status="tested", exact_ran=f"{_SHELL}, {_VM}"),
                "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
-                                  exact_ran=_SHELL),
+                                  exact_ran=f"{_SHELL}, {_VM}"),
                "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", f"{_SHELL}, {_VM}"),
                "mysql": Cell("to_build", "SELECT ... INTO OUTFILE a table at a time, after the binlog position",
                              exact=_MYSQL, exact_status="tested", exact_ran=_SHELL),
