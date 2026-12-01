@@ -51,3 +51,7 @@ targets:
           schedule:
             quartz_cron_expression: "0 */15 * * * ?"
             timezone_id: UTC
+  test:   # fanin_test.py's: development, its own state a fan-in, so runs side by side don't share one job
+    mode: development
+    workspace:
+      root_path: ~/.bundle/${bundle.name}/test/${var.pipeline_name}

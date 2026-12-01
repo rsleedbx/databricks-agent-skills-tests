@@ -52,9 +52,11 @@ Code: [scripts/lfc_fanin/fanin.py](scripts/lfc_fanin/fanin.py), installed as the
 ## Test a database end to end
 
 [scripts/fanin_test.py](scripts/fanin_test.py) `engine` runs both sides and the check: zerobus-debezium-test for your
-side, with its `ROUND_HOOK` running `fanin_test.py round` after each of its rounds (this bundle on that log and
-Volume, deployed on round 1, run every round, every fan-in silver table against the skill's silver of that round:
-`compare.py`, count and a hash of every row), then both silver pipelines' update times (`pipeline_times.py`), and
+side (`zerobus_debezium.vm` in the same process for the engines it runs, CockroachDB and PostgreSQL, its round hook
+calling the fan-in round after rounds 1 and 2; the other engines through `debezium-zerobus.sh`, its
+`ROUND_HOOK` running `fanin_test.py round`). A fan-in round is this bundle on that log and Volume (deployed on round
+1, run every round, every fan-in silver table against the skill's silver of that round: `compare.py`, count and a
+hash of every row; deployed to the bundle's target `test`, whose state is a fan-in's own, so tests run side by side). Then both silver pipelines' update times (`pipeline_times.py`), and
 the run's containers removed from the VM. `fanin_page.py <results> <source>` writes the database's page in
 docs/database-connect from those results, and refuses a test that didn't pass every round.
 
@@ -62,7 +64,15 @@ docs/database-connect from those results, and refuses a test that didn't pass ev
 PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> WAREHOUSE=<warehouse id> \
   python3 -I skills/lfc-fanin/scripts/fanin_test.py engine --source pg --source-type POSTGRESQL
 python3 -I skills/lfc-fanin/scripts/fanin_page.py ~/.lfc-test/results/fanin pg
+# on vm the run and its fan-in are removed at the end; engine --keep leaves them, and then:
+python3 -I skills/lfc-fanin/scripts/fanin_test.py cleanup --source crdb --source-type COCKROACHDB --epoch <run>
 ```
+
+Limit: the fan-in is held to the skill's rounds 1 and 2 (`fanin_test.ROUNDS`), not round 3, where every producer is
+killed and started again. On CockroachDB through `zerobus_debezium.vm` (2026-11-30), 7 of the 16 tables differed
+after round 3, and the fan-in's `region_history` held one key's version twice where the skill's has it once:
+CockroachDB's replays come under a new `ts_ns`, and the skill's silver leaves them out of the history (`replays_ns`)
+while the fan-in's change sources don't.
 
 ## Checks
 

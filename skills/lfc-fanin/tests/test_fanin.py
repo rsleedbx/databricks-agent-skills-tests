@@ -79,6 +79,8 @@ class Page(unittest.TestCase):
             self.assertIn("all 2 tables (1 tables and their `_history`) equal to the skill's, every round", text)
             self.assertIn("| 2 | 190 (120) | 185 (118) | 300 |", text)
             self.assertIn("engine --source pg --source-type POSTGRESQL", text)
+            self.assertIn("zerobus_debezium.vm", text)   # your side: vm runs PostgreSQL
+            self.assertIn("--engine postgres --silver merge --model tpch --keep --snap remote_query", text)
             w("pg-rounds.jsonl", json.dumps(r(1, 2)) + "\n" + json.dumps(r(2, 1)) + "\n")   # round 2 differs
             with self.assertRaises(SystemExit):
                 fanin_page.page(d, "pg")
@@ -107,6 +109,50 @@ class Harness(unittest.TestCase):
         self.assertFalse(fanin_test.round_passed({**ok, "compare": {"tables": 16, "equal": 15}}))
         self.assertFalse(fanin_test.round_passed({**ok, "fanin_job": "INTERNAL_ERROR FAILED"}))
         self.assertFalse(fanin_test.round_passed({**ok, "compare": {"tables": 0, "equal": 0}}))
+
+    def test_vm_engines_through_vm_the_rest_through_the_shell(self):
+        from pathlib import Path
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        skills = Path(HERE).parent.parent
+        self.assertEqual((fanin_test.vm_engine("crdb", skills), fanin_test.vm_engine("pg", skills)),
+                         ("cockroachdb", "postgres"))
+        for src in ("informix", "mysql", "mssql", "oracle", "db2"):   # vm runs all but db2, but the fan-in isn't checked there yet
+            self.assertEqual(fanin_test.vm_engine(src, skills), "", src)
+        env = {"PROFILE": "p", "CATALOG": "c", "VM_IP": "203.0.113.10", "WAREHOUSE": "w"}
+        old = dict(os.environ)
+        os.environ.update(env)
+        os.environ.pop("SSH_KEY", None)
+        try:
+            pg, crdb = (fanin_test.vm_args(e, Path("/tmp/o.md")) for e in ("postgres", "cockroachdb"))
+            kept, noout = fanin_test.vm_args("cockroachdb", None, keep=True), fanin_test.vm_args("cockroachdb", None)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertNotIn("--keep", crdb)   # vm removes its run at the end; --keep leaves it
+        self.assertIn("--keep", kept)
+        self.assertNotIn("--out", noout)
+        self.assertEqual(crdb[crdb.index("--model") + 1], "tpch")
+        self.assertNotIn("--snap", crdb)
+        self.assertEqual(pg[pg.index("--snap") + 1], "remote_query")
+        from zerobus_debezium import settings, vm
+        self.assertEqual(vm.refuse(settings.parse(pg)), "")   # vm runs what this test asks for
+        self.assertEqual(vm.refuse(settings.parse(crdb)), "")
+
+    def test_a_round_that_raised_is_a_failed_round(self):
+        import json
+        import tempfile
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("FANIN_RESULTS")
+            os.environ["FANIN_RESULTS"] = d
+            try:
+                fanin_test.record("crdb", {"round": 3, "fanin_job": "raised RuntimeError: x", "compare": {"tables": 0, "equal": 0}})
+            finally:
+                os.environ.pop("FANIN_RESULTS") if old is None else os.environ.__setitem__("FANIN_RESULTS", old)
+            r = json.loads(open(os.path.join(d, "crdb-rounds.jsonl")).read())
+        self.assertFalse(fanin_test.round_passed(r))
 
 
 

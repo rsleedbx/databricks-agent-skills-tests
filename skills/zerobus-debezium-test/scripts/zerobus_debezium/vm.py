@@ -225,7 +225,7 @@ def refuse(s: settings.Settings) -> str:
                      (s.dbz_shards == 1 and not s.placement, "one Debezium Server per source"),
                      (not s.app and not s.mix and s.plan == "none", "a model's tables (no APP, MIX, PLAN)"),
                      (s.vm_ip and not s.lima, "--vm-ip (a VM; Lima's laptop can't be reached from serverless)"),
-                     (not s.sp_client_id, "a principal of the run's own"), (not s.round_hook, "no ROUND_HOOK")):
+                     (not s.sp_client_id, "a principal of the run's own"), (not s.round_hook, "no --round-hook command (a caller passes main a round_hook function)")):
         if not ok:
             return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
     return ""
@@ -1010,6 +1010,7 @@ def trace(v: Vm, step: str) -> None:
         put += [(f"_schema/sources/{v.destp[db.i]}/schema.yaml", f"schema-{db.i}.yaml") for db in v.dbs]
         for to, frm in put:
             v.upload(f"{v.vol}/{to}", open(v.file(frm), "rb").read())
+        v.api.mkdir(f"{v.vol}/_schema/tables")   # there before a table evolves, as the shell makes it (a reader lists it)
         for f in CODE:
             v.upload(f"{v.vol}/_pipeline/{step}/{os.path.basename(os.path.dirname(f))}/{os.path.basename(f)}",
                      open(f, "rb").read())
@@ -1383,8 +1384,27 @@ def silver_rounds(v: Vm) -> None:
     for name, fn in steps:
         with round_trace(v, name):
             fn(v)
+            if name in HOOKED:
+                hook(v, int(name[-1]))
     with round_trace(v, "end"):
         settle(v)   # the last gold check
+
+
+HOOKED = ("round-1", "round-2", "round-3")   # the shell's ROUND_HOOK rounds
+
+
+def hook(v: Vm, n: int) -> None:
+    """main's round_hook after round n's checks, while the source and Debezium still run: another reader of the same
+    log and Volume (lfc-fanin's fanin_test.py runs its bundle there), called with (round, catalog, run schema). What
+    it returns, or raises, is recorded (round-hook-<n>), not a claim of this test."""
+    fn = getattr(v, "round_hook", None)
+    if not fn:
+        return
+    try:
+        got = f"returned {fn(n, v.s.catalog, v.n.schema)!r}"
+    except Exception as x:  # noqa: BLE001 -- the hook's failure is its own; the run goes on
+        got = f"raised {type(x).__name__}: {x}"
+    v.observe(f"round-hook-{n}", f"{getattr(fn, '__name__', 'round_hook')} {got[:300]}")
 
 
 def round_trace(v: Vm, name: str):
@@ -1658,11 +1678,12 @@ def cleanup(v: Vm) -> None:
         for x in v.links:
             v.log(x)
         return
-    n, P = v.n, v.P
+    n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"
     try:
         v.go(f"{P} rm -f --ignore {' '.join(v.producers)} {n.source} {n.client} >/dev/null 2>&1; "
-             f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {shlex.quote(v.rd)}; true")
+             f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
+             f"true")   # a producer's data/ is its container user's: sudo where azureuser can't
         mine = "|".join([n.source, n.client, *v.producers])   # the client: Db2's and Informix's sq.py
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()
@@ -1756,7 +1777,8 @@ def leftovers(v: Vm) -> None:
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, round_hook=None) -> int:
+    """round_hook: a function (round, catalog, run schema) called after rounds 1 to 3 (hook)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     epoch = None
     if "--cleanup" in argv:   # --cleanup <epoch>: remove what that run left (a run stopped without its cleanup)
@@ -1780,6 +1802,7 @@ def main(argv: list[str] | None = None) -> int:
     work = tempfile.mkdtemp(prefix="dbz-vm-")
     os.chmod(work, 0o700)
     v = Vm(s, n, source.vm_run(s), api, wh, work, me)
+    v.round_hook = round_hook
     if epoch:
         leftovers(v)
         cleanup(v)

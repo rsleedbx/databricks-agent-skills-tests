@@ -23,6 +23,23 @@ def header(md: str, key: str) -> str:
     return re.sub(r" ?\(sha256:[0-9a-f]+\)", "", m.group(1)).strip() if m else ""
 
 
+def your_side(src: str) -> tuple[str, str]:
+    """How the page says to run your side: zerobus_debezium.vm where it runs the engine (fanin_test.py's choice),
+    else debezium-zerobus.sh. (what keeps the run, the command)."""
+    from pathlib import Path
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # python -I leaves the script's folder out
+    import fanin_test
+    skills = Path(__file__).resolve().parent.parent.parent
+    eng = fanin_test.vm_engine(src, skills)
+    if not eng:
+        return "`KEEP=1`", (f"PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE={src} MODEL=tpch NSRC=1 "
+                            "PHASE=2 KEEP=1 \\\n  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh")
+    snap = " --snap remote_query" if eng == "postgres" else ""
+    return "`--keep`", ("cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> "
+                        f"\\\n  --catalog <catalog> --vm-ip <vm-ip> --engine {eng} --silver merge --model tpch --keep{snap}")
+
+
 def page(res: str, src: str) -> tuple[str, str]:
     folder, name, st = ENGINES[src]
     skill = json.load(open(os.path.join(res, f"{src}-skill.json")))
@@ -38,6 +55,13 @@ def page(res: str, src: str) -> tuple[str, str]:
     cell = lambda u: f"{u['total_s']} ({u['running_s']})" if u else "-"   # noqa: E731
     rows = "\n".join(f"| {r['round']} | {cell(sk[i] if i < len(sk) else None)} | {cell(fa[i] if i < len(fa) else None)} | "
                      f"{r['job_s']} |" for i, r in enumerate(rounds))
+    if sk or fa:   # a silver pipeline's updates (the shell's; zerobus_debezium.vm's silver is MERGE, no pipeline)
+        rows = ("Silver update times, the skill's pipeline and the fan-in's (the same pipeline code; seconds, of which "
+                "its flows ran):\n\n| Round | zerobus-debezium-test's silver | The fan-in's silver | The fan-in's job, "
+                "all of it |\n|---|---|---|---|\n" + rows)
+    else:
+        rows = ("The fan-in's job, all of it, each round (seconds): "
+                + ", ".join(f"round {r['round']} {r['job_s']}" for r in rounds) + ".")
     date = header(md, "Date (UTC)")
     raw = header(md, "Source")
     ver = re.search(r"\d+\.\d+(?:\.\d+)*", raw.replace(name, "", 1))
@@ -45,6 +69,7 @@ def page(res: str, src: str) -> tuple[str, str]:
     source = f"{name} {ver.group(0) if ver else ''}".strip() + (f" ({img.group(1)})" if img else "")
     dbz = header(md, "Debezium").split(",")[0]
     base_n = cmp_["tables"] // 2   # each table and its _history
+    side = your_side(src)
     text = f"""# {name}: create an ingestion pipeline with Debezium through Zerobus
 
 You run Debezium Server next to {name}; its Zerobus sink writes every change into one append-only change log in
@@ -58,14 +83,10 @@ workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001 ({bas
 
 | Step | Result |
 |---|---|
-| Your side: snapshot, Debezium, Zerobus, the change log | {skill['skill_pass']} checks passed, none failed (zerobus-debezium-test, its silver equal to the source after two rounds) |
+| Your side: snapshot, Debezium, Zerobus, the change log | {skill['skill_pass']} checks passed, none failed (zerobus-debezium-test, its silver equal to the source after each round) |
 | The fan-in bundle: `bundle deploy`, then `bundle run fanin_job` after each round | the view `cdc_log` over your log and the silver pipeline |
 | The fan-in's silver, after each round | all {cmp_['tables']} tables ({base_n} tables and their `_history`) equal to the skill's, every round (row count and a hash of every row) |
 
-Silver update times, the skill's pipeline and the fan-in's (the same pipeline code; seconds, of which its flows ran):
-
-| Round | zerobus-debezium-test's silver | The fan-in's silver | The fan-in's job, all of it |
-|---|---|---|---|
 {rows}
 
 Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills/lfc-fanin/scripts/fanin_test.py)
@@ -74,11 +95,10 @@ Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills
 ## Your side: {name}, Debezium, Zerobus
 
 The skill [zerobus-debezium-test](../../../skills/zerobus-debezium-test/SKILL.md) sets it up and checks it. The
-fan-in needs the change log and the snapshot Volume it leaves with `KEEP=1`:
+fan-in needs the change log and the snapshot Volume it leaves with {side[0]}:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE={src} MODEL=tpch NSRC=1 PHASE=2 KEEP=1 \\
-  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh
+{side[1]}
 # prints the run's schema: the change log <catalog>.<run schema>.cdc_log, the Volume /Volumes/<catalog>/<run schema>/snapshot
 ```
 
@@ -97,7 +117,7 @@ It creates, in `<catalog>.<fan-in schema>`: a view `cdc_log` over your log, the 
 table per source table, SCD type 1, and `<table>_history`, SCD type 2; `schema_drift` records values that didn't
 fit), and `_fanin`. Running it again changes nothing it made, and runs one silver update.
 """
-    return folder, text.replace("{rows}", rows)
+    return folder, text
 
 
 if __name__ == "__main__":
