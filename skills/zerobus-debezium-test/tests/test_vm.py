@@ -316,6 +316,7 @@ class Cleanup(unittest.TestCase):
         self.assertIn(f"rm -f --ignore p1 {n.source} {n.client} ", cmds[0])
         self.assertIn(f"network rm {n.network}", cmds[0])
         self.assertIn(n.client, cmds[1])
+        self.assertIn("rm -rf -- /h 2>/dev/null || sudo -n rm -rf -- /h", cmds[0])   # a producer's data/ isn't ours
 
 class FeedMoved(unittest.TestCase):
     def test_copies_what_it_lacks_up_to_the_rounds_position(self):   # review: no event lost to a late landing

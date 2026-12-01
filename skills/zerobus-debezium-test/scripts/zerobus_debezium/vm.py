@@ -1678,11 +1678,12 @@ def cleanup(v: Vm) -> None:
         for x in v.links:
             v.log(x)
         return
-    n, P = v.n, v.P
+    n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"
     try:
         v.go(f"{P} rm -f --ignore {' '.join(v.producers)} {n.source} {n.client} >/dev/null 2>&1; "
-             f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {shlex.quote(v.rd)}; true")
+             f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
+             f"true")   # a producer's data/ is its container user's: sudo where azureuser can't
         mine = "|".join([n.source, n.client, *v.producers])   # the client: Db2's and Informix's sq.py
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()
