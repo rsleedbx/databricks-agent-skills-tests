@@ -76,6 +76,8 @@ MySQL runs through it as PostgreSQL does (`--engine mysql --snap remote_query`),
 
 SQL Server also runs through `python -m zerobus_debezium.vm --engine sqlserver --silver merge --snap remote_query` (ROUNDS=3): the schema and the snapshot through a SQLSERVER connection, the events ordered by `source.change_lsn`, and CDC's update and delete rows as the before images.
 
+YugabyteDB runs through it too: `--engine yugabytedb --silver merge --snap remote_query --sink zerobus`. That is Debezium Server's PostgreSQL connector on the YugabyteDB slot, in place of the shell's Kafka Connect route: [references/yugabytedb.md](references/yugabytedb.md#debezium-server-through-zerobus_debeziumvm).
+
 A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.main(argv, round_hook=f)` calls `f(round, catalog, run schema)` after rounds 1 to 3, while the source and Debezium still run, and records what it returns as `round-hook-<n>` (lfc-fanin's `fanin_test.py` runs its bundle there). The shell's `ROUND_HOOK` command does the same for the other engines.
 
 ### Many sources and models at once: `matrix.sh`

@@ -1,8 +1,8 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server and Oracle (--snap remote_query) and
-Informix
-(--snap files, ROUNDS=3) with SILVER=merge so far; the other engines and modes still run through the shell.
+the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
+remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far; the other engines and modes still run
+through the shell.
 
     python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge \\
@@ -61,6 +61,12 @@ source in FREEPDB1, names in upper case, LogMiner with every column logged (its 
 by SCN and redo record (scn_rs, compared as text); the schema and each table's rows through an ORACLE connection on
 the PDB as LogMiner's common user, C##DBZUSER; its LFC_AUDIT table the history check's truth.
 
+YugabyteDB (--snap remote_query --sink zerobus): PostgreSQL's route on YSQL (port 5433, --secure), with Debezium
+Server's PostgreSQL connector, not Yugabyte's on Kafka Connect (the shell's SINK=kafka): every table REPLICA IDENTITY
+FULL (pgoutput refuses YugabyteDB's default, CHANGE), and pg_current_wal_lsn(), which YSQL lacks and the connector
+reads at its start, from a function of the run's own (engines.YB_SHIM) ahead of pg_catalog on the connector's
+search_path. T is the slot's hybrid time, the events ordered by ts_ns, as CockroachDB's.
+
 Gold's refresh runs in the background and is checked before the next round changes silver; each round records
 timing-<round> (silver's seconds, the refresh's, the wait). --trace (needs mlflow-tracing): a trace a round in the
 workspace's MLflow experiment /Users/<me>/zerobus-debezium-vm, session [engine, run-<epoch>, round], each step a span,
@@ -104,9 +110,11 @@ from zerobus_debezium import audit, destination, engines, names, settings, sourc
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
 SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix", "mysql": "mysql",
-        "sqlserver": "mssql", "oracle": "oracle", "db2": "db2"}   # model-sql.py's dialect
+        "sqlserver": "mssql", "oracle": "oracle", "db2": "db2",
+        "yugabytedb": "pg"}   # model-sql.py's dialect
 LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix", "mysql": "MySQL",
-         "sqlserver": "SQL Server", "oracle": "Oracle", "db2": "Db2"}
+         "sqlserver": "SQL Server", "oracle": "Oracle", "db2": "Db2",
+         "yugabytedb": "YugabyteDB"}
 # how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT; Oracle:
 # ddl.py's names unquoted, kept in upper case)
 QUOTE = {"informix": "", "mysql": "`", "oracle": "", "db2": ""}
@@ -115,7 +123,8 @@ UPPER = ("oracle", "db2")   # the engines that keep a model's unquoted names in 
 # Debezium Server's login per engine (CockroachDB's is set in start_producers): user, port; the password from src.pw;
 # the UC connection's user too (MySQL's root)
 LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088), "sqlserver": ("sa", 1433),
-         "oracle": ("c##dbzuser", 1521), "db2": ("db2inst1", 50000)}   # Oracle's: LogMiner's common user, which reads every source
+         "oracle": ("c##dbzuser", 1521),   # Oracle's: LogMiner's common user, which reads every source
+         "db2": ("db2inst1", 50000), "yugabytedb": ("yugabyte", 5433)}
 CONN_TYPE = {"mysql": "MYSQL", "sqlserver": "SQLSERVER", "oracle": "ORACLE"}   # the UC connection's type, else POSTGRESQL
 # the schema query's filter and data_type per engine: CockroachDB's hidden rowid; SQL Server's CDC table in dbo, and
 # its type names as PostgreSQL's (FETCH's CASE)
@@ -222,7 +231,7 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine in ("postgres", "mysql", "sqlserver", "oracle") and s.snap != "remote_query":
+    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap != "remote_query":
         return f"vm: {s.engine} with --snap remote_query only so far (files and object_store: CockroachDB's EXPORT)"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
@@ -626,7 +635,8 @@ def start_producers(v: Vm, client_id: str) -> None:
                     "owner": db.schema}
         else:
             user, port = LOGIN[s.engine]
-            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@"}
+            conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@",
+                    **({"sslmode": "require"} if s.engine == "yugabytedb" else {})}   # YugabyteDB runs --secure
         tables = e.include(db.schema, v.tables, db.database)   # Informix: database.owner.table
         props = e.source_properties(conn, "/debezium/data", f"{pre}{db.i}-zerobus", heartbeat_ms=None,
                                     tables=tables, topic_prefix=f"{pre}{db.i}")
@@ -1739,6 +1749,8 @@ def report(v: Vm) -> str:
             else "SQL Server connector, CDC change tables (SQL Server Agent's capture job)" if s.engine == "sqlserver"
             else "Oracle connector, LogMiner (online catalog), every column logged" if s.engine == "oracle"
             else "Db2 connector, ASN capture (SQL Replication), a schema a source in LFCDB" if s.engine == "db2"
+            else "PostgreSQL connector, pgoutput, a YugabyteDB slot a source, every table REPLICA IDENTITY FULL, "
+                 f"pg_current_wal_lsn() from schema {engines.YB_SHIM}" if s.engine == "yugabytedb"
             else f"PostgreSQL connector, pgoutput, a slot a source"
                  f"{', every table REPLICA IDENTITY FULL' if s.before else ''}")
     lines = [f"# zerobus_debezium.vm run {v.n.epoch} ({lab})", "",

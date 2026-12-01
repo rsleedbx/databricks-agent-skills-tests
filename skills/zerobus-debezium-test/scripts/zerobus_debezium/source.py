@@ -87,11 +87,17 @@ BOXES = {
                     fill="fill.py pg {db} --host postgres --port 5432 --user postgres --database {db} "
                          "--password-file /pw",
                     pip="psycopg psycopg-binary"),
-    # --secure: TLS (yugabyted makes the certificates) and the yugabyte user's password; src.pgenv for its clients
-    "yugabytedb": Box("yugabytedb", "echo $P > {rd}/src.pw && echo YSQL_PASSWORD=$P > {rd}/src.env "
+    # --secure: TLS (yugabyted makes the certificates) and the yugabyte user's password; src.pgenv for its clients.
+    # The password isn't YSQL_PASSWORD: with --secure, yugabyted 2026.1.2 sets it by logging in with it, which fails,
+    # and stops. It makes one of its own (yugabyted_credentials.txt); ready logs in with that once and sets the run's
+    # (on stdin: no command line holds it)
+    "yugabytedb": Box("yugabytedb", "echo $P > {rd}/src.pw && : > {rd}/src.env "
                                     "&& printf 'PGPASSWORD=%s\\nPGSSLMODE=require\\n' $P > {rd}/src.pgenv",
                       args="bin/yugabyted start --background=false --secure --advertise_address=yugabytedb",
-                      ready=("exec", "bin/ysqlsh -h yugabytedb -U yugabyte -c 'SELECT 1'",
+                      ready=("exec", "sh -c 'Y=\"bin/ysqlsh -h yugabytedb -U yugabyte -q -v ON_ERROR_STOP=1\"; "
+                                     "$Y -c \"SELECT 1\" >/dev/null 2>&1 || printf \"ALTER ROLE yugabyte PASSWORD "
+                                     "\\047%s\\047;\\n\" \"$PGPASSWORD\" | PGPASSWORD=$(sed -n \"s/^Password: //p\" "
+                                     "var/data/yugabyted_credentials.txt | head -1) $Y'",
                              "--env-file {rd}/src.pgenv "),
                       fill="fill.py pg {db} --host yugabytedb --port 5433 --user yugabyte --database {db} "
                            "--password-file /pw", pip="psycopg psycopg-binary"),

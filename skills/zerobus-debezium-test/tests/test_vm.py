@@ -44,9 +44,18 @@ class Refuse(unittest.TestCase):
         self.assertIn("remote_query only", vm.refuse(parse("--engine", "oracle", "--silver", "merge")))
         self.assertEqual(parse("--engine", "oracle").schema_via, "volume")   # the shell's: the model
 
+    def test_yugabytedb_with_remote_query_and_zerobus_runs(self):
+        yb = ("--engine", "yugabytedb", "--silver", "merge", "--snap", "remote_query")
+        self.assertEqual(vm.refuse(parse(*yb, "--sink", "zerobus")), "")
+        self.assertIn("--sink zerobus", vm.refuse(parse(*yb)))   # the shell's default for it: Kafka Connect
+        self.assertIn("--sink zerobus", settings.check(parse("--engine", "yugabytedb", "--before")))   # the shell's too
+        self.assertEqual(settings.check(parse("--engine", "yugabytedb")), "")   # its Kafka route as it was
+        self.assertIn("remote_query only", vm.refuse(parse(*yb[:4], "--sink", "zerobus")))   # no EXPORT on YSQL
+        self.assertTrue(parse(*yb).before)
+
     def test_other_engines_and_modes_go_to_the_shell(self):
-        self.assertIn("only so far (yugabytedb: debezium-zerobus.sh)",
-                      vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge")))
+        self.assertIn("--sink zerobus only so far", vm.refuse(parse(
+            "--engine", "postgres", "--silver", "merge", "--snap", "remote_query", "--sink", "kafka")))
         self.assertIn("--silver merge", vm.refuse(parse("--engine", "cockroachdb")))
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
 
@@ -572,7 +581,7 @@ class ObjectStore(unittest.TestCase):
         rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(settings.check(parse(*rq)), "")
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "postgres")), "")
-        self.assertIn("only so far", settings.check(parse(*rq[2:], "--engine", "yugabytedb")))
+        self.assertIn("only so far", settings.check(parse(*rq[4:], "--engine", "db2")))
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "sqlserver")), "")
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         vm.export_snapshot(v)   # read later through the connection
@@ -605,7 +614,7 @@ class ObjectStore(unittest.TestCase):
         self.assertFalse(files.before)
         self.assertIn("before", files.drop_fields.split(","))
         self.assertIn("BEFORE: CockroachDB (include.diff), PostgreSQL",
-                      settings.check(parse("--engine", "yugabytedb", "--before")))
+                      settings.check(parse("--engine", "db2", "--before")))
         pg = parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")   # before images on too
         self.assertTrue(pg.before)
         self.assertNotIn("before", pg.drop_fields.split(","))
@@ -742,6 +751,40 @@ class RoundHook(unittest.TestCase):
         v.round_hook, notes[:] = None, []
         vm.hook(v, 1)
         self.assertEqual(notes, [])
+
+
+class Yugabyte(unittest.TestCase):
+    """YugabyteDB through Debezium Server's PostgreSQL connector: every table REPLICA IDENTITY FULL and the run's own
+    pg_current_wal_lsn() ahead of pg_catalog on the connector's search_path."""
+
+    def test_capture_shim_and_full_identity(self):
+        from zerobus_debezium import engines
+        yb = engines.get("yugabytedb")
+        steps = yb.capture({"database": "shop1", "publication": "dbz_pub", "slot": "dbz_slot_1", "make_slot": True},
+                           "shop1", ["a", "b"])
+        (k0, shim, db0), (k1, cap, db1) = steps
+        self.assertEqual((k0, db0, k1, db1), ("sql", "shop1", "sql", "shop1"))
+        self.assertIn(f"FUNCTION {engines.YB_SHIM}.pg_current_wal_lsn() RETURNS pg_lsn", shim)
+        self.assertIn("WHERE slot_name = 'dbz_slot_1'", shim)   # the connector's own slot
+        self.assertIn("coalesce(max(confirmed_flush_lsn), '0/0')", shim)   # never NULL
+        self.assertIn(f"GRANT USAGE ON SCHEMA {engines.YB_SHIM} TO PUBLIC;", shim)   # a login other than yugabyte
+        self.assertIn('ALTER TABLE shop1."a" REPLICA IDENTITY FULL; ALTER TABLE shop1."b" REPLICA IDENTITY FULL;', cap)
+        self.assertLess(cap.index("REPLICA IDENTITY FULL"), cap.index("pg_create_logical_replication_slot"))
+        props = yb.source_properties({"host": "yugabytedb", "port": 5433, "user": "yugabyte", "password": "@SRC_PW@",
+                                      "database": "shop1", "sslmode": "require", "slot": "dbz_slot_1"}, "/d", "yb1")
+        self.assertEqual(props["debezium.source.driver.options"], f"-c search_path={engines.YB_SHIM},pg_catalog,public")
+        self.assertEqual(props["debezium.source.database.sslmode"], "require")
+        self.assertNotIn("debezium.source.driver.options", engines.get("postgres").source_properties(
+            {"host": "postgres", "port": 5432, "user": "postgres", "password": "x"}, "/d", "pg1"))
+        self.assertFalse(any(engines.YB_SHIM in st[1] for st in engines.get("postgres").capture({}, "s", ["a"])))
+        self.assertTrue(engines.get("yugabytedb").capture({"full": False}, "s", ["a"])[1][1].startswith(
+            "DO $$BEGIN ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
+
+    def test_names_and_order(self):
+        self.assertEqual((vm.SQLD["yugabytedb"], vm.LABEL["yugabytedb"], vm.LOGIN["yugabytedb"]),
+                         ("pg", "YugabyteDB", ("yugabyte", 5433)))
+        e, _, replay = vm.ordering("yugabytedb")
+        self.assertEqual((e.seq, replay), ("ts_ns", vm.REPLAY_NS))   # by ts_ns, as CockroachDB: replays look back
 
 
 if __name__ == "__main__":
