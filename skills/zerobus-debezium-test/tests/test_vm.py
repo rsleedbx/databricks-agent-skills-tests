@@ -232,6 +232,24 @@ class Cleanup(unittest.TestCase):
                           ["rlee_crdb_shop_dbz_1764400000_snap1"]))
 
 
+    def test_cleanup_removes_the_client_container_too(self):   # Informix's and Db2's sq.py, on the run's network
+        from types import SimpleNamespace
+        from zerobus_debezium import names
+        n = names.of("rlee", "informix", "tpch", 1764400000)
+        cmds = []
+        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "informix"), producers=["p1"], rd="/h", sp_id=None,
+                            exported=False, conn=None, snap_schemas=[], api=None, log=lambda m: None,
+                            go=lambda c, i=None: cmds.append(c) or "0")
+        old = vm.uc.delete_schema
+        vm.uc.delete_schema = lambda api, name: None
+        try:
+            vm.cleanup(v)
+        finally:
+            vm.uc.delete_schema = old
+        self.assertIn(f"rm -f --ignore p1 {n.source} {n.client} ", cmds[0])
+        self.assertIn(f"network rm {n.network}", cmds[0])
+        self.assertIn(n.client, cmds[1])
+
 class FeedMoved(unittest.TestCase):
     def test_copies_what_it_lacks_up_to_the_rounds_position(self):   # review: no event lost to a late landing
         from lfc_change_source.contract import Position
