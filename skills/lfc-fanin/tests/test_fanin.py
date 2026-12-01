@@ -117,7 +117,7 @@ class Harness(unittest.TestCase):
         skills = Path(HERE).parent.parent
         self.assertEqual((fanin_test.vm_engine("crdb", skills), fanin_test.vm_engine("pg", skills)),
                          ("cockroachdb", "postgres"))
-        for src in ("informix", "mysql", "mssql"):   # vm runs the first two, but the fan-in isn't checked there yet
+        for src in ("informix", "mysql", "mssql", "oracle", "db2"):   # vm runs all but db2, but the fan-in isn't checked there yet
             self.assertEqual(fanin_test.vm_engine(src, skills), "", src)
         env = {"PROFILE": "p", "CATALOG": "c", "VM_IP": "203.0.113.10", "WAREHOUSE": "w"}
         old = dict(os.environ)

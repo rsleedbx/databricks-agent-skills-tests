@@ -47,8 +47,8 @@ TERMINAL = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
 # history keeps CockroachDB's replays as versions where the skill's leaves them out (SKILL.md, Limits)
 ROUNDS = (1, 2)
 # the engines whose fan-in runs on zerobus_debezium.vm's run (of settings.VM_RUNS); the rest through the shell until
-# the fan-in is checked live on vm's Volume for them (MySQL's foreign key actions and Informix's names and CSV snapshot
-# are read from what vm writes there, not what the shell does)
+# the fan-in is checked live on vm's Volume for them (MySQL's foreign key actions, Informix's names and CSV snapshot,
+# and SQL Server's, Oracle's and MySQL's remote_query reads are what vm writes there, not what the shell does)
 VIA_VM = ("cockroachdb", "postgres")
 
 
