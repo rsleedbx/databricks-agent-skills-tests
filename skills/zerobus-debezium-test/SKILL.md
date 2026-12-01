@@ -71,6 +71,8 @@ Informix also runs through `python -m zerobus_debezium.vm --engine informix --si
 
 MySQL runs through it as PostgreSQL does (`--engine mysql --snap remote_query`), with the binlog's full row images as its before images, the schema and the read through a `MYSQL` connection, and T the binlog position once each producer streams. `APP=mautic` stays on the shell: its `ON DELETE` actions aren't in the binlog through 9.5, and silver applies them there (the models' foreign keys have no actions).
 
+SQL Server also runs through `python -m zerobus_debezium.vm --engine sqlserver --silver merge --snap remote_query` (ROUNDS=3): the schema and the snapshot through a SQLSERVER connection, the events ordered by `source.change_lsn`, and CDC's update and delete rows as the before images.
+
 ### Many sources and models at once: `matrix.sh`
 
 [scripts/matrix.sh](scripts/matrix.sh) runs every combination of `SOURCES` × `MODELS` × `NSRCS` (how many source databases merge into one silver), at most `PARALLEL` at once:

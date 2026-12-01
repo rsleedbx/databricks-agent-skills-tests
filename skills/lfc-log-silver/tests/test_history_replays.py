@@ -155,6 +155,23 @@ class BeforeImages(unittest.TestCase):
         self.assertIn((3, "N", 100, 120), got)
 
 
+class UnavailableBefore(unittest.TestCase):
+    def test_an_unchanged_large_object_in_the_row_before_is_the_row_afters(self):   # SQL Server's VARCHAR(MAX)
+        from lfc_change_source import debezium
+        from lfc_change_source.cdc_log import CdcLog
+        s = spark()
+        if s is None:
+            raise unittest.SkipTest("pyspark and Java")
+        u = debezium.UNAVAILABLE
+        s.sql("CREATE OR REPLACE TEMP VIEW ulog AS SELECT * FROM VALUES ('d.dbo.t', 'update', parse_json('{\"id\": 1}'), "
+              f"parse_json('{{\"before\": {{\"id\": 1, \"v\": \"A\", \"w\": \"{u}\"}}, "
+              "\"after\": {\"id\": 1, \"v\": \"B\", \"w\": \"W\"}, \"ts_ns\": 110}')) "
+              "AS t(destination, operation, key, value)")
+        src = CdcLog("d", "ulog", "t", "d.dbo.t", ["id"], {"id": "INT", "v": "STRING", "w": "STRING"}, before=True)
+        got = s.sql(f"SELECT id, v, w FROM ({src.before_sql(Position('ts_ns', '100'), Position('ts_ns', '500'))})")
+        self.assertEqual([tuple(r) for r in got.collect()], [(1, "A", "W")])   # v changed: its before; w didn't
+
+
 if __name__ == "__main__":
     unittest.main()
 

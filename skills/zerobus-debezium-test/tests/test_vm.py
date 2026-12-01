@@ -26,6 +26,11 @@ class Refuse(unittest.TestCase):
         self.assertEqual(vm.refuse(parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")), "")
         self.assertIn("remote_query only", vm.refuse(parse("--engine", "postgres", "--silver", "merge")))
 
+    def test_sqlserver_with_remote_query_runs(self):
+        rq = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query")
+        self.assertEqual((vm.refuse(rq), rq.rounds, rq.schema_via), ("", "3", "connection"))
+        self.assertIn("remote_query only", vm.refuse(parse("--engine", "sqlserver", "--silver", "merge")))
+
     def test_other_engines_and_modes_go_to_the_shell(self):
         self.assertIn("only so far (yugabytedb: debezium-zerobus.sh)",
                       vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge")))
@@ -220,6 +225,24 @@ class Silver(unittest.TestCase):
             v.precision = {1: {("customers", "tier"): 3, ("notes", "tier"): 6}}   # a DATETIME(3): milliseconds
             self.assertEqual(vm.sources(v, 1)["customers"].precision, {"tier": 3})
 
+    def test_sqlserver_by_change_lsn_its_schema_query_and_its_audit_feed(self):
+        e, seqx, replay = vm.ordering("sqlserver")
+        self.assertEqual((e.seq, replay), ("change_lsn", 0))   # a replay keeps its change's LSN
+        self.assertIn("value:source:change_lsn::STRING", seqx)
+        q = vm.FETCH.format(conn="c", db="d", schema="dbo", hidden=vm.HIDDEN["sqlserver"], dtype=vm.DTYPE["sqlserver"])
+        self.assertIn("WHEN 'int' THEN 'integer' WHEN 'decimal' THEN 'numeric'", q)   # as FETCH's CASE names them
+        self.assertIn("c.table_name <> 'systranschemas'", q)
+        self.assertNotIn("is_hidden", q)
+        from types import SimpleNamespace
+        got, wrote = [], {}
+        v = SimpleNamespace(s=parse("--engine", "sqlserver"), dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")],
+                            r=SimpleNamespace(sql=lambda q, d, sch: got.append((q, d, sch)) or "x\n"),
+                            use=lambda i: self.fail("feeds runs on a thread: no v.use"), write=wrote.__setitem__)
+        vm.feeds(v)
+        self.assertIn("FROM dbo.audit ORDER BY seq", got[0][0])
+        self.assertIn("NVARCHAR(4000)", got[0][0])   # sqlcmd shows 256 characters of a MAX value
+        self.assertEqual((got[0][1:], wrote), (("d1", "dbo"), {"feed-1.tsv": "x\n"}))
+
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
@@ -405,6 +428,7 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(settings.check(parse(*rq)), "")
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "postgres")), "")
         self.assertIn("only so far", settings.check(parse(*rq[2:], "--engine", "yugabytedb")))
+        self.assertEqual(settings.check(parse(*rq[2:], "--engine", "sqlserver")), "")
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         vm.export_snapshot(v)   # read later through the connection
         self.assertEqual(v.snap_s, 0)
