@@ -207,7 +207,7 @@ class HostModes(unittest.TestCase):
                                 go=lambda c: cmds.append(c) or base64.b64encode(buf.getvalue()).decode())
             host_reads.pg_export(v)
             self.assertEqual(open(os.path.join(w, "snap", "orders", "postgres1.shop1", "orders.csv")).read(), "id\n1\n")
-        self.assertIn('COPY (SELECT * FROM shop1."orders") TO STDOUT WITH (FORMAT csv, HEADER, NULL \'\\N\');', sql[0])
+        self.assertIn('COPY (SELECT * FROM shop1."orders") TO STDOUT WITH (FORMAT csv, HEADER, NULL \'\\N\', FORCE_QUOTE *);', sql[0])
 
 
 class Db2(unittest.TestCase):

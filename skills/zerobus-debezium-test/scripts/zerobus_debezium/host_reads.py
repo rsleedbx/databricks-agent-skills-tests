@@ -52,14 +52,15 @@ def schema_rows(v, db) -> list[tuple]:
 
 
 def pg_export(v) -> None:
-    """PostgreSQL's SNAP=files: every table of every source by COPY ... CSV (a header, NULL as \\N) in one psql
-    session, inside the container, then one copy off the host into <work>/snap/<table>/<destination prefix>/. It runs
-    before the producers start and before round 1: nothing writes between the slot (T) and the copy."""
+    """PostgreSQL's SNAP=files: every table of every source by COPY ... CSV (a header, NULL as \\N, every other value
+    quoted: Spark reads an unquoted empty field as NULL) in one psql session, inside the container, then one copy off
+    the host into <work>/snap/<table>/<destination prefix>/. It runs before the producers start and before round 1:
+    nothing writes between the slot (T) and the copy."""
     for db in v.dbs:
         v.use(db.i)
         d = f"/tmp/snap/{db.i}"
         stmts = "".join(f"\\o {d}/{t}.csv\nCOPY (SELECT * FROM {db.schema}.\"{t}\") TO STDOUT WITH "
-                        f"(FORMAT csv, HEADER, NULL '{NULL}');\n" for t in v.tables)
+                        f"(FORMAT csv, HEADER, NULL '{NULL}', FORCE_QUOTE *);\n" for t in v.tables)
         v.go(f"{v.P} exec {v.n.source} sh -c 'rm -rf {d} && mkdir -p {d}'")
         v.r.sql(stmts, db.database, db.schema)
     raw = v.go(f"{v.P} exec {v.n.source} tar -C /tmp/snap -cf - . | base64 -w0")
