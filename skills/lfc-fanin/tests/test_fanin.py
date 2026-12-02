@@ -150,6 +150,29 @@ class Harness(unittest.TestCase):
         for src, eng in (("db2", "db2"), ("yb", "yugabytedb"), ("pg", "postgres")):   # the page shows what ran
             self.assertIn(" ".join(fanin_test.engine_args(eng)), fanin_page.your_side(src)[1])
 
+    def test_a_round_waits_on_its_own_run_by_id(self):   # not the CLI's wait, which can drop on a network blip
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        out = types.SimpleNamespace(stdout="Run URL: https://h/jobs/5/runs/972903118339879?o=1\n", stderr="")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fanin_test.subprocess, "run", return_value=out) as r, \
+                mock.patch.dict(os.environ, {"PROFILE": "p"}):
+            self.assertEqual(fanin_test.start_run(Path(d), {}, Path(d) / "log"), "972903118339879")
+            self.assertIn("--no-wait", r.call_args[0][0])
+            self.assertEqual(r.call_count, 1)   # started: never twice
+        states = iter([OSError("reset"), types.SimpleNamespace(state=types.SimpleNamespace(
+            life_cycle_state=types.SimpleNamespace(value="TERMINATED"), result_state=types.SimpleNamespace(value="SUCCESS")))])
+        def get_run(_):
+            x = next(states)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        w = types.SimpleNamespace(jobs=types.SimpleNamespace(get_run=get_run))
+        with mock.patch.object(fanin_test.time, "sleep"):
+            self.assertEqual(fanin_test.wait_run(w, "1"), "TERMINATED SUCCESS")   # a failed read read again
+
     def test_each_fanin_deploys_from_its_own_bundle_folder(self):   # the CLI's state is in the folder
         import tempfile
         sys.path.insert(0, os.path.join(HERE, "..", "scripts"))

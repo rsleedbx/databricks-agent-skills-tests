@@ -87,19 +87,34 @@ def bundle_dir(name: str) -> Path:
     return d
 
 
-def wait_job(w, name: str, timeout: int = 3600) -> str:
-    """The latest run of the job whose name ends in `name`, waited for: "<life cycle> <result>". The CLI's own wait
-    can drop on a network blip; this reads the run's state."""
-    jobs = [j for j in w.jobs.list(name=None) if (j.settings.name or "").endswith(name)]
-    if not jobs:
-        return "no job"
+def start_run(bundle: Path, env: dict, log: Path, tries: int = 3) -> str:
+    """The fan-in job started (bundle run --no-wait): its run id from the Run URL the CLI prints, or "". A start
+    that printed no run id is tried again (a connection failure); one that did isn't, so a job never runs twice."""
+    for _ in range(tries):
+        p = subprocess.run(["databricks", "bundle", "run", "fanin_job", "-t", "test", "--no-wait", "-p", os.environ["PROFILE"]],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=bundle,
+                           env={**os.environ, **env}, check=False)
+        with open(log, "a") as f:
+            f.write(p.stdout + p.stderr)
+        got = re.findall(r"/runs/(\d+)", p.stdout + p.stderr)
+        if got:
+            return got[-1]
+        time.sleep(30)
+    return ""
+
+
+def wait_run(w, run_id: str, timeout: int = 3600) -> str:
+    """That run waited for by its state: "<life cycle> <result>". The CLI's own wait can drop on a network blip (it
+    did, 2026-12-01: the round counted as failed while the run went on); a read that fails is tried again."""
     t0 = time.time()
     while True:
-        runs = list(w.jobs.list_runs(job_id=jobs[0].job_id, limit=1))
-        st = runs[0].state if runs else None
+        try:
+            st = w.jobs.get_run(int(run_id)).state
+        except Exception:  # noqa: BLE001  a connection failure: read again
+            st = None
         life = st.life_cycle_state.value if st and st.life_cycle_state else ""
         if life in TERMINAL or time.time() - t0 > timeout:
-            return f"{life} {st.result_state.value if st and st.result_state else ''}".strip()
+            return f"{life} {st.result_state.value if st and st.result_state else ''}".strip() or "timed out"
         time.sleep(30)
 
 
@@ -114,16 +129,18 @@ def fanin_round(source: str, source_type: str, schema: str, rnd: int) -> dict:
     name, fan = names(source, schema)
     env, log, bundle, t0 = bundle_env(name, schema, fan, source_type), res / f"{source}-fanin.log", bundle_dir(name), time.time()
     deployed = rnd != 1 or run(["databricks", "bundle", "deploy", "-t", "test", "-p", profile], log, bundle, env) == 0
-    ran = deployed and run(["databricks", "bundle", "run", "fanin_job", "-t", "test", "-p", profile], log, bundle, env) == 0
-    # a failed run fails the round: wait_job alone could read the previous round's run
-    st = wait_job(w, name) if ran else ("not deployed" if not deployed else "bundle run failed")
+    rid = start_run(bundle, env, log) if deployed else ""
+    st = wait_run(w, rid) if rid else ("not deployed" if not deployed else "bundle run failed")   # this round's run
     sys.path.insert(0, str(HERE.parent.parent / "lfc-change-source" / "scripts"))
     from lfc_change_source.engine import Warehouse
     cmp = compare.compare(Warehouse(os.environ["WAREHOUSE"], w), w, os.environ["CATALOG"], schema, fan)
     upd = (pipeline_times.times(w, f"{name}-silver") or [{}])[-1]
     out = {"round": rnd, "fanin_job": st, "fanin_schema": fan, "job_s": round(time.time() - t0),
            "compare": {"tables": cmp["tables"], "equal": cmp["equal"]}, "silver_update": upd,
-           "differ": sorted(t for t, c in cmp["by_table"].items() if not c["equal"])}
+           "differ": sorted(t for t, c in cmp["by_table"].items() if not c["equal"]),
+           # each differing table's two sides (count and digest, or the error): what a look after starts from
+           "differ_detail": {t: {k: c.get(k) for k in ("a", "b", "error") if k in c}
+                             for t, c in cmp["by_table"].items() if not c["equal"]}}
     return record(source, out)
 
 
