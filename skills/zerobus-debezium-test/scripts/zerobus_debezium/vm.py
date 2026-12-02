@@ -3,7 +3,8 @@ log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL wa
 the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
 remote_query) and Informix and Db2 (--snap files, ROUNDS=3) with SILVER=merge or pipeline; --rounds
 0, --phase 1 and 2, --mix and --round-hook as the shell (zerobus_debezium.modes); --app mautic (MySQL) and --plan
-(zerobus_debezium.app); MySQL's foreign key actions, which its binlog lacks, derived in silver (with_fk_actions).
+(zerobus_debezium.app); MySQL's foreign key actions, where its binlog lacks them (fk_mode: by version,
+--fk-actions apply|logged), derived in silver (with_fk_actions).
 CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
 changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
 a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
@@ -1317,13 +1318,38 @@ def sources(v: Vm, i: int) -> dict:
     return out
 
 
+def fk_mode(version: str, native=None, given: str | None = None) -> str:
+    """MySQL's foreign key actions: "apply" (silver derives them: InnoDB applies ON DELETE CASCADE / SET NULL below the
+    binlog, MariaDB's and MySQL's through 9.5) or "logged" (9.6 on handles them in the server, which logs them, unless
+    innodb_native_foreign_keys=ON). given (--fk-actions) wins; native() reads innodb_native_foreign_keys ("1" on)."""
+    if given:
+        return given
+    m = re.match(r"(\d+)\.(\d+)", version or "")
+    if "mariadb" in (version or "").lower() or not m or int(m[1]) * 100 + int(m[2]) < 906:
+        return "apply"
+    return "apply" if native is not None and str(native()).strip() == "1" else "logged"
+
+
+def detect_fk_mode(v: Vm) -> None:
+    """v.fk_mode for MySQL (fk_mode on the source's version), else None: the other engines log their actions."""
+    v.fk_mode = None
+    if v.s.engine != "mysql":
+        return
+    v.use(1)
+    v.fk_mode = fk_mode(v.version, lambda: (v.src("SELECT @@innodb_native_foreign_keys;").splitlines() or [""])[-1],
+                        v.s.fk_actions)
+    v.observe("fk-actions", f"MySQL {v.version}: foreign key actions "
+              + ("applied to silver (the binlog lacks them)" if v.fk_mode == "apply" else "in the binlog")
+              + (" (--fk-actions)" if v.s.fk_actions else ""))
+
+
 def with_fk_actions(v: Vm, i: int, srcs: dict) -> dict:
     """MySQL: what a parent's delete does through its foreign keys (ON DELETE CASCADE, SET NULL) isn't in the binlog
     (InnoDB applies it below it, through 9.5), so silver derives it (lfc_log_silver fk): each child's source wrapped,
     its state before its changes its snapshot. The model's keys (an app's: collected); an appended child keeps its
-    inserts; its state before its changes is the snapshot silver reads (a checkpoint once there is one). Other
-    engines log them."""
-    if v.s.engine != "mysql":
+    inserts; its state before its changes is the snapshot silver reads (a checkpoint once there is one). Only when
+    v.fk_mode is "apply" (detect_fk_mode); other engines log them."""
+    if getattr(v, "fk_mode", None) != "apply":   # logged, or not MySQL
         return srcs
     app = getattr(v, "appended", set())
     es = {c: e for c, e in fk.edges(v.model_tables, [t for t in srcs if t not in app]).items()}
@@ -2131,6 +2157,7 @@ def run(v: Vm) -> None:
         v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
         free_port(v)
         make_source(v)
+        detect_fk_mode(v)
         if do["snapshot"]:
             export_snapshot(v)
         client = make_destination(v)

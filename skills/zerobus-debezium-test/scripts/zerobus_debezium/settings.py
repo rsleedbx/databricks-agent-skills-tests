@@ -91,8 +91,8 @@ class Settings:
     dbz_start_timeout_ms: int = 1800000
     dbz_start_wait: int = 300
     yb_connector_class: str = "io.debezium.connector.postgresql.PostgresConnector"
+    # MySQL's foreign key actions: apply (silver derives them) or logged (in the binlog); default by its version
     fk_actions: str | None = None
-    fk_in_pipeline: bool = False
     diagram: bool = True
     prefix: str | None = None
     warehouse: str | None = None
@@ -176,6 +176,8 @@ def check(s: Settings) -> str:
         return "MODEL: lowercase letters and digits"
     if s.nsrc < 1:
         return "NSRC: 1 or more"
+    if s.fk_actions and (s.fk_actions not in ("apply", "logged") or s.engine != "mysql"):
+        return "FK_ACTIONS: apply or logged, with --engine mysql"
     if s.app and (s.app != "mautic" or s.engine != "mysql"):
         return "APP: mautic on mysql only so far"
     if s.phase not in (1, 2, 3):
