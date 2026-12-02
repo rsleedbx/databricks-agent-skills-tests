@@ -11,7 +11,7 @@ import unittest.mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
-from zerobus_debezium import settings  # noqa: E402
+from zerobus_debezium import settings, snaps  # noqa: E402
 
 BASE = ["--catalog", "c", "--vm-ip", "203.0.113.10"]
 
@@ -59,7 +59,8 @@ class Refusals(unittest.TestCase):
         self.assertIn("PHASE", settings.check(parse("--phase", "4")))
 
     def test_qbc_is_postgres_and_a_replay_read(self):   # zerobus_debezium.vm's: a pipeline after round 1
-        self.assertIn("SNAP=qbc: postgres only", settings.check(parse("--snap", "qbc")))
+        self.assertIn("SNAP=qbc: cockroachdb: no query-based connector", settings.check(parse("--snap", "qbc")))
+        self.assertIn("SNAP=qbc: postgres only in vm so far", settings.check(parse("--engine", "mysql", "--snap", "qbc")))
         pg = parse("--engine", "postgres", "--snap", "qbc")
         self.assertEqual((settings.check(pg), pg.before, pg.schema_via), ("", True, "connection"))
 
@@ -99,6 +100,33 @@ class Refusals(unittest.TestCase):
     def test_main_exits_2_on_a_refusal(self):
         with unittest.mock.patch("sys.stderr"):
             self.assertEqual(settings.main([*BASE, "--snap", "qbc"]), 2)   # (CockroachDB: no query-based read)
+
+
+class OneRuleSet(unittest.TestCase):
+    """--snap's rules for every entry point: the snapshot registry's engines, then what each entry point wired."""
+
+    def test_every_wired_name_is_a_registry_method(self):
+        from lfc_change_source import snapshot
+        for entry, wired in snaps.WIRED.items():
+            for snap, engines_ in wired.items():
+                self.assertIn(snaps.SNAP_METHOD[snap], snapshot.METHODS, (entry, snap))
+                self.assertTrue(set(engines_) <= set(snapshot.ENGINES), (entry, snap))
+
+    def test_defaults_are_taken_where_they_are_wired(self):
+        for e in settings.ENGINES:
+            self.assertEqual(snaps.refused("vm", snaps.default_snap("vm", e), e), "", e)
+        self.assertEqual({e: snaps.default_snap("vm", e) for e in ("cockroachdb", "mysql", "db2", "informix")},
+                         {"cockroachdb": "files", "mysql": "remote_query", "db2": "files", "informix": "files"})
+        self.assertEqual([snaps.default_snap("workspace", e) for e in ("postgres", "db2", "cockroachdb")],
+                         ["qbc", "jdbc", "files"])   # the registry's default: qbc, else jdbc, else volume (files)
+        self.assertIn("workspace takes qbc, jdbc", snaps.refused("workspace", "files", "cockroachdb"))
+
+    def test_one_policy_builder_names_the_registry_method(self):
+        p = snaps.policy("cockroachdb", "files", "`c`.`s`.`cdc_log`", history="all")
+        self.assertEqual((p.engine, p.snapshot_method, p.history), ("cockroachdb", "volume", "all"))
+        from lfc_routing import routing
+        self.assertEqual(routing.log_for("t", 0, 0.0, p).snapshot_by, "volume")
+        self.assertEqual(snaps.policy("postgres", "qbc", "l").snapshot_method, "qbc")
 
 
 if __name__ == "__main__":

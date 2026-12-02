@@ -1,6 +1,9 @@
 # contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
 zerobus_debezium.settings.parse: a run's settings from its command line, each default filled in from the engine | argv -> settings
 zerobus_debezium.settings.check: why a run's settings can't run (a dropped mode, a combination not tested), or nothing | settings -> reason
+zerobus_debezium.snaps.refused: why an entry point can't take a snapshot method for an engine (the registry's reason, else not wired there yet), or nothing | entry point, snapshot method, engine -> reason
+zerobus_debezium.snaps.default_snap: the snapshot method an entry point takes for an engine when the run names none | entry point, engine -> snapshot method
+zerobus_debezium.snaps.policy: a run's routing policy from its engine, its snapshot method and the caller's choices, whatever its entry point | engine, snapshot method, change log, choices -> policy
 zerobus_debezium.names.of: every name a run creates on the VM and in the workspace, from its prefix, engine, model and epoch | prefix, engine, model, epoch -> names
 zerobus_debezium.names.patterns: the patterns that match every name a run with this prefix creates, for sweep | prefix -> patterns
 zerobus_debezium.settings.main: checks a run's settings and prints them, or the reason they can't run | argv -> settings, exit code

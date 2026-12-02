@@ -20,6 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "lfc-source-cloud-vm", "scripts"))   # a checkout
 from lfc_vm import engines as vm_engines  # noqa: E402
 
+from zerobus_debezium import snaps  # noqa: E402
+
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
@@ -29,16 +31,12 @@ SCHEMA_VOLUME = ("db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
 DBZ_IMAGE = "quay.io/debezium/server:3.7.0.Final"
 IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
-# files: the source's export uploaded to the run's Volume; object_store: written by the source to cloud storage, read
-# through an external volume (lfc_change_source.snapshot: volume and object_store); remote_query: each table read once
-# through the run's UC connection on the warehouse, after the change capture starts (replay); qbc: the workspace route
-SNAPS = ("files", "object_store", "remote_query", "qbc")
+SNAPS = tuple(snaps.WIRED["vm"])   # --snap's names (zerobus_debezium.snaps)
 # the snapshots read after the change capture starts (a replay read: each key's last change wins over it), so before
 # images are on by default and the schema comes through the connection they read through
 REPLAY_SNAPS = ("remote_query", "qbc")
-QBC_ENGINES = ("postgres",)   # SNAP=qbc (a query-based pipeline through the run's UC connection), so far
-# the engines with SNAP=remote_query and before images (BEFORE), so far
-VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver", "oracle", "yugabytedb")
+# the engines with SNAP=remote_query and before images (BEFORE): the registry's remote_query engines
+VM_ENGINES = snaps.registry.engines("remote_query")
 # the engines python -m zerobus_debezium.vm runs (Informix and Db2: SNAP=files, the schema from the model)
 VM_RUNS = VM_ENGINES + ("informix", "db2")
 DROPPED = {"bronze": ("per-table", "fanout"), "on_drift": ("fail",), "fks": ("0",)}
@@ -208,15 +206,10 @@ def check(s: Settings) -> str:
         return ("BEFORE: CockroachDB (include.diff), PostgreSQL and YugabyteDB (REPLICA IDENTITY FULL), MySQL "
                 "(binlog_row_image=FULL), SQL Server (CDC's update and delete rows) and Oracle (every column "
                 "logged) only so far")
-    if s.snap not in SNAPS:
-        return f"SNAP: {', '.join(SNAPS)}"
-    if s.snap == "qbc" and s.engine not in QBC_ENGINES:
-        return f"SNAP=qbc: {', '.join(QBC_ENGINES)} only; the others are not supported yet"
-    if s.snap == "remote_query" and s.engine not in VM_ENGINES:
-        return f"SNAP=remote_query: {', '.join(VM_ENGINES)} only; the others are not supported yet"
+    why = snaps.refused("vm", s.snap, s.engine)
+    if why:
+        return why
     if s.snap == "object_store":
-        if s.engine != "cockroachdb":
-            return "SNAP=object_store: CockroachDB only; the others are not supported yet"
         if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or "", re.ASCII):
             return ("SNAP=object_store: --snap-store-file /<path on the VM>, a 0600 file with the bucket's URI and "
                     "its credential (azure-blob://, s3:// or gs://), made into the source's external connection there")
@@ -242,3 +235,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

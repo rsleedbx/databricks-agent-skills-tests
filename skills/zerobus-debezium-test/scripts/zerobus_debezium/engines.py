@@ -552,18 +552,15 @@ def render(props: dict) -> str:
     return "".join(f"{k}={str(v).replace(chr(92), chr(92) * 2)}\n" for k, v in props.items())
 
 
-ROUTE_SNAPSHOTS = ("qbc", "jdbc")   # the snapshot methods the workspace rounds (run, stream) take
-
-
-def snapshot_method(name: str, change_source_package: str | None = None) -> str:
-    """The workspace rounds' snapshot method for engine `name` (routing's default for it), checked before anything
-    starts: ValueError when it's one these rounds don't take, or jdbc without the package its notebook installs."""
-    from lfc_routing.routing import Policy
-    from lfc_routing.routing import snapshot_method as routed
-    how = routed("t", 0, Policy(shared_log="", engine=name))
-    if how not in ROUTE_SNAPSHOTS:
-        raise ValueError(f"{name}: its snapshot is {how}, which these rounds don't take ({', '.join(ROUTE_SNAPSHOTS)}; "
-                         "the rest is not supported yet)")
+def snapshot_method(name: str, change_source_package: str | None = None, snap: str | None = None) -> str:
+    """The workspace rounds' (run, stream) snapshot method for engine `name`: --snap, else the registry's default for
+    it (snaps.default_snap), checked before anything starts against what they wired (snaps.WIRED): ValueError
+    with the reason, or for jdbc without the package its notebook installs."""
+    from zerobus_debezium import snaps
+    how = snap or snaps.default_snap("workspace", name)
+    why = snaps.refused("workspace", how, name)
+    if why:
+        raise ValueError(f"{name}: {why}")
     if how == "jdbc" and not change_source_package:
         raise ValueError(f"{name}: its snapshot is the jdbc route, which needs --change-source-package")
     return how

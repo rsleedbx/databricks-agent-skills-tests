@@ -33,12 +33,12 @@ from lfc_change_source.contract import Position
 from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
 from lfc_log_silver import combine, flowthrough
-from lfc_rest import Rest
-from lfc_routing.routing import Policy
-from lfc_source_contract import jdbc
+from lfc_rest import Rest, uc
+from lfc_source_contract import federation, jdbc
 from lfc_source_contract.slot import Slot
 
 from zerobus_debezium import destination, engines
+from zerobus_debezium import snaps as snap_rules   # (main's snaps: the snapshot tables)
 
 
 def destinations(wh, log: str, prefix: str, tables: list) -> dict:
@@ -54,10 +54,19 @@ def columns_of(wh, table: str) -> dict:
             if r[0] and not r[0].startswith("#") and not r[0].startswith("_")}
 
 
+def connection_refused(conn: dict, how: str, engine: str) -> str:
+    """Why --connection (its UC record) can't take the snapshot method `how`: jdbc reads through a TYPE JDBC one, qbc
+    through the engine's own type (federation.TYPES), or ''."""
+    want = "JDBC" if how == "jdbc" else federation.TYPES.get(engine, "")
+    got = conn.get("connection_type", "")
+    return "" if got == want else (f"--connection {conn.get('name')}: {got or 'no'} type, and --snap {how} reads "
+                                   f"through a {want or 'supported'} one")
+
+
 def take_snapshots(api, wh, e, a, tables: list, keys: dict, snap_schema: str, name: str) -> dict:
     """Each table's snapshot by routing's method for the engine, through the existing connection a.connection:
     {table: snapshot table}. qbc: one pipeline for all of them; jdbc: one job."""
-    how = engines.snapshot_method(e.name, a.change_source_package)
+    how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(a.catalog, snap_schema)}")
     if how == "qbc":
         q = SNAPSHOTS["qbc"]
@@ -133,6 +142,10 @@ def main(argv=None) -> int:
     ap.add_argument("--owner", help="your owner name on the VM (the container's name), for shell steps")
     ap.add_argument("--capture", action="store_true", help="set up change capture on the tables first")
     ap.add_argument("--restart-ok", action="store_true", help="the capture may restart the database (Db2's ASN)")
+    ap.add_argument("--snap", choices=tuple(snap_rules.WIRED["workspace"]),
+                    help="the snapshot method (lfc_change_source.snapshot): qbc, a query-based pipeline through "
+                         "--connection (the engine's own type); jdbc, Spark's jdbc read in a job through --connection "
+                         "(TYPE JDBC; Db2 so far); default: the engine's (qbc, else jdbc)")
     ap.add_argument("--change-source-package", help="the jdbc snapshot's lfc_change_source wheel or archive")
     ap.add_argument("--host", help="with --user: the database's address (else the slot's up gives the login)")
     ap.add_argument("--port", type=int)
@@ -147,13 +160,16 @@ def main(argv=None) -> int:
 
     e = engines.get(a.engine)
     try:   # checked before Debezium starts
-        engines.snapshot_method(e.name, a.change_source_package)
+        how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
     except ValueError as x:
         raise SystemExit(str(x)) from None
     tables = [t.strip() for t in a.tables.split(",") if t.strip()]
     keys = {k: [c for c in v.split("+") if c] for k, v in (x.split("=", 1) for x in a.keys.split(",") if x)}
     precision = {k.lower(): int(v) for k, v in (x.split("=", 1) for x in a.precision.split(",") if x)}
     api = Rest.connect(a.profile)
+    why = connection_refused(uc.connection(api, a.connection), how, e.name)
+    if why:   # checked before Debezium starts too
+        raise SystemExit(why)
     wh = Warehouse.pick(api)
     slot = Slot(a.slot_host, a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)
     if a.user:   # a login of the test's own: no slot up (on a long-running demo database it re-applies lfc_user)
@@ -224,7 +240,7 @@ def main(argv=None) -> int:
             # the newest of the tables' positions: numbers by length then digits (text would put 9 after 10); the TEXT
             # kinds are fixed-width, so the same key orders them too
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
-            got = flowthrough.step(wh, silver_schema, srcs, to, Policy(shared_log=log, engine=a.engine),
+            got = flowthrough.step(wh, silver_schema, srcs, to, snap_rules.policy(a.engine, how, log),
                                    extra={t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs})
             bad = check(wh, silver_schema, srcs, snaps, to, at)
             n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in srcs}
