@@ -101,7 +101,7 @@ METHODS = {m.name: m for m in (
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
                e: Cell("tested", "a pipeline through the engine's own connection type",
-                       f"{_RUN}" + (f", {_VM}" if e == "postgres" else ""))
+                       f"{_RUN}, {_VM}")
                for e in ("postgres", "mysql", "sqlserver", "oracle")}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {

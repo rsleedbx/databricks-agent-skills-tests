@@ -58,11 +58,13 @@ class Refusals(unittest.TestCase):
         self.assertEqual(settings.check(parse("--phase", "1")), "")
         self.assertIn("PHASE", settings.check(parse("--phase", "4")))
 
-    def test_qbc_is_postgres_and_a_replay_read(self):   # zerobus_debezium.vm's: a pipeline after round 1
+    def test_qbc_is_every_query_based_engine_and_a_replay_read(self):   # zerobus_debezium.vm's: after round 1
         self.assertIn("SNAP=qbc: cockroachdb: no query-based connector", settings.check(parse("--snap", "qbc")))
-        self.assertIn("SNAP=qbc: postgres only in vm so far", settings.check(parse("--engine", "mysql", "--snap", "qbc")))
-        pg = parse("--engine", "postgres", "--snap", "qbc")
-        self.assertEqual((settings.check(pg), pg.before, pg.schema_via), ("", True, "connection"))
+        self.assertIn("SNAP=qbc: db2: no query-based connector", settings.check(parse("--engine", "db2", "--snap", "qbc")))
+        for e in ("postgres", "mysql", "sqlserver", "oracle"):
+            s = parse("--engine", e, "--snap", "qbc")
+            self.assertEqual((settings.check(s), s.before), ("", True), e)
+        self.assertEqual(parse("--engine", "postgres", "--snap", "qbc").schema_via, "connection")
 
     def test_the_shells_combinations(self):
         refused = [
