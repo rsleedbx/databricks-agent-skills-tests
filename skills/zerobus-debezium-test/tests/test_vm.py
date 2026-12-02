@@ -34,7 +34,7 @@ class Refuse(unittest.TestCase):
     def test_postgres_with_remote_query_runs(self):
         self.assertEqual(vm.refuse(parse("--engine", "postgres", "--silver", "merge", "--snap", "remote_query")), "")
         self.assertEqual(vm.refuse(parse("--engine", "postgres", "--silver", "merge")), "")   # --snap files: COPY
-        self.assertIn("CockroachDB only", vm.refuse(parse(
+        self.assertIn("no export to object storage", vm.refuse(parse(
             "--engine", "postgres", "--silver", "merge", "--snap", "object_store", "--snap-store-file", "/f",
             "--snap-location", "abfss://c@a.dfs.core.windows.net/d")))
 
@@ -88,7 +88,7 @@ class Refuse(unittest.TestCase):
         self.assertEqual((rq.schema_via, rq.before, rq.rounds), ("connection", True, "5"))
         self.assertNotIn("source", rq.drop_fields.split(","))   # its events are ordered by source's binlog position
         self.assertEqual(vm.refuse(parse("--engine", "mysql", "--silver", "merge", "--schema-via", "connection")), "")
-        self.assertIn("CockroachDB only", vm.refuse(parse(
+        self.assertIn("no export to object storage", vm.refuse(parse(
             "--engine", "mysql", "--silver", "merge", "--snap", "object_store", "--snap-store-file", "/f",
             "--snap-location", "abfss://c@a.dfs.core.windows.net/d")))
         self.assertEqual(parse("--engine", "mysql").schema_via, "connection")
@@ -1110,15 +1110,15 @@ class ObjectStore(unittest.TestCase):
             args[args.index(bad[0]) + 1] = bad[1]
             self.assertIn("SNAP=object_store", settings.check(parse(*args)), bad)
         self.assertIn("with SNAP=object_store", settings.check(parse("--snap-store-file", "/h/f")))
-        self.assertIn("SNAP:", settings.check(parse("--snap", "parquet")))
-        self.assertIn("CockroachDB only", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
+        self.assertIn("SNAP=parquet: vm takes", settings.check(parse("--snap", "parquet")))
+        self.assertIn("no export to object storage", settings.check(parse(*OBJ[2:], "--engine", "postgres")))
 
     def test_remote_query_is_cockroachdb_and_postgres_only_and_exports_nothing(self):
         from types import SimpleNamespace
         rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(settings.check(parse(*rq)), "")
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "postgres")), "")
-        self.assertIn("not supported yet", settings.check(parse(*rq[4:], "--engine", "db2")))
+        self.assertIn("no Unity Catalog connection type", settings.check(parse(*rq[4:], "--engine", "db2")))
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "sqlserver")), "")
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         vm.export_snapshot(v)   # read later through the connection

@@ -1166,10 +1166,13 @@ def qbc_pipelines(v: Vm) -> None:
     from lfc_change_source import qbc
     for db in v.dbs:
         name = v.n.snapshot_pipeline(db.i)
-        nm = qbc.source_names(v.s.engine, db.database, db.schema, "")
+        database = PDB if v.s.engine == "oracle" else db.database   # Oracle's: the PDB (the connection's service_name)
+        nm = qbc.source_names(v.s.engine, database, db.schema, "")
+        keys = {qbc.source_names(v.s.engine, database, db.schema, t)["table"]: k
+                for t, k in qbc.keys_from_tsv(v.file(f"schema-{db.i}.tsv")).items()}   # as the source names them
         try:
             got = qbc.snapshot(v.api, name, v.conn, v.s.catalog, v.n.snapshot_schema(db.i), nm["catalog"],
-                               nm["schema"], qbc.keys_from_tsv(v.file(f"schema-{db.i}.tsv")))
+                               nm["schema"], keys)
         except Exception as x:  # noqa: BLE001 -- the pipeline's create or run: the claim says which
             try:   # made before its run failed: found by name, so cleanup deletes it
                 v.qbc += [p for p in pipeline.find(v.api, name) if p not in v.qbc]
