@@ -28,11 +28,10 @@ from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
 from lfc_log_silver import flowthrough
 from lfc_rest import Rest, uc
-from lfc_routing.routing import Policy
 from lfc_source_contract import federation, jdbc
 from lfc_source_contract.slot import Slot
 
-from zerobus_debezium import destination, engines
+from zerobus_debezium import destination, engines, snaps
 
 
 def landed(wh, log: str, prefix: str, key: str, seq: str, ids: range | None = None) -> list:
@@ -64,7 +63,7 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
     """The test table's snapshot by the method routing picks for the engine (lfc_change_source.SNAPSHOTS: qbc, else
     jdbc), through a UC connection of the kind it reads (federation's type, or TYPE JDBC), into snap_schema."""
     src = e.source(conn)
-    how = engines.snapshot_method(e.name, a.change_source_package)
+    how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
     name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}"
     if how == "qbc":
         uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
@@ -101,11 +100,11 @@ def silver_source(wh, e, log: str, prefix: str) -> CdcLog:
     return CdcLog(prefix, log, "customers", d[0][0], keys=[e.key], columns=cols, seq=e.seq)
 
 
-def silver_round(wh, schema: str, src: CdcLog, snapshot_table: str, log: str, engine: str) -> dict:
+def silver_round(wh, schema: str, src: CdcLog, snapshot_table: str, log: str, engine: str, snap: str) -> dict:
     """One FlowThrough round (layer 4) for the test table: routing's plan, the snapshot read in place at position
     None (before every change in the log: each key's later changes win), up to the log's watermark."""
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-    return flowthrough.step(wh, schema, {"customers": src}, src.watermark(wh), Policy(shared_log=log, engine=engine),
+    return flowthrough.step(wh, schema, {"customers": src}, src.watermark(wh), snaps.policy(engine, snap, log),
                             extra={"customers": {"snapshot_table": snapshot_table, "position": None}})
 
 
@@ -150,13 +149,15 @@ def main(argv=None) -> int:
                     help="after round 1: a query-based pipeline through a UC connection, or (Db2) Spark's jdbc source "
                          "through a TYPE JDBC one; none: no snapshot")
     ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>")
+    ap.add_argument("--snap", choices=tuple(snaps.WIRED["workspace"]), help="the snapshot method (lfc_change_source.snapshot): qbc, a "
+                    "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
     ap.add_argument("--change-source-package", help="the jdbc snapshot (Db2): what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")
     a = ap.parse_args(argv)
 
     e = engines.get(a.engine)
     try:   # checked before Debezium starts
-        engines.snapshot_method(e.name, a.change_source_package)
+        how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
     except ValueError as x:
         raise SystemExit(str(x)) from None
     api = Rest.connect(a.profile)
@@ -231,7 +232,7 @@ def main(argv=None) -> int:
             if snap and snap["state"] == "COMPLETED":   # FlowThrough's silver over the snapshot and the log
                 try:
                     src = silver_source(wh, e, log, prefix)
-                    got_s = silver_round(wh, silver_schema, src, snap["table"], log, a.engine)
+                    got_s = silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
                     have = rows(wh, f"{silver_schema}.`customers`", ids)
                     claim("silver-1", have == e.state_after(1, a.base),
                           f"routes {got_s['routes']}: {have} ({api.host}/explore/data/{a.catalog}/"
@@ -252,7 +253,7 @@ def main(argv=None) -> int:
         claim("no-duplicates", got == want, f"{len(got)} events for {len(want)} changes")
         if src is not None:   # the next round: silver after the restart's changes, then the whole table vs the source
             try:
-                silver_round(wh, silver_schema, src, snap["table"], log, a.engine)
+                silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
                 have = rows(wh, f"{silver_schema}.`customers`", ids)
                 claim("silver-3", have == e.state_after(3, a.base), f"after the restart's changes: {have}")
                 ver = take_snapshot(api, wh, e, conn, a, f"{a.schema}_verify_{tag}", f"{name}-verify", log)

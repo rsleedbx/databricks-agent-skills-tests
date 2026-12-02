@@ -176,9 +176,9 @@ def engine_args(eng: str) -> list[str]:
     """The engine's part of vm's flags for this test (the docs page shows the same): --engine, --silver merge, the
     model (MODEL, else tpch), the snapshot vm takes for it (--snap remote_query where it needs it, else its files),
     YugabyteDB through Debezium Server's Zerobus sink (vm's only route there)."""
-    from zerobus_debezium import settings
+    from zerobus_debezium import settings, snaps
     return ["--engine", eng, "--silver", "merge", "--model", MODEL.get(eng, "tpch"),
-            *(["--snap", "remote_query"] if eng in settings.VM_ENGINES and eng != "cockroachdb" else []),
+            *(["--snap", snap] if (snap := snaps.default_snap("vm", eng)) != settings.Settings.snap else []),
             *(["--sink", "zerobus"] if eng == "yugabytedb" else [])]
 
 

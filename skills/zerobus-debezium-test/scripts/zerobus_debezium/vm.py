@@ -138,12 +138,12 @@ from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 from lfc_log_silver import fk, flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
-from lfc_routing.routing import Policy  # noqa: E402
+from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium import (  # noqa: E402
     app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
-    source)
+    snaps, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -287,16 +287,10 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only ({s.engine}: not supported yet)"
-    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap not in ("remote_query", "files") \
-            and not (s.engine == "postgres" and s.snap == "qbc"):
-        return (f"vm: {s.engine} with --snap remote_query or files{' or qbc' if s.engine == 'postgres' else ''} only so "
-                f"far (object_store: CockroachDB's EXPORT)")
     if s.lima and not (s.schema_via == "volume" and s.snap == "files"):   # serverless can't reach the laptop
         return "vm: --lima with --schema-via volume and --snap files only (no UC connection reaches a Lima VM)"
     if s.schema_via == "volume" and s.snap in settings.REPLAY_SNAPS:
         return f"vm: --snap {s.snap} reads through the UC connection: --schema-via connection"
-    if s.engine in EXPORT_CSV and s.snap != "files":
-        return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
     if s.placement and s.engine not in COMPOSITE_ENGINES:
         return f"vm: --placement on {', '.join(COMPOSITE_ENGINES)} only so far ({s.engine}: one capture a source)"
     if s.placement and s.sink != "zerobus":
@@ -1401,8 +1395,9 @@ def snapshots(v: Vm, i: int) -> dict:
 def policy(v: Vm, srcs: dict) -> Policy:
     """Every table by MERGE (SILVER=merge) or AUTO CDC (pipeline), every keyed one's history kept (--plan: its
     scd2 tables'), through routing."""
-    return Policy(shared_log=v.log_table, engine=v.s.engine, history="all" if getattr(v, "hist", None) is None else sorted(v.hist),
-                  silver_chosen={t: "auto_cdc" if piped(v, t) else "merge_round" for t in srcs})
+    return snaps.policy(v.s.engine, v.s.snap, v.log_table,
+                           history="all" if getattr(v, "hist", None) is None else sorted(v.hist),
+                           silver_chosen={t: "auto_cdc" if piped(v, t) else "merge_round" for t in srcs})
 
 
 def piped(v: Vm, t: str) -> bool:

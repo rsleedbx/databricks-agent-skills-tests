@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 
-from zerobus_debezium import names, settings
+from zerobus_debezium import names, settings, snaps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
@@ -49,8 +49,8 @@ def route(e: str, given: list[str]) -> list[str]:
     out = []
     if not has("--silver"):
         out += ["--silver", "merge"]
-    if not has("--snap") and e in settings.VM_ENGINES and e != "cockroachdb":
-        out += ["--snap", "remote_query"]
+    if not has("--snap") and snaps.default_snap("vm", e) != settings.Settings.snap:
+        out += ["--snap", snaps.default_snap("vm", e)]
     if not has("--sink") and e == "yugabytedb":
         out += ["--sink", "zerobus"]
     return out

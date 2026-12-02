@@ -77,8 +77,21 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl"), "jdbc")
         with self.assertRaisesRegex(ValueError, "change-source-package"):
             engines.snapshot_method("db2")
-        with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, the shell's
+        with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, vm's
             engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
+        self.assertEqual(engines.snapshot_method("mysql", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
+        with self.assertRaisesRegex(ValueError, "change-source-package"):
+            engines.snapshot_method("postgres", None, "jdbc")
+        with self.assertRaisesRegex(ValueError, "db2: no query-based connector"):   # the registry's reason
+            engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "qbc")
+
+    def test_stream_checks_its_connection_takes_the_method(self):
+        from zerobus_debezium import stream
+        jdbc_c, pg_c = {"name": "j", "connection_type": "JDBC"}, {"name": "p", "connection_type": "POSTGRESQL"}
+        self.assertEqual(stream.connection_refused(jdbc_c, "jdbc", "postgres"), "")
+        self.assertEqual(stream.connection_refused(pg_c, "qbc", "postgres"), "")
+        self.assertIn("POSTGRESQL type, and --snap jdbc reads through a JDBC one", stream.connection_refused(pg_c, "jdbc", "postgres"))
+        self.assertIn("a POSTGRESQL one", stream.connection_refused(jdbc_c, "qbc", "postgres"))
 
     def test_names_per_method(self):
         from lfc_change_source import SNAPSHOTS
