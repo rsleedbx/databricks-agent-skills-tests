@@ -145,7 +145,7 @@ def main(argv=None) -> int:
     ap.add_argument("--snap", choices=tuple(snap_rules.WIRED["workspace"]),
                     help="the snapshot method (lfc_change_source.snapshot): qbc, a query-based pipeline through "
                          "--connection (the engine's own type); jdbc, Spark's jdbc read in a job through --connection "
-                         "(TYPE JDBC; Db2 and Informix so far); default: the engine's (qbc, else jdbc)")
+                         "(TYPE JDBC; Db2 so far); default: the engine's (qbc, else jdbc)")
     ap.add_argument("--change-source-package", help="the jdbc snapshot's lfc_change_source wheel or archive")
     ap.add_argument("--host", help="with --user: the database's address (else the slot's up gives the login)")
     ap.add_argument("--port", type=int)
