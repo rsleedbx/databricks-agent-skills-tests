@@ -439,9 +439,11 @@ class Run:
         self.metrics[name] = value
 
     def runtime(self, pid: str, summary: bool) -> str:
-        if not self.profile:   # bin/lfc-runtime.sh is a laptop CLI tool (in a workspace: not run)
+        if not self.profile:   # bin/lfc_runtime.py is a laptop CLI tool (in a workspace: not run)
             return ""
-        r = subprocess.run([str(REPO / "bin/lfc-runtime.sh"), *(["--summary"] if summary else []), self.profile, pid],
+        # this interpreter, which has the SDK (the shell shim ran a plain python3 without it: 2026-12-02)
+        r = subprocess.run([sys.executable, str(REPO / "bin/lfc_runtime.py"), *(["--summary"] if summary else []),
+                            self.profile, pid],
                            capture_output=summary, text=True, check=False)
         return (r.stdout or "").replace("Lakeflow runtime: ", "").splitlines()[0] if summary and r.stdout else ""
 
