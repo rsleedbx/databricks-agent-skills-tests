@@ -4,7 +4,7 @@
    "unit": "deps",
    "file": "deps.py",
    "dest": "bin/deps.py",
-   "hash": "6ac8edf8b826982e"
+   "hash": "4faeb83a60112b3b"
   },
   {
    "unit": "repo_reuse_hook",
