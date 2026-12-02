@@ -257,11 +257,16 @@ def main(argv=None) -> int:
                 silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
                 have = rows(wh, f"{silver_schema}.`customers`", ids)
                 claim("silver-3", have == e.state_after(3, a.base), f"after the restart's changes: {have}")
-                ver = take_snapshot(api, wh, e, conn, a, f"{a.schema}_verify_{tag}", f"{name}-verify", log)
-                n = differ(wh, f"{silver_schema}.`customers`", ver["table"]) if ver["state"] == "COMPLETED" else -1
+                ver = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_verify_{tag}", how),
+                                    f"{name}-verify", log)
                 total = wh.sql(f"SELECT count(*) FROM {silver_schema}.`customers`").collect()[0][0]
-                claim("silver-equals-source", n == 0, f"{n} rows differ of {total}, against a new {ver['how']} "
-                      f"snapshot of the source ({ver['link']})")
+                if ver["state"] == "COMPLETED":
+                    n = differ(wh, f"{silver_schema}.`customers`", ver["table"])
+                    claim("silver-equals-source", n == 0, f"{n} rows differ of {total}, against a new {ver['how']} "
+                          f"snapshot of the source ({ver['link']})")
+                else:
+                    claim("silver-equals-source", False, f"the new {ver['how']} snapshot {ver['state']} "
+                          f"({ver['link']}){' ' + str(ver['error'])[:300] if ver.get('error') else ''}")
             except Exception as x:  # noqa: BLE001
                 claim("silver-3", False, f"{type(x).__name__}: {str(x)[:400]}")
         late = [x for x in landed(wh, log, prefix, e.key, e.seq) if x[1] not in ids][len(old):]
