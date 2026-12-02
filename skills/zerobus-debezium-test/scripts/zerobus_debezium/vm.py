@@ -1813,7 +1813,9 @@ def silver_round2(v: Vm) -> None:
     """Two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1."""
     round_(v, 2)
     changes_claim(v, 2, expect(v, "2before"), "2before", "round 2's changes in the log (within {s}s): {e}")
+    t0 = time.time()
     st, _ = run_silver(v)
+    v.u2_s = int(time.time() - t0)
     if st != "COMPLETED":
         v.claim("silver-update-2", False, f"merge job: {st}")
     for t in v.tables:
@@ -2281,6 +2283,7 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
         if s.out:
             with open(s.out, "w") as f:
                 f.write(out)
+        outputs.perf_record(v)   # --perf-dir / LFC_PERF_DIR: the configuration and numbers, kept outside this repo
         cleanup(v)
         import shutil
         shutil.rmtree(work, ignore_errors=True)

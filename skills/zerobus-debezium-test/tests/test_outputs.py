@@ -1,7 +1,9 @@
-"""zerobus_debezium.outputs offline: the diagram's arguments and its skip.
+"""zerobus_debezium.outputs offline: the diagram's arguments and its skip, the performance record's shape and where
+it goes.
 
     python -m pytest skills/zerobus-debezium-test/tests/test_outputs.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -50,6 +52,36 @@ class Diagram(unittest.TestCase):
             calls.clear()
             outputs.diagram(fake(w, "--no-diagram"), run=run)
             self.assertEqual(calls, [])
+
+
+class PerfRecord(unittest.TestCase):
+    def test_the_shells_record(self):
+        with tempfile.TemporaryDirectory() as w:
+            r = outputs.record(fake(w, "--engine", "mysql"), "azure", "eastus", today="2026-12-02")
+        self.assertEqual(r["run_id"], "2026-12-02-zb-mysql-shop-1764400000")
+        self.assertEqual(r["scenario"], "zerobus-silver-rounds")
+        self.assertEqual((r["config"]["source"], r["config"]["cloud"], r["config"]["compute"]), ("mysql", "azure", "serverless"))
+        m = r["metrics"]
+        self.assertEqual((m["claims_passed"], m["claims_failed"], m["producers_streaming"], m["first_update_s"]), (1, 1, 1, 20))
+        self.assertNotIn("second_update_s", m)   # not measured: left out
+        self.assertGreaterEqual(m["run_s"], 42)
+        self.assertEqual(r["notes"], "producer-streaming-1=PASS silver-1=FAIL")
+
+    def test_sent_only_with_record_sh(self):
+        with tempfile.TemporaryDirectory() as w:
+            runs = os.path.join(w, "runs")
+            os.makedirs(runs)
+            v = fake(w, "--perf-dir", runs)
+            self.assertIsNone(outputs.perf_dir(v.s))   # no record.sh one level up
+            with open(os.path.join(w, "record.sh"), "w") as f:
+                f.write("#!/bin/sh\ncat > \"$LFC_PERF_DIR/got.json\"\n")
+            os.chmod(os.path.join(w, "record.sh"), 0o755)
+            self.assertEqual(outputs.perf_dir(v.s), runs)
+            from unittest import mock
+            with mock.patch("lfc_rest.uc.metastore_summary", return_value={"cloud": "azure", "region": "eastus"}):
+                outputs.perf_record(v)
+            with open(os.path.join(runs, "got.json")) as f:
+                self.assertEqual(json.loads(f.read())["config"]["region"], "eastus")
 
 
 if __name__ == "__main__":

@@ -94,6 +94,8 @@ class Settings:
     # MySQL's foreign key actions: apply (silver derives them) or logged (in the binlog); default by its version
     fk_actions: str | None = None
     diagram: bool = True
+    # a perf/runs folder with record.sh one level up (else LFC_PERF_DIR): the run's configuration and numbers there
+    perf_dir: str | None = None
     prefix: str | None = None
     warehouse: str | None = None
     sp_client_id: str | None = None
