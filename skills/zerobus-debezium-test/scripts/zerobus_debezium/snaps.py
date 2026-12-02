@@ -32,10 +32,10 @@ SNAP_METHOD = {"files": "volume", "object_store": "object_store", "remote_query"
 # and stream, Debezium Server in a notebook
 ALL = registry.ENGINES
 WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb",), "qbc": ALL},
-         # jdbc: Db2 only so far. Its position is the log's newest event, which only Db2's rounds were checked with
-         # (the others read theirs before the read, lfc_change_source.intake.POSITION_NOW, not wired here yet), and
-         # jdbc.url has no Informix form (the notebook doesn't take Informix)
-         "workspace": {"qbc": ALL, "jdbc": ("db2",)}}
+         # jdbc: qbc's positions (run: none, the snapshot read after the capture landed a change; stream: the log's
+         # newest event, read just before it), not the source's (intake.POSITION_NOW). Not Informix: jdbc.url has no
+         # form for it, and its rounds run through stream on existing tables, not tried with jdbc
+         "workspace": {"qbc": ALL, "jdbc": tuple(e for e in ALL if e != "informix")}}
 
 
 def refused(entry: str, snap: str, engine: str) -> str:

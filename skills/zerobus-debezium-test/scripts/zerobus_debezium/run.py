@@ -146,12 +146,12 @@ def main(argv=None) -> int:
     ap.add_argument("--base", type=int, default=100, help="the first id the rounds use")
     ap.add_argument("--skip-setup", action="store_true", help="the source is prepared already")
     ap.add_argument("--snapshot", choices=["auto", "none"], default="auto",
-                    help="after round 1: a query-based pipeline through a UC connection, or (Db2) Spark's jdbc source "
-                         "through a TYPE JDBC one; none: no snapshot")
+                    help="after round 1: the --snap method's snapshot (a query-based pipeline through the engine's UC "
+                         "connection, or Spark's jdbc source through a TYPE JDBC one); none: no snapshot")
     ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>")
     ap.add_argument("--snap", choices=tuple(snaps.WIRED["workspace"]), help="the snapshot method (lfc_change_source.snapshot): qbc, a "
                     "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
-    ap.add_argument("--change-source-package", help="the jdbc snapshot (Db2): what its notebook pip-installs for "
+    ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")
     a = ap.parse_args(argv)
 
