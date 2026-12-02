@@ -40,12 +40,12 @@ TAG = "$lfc_sql$"                                       # guarded()'s dollar quo
 
 
 def url(engine: str, host: str, port: int, database: str, tls: bool | str = True) -> str:
-    """The JDBC URL, with TLS on (lfc-source-setup: trust the server's certificate, never turn TLS off). tls: Db2's
-    only, for a server that has no TLS listener (the others always ask for it). Oracle: database is the service name
+    """The JDBC URL, with TLS on (lfc-source-setup: trust the server's certificate, never turn TLS off). tls False: a
+    server with no TLS listener (Db2's: no TLS asked; PostgreSQL's: sslmode=prefer, TLS whenever the server has it). Oracle: database is the service name
     (the PDB's, where the tables are), over Oracle Net with its encryption required (tls True; the server accepts it by
     default) or TCPS (tls "tcps", a server with a TLS listener)."""
     if engine == "postgres":
-        return f"jdbc:postgresql://{host}:{port}/{database}?sslmode=require"
+        return f"jdbc:postgresql://{host}:{port}/{database}?sslmode=" + ("require" if tls else "prefer")
     if engine == "mysql":
         return f"jdbc:mysql://{host}:{port}/{database}?sslMode=REQUIRED&allowMultiQueries=true"
     if engine == "sqlserver":

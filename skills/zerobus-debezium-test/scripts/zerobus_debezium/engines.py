@@ -406,7 +406,9 @@ POSTGRES = Engine(
                "publication.autocreate.mode": "disabled",
                **({"database.sslmode": c["sslmode"]} if c.get("sslmode") else {})},
     _pg_setup, _pg_capture, lambda stmts: "".join(f"{s};\n" for s in stmts), history=False,
-    source=lambda c: {"database": c.get("database", "postgres"), "schema": "dbz", "table": TABLE, "login": c["user"]},
+    # tls False: the slot's server has no TLS listener (live: "The server does not support SSL")
+    source=lambda c: {"database": c.get("database", "postgres"), "schema": "dbz", "table": TABLE, "login": c["user"],
+                      "tls": False},
     position_sql=lambda c: ("SELECT confirmed_flush_lsn::TEXT || ' ' || (confirmed_flush_lsn - '0/0'::pg_lsn)::BIGINT "
                             f"FROM pg_replication_slots WHERE slot_name = '{c.get('slot', 'dbz_slot')}';\n"),
     position_of=_pg_lsn)
