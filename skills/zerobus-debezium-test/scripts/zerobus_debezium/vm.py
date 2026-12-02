@@ -1226,6 +1226,11 @@ def trace(v: Vm, step: str) -> None:
         put += [(f"_schema/sources/{v.destp[db.i]}/schema.yaml", f"schema-{db.i}.yaml") for db in v.dbs]
         for to, frm in put:
             v.upload(f"{v.vol}/{to}", open(v.file(frm), "rb").read())
+        if v.s.engine == "mysql":   # the foreign keys silver derives actions by (with_fk_actions): the model's, which
+            # the schema read through the connection lacks; a fan-in reads them here (lfc_fanin dbz_sources)
+            fks = [{"name": x["name"], "fk_constraints": x["fk_constraints"]} for x in v.model_tables
+                   if x.get("fk_constraints")]
+            v.upload(f"{v.vol}/_schema/foreign_keys.yaml", yaml.safe_dump({"tables": fks}, sort_keys=False).encode())
         v.api.mkdir(f"{v.vol}/_schema/tables")   # there before a table evolves, as the shell makes it (a reader lists it)
         for f in CODE:
             v.upload(f"{v.vol}/_pipeline/{step}/{os.path.basename(os.path.dirname(f))}/{os.path.basename(f)}",

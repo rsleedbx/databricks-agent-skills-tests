@@ -255,6 +255,22 @@ class DebeziumSources(unittest.TestCase):
         self.assertEqual((o.seq, o.replays_ns, o.before), ("ts_ns", 600000000000, True))
         self.assertEqual(fanin.DBZ_SEQ["YUGABYTEDB"], "ts_ns")
 
+    def test_mysql_foreign_keys_from_the_models_file(self):   # vm's: the connection's schema has none
+        import io
+        files = {"/V/_sources.yaml": "sources:\n  - {prefix: mysql1.tpch1, t_ns: 7, snapshot_table: c.s_snap1}\n",
+                 "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"
+                                           "  - name: l\n    columns: [{name: id, type: integer, primary_key: true}, "
+                                           "{name: o_id, type: integer}]\n",
+                 "/V/_schema/foreign_keys.yaml": "tables:\n  - name: l\n    fk_constraints: [{columns: [o_id], "
+                                                 "parent_table: o, parent_columns: [id], on_delete: CASCADE}]\n"}
+        def download(path):
+            if path not in files:
+                raise Exception(f"[PATH_NOT_FOUND] {path}")
+            return types.SimpleNamespace(contents=io.BytesIO(files[path].encode()))
+        w = types.SimpleNamespace(files=types.SimpleNamespace(download=download, list_directory_contents=lambda p: []))
+        (src,) = fanin.dbz_sources(w, {"log": "`c`.`zb`.`cdc_log`", "parts": {"volume": "/V", "source_type": "MYSQL"}})
+        self.assertEqual(src["edges"]["l"][0]["parent"], "o")
+
     def test_a_table_without_rows_at_t_has_no_snapshot_table(self):   # as vm.snapshots: _snapshot.tsv's tables only
         import io
         files = {"/V/_sources.yaml": "sources:\n  - {prefix: db2a1.dbz, t_ns: 7, snapshot_table: c.s_snap1}\n",

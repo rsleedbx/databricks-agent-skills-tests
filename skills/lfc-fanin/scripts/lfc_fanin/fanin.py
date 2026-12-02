@@ -92,6 +92,17 @@ def dbz_schema(w, volume: str) -> dict:
     return out
 
 
+def foreign_keys(w, volume: str) -> list:
+    """The tables with their foreign keys (fk_constraints): <volume>/_schema/foreign_keys.yaml, the model's that
+    zerobus_debezium.vm writes (the schema it reads through a connection has none), else _schema/schema.yaml's."""
+    try:
+        return _read_yaml(w, f"{volume}/_schema/foreign_keys.yaml")["tables"]
+    except Exception as e:  # noqa: BLE001  not written: the schema's own
+        if not (not_yet(e) or type(e).__name__ in ("NotFound", "ResourceDoesNotExist")):
+            raise
+    return _read_yaml(w, f"{volume}/_schema/schema.yaml")["tables"]
+
+
 def snapshotted(w, volume: str) -> set | None:
     """{(table, source prefix)} with a snapshot table: <volume>/_snapshot.tsv (intake's record: the tables with rows
     at T), or None without one (every table then has its snapshot table)."""
@@ -122,7 +133,7 @@ def dbz_sources(w, p: dict) -> list:
     from lfc_medallion.coltypes import ctype, spark_type
     part, st = p["parts"], p["parts"]["source_type"]
     schema, seq = dbz_schema(w, part["volume"]), DBZ_SEQ[st]
-    fks = _read_yaml(w, f"{part['volume']}/_schema/schema.yaml")["tables"] if st in DBZ_FK_ACTIONS else []
+    fks = foreign_keys(w, part["volume"]) if st in DBZ_FK_ACTIONS else []
     have = snapshotted(w, part["volume"])
     out = []
     for s in _read_yaml(w, f"{part['volume']}/_sources.yaml")["sources"]:
