@@ -563,7 +563,7 @@ def snapshot_method(name: str, change_source_package: str | None = None) -> str:
     how = routed("t", 0, Policy(shared_log="", engine=name))
     if how not in ROUTE_SNAPSHOTS:
         raise ValueError(f"{name}: its snapshot is {how}, which these rounds don't take ({', '.join(ROUTE_SNAPSHOTS)}; "
-                         "debezium-zerobus.sh takes the rest)")
+                         "the rest is not supported yet)")
     if how == "jdbc" and not change_source_package:
         raise ValueError(f"{name}: its snapshot is the jdbc route, which needs --change-source-package")
     return how

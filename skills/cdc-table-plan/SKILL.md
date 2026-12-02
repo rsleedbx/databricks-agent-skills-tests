@@ -36,7 +36,7 @@ $PY $S/plan.py diff deployed-plan.yaml plan.yaml --schema schema.yaml         # 
 
 Each table in `plan.yaml` has `role`, `silver`, `confidence`, `decided_by`, `why` (the evidence) and, where a guess rests on
 little, `ask`: the question to put to the customer ("Is page_hits insert-only?"). Silver builds what `silver` says
-(`zerobus-debezium-test`'s `silver-from-schema.py` reads it as `<volume>/_plan.yaml`).
+(`zerobus-debezium-test`'s `zerobus_debezium.app` applies it with `--plan`, and keeps it as `<volume>/_plan.yaml`).
 
 | Role | Silver | Signals |
 |---|---|---|

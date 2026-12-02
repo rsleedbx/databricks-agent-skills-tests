@@ -49,8 +49,7 @@ ROUNDS = (1, 2, 3)
 
 
 def results_dir() -> Path:
-    """FANIN_RESULTS (what engine passes to its round hook: debezium-zerobus.sh keeps its claims in an array named
-    RESULTS, which bash doesn't export), else RESULTS, else ~/.lfc-test/results/fanin."""
+    """FANIN_RESULTS (what engine passes to its round hook), else RESULTS, else ~/.lfc-test/results/fanin."""
     d = Path(os.environ.get("FANIN_RESULTS") or os.environ.get("RESULTS") or Path.home() / ".lfc-test/results/fanin").expanduser()
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -287,7 +286,7 @@ def engine(source: str, source_type: str, keep: bool = False) -> dict:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="One database end to end through the fan-in")
     ap.add_argument("step", choices=["engine", "round", "cleanup"])
-    ap.add_argument("--source", required=True, help="zerobus-debezium-test's SOURCE: mssql, pg, mysql, oracle, db2, informix, crdb, yb")
+    ap.add_argument("--source", required=True, help="the engine's short name (zerobus_debezium.names.SHORT): mssql, pg, mysql, oracle, db2, informix, crdb, yb")
     ap.add_argument("--source-type", required=True, help="lfc-fanin's source_type: SQLSERVER, POSTGRESQL, ...")
     ap.add_argument("--keep", action="store_true", help="engine: leave the run and its fan-in (vm engines)")
     ap.add_argument("--epoch", type=int, help="cleanup: the run whose leftovers go (vm's --cleanup, then its fan-in)")

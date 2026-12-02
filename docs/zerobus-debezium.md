@@ -75,7 +75,7 @@ flowchart LR
   pipe --> tbl --> clean
 ```
 
-Everything is named `<prefix>…<epoch>`, so runs never collide. The OAuth secret is never printed: it goes straight from the CLI's response into Debezium's settings file, mode 0600, and that file is deleted at the end. `KEEP=1` keeps everything for a look afterwards.
+Everything is named `<prefix>…<epoch>`, so runs never collide. The OAuth secret is never printed: it goes straight from the CLI's response into Debezium's settings file, mode 0600, and that file is deleted at the end. `--keep` keeps everything for a look afterwards.
 
 ## The prompts, step by step
 
@@ -87,11 +87,11 @@ Each prompt is written the way you'd say it. The skills ask before creating anyt
 
 **2–10. The whole test** ([zerobus-debezium-test](../skills/zerobus-debezium-test/SKILL.md)):
 
-> Run the Debezium to Zerobus test on that VM against the workspace for Databricks CLI profile <profile>, catalog <catalog>, through gold. Keep everything afterwards (KEEP=1) so I can look at the bronze, silver and gold tables, then show me the claim table.
+> Run the Debezium to Zerobus test on that VM against the workspace for Databricks CLI profile <profile>, catalog <catalog>, through gold. Keep everything afterwards (--keep) so I can look at the bronze, silver and gold tables, then show me the claim table.
 
 **Just bronze, or just through silver:**
 
-> Run the Debezium to Zerobus test with PHASE=1 and show me the change-log table and the bytes per event.
+> Run the Debezium to Zerobus test with --phase 1 and show me the change-log table and the bytes per event.
 
 **What to look at, once kept:** in the run's schema, the following queries show each layer.
 - **Bronze:** `SELECT destination, operation, value FROM cdc_log`.
@@ -99,16 +99,16 @@ Each prompt is written the way you'd say it. The skills ask before creating anyt
 - **Gold:** `SELECT * FROM customer_orders`.
 - **How gold refreshed:** read the pipeline's event log for `planning_information` (`COMPLETE_RECOMPUTE` first, then incremental).
 
-**Clean up:** remove the containers, the pipeline, the connection, the service principal and the schema. Do it when you're done looking at a `KEEP=1` run, or let a run without `KEEP=1` do it.
+**Clean up:** remove the containers, the pipeline, the connection, the service principal and the schema. Do it when you're done looking at a `--keep` run (`--cleanup <epoch>` removes it), or let a run without `--keep` do it.
 
-## Run it as a script
+## Run it from the command line
 
 ```bash
-cd skills/zerobus-debezium-test
-export PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip>
-C=/tmp/crdb-dbz-$(date +%s).sh; cp scripts/debezium-zerobus.sh $C && OUT=/tmp/crdb-dbz-result.md bash $C
+cd skills/zerobus-debezium-test/scripts
+~/.venvs/lfc/bin/python -m zerobus_debezium.vm --profile <cli-profile> --catalog <catalog> --vm-ip <vm-ip> \
+  --engine cockroachdb --out /tmp/crdb-dbz-result.md
 ```
 
-`PHASE=1` stops after bronze and `PHASE=2` after silver. It exits 0 when every claim passed, 1 when one failed and 2 when a prerequisite is missing. Run a uniquely named copy, as above, so that editing the script can't change a run in progress. Record the result with `record.py` ([lfc-test-results](../skills/lfc-test-results/SKILL.md)).
+`--phase 1` stops after bronze and `--phase 2` after silver. It exits 0 when every claim passed, 1 when one failed and 2 when a prerequisite is missing. `python -m zerobus_debezium.run_all` runs several engines at once from a clean commit. Record the result with `record.py` ([lfc-test-results](../skills/lfc-test-results/SKILL.md)).
 
 YugabyteDB, Db2, Informix, MySQL, Oracle, PostgreSQL and SQL Server run the same test: [lakeflow-connect-zerobus.md](lakeflow-connect-zerobus.md).

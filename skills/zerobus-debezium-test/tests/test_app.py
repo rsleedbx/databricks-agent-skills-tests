@@ -78,7 +78,7 @@ class FkActions(unittest.TestCase):
         from lfc_log_silver import fk
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="mysql", args=("--snap", "remote_query"))
-            v.keyed, v.extra = {"customers"}, {1: {}}
+            v.keyed, v.extra, v.fk_mode = {"customers"}, {1: {}}, "apply"
             with open(os.path.join(w, "schema.yaml")) as f:
                 keyless = f.read()
             with open(os.path.join(w, "schema.yaml"), "w") as f:   # notes with a key
@@ -108,8 +108,28 @@ class FkActions(unittest.TestCase):
             self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)   # no key
             v.appended = {"notes"}   # appended: its inserts, nothing derived
             self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)
-            v.s = vm.settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "postgres"])
-            self.assertIs(vm.with_fk_actions(v, 1, {"a": 1})["a"], 1)   # logged by the other engines
+            v.appended = set()
+            v.fk_mode = "logged"   # MySQL 9.6 on: in the binlog, nothing derived
+            self.assertIs(vm.with_fk_actions(v, 1, {"a": 1})["a"], 1)
+            v.fk_mode = None   # the other engines log them
+            self.assertIs(vm.with_fk_actions(v, 1, {"a": 1})["a"], 1)
+
+    def test_mode_by_version(self):   # the shell's rule: MariaDB or MySQL through 9.5 apply; 9.6 on ask the server
+        self.assertEqual(vm.fk_mode("8.4.3"), "apply")
+        self.assertEqual(vm.fk_mode("10.11.6-MariaDB"), "apply")
+        self.assertEqual(vm.fk_mode("9.5.0"), "apply")
+        self.assertEqual(vm.fk_mode("9.6.0", lambda: "0"), "logged")
+        self.assertEqual(vm.fk_mode("9.6.0", lambda: "1"), "apply")   # innodb_native_foreign_keys=ON
+        self.assertEqual(vm.fk_mode("8.4.3", given="logged"), "logged")   # --fk-actions wins
+
+    def test_flag(self):
+        my = ["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "mysql"]
+        self.assertEqual(vm.settings.check(vm.settings.parse([*my, "--fk-actions", "logged"])), "")
+        self.assertIn("FK_ACTIONS", vm.settings.check(vm.settings.parse([*my, "--fk-actions", "maybe"])))
+        self.assertIn("FK_ACTIONS", vm.settings.check(vm.settings.parse(
+            ["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "postgres", "--fk-actions", "apply"])))
+        with self.assertRaises(SystemExit):   # the pipeline's own actions: not a flag here (silver derives them)
+            vm.settings.parse([*my, "--fk-in-pipeline"])
 
 
 class Round(unittest.TestCase):

@@ -11,8 +11,8 @@ producer starts from).
         --model-yaml <model.yaml> --work <dir>     # -> <dir>/run.json, shaped.yaml, expected.json, ddl.sql, ddl.run
 
 The container is the run's, not a slot database (each run starts from a fresh source), on the run's network; it is
-published at src_port only when the schema comes through a UC connection. The shell's clients stay as they were,
-because the checks after this step read through them: SQL Server's and Oracle's sq.sh mounted at /lfc, and for Db2 and
+published at src_port only when the schema comes through a UC connection. The clients stay as the checks after this step
+read through them: SQL Server's and Oracle's sq.sh mounted at /lfc, and for Db2 and
 Informix lfc-source-datagen's sq.py in a client container. Passwords are made on the VM, kept in host_dir's 0600 files
 and the container's env, and any SQL with one goes on stdin. go: a run(command, input=None) on the VM
 (slot.ssh_run); with input the command is bash -c's argument, so nothing is quoted through ssh twice.
@@ -519,6 +519,17 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
     return src
 
 
+def retry_waits(minutes: int) -> tuple:
+    """The waits between ssh tries for minutes, at most 2 minutes apart (15 s, 30 s, ... 120 s): the laptop's route
+    to the VM has dropped for half an hour and more (a sleeping laptop, a VPN reconnect), and an answer lost then
+    fails a check falsely."""
+    out, total, i = [], 0, 1
+    while total < minutes * 60:
+        out.append(min(15 * i, 120))
+        total, i = total + out[-1], i + 1
+    return tuple(out)
+
+
 def vm_run(s: settings.Settings):
     """go for the run's host: the VM over ssh (as the VM user: the root Podman socket needs no sudo), or Lima."""
     if s.lima:
@@ -529,7 +540,8 @@ def vm_run(s: settings.Settings):
                 raise RuntimeError(f"lima: {cmd[:80]}: {(p.stderr or '').strip()[-300:]}")   # its end: a pull's progress comes first
             return p.stdout
         return go
-    return slot.ssh_run(s.vm_ip, os.path.expanduser(s.ssh_key), s.vm_user, sudo=False)
+    return slot.ssh_run(s.vm_ip, os.path.expanduser(s.ssh_key), s.vm_user, sudo=False,
+                        waits=retry_waits(s.vm_retry_min))   # ssh itself failing: tried for --vm-retry-min minutes
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -544,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         print(why, file=sys.stderr)
         return 2
     if s.app:
-        print("source: APP installs its own tables (the shell's APP step)", file=sys.stderr)
+        print("source: APP installs its own tables (python -m zerobus_debezium.vm --app)", file=sys.stderr)
         return 2
     if not s.prefix:
         print("source: --prefix (the run's names start with it)", file=sys.stderr)

@@ -12,7 +12,7 @@ foreign keys (fk_constraints, with on_delete / on_update, which silver's cdc.fk_
 once each (the same columns and parent): the first source's rule is kept.
 
 --current and --changed-dir: compare the union with the schema silver is built from now, and write each table that
-changed to DIR/<table>.yaml (one table per file, statschema's format), for silver-from-schema.py's
+changed to DIR/<table>.yaml (one table per file, statschema's format), for the volume's
 _schema/tables/: an evolution of only those tables. Prints the changed tables on stderr, one per line.
 """
 import argparse

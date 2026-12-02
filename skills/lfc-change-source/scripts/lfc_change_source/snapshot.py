@@ -59,7 +59,8 @@ class Method:
 
 _NO_QBC = "no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc"
 _NO_FED = "no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc"
-_SHELL, _VM, _RUN = "debezium-zerobus.sh", "zerobus_debezium.vm", "zerobus_debezium.run"
+_VM, _RUN = "zerobus_debezium.vm", "zerobus_debezium.run"
+_SHELL = "debezium-zerobus.sh (the shell route, since removed)"   # what only it ran, kept as history
 _AOST = "AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends"
 _YB = "yb_read_time T: every version since T kept until the read ends"
 _SCN = "AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's gone)"
@@ -70,18 +71,18 @@ METHODS = {m.name: m for m in (
     Method("volume", "the source exports its tables to files on its host, uploaded to a UC Volume, copied once into "
            "Delta (intake.files)", "lfc_change_source.intake.files", {
                "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET, no AS OF", exact=f"EXPORT ... {_AOST}",
-                                   exact_status="tested", exact_ran=f"{_SHELL}, {_VM}"),
+                                   exact_status="tested", exact_ran=_VM),
                "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
-                                  exact_ran=f"{_SHELL}, {_VM}"),
-               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", f"{_SHELL}, {_VM}"),
+                                  exact_ran=_VM),
+               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", _VM),
                "mysql": Cell("tested", "export.py (pymysql) after the binlog position, nothing writing", _VM,
                              exact=_MYSQL, exact_status="tested", exact_ran=_SHELL),
-               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", f"{_SHELL}, {_VM}"),
-               "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", f"{_SHELL}, {_VM}", exact=_SCN,
+               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _VM),
+               "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", _VM, exact=_SCN,
                               exact_status="to_build"),
-               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", f"{_SHELL}, {_VM}"),
+               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", _VM),
                "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0",
-                                f"{_SHELL}, {_VM}")}),
+                                _VM)}),
     Method("object_store", "the source writes its tables straight to cloud object storage with its own credential; "
            "Databricks reads them through a UC external location the workspace and the run's principal can read "
            "(intake.files, or intake.parquet_in_place: no copy)", "lfc_change_source.intake.files", {
@@ -100,7 +101,7 @@ METHODS = {m.name: m for m in (
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
                e: Cell("tested", "a pipeline through the engine's own connection type",
-                       f"{_RUN}" + (f", {_SHELL}, {_VM}" if e == "postgres" else ""))
+                       f"{_RUN}" + (f", {_VM}" if e == "postgres" else ""))
                for e in ("postgres", "mysql", "sqlserver", "oracle")}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {

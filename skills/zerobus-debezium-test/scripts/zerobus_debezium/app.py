@@ -1,4 +1,4 @@
-"""app: zerobus_debezium.vm's APP and PLAN (the shell's same).
+"""app: zerobus_debezium.vm's --app and --plan.
 
 - --app mautic (MySQL): the source is a real application's database, made by the application. Mautic is installed
   into each database by the mautic-source skill's setup.py on the host (its own schema and sample data, a web
@@ -39,7 +39,7 @@ ACTIVITY_SQL = os.path.join(SKILLS, "lfc-source-catalog", "scripts", "collect-ac
 SHIPPED = ("setup.py", "traffic.py", "mautic_host.py")   # the app's scripts, copied to the host
 AUTH = "admin:Maut1cR0cks!"   # Mautic's sample admin (its fixtures' development password: setup.py)
 BATCH = 30   # silver targets a digest query
-PORT0 = 18100   # the first web port a source tries (the shell's)
+PORT0 = 18100   # the first web port a source tries
 
 
 def app_dir(app: str) -> str:

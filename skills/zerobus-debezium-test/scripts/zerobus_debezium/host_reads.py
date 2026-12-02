@@ -1,7 +1,7 @@
 """host_reads: what zerobus_debezium.vm reads from the source on its host (the VM over ssh, or a Lima VM) instead of
 through a UC connection: the schema with SCHEMA_VIA=volume (the source's information_schema, mapped as the
 connection's query maps it), and PostgreSQL's and YugabyteDB's SNAP=files export (COPY ... CSV, while nothing
-writes, as the shell).
+writes).
 
     rows = host_reads.schema_rows(v, db)   # [(table, ordinal, column, Databricks type, in_pk, default)]
     host_reads.pg_export(v)                # <work>/snap/<table>/<destination prefix>/<table>.csv
@@ -37,7 +37,7 @@ def literal(default: str) -> str:
 
 def schema_rows(v, db) -> list[tuple]:
     """Source db's columns from its information_schema on the host, as FETCH returns them through the connection.
-    CockroachDB only so far (the shell's SCHEMA_VIA=volume dumps DDL for it alone; the model engines read the model)."""
+    CockroachDB only so far (the model engines read the model; the others' come through the connection)."""
     if v.s.engine != "cockroachdb":
         raise RuntimeError(f"SCHEMA_VIA=volume: {v.s.engine}'s schema from the host isn't read so far")
     q = _vm.FETCH_INNER.format(dtype="c.data_type", schema=db.schema, hidden=_vm.HIDDEN.get(v.s.engine, ""))
@@ -57,7 +57,7 @@ def pg_export(v) -> None:
     every other value quoted: Spark reads an unquoted empty field as NULL) in one session, inside the container, then
     one copy off the host into <work>/snap/<table>/<destination prefix>/. It runs before the producers start and
     before round 1: nothing writes between the slot (T) and the copy; YugabyteDB's reads as of T too (yb_read_time,
-    the slot's hybrid time), as the shell's."""
+    the slot's hybrid time)."""
     for db in v.dbs:
         v.use(db.i)
         d = f"/tmp/snap/{db.i}"

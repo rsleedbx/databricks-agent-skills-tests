@@ -1,8 +1,9 @@
 """Offline checks of canonical_sql.py, the one copy of the column SQL the skill's scripts share, against the copies it
-replaced (origin/main before the change, read with git): the pipeline's (silver-from-schema.py) SQL text is the same
-for every column; the merge job's (merge-silver.py) differs only where the pipeline's had fixes the job lacked
-(MySQL UNSIGNED, 7-9 fraction digits, Oracle's TIMESTAMP(0) time, hex binary). placement.py and model-sql.py give
-the same output, run as the skill runs them (python3 -I, which leaves the script's folder off sys.path).
+replaced (origin/main before the change, read with git): the old pipeline's (silver-from-schema.py, since removed
+with the shell route) SQL text is the same for every column; the old merge job's (merge-silver.py, removed too)
+differs only where the pipeline's had fixes the job lacked (MySQL UNSIGNED, 7-9 fraction digits, Oracle's
+TIMESTAMP(0) time, hex binary). placement.py and model-sql.py give the same output, run as the skill runs them
+(python3 -I, which leaves the script's folder off sys.path).
 
     python3 -m unittest skills/zerobus-debezium-test/tests/test_canonical_sql.py
 """
@@ -134,48 +135,6 @@ class ScriptsSameOutput(unittest.TestCase):
                                                  "--dialect", dialect], SCRIPTS)
             self.assertIn("SELECT", out.upper())
 
-
-
-class FolderOnPath(unittest.TestCase):
-    """How each script finds canonical_sql.py, as checked on serverless (2026-11-16): a job's script has no __file__
-    (sys.argv[0] is its path), a pipeline's file has none either (cdc.code is its folder)."""
-
-    def test_job_and_pipeline_dont_need_file(self):
-        with open(os.path.join(SCRIPTS, "merge-silver.py")) as f:
-            self.assertIn("os.path.dirname(os.path.abspath(sys.argv[0]))", f.read())
-        with open(os.path.join(SCRIPTS, "silver-from-schema.py")) as f:
-            self.assertIn('or spark.conf.get("cdc.code")', f.read())
-        with open(os.path.join(SCRIPTS, "debezium-zerobus.sh")) as f:
-            self.assertIn('.configuration["cdc.code"]', f.read())
-
-    def test_lfc_medallion_uploaded_next_to_scripts(self):
-        """canonical_sql.py imports lfc_medallion.coltypes: debezium-zerobus.sh uploads the package into the scripts'
-        workspace folder, from the folder this checkout has it in."""
-        with open(os.path.join(SCRIPTS, "debezium-zerobus.sh")) as f:
-            sh = f.read()
-        self.assertIn('dbx workspace mkdirs "$WSDIR/lfc_medallion"', sh)
-        self.assertIn('for f in "$HERE"/../../lfc-medallion/scripts/lfc_medallion/*.py; do', sh)
-        self.assertIn('dbx workspace import "$WSDIR/lfc_medallion/$(basename "$f")" --file "$f"', sh)
-        pkg = os.path.join(SCRIPTS, "..", "..", "lfc-medallion", "scripts", "lfc_medallion")
-        self.assertTrue({"__init__.py", "coltypes.py"} <= set(os.listdir(pkg)))
-
-
-class BinhexEverywhere(unittest.TestCase):
-    """Every typed() and snapshot_value() call in the pipeline and the merge job passes BINHEX (a call without it
-    would read MySQL's hex binary as CAST(hex AS BINARY)), and each script sets BINHEX from its option."""
-
-    def test_every_call_passes_binhex(self):
-        for script, origin in (("merge-silver.py", 'a.binary == "hex"'),
-                               ("silver-from-schema.py", 'spark.conf.get("cdc.binary", "") == "hex"')):
-            with open(os.path.join(SCRIPTS, script)) as f:
-                text = f.read()
-            self.assertIn(f"BINHEX = {origin}", text)
-            calls = [n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Call)
-                     and getattr(n.func, "id", "") in ("typed", "snapshot_value")]
-            self.assertGreaterEqual(len(calls), 3 if script == "merge-silver.py" else 4, script)
-            for c in calls:
-                last = c.args[-1] if c.args else None
-                self.assertEqual(getattr(last, "id", None), "BINHEX", f"{script}:{c.lineno} {ast.unparse(c)}")
 
 if __name__ == "__main__":
     unittest.main()

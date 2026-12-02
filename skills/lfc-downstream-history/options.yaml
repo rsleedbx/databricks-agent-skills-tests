@@ -42,7 +42,7 @@ options:
     breaks: [whatever the code doesn't handle]
     recovery: your code
     status: untested
-    evidence: zerobus-debezium-test merge-silver.py and references/trade-offs.md (silver, not this question)
+    evidence: zerobus-debezium-test's --silver merge (lfc-log-silver) and references/trade-offs.md (silver, not this question)
   - name: Delta time travel
     setup: {effort: 1, what: none}
     operate: {effort: 2, what: only within the retention window}

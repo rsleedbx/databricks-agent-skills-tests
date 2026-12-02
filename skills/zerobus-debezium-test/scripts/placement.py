@@ -10,13 +10,13 @@ regular expression over the whole name). A table no group takes is an error.
     - name: busy
       tables: [customers, orders]
       producer: {servers: 1}            # Debezium Servers for this group's tables (crc32(name) % servers)
-      bronze: own                       # own: cdc_log_<table>, written by the fan-out from cdc_log; shared: cdc_log
-      silver: {mode: pipeline}          # pipeline (AUTO CDC) or merge (merge-silver.py jobs)
+      bronze: own                       # own: cdc_log_<table>, copied from cdc_log each round; shared: cdc_log
+      silver: {mode: pipeline}          # pipeline (AUTO CDC) or merge (MERGE on the warehouse)
     - name: quiet
       match: ".*"
       producer: {servers: 2}
       bronze: shared
-      silver: {mode: merge, jobs: 2}    # jobs: merge-silver.py jobs for the group (crc32(name) % jobs)
+      silver: {mode: merge, jobs: 2}    # jobs: the group's silver shards (crc32(name) % jobs); vm runs one step
 
 Output columns: table, group, bronze (own | shared), silver (pipeline | merge), server (a global index over every
 group's servers, in group order), silver shard, silver shards (the group's jobs; 1 for a pipeline).

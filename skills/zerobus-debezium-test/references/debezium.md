@@ -16,8 +16,8 @@
 Measured on 2026-10-20 (CockroachDB v25.4.13, Debezium Server 3.7.0.Final, `json.flexible.fields.encoding=string`). Byte counts per event for each setting are in internal notes. The settings, in order:
 
 - Envelope with `extended.headers.enabled=false`, `include.diff=false`, tombstones off: top-level keys `after, before, op, source, transaction, ts_ms, ts_ns, ts_us`.
-- Same, plus `DROP_FIELDS=before,transaction,ts_ms,ts_us`: keys `after, op, source, ts_ns`. A clear saving on every operation.
-- Same, plus `source` dropped (`DROP_FIELDS=before,transaction,ts_ms,ts_us,source`): keys `after, op, ts_ns`. The largest saving.
+- Same, plus `--drop-fields before,transaction,ts_ms,ts_us`: keys `after, op, source, ts_ns`. A clear saving on every operation.
+- Same, plus `source` dropped (`--drop-fields before,transaction,ts_ms,ts_us,source`): keys `after, op, ts_ns`. The largest saving.
 - Together, from the first row, the events are a fraction of their envelope size (internal notes).
 
 The create event's largest part is the `source` block; the rest is the position, `after`, the key and the headers. The first runs, before extended headers and the before-image were off, produced much larger events (internal notes).

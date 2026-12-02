@@ -11,7 +11,7 @@ what has been tested, and where it falls short. When a gap closes, its row goes 
 | One gateway, 100 to 5,000 tables | lfc_applier `scale` (internal) |
 | Every silver cell | shaped rounds on 500 tables, each class's tables equal to the source |
 | n:1 merges | lfc-medallion's tests and scale runs |
-| PostgreSQL through Debezium and Zerobus, QBC snapshot after CDC | zerobus-debezium-test `SNAP=qbc`: the marker in the log shortly after Debezium streamed, the QBC snapshot after it, every table equal to the source in both rounds (timings: internal notes) |
+| PostgreSQL through Debezium and Zerobus, QBC snapshot after CDC | zerobus-debezium-test `--snap qbc`: the marker in the log shortly after Debezium streamed, the QBC snapshot after it, every table equal to the source in both rounds (timings: internal notes) |
 | Observe, then pin | on that run: 8 views over the log, recreated over the snapshot tables, two pinned to MERGE; every table equal to the run's silver |
 | A shared group from snapshot tables | on that run: 8 tables, one group of 29 changed rows, every table equal |
 | Checkpoint and log trim | on a copy of that run's log: 8 tables (timings: internal notes), the log trimmed to empty, then 4 new changes through one round, every table equal to the untrimmed log over the original snapshot |
@@ -35,13 +35,13 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 
 ✅ tested · ◐ built, not run · ○ to build · — not possible ([design](design-no-full-refresh.md)); (exact …): the opt-in read as of T
 
-- `volume` postgres: debezium-zerobus.sh, zerobus_debezium.vm
+- `volume` postgres: zerobus_debezium.vm
 - `volume` mysql: zerobus_debezium.vm
-- `volume` sqlserver: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` oracle: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` db2: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` informix: debezium-zerobus.sh, zerobus_debezium.vm
-- `qbc` postgres: zerobus_debezium.run, debezium-zerobus.sh, zerobus_debezium.vm
+- `volume` sqlserver: zerobus_debezium.vm
+- `volume` oracle: zerobus_debezium.vm
+- `volume` db2: zerobus_debezium.vm
+- `volume` informix: zerobus_debezium.vm
+- `qbc` postgres: zerobus_debezium.run, zerobus_debezium.vm
 - `qbc` mysql: zerobus_debezium.run
 - `qbc` sqlserver: zerobus_debezium.run
 - `qbc` oracle: zerobus_debezium.run
@@ -56,9 +56,9 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `transport` mysql: a gateway n:1 run (internal notes)
 - `transport` oracle: a gateway n:1 run (internal notes)
 - `transport` sqlserver: a gateway n:1 run (internal notes)
-- `volume` cockroachdb, exact: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` yugabytedb, exact: debezium-zerobus.sh, zerobus_debezium.vm
-- `volume` mysql, exact: debezium-zerobus.sh
+- `volume` cockroachdb, exact: zerobus_debezium.vm
+- `volume` yugabytedb, exact: zerobus_debezium.vm
+- `volume` mysql, exact: debezium-zerobus.sh (the shell route, since removed)
 <!-- /snapshot:audit -->
 
 ## Where the code falls short
@@ -89,7 +89,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 | A log split while it runs (decisions or a rate), through one producer-restart module (Debezium, gateway adapters) | lfc-change-source `producer`: make before break and the Debezium adapter, tested live on PostgreSQL; no gateway adapter; the test's shell script still starts its servers its own way; silver reads a moved table from both logs (lfc-change-source `moved`, live on a kept Debezium split: 17 changes, the overlap's 2 once); no gateway adapter in this repo (it's internal), the test's shell script still starts its servers its own way | the plan names a new log; the producer restarts from its position into it; silver reads each table from its log after it |
 | The snapshot method is chosen per table, by size, table count and transport | `snapshot_by` is `qbc`, `jdbc` (Spark's jdbc read, `lfc_change_source.jdbc_job`, chosen for an engine with no query-based connector) or `files` past 10 TB; no account of QBC's 250 tables a pipeline or of a gateway's own snapshot | jdbc for small tables by size too; routing choosing among it, QBC (in pipelines of up to 250 tables), the gateway's and files |
 | Routing is a layer of its own | its decision is lfc-routing `routing.py` (the CDC package) and its runner lfc-log-silver `flowthrough.py` (the silver package) | one routing module both call |
-| One silver | the fan-in builds silver with lfc-log-silver; zerobus-debezium-test's Python rounds do too (`flowthrough.step` over `cdc_log` and the snapshot tables, five engines, each equal to the source); its shell route still keeps its own (`silver-from-schema.py`, `merge-silver.py`), the reference until lfc-log-silver covers its history, drift and foreign key checks | those checks in lfc-log-silver's rounds, then the shell's silver retired |
+| One silver | the fan-in builds silver with lfc-log-silver, and so does zerobus-debezium-test on all eight engines (`flowthrough.step`: MERGE, or its AUTO CDC pipeline), with history, drift and foreign key actions; the shell route and its own silver are removed | none |
 | Each layer in its own skill | the snapshot sources (`qbc`, `intake`) live in the CDC package | a snapshot skill of its own |
 | The log without snapshots is faster | expected, not measured | the same round with and without snapshot rows in the log, bytes read and time |
 

@@ -1,4 +1,4 @@
-"""modes: zerobus_debezium.vm's runs besides rounds 1 to 5 (the shell's same modes):
+"""modes: zerobus_debezium.vm's runs besides rounds 1 to 5:
 
 - --rounds 0: no changes. After the snapshot, silver's first round; every silver table at once (every_table: its
   columns, and each source's rows at T); a second round with nothing new (what a round costs once the tables exist);
@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..")
 SCHEMAS = os.path.join(SCRIPTS, "..", "..", "lfc-source-statschema", "schemas")
 NO_BOOLEAN = ("oracle", "db2")   # Debezium captures no change of a table with a BOOLEAN column on either
-BATCH = 200   # tables a row-count query (UNION ALL), as the shell's
+BATCH = 200   # tables a row-count query (UNION ALL)
 
 
 def hook_of(spec: str | None):

@@ -18,6 +18,28 @@ FLOATS = {"FLOAT", "DOUBLE"}
 NESTED = {"MAP", "STRUCT", "ARRAY"}
 
 
+INLINE_LIMIT = "Inline byte limit exceeded"   # the API's error past INLINE's 25 MiB
+
+
+def _linked(chunk: dict, fetch=None) -> list:
+    """An EXTERNAL_LINKS chunk's rows: each link's JSON array, fetched without the workspace's token (a presigned
+    URL refuses one)."""
+    import urllib.request
+    fetch = fetch or (lambda url: urllib.request.urlopen(url, timeout=300).read())
+    rows: list = []
+    for link in chunk.get("external_links") or []:
+        rows += json.loads(fetch(link["external_link"]))
+    return rows
+
+
+def _next_chunk(chunk: dict):
+    """The next chunk's index: the chunk's own (INLINE), or its last link's (EXTERNAL_LINKS keeps it there)."""
+    if chunk.get("next_chunk_index") is not None:
+        return chunk["next_chunk_index"]
+    links = chunk.get("external_links") or []
+    return links[-1].get("next_chunk_index") if links else None
+
+
 class Row(tuple):
     """A result row: a tuple with its columns by name too, like pyspark's Row."""
     __slots__ = ()
@@ -131,12 +153,20 @@ class Warehouse:
         return tracing.statement(query, lambda: self._sql(query, args, raw, timeout_s, catalog, schema))
 
     def _sql(self, query, args, raw, timeout_s, catalog, schema) -> _Result:
+        try:
+            return self._run(query, args, raw, timeout_s, catalog, schema, "INLINE")
+        except RuntimeError as e:   # past the inline limit (25 MiB): the same statement again, its result as links
+            if INLINE_LIMIT not in str(e):
+                raise
+            return self._run(query, args, raw, timeout_s, catalog, schema, "EXTERNAL_LINKS")
+
+    def _run(self, query, args, raw, timeout_s, catalog, schema, disposition) -> _Result:
         params = [{"name": k, "value": None if v is None else str(v)} for k, v in (args or {}).items()] or None
         # wait_timeout 10s: a short statement comes back in the POST (0.4 s, against 0.8 s submitted at once and
         # polled); a longer one is polled. Held well under the client's read timeout (60 s): a POST held past it was
         # retried, and a retried POST can start the statement again
         body = {"statement": query, "warehouse_id": self.id, "wait_timeout": "10s", "on_wait_timeout": "CONTINUE",
-                "disposition": "INLINE", "format": "JSON_ARRAY", **({"parameters": params} if params else {}),
+                "disposition": disposition, "format": "JSON_ARRAY", **({"parameters": params} if params else {}),
                 **({"catalog": catalog} if catalog else {}), **({"schema": schema} if schema else {})}
         r = self.api.post("/api/2.0/sql/statements", body)
         sid, end = r.get("statement_id"), None if timeout_s is None else time.time() + timeout_s
@@ -161,10 +191,10 @@ class Warehouse:
         types = [c.get("type_name") or "STRING" for c in cols]
         make = row_type(names)
         chunk = r.get("result") or {}
-        data = list(chunk.get("data_array") or [])
-        while chunk.get("next_chunk_index") is not None:
-            chunk = self.api.get(f"/api/2.0/sql/statements/{sid}/result/chunks/{chunk['next_chunk_index']}")
-            data += chunk.get("data_array") or []
+        data = list(chunk.get("data_array") or []) + _linked(chunk)
+        while _next_chunk(chunk) is not None:
+            chunk = self.api.get(f"/api/2.0/sql/statements/{sid}/result/chunks/{_next_chunk(chunk)}")
+            data += list(chunk.get("data_array") or []) + _linked(chunk)
         if raw:
             return _Result([make(row) for row in data], sid)
         return _Result([make(value(x, t) for x, t in zip(row, types)) for row in data], sid)

@@ -15,17 +15,17 @@ workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001 (8 ta
 | The fan-in bundle: `bundle deploy`, `bundle run fanin_job` | the view `cdc_log` over your log and the silver pipeline; one update |
 | The fan-in's silver | all 16 tables (8 tables and their `_history`) equal to the skill's (row count and a hash of every row) |
 
-Repeat the whole test, both sides and the check: [test-engine.sh](../../../skills/lfc-fanin/scripts/test-engine.sh)
-(`SOURCE=informix SOURCE_TYPE=INFORMIX`); this page is written from its results by `fanin_page.py`.
+Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills/lfc-fanin/scripts/fanin_test.py)
+`engine --source informix --source-type INFORMIX`; this page is written from its results by `fanin_page.py`.
 
 ## Your side: Informix, Debezium, Zerobus
 
 The skill [zerobus-debezium-test](../../../skills/zerobus-debezium-test/SKILL.md) sets it up and checks it. The
-fan-in needs the change log and the snapshot Volume it leaves with `KEEP=1`:
+fan-in needs the change log and the snapshot Volume it leaves with `--keep`:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE=informix MODEL=tpch NSRC=1 PHASE=2 KEEP=1 \
-  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh
+cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> \
+  --catalog <catalog> --vm-ip <vm-ip> --engine informix --silver merge --model tpch --phase 2 --keep
 # prints the run's schema: the change log <catalog>.<run schema>.cdc_log, the Volume /Volumes/<catalog>/<run schema>/snapshot
 ```
 

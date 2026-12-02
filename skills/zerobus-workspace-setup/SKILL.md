@@ -59,4 +59,4 @@ Outbound TCP from the producer's host to `<workspace-id>.zerobus.<region>.<cloud
 
 ## Tested
 
-On an Azure serverless sandbox (2026-10-21), for the table a Kafka Connect worker writes to: every check passed except `zerobus_kafka_endpoint`, which failed with its fix. `enable.py kafka --apply` turned it on, `check.py` passed, and YugabyteDB changes flowed through Kafka Connect into the table (**zerobus-debezium-test**, `SOURCE=yb`).
+On an Azure serverless sandbox (2026-10-21), for the table a Kafka Connect worker writes to: every check passed except `zerobus_kafka_endpoint`, which failed with its fix. `enable.py kafka --apply` turned it on, `check.py` passed, and YugabyteDB changes flowed through Kafka Connect into the table (**zerobus-debezium-test**, `--engine yugabytedb --sink kafka`).

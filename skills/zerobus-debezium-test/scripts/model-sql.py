@@ -436,7 +436,7 @@ def expr(c, side, dialect):
              "time": fmt(f"DATE '2000-01-01' + {x}", hms), "char": f"RTRIM({x})",
              "binary": f"encode({x}, 'hex')"}.get(ty, f"{x}::TEXT")
         return f"COALESCE({e}, '<null>')"
-    else:   # silver: a time is already text (silver-from-schema.py renders it as HH:mm:ss.SSSSSS)
+    else:   # silver: a time is already text (silver keeps it as HH:mm:ss.SSSSSS)
         x = bq(n)
         e = {"boolean": f"CASE WHEN {x} THEN 'true' ELSE 'false' END", "float": f"CAST(CAST({x} AS DECIMAL(38,6)) AS STRING)",
              "double": f"CAST(CAST({x} AS DECIMAL(38,6)) AS STRING)",
