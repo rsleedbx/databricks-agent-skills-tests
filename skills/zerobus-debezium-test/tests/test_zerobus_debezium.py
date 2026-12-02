@@ -87,6 +87,12 @@ class SnapshotRouteTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "db2: no query-based connector"):   # the registry's reason
             engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "qbc")
 
+    def test_jdbc_keeps_its_connection_and_schema_apart_from_qbc(self):
+        from zerobus_debezium import snaps
+        self.assertEqual(snaps.apart("dbz-mysql-dbz-my", "jdbc", "-"), "dbz-mysql-dbz-my-jdbc")   # TYPE JDBC, not MYSQL
+        self.assertEqual(snaps.apart("s_snap_dbz_my", "jdbc"), "s_snap_dbz_my_jdbc")   # not qbc's streaming tables
+        self.assertEqual(snaps.apart("s_snap_dbz_my", "qbc"), "s_snap_dbz_my")
+
     def test_stream_checks_its_connection_takes_the_method(self):
         from zerobus_debezium import stream
         jdbc_c, pg_c = {"name": "j", "connection_type": "JDBC"}, {"name": "p", "connection_type": "POSTGRESQL"}

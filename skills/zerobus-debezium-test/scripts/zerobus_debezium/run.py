@@ -64,8 +64,7 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
     jdbc), through a UC connection of the kind it reads (federation's type, or TYPE JDBC), into snap_schema."""
     src = e.source(conn)
     how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
-    # a connection's type is fixed at its creation: jdbc's (TYPE JDBC) has a name of its own beside qbc's
-    name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}" + ("-jdbc" if how == "jdbc" else "")
+    name = snaps.apart(f"{a.connection_prefix}-{a.engine}-{a.slot_name}", how, "-")   # TYPE JDBC: its own
     if how == "qbc":
         uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
                                                service=src.get("service"), comment="zerobus-debezium-test snapshot"))
@@ -222,7 +221,8 @@ def main(argv=None) -> int:
         claim("round-1", got == want, f"inserts, update, delete while streaming: {new}")
         if a.snapshot == "auto":   # Debezium streams and round 1 has landed: the snapshot's turn
             try:   # a failed snapshot is a failed claim: the rounds after it still run
-                snap = take_snapshot(api, wh, e, conn, a, f"{a.schema}_snap_{tag}", f"{name}-snapshot", log)
+                snap = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_snap_{tag}", how),
+                                     f"{name}-snapshot", log)
                 have = rows(wh, snap["table"], ids) if snap["state"] == "COMPLETED" else {}
                 claim("snapshot", snap["state"] == "COMPLETED" and have == e.state_after(1, a.base),
                       f"{snap['how']} {snap['state']} in {snap['seconds']} s into {snap['table']}: {have} "

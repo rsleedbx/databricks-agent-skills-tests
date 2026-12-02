@@ -63,6 +63,13 @@ def default_snap(entry: str, engine: str) -> str:
     return "remote_query" if engine != "cockroachdb" and not refused("vm", "remote_query", engine) else "files"
 
 
+def apart(name: str, snap: str, sep: str = "_") -> str:
+    """A name a snapshot method keeps to itself: jdbc's, beside qbc's. A UC connection's type is fixed when it is made,
+    and qbc's pipeline makes streaming tables a jdbc write can't replace, so jdbc's connection and snapshot schema get
+    `<sep>jdbc` after the name; the other methods keep it."""
+    return f"{name}{sep}jdbc" if snap == "jdbc" else name
+
+
 def policy(engine: str, snap: str, shared_log: str, **choices) -> Policy:
     """The run's routing.Policy, whatever its entry point: its engine, its snapshot method (--snap, in the registry's
     name) and the caller's choices (history, silver_chosen, own_table, ...)."""
