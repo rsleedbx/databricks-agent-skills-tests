@@ -39,6 +39,20 @@ From a terminal, the same with `claude plugin marketplace add rsleedbx/databrick
 
 Then ask in plain words, as above. Each session starts by naming any tool the tests need that isn't installed (Databricks CLI, uv, jq, yq, DuckDB, Podman, and Lima on macOS); ask *"check the tools for local tests"* for the install commands ([check_tools.py](skills/cli-setup/scripts/check_tools.py)). Results you record go to `~/.lfc/tests/results/` (or `$LFC_TESTS_RESULTS`), next to the ones shipped with the plugin; to add yours to this repo, open a pull request from a clone ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
+### From a clone
+
+To change the skills or the scripts, clone the repo, then set up the repos it needs ([deps.json](deps.json): the code
+tools for Claude Code, [burns](https://github.com/rsleedbx/burns)):
+
+```bash
+git clone https://github.com/rsleedbx/databricks-agent-skills-tests.git && cd databricks-agent-skills-tests
+python3 bin/deps.py           # clones or updates burns and installs its tools
+python3 bin/deps.py --check   # what is set up; changes nothing
+```
+
+`bin/deps.py` is a copy of burns' `deps.py`. If burns has changed how it is set up since that copy, run burns' own
+from this folder: `python3 ~/github/burns/deps.py` (or `$BURNS_HOME/deps.py`).
+
 ## What's tested, by route
 
 | Route | What each page shows |

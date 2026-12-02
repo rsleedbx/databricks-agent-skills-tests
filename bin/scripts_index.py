@@ -22,6 +22,8 @@ def usage(p: Path) -> str:
     in_meta = in_doc = False
     for line in lines:
         s = line.strip()
+        if "Vendored copy of shared unit" in s:   # a vendored copy's mark line: the header is below it
+            continue
         if s.startswith("# /// script"):
             in_meta = True
             continue
