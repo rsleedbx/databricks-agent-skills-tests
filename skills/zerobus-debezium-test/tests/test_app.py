@@ -66,6 +66,11 @@ class Plan(unittest.TestCase):
         base = ["--catalog", "c", "--vm-ip", "203.0.113.10"]
         self.assertIn("--plan with --silver merge", vm.refuse(settings.parse([*base, "--plan", "p.yaml"])))
         self.assertIn("APP: mautic on mysql", settings.check(settings.parse([*base, "--app", "mautic"])))
+        app_ = [*base, "--engine", "mysql", "--app", "mautic"]
+        self.assertEqual(vm.refuse(settings.parse([*app_, "--snap", "remote_query", "--silver", "merge"])), "")
+        for more in (("--snap", "files", "--silver", "merge", "--schema-via", "connection"),
+                     ("--snap", "remote_query", "--plan", "none")):   # files; pipeline (the default silver)
+            self.assertIn("--app with --silver merge and --snap remote_query", vm.refuse(settings.parse([*app_, *more])))
 
 
 class FkActions(unittest.TestCase):

@@ -299,7 +299,9 @@ def refuse(s: settings.Settings) -> str:
                       "--schema-via connection (volume: CockroachDB's, read on the host)"),
                      (s.rounds in ("0", "3", "5") or s.rounds == "app" and s.app, "--rounds 0|3|5 (app: with --app)"),
                      (s.pipes == 1 or s.split, "PIPES=K with SPLIT=1 (FlowThrough keeps a schema's state in one table)"),
-                     (s.plan == "none" or s.silver == "merge", "--plan with --silver merge")):
+                     (s.plan == "none" or s.silver == "merge", "--plan with --silver merge"),
+                     (not s.app or s.silver == "merge" and s.snap == "remote_query",
+                      "--app with --silver merge and --snap remote_query (the read after the app made its tables)")):
         if not ok:
             return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
     return ""
