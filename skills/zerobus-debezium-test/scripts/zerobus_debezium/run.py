@@ -64,7 +64,8 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
     jdbc), through a UC connection of the kind it reads (federation's type, or TYPE JDBC), into snap_schema."""
     src = e.source(conn)
     how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
-    name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}"
+    # a connection's type is fixed at its creation: jdbc's (TYPE JDBC) has a name of its own beside qbc's
+    name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}" + ("-jdbc" if how == "jdbc" else "")
     if how == "qbc":
         uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
                                                service=src.get("service"), comment="zerobus-debezium-test snapshot"))
@@ -148,7 +149,7 @@ def main(argv=None) -> int:
     ap.add_argument("--snapshot", choices=["auto", "none"], default="auto",
                     help="after round 1: the --snap method's snapshot (a query-based pipeline through the engine's UC "
                          "connection, or Spark's jdbc source through a TYPE JDBC one); none: no snapshot")
-    ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>")
+    ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>, -jdbc after it for jdbc's")
     ap.add_argument("--snap", choices=tuple(snaps.WIRED["workspace"]), help="the snapshot method (lfc_change_source.snapshot): qbc, a "
                     "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
     ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
