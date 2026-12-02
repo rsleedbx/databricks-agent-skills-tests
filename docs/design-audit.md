@@ -42,9 +42,9 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `volume` db2: zerobus_debezium.vm
 - `volume` informix: zerobus_debezium.vm
 - `qbc` postgres: zerobus_debezium.run, zerobus_debezium.vm
-- `qbc` mysql: zerobus_debezium.run
-- `qbc` sqlserver: zerobus_debezium.run
-- `qbc` oracle: zerobus_debezium.run
+- `qbc` mysql: zerobus_debezium.run, zerobus_debezium.vm
+- `qbc` sqlserver: zerobus_debezium.run, zerobus_debezium.vm
+- `qbc` oracle: zerobus_debezium.run, zerobus_debezium.vm
 - `jdbc` db2: zerobus_debezium.run
 - `remote_query` cockroachdb: zerobus_debezium.vm
 - `remote_query` yugabytedb: zerobus_debezium.vm
