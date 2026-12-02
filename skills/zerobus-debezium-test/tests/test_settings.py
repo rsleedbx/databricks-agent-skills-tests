@@ -21,13 +21,14 @@ def parse(*args):
 
 
 class Defaults(unittest.TestCase):
-    def test_each_engine_gets_the_shells_defaults(self):
+    def test_each_engine_gets_its_defaults(self):
         s = parse()
         self.assertEqual((s.engine, s.rounds, s.sink, s.schema_via), ("cockroachdb", "5", "zerobus", "connection"))
         self.assertTrue(s.drop_fields.endswith(",source"))
         self.assertEqual(s.src_image, "docker.io/cockroachdb/cockroach:v25.4.13")   # lfc_vm.engines' image
         ms = parse("--engine", "sqlserver")
-        self.assertEqual((ms.rounds, ms.schema_via, ms.drop_fields), ("3", "volume", settings.DROP_FIELDS))
+        self.assertEqual((ms.rounds, ms.schema_via, ms.drop_fields), ("3", "connection", settings.DROP_FIELDS))
+        self.assertEqual(parse("--engine", "db2").schema_via, "volume")   # no UC connection type reads it: the model
         rq = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query")   # python -m ...vm's
         self.assertEqual((rq.schema_via, rq.before, settings.check(rq)), ("connection", True, ""))
         self.assertNotIn("before", rq.drop_fields.split(","))

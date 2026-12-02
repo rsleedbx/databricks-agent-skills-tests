@@ -41,7 +41,9 @@ class Refuse(unittest.TestCase):
     def test_sqlserver_with_remote_query_runs(self):
         rq = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual((vm.refuse(rq), rq.rounds, rq.schema_via), ("", "3", "connection"))
-        self.assertIn("--schema-via connection", vm.refuse(parse("--engine", "sqlserver", "--silver", "merge")))
+        self.assertIn("--schema-via connection", vm.refuse(parse("--engine", "sqlserver", "--silver", "merge",
+                                                                 "--schema-via", "volume")))
+        self.assertEqual(vm.refuse(parse("--engine", "sqlserver")), "")   # its defaults run as they are
         files = parse("--engine", "sqlserver", "--silver", "merge", "--schema-via", "connection")   # export.py's
         self.assertEqual((vm.refuse(files), files.snap, files.before), ("", "files", False))
 
@@ -54,7 +56,7 @@ class Refuse(unittest.TestCase):
         self.assertIn("ROUNDS=3", vm.refuse(parse("--engine", "oracle", "--silver", "merge", "--snap", "remote_query",
                                                   "--rounds", "5")))
         self.assertEqual(vm.refuse(parse("--engine", "oracle", "--silver", "merge", "--schema-via", "connection")), "")
-        self.assertEqual(parse("--engine", "oracle").schema_via, "volume")   # the shell's: the model
+        self.assertEqual(parse("--engine", "oracle").schema_via, "connection")   # the UC connection's schema
 
     def test_yugabytedb_with_remote_query_and_zerobus_runs(self):
         yb = ("--engine", "yugabytedb", "--silver", "merge", "--snap", "remote_query")
@@ -65,10 +67,10 @@ class Refuse(unittest.TestCase):
         self.assertEqual(vm.refuse(parse(*yb[:4], "--sink", "zerobus")), "")   # --snap files: COPY under yb_read_time
         self.assertTrue(parse(*yb).before)
 
-    def test_other_engines_and_modes_go_to_the_shell(self):
-        self.assertIn("--sink zerobus (kafka: CockroachDB, YugabyteDB) only so far", vm.refuse(parse(
+    def test_other_engines_and_modes_not_supported_yet(self):
+        self.assertIn("--sink zerobus (kafka: CockroachDB, YugabyteDB) only; the rest is not supported yet", vm.refuse(parse(
             "--engine", "postgres", "--silver", "merge", "--snap", "remote_query", "--sink", "kafka")))
-        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb")), "")   # SILVER=pipeline, the shell's default
+        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb")), "")   # SILVER=pipeline, the default
         self.assertEqual(vm.refuse(parse("--engine", "postgres", "--snap", "remote_query")), "")   # pipeline, every engine
         self.assertEqual(vm.refuse(parse("--engine", "db2", "--snap", "files")), "")
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
@@ -89,7 +91,9 @@ class Refuse(unittest.TestCase):
         self.assertIn("CockroachDB only", vm.refuse(parse(
             "--engine", "mysql", "--silver", "merge", "--snap", "object_store", "--snap-store-file", "/f",
             "--snap-location", "abfss://c@a.dfs.core.windows.net/d")))
-        self.assertEqual(parse("--engine", "mysql").schema_via, "volume")   # the shell's default stays
+        self.assertEqual(parse("--engine", "mysql").schema_via, "connection")
+        for e in settings.ENGINES:   # every engine runs on its defaults alone
+            self.assertEqual(vm.refuse(parse("--engine", e)), "", e)
 
 
 class HostModes(unittest.TestCase):
@@ -1088,7 +1092,7 @@ class ObjectStore(unittest.TestCase):
         rq = ("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query")
         self.assertEqual(settings.check(parse(*rq)), "")
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "postgres")), "")
-        self.assertIn("only so far", settings.check(parse(*rq[4:], "--engine", "db2")))
+        self.assertIn("not supported yet", settings.check(parse(*rq[4:], "--engine", "db2")))
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "sqlserver")), "")
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         vm.export_snapshot(v)   # read later through the connection

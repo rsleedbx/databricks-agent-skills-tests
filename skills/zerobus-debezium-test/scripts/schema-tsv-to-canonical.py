@@ -4,7 +4,7 @@
 usage: schema-tsv-to-canonical.py <schema.tsv> <source description> > schema.yaml
 
   schema.tsv  table, ordinal, column, Databricks type, 1 when in the primary key, and the column's default (a literal,
-              or empty), from debezium-zerobus.sh's fetch_schema; CHAR is a fixed-length string (STRING in Databricks,
+              or empty), from zerobus_debezium.vm's schema query; CHAR is a fixed-length string (STRING in Databricks,
               compared without its padding). A 7th field, when not empty: a timestamp's digits of fraction (its
               precision, how Debezium sends it: 0 to 3 as milliseconds)
 

@@ -11,8 +11,8 @@ producer starts from).
         --model-yaml <model.yaml> --work <dir>     # -> <dir>/run.json, shaped.yaml, expected.json, ddl.sql, ddl.run
 
 The container is the run's, not a slot database (each run starts from a fresh source), on the run's network; it is
-published at src_port only when the schema comes through a UC connection. The shell's clients stay as they were,
-because the checks after this step read through them: SQL Server's and Oracle's sq.sh mounted at /lfc, and for Db2 and
+published at src_port only when the schema comes through a UC connection. The clients stay as the checks after this step
+read through them: SQL Server's and Oracle's sq.sh mounted at /lfc, and for Db2 and
 Informix lfc-source-datagen's sq.py in a client container. Passwords are made on the VM, kept in host_dir's 0600 files
 and the container's env, and any SQL with one goes on stdin. go: a run(command, input=None) on the VM
 (slot.ssh_run); with input the command is bash -c's argument, so nothing is quoted through ssh twice.
@@ -556,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         print(why, file=sys.stderr)
         return 2
     if s.app:
-        print("source: APP installs its own tables (the shell's APP step)", file=sys.stderr)
+        print("source: APP installs its own tables (python -m zerobus_debezium.vm --app)", file=sys.stderr)
         return 2
     if not s.prefix:
         print("source: --prefix (the run's names start with it)", file=sys.stderr)

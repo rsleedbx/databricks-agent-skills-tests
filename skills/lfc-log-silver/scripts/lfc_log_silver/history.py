@@ -1,6 +1,6 @@
 """history: a keyed table's every version (SCD type 2) in <table>_history: its columns, __START_AT (the version's
 position) and __END_AT (its key's next point: the next version or a delete; at one position a delete first; NULL while
-current), as AUTO CDC's SCD type 2 and zerobus-debezium-test's merge-silver.py keep them. Built from the snapshot's rows
+current), as AUTO CDC's SCD type 2 keeps them. Built from the snapshot's rows
 (starting at the snapshot's position) and every change after; then each round one MERGE: the new versions inserted,
 and the key's open version and each new one ended at the next point. Only open rows change, so history kept before a
 checkpoint's trim stays. A change replayed at one position (same key, position and operation) counts once. A source
@@ -40,7 +40,7 @@ def unreplayed(t, events: str, prior: str = "", opened: str = "") -> str:
     them, for context only), then a version the same row as its key's point before it with no delete between (a
     restart's copy, or an update that changed nothing: one version). A second real delete of a key within the window
     is taken for a replay too, and so is a version back to an earlier row of its key within the window (A, B, A),
-    as merge-silver.py's rule. opened (a merge's open versions) is always kept and only orders the others. events as
+    as the shell route's MERGE job did. opened (a merge's open versions) is always kept and only orders the others. events as
     they are (opened added) when replays_ns is 0."""
     from lfc_change_source.contract import DELETE, OP, SEQ
     w = int(getattr(t.src, "replays_ns", 0) or 0)

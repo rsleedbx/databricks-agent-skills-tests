@@ -34,7 +34,7 @@ ENGINE = {**{e: e for e in settings.ENGINES}, **{v: k for k, v in names.SHORT.it
 
 
 def engine(name: str) -> str:
-    """The engine's full name from it or its short name (the shell's SOURCE: crdb, yb, pg, mssql, ...)."""
+    """The engine's full name from it or its short name (names.SHORT: crdb, yb, pg, mssql, ...)."""
     if name not in ENGINE:
         raise ValueError(f"engine {name}: one of {', '.join(sorted(ENGINE))}")
     return ENGINE[name]

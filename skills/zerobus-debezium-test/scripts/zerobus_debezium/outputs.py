@@ -54,7 +54,7 @@ def counted(results: list[str], what: str) -> int:
 
 
 def claims(results: list[str]) -> str:
-    """name=RESULT for each claim (the observations left out), as the shell's notes."""
+    """name=RESULT for each claim (the observations left out): the record's notes."""
     out = []
     for r in results:
         m = re.match(r"^\| `([^`]*)` \| ([A-Z]+) \|", r)
@@ -71,7 +71,7 @@ def harness() -> str:
 
 
 def record(v, cloud: str = "", region: str = "", today: str | None = None) -> dict:
-    """The run as a performance record (the shell's): its configuration and its numbers, the claims as notes."""
+    """The run as a performance record (the shell route's format): its configuration and its numbers, the claims as notes."""
     from zerobus_debezium import names
     s, r = v.s, v.results
     today = today or time.strftime("%Y-%m-%d", time.gmtime())

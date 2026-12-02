@@ -1,8 +1,7 @@
 """canonical_sql: statschema's canonical columns as Databricks SQL, one copy for every script of this skill.
 
-silver-from-schema.py (the pipeline), merge-silver.py (the merge job), model-sql.py (the laptop) and placement.py
-import it from their own folder (`sys.path` gets the folder first: a job, a pipeline and `python3 -I` don't add it
-the same way). The type names are lfc_medallion.coltypes'. Plain Python and yaml, no Spark: the functions build
+model-sql.py, snapshot-intake.py, placement.py and zerobus_debezium.layout import it from their own folder
+(`sys.path` gets the folder first: `python3 -I` doesn't add it). The type names are lfc_medallion.coltypes'. Plain Python and yaml, no Spark: the functions build
 SQL text.
 """
 from __future__ import annotations
@@ -36,7 +35,7 @@ def path(base, n):
 
 
 def shard_of(name, n):
-    """The shard of a table, crc32(name) % n: fanout.py's Spark crc32 is the same CRC-32, so every part agrees."""
+    """The shard of a table, crc32(name) % n: Spark's crc32 is the same CRC-32, so a reader in SQL agrees."""
     return zlib.crc32(name.encode()) % n
 
 

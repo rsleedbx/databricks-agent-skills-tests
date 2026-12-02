@@ -23,11 +23,9 @@ from lfc_vm import engines as vm_engines  # noqa: E402
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
 NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
-# silver by a pipeline only, so far (MySQL's, SQL Server's and Oracle's merge: python -m zerobus_debezium.vm; the shell refuses
-# it itself)
-PIPELINE_ONLY = ()
-# where the schema comes from by default: the Volume (statschema's schema.yaml) where the engine's collector writes it
-SCHEMA_VOLUME = ("mysql", "sqlserver", "oracle", "db2", "informix")
+# where the schema comes from by default: the model (statschema's schema.yaml in the Volume) where no UC connection
+# type reads the engine (vm.SCHEMA_MODEL); the others' through the run's UC connection
+SCHEMA_VOLUME = ("db2", "informix")
 DROP_FIELDS = "before,transaction,ts_ms,ts_us"   # keep ts_ns (silver's sequence) and source (the position)
 DBZ_IMAGE = "quay.io/debezium/server:3.7.0.Final"
 IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
@@ -39,9 +37,9 @@ SNAPS = ("files", "object_store", "remote_query", "qbc")
 # images are on by default and the schema comes through the connection they read through
 REPLAY_SNAPS = ("remote_query", "qbc")
 QBC_ENGINES = ("postgres",)   # SNAP=qbc (a query-based pipeline through the run's UC connection), so far
-# the engines with SNAP=remote_query and before images (BEFORE), so far (python -m zerobus_debezium.vm)
+# the engines with SNAP=remote_query and before images (BEFORE), so far
 VM_ENGINES = ("cockroachdb", "postgres", "mysql", "sqlserver", "oracle", "yugabytedb")
-# the engines python -m zerobus_debezium.vm runs, so far (Informix: SNAP=files, its schema from the model)
+# the engines python -m zerobus_debezium.vm runs (Informix and Db2: SNAP=files, the schema from the model)
 VM_RUNS = VM_ENGINES + ("informix", "db2")
 DROPPED = {"bronze": ("per-table", "fanout"), "on_drift": ("fail",), "fks": ("0",)}
 
@@ -134,7 +132,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def parse(argv: list[str]) -> Settings:
-    """The settings of argv; what isn't given is the engine's default (the shell's same defaults)."""
+    """The settings of argv; what isn't given is the engine's default."""
     given = {k: v for k, v in vars(_parser().parse_args(argv)).items() if v is not None}
     e = given.get("engine", Settings.engine)
     d: dict = {"src_image": vm_engines.get(e).image,
@@ -184,18 +182,16 @@ def check(s: Settings) -> str:
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
     if s.pipes > 1 and s.rounds != "0" and not (s.silver in ("merge", "pipeline") and s.split):
-        return "PIPES>1: ROUNDS=0, or SPLIT=1 (python -m zerobus_debezium.vm), only so far"
+        return "PIPES>1: with ROUNDS=0 or SPLIT=1 only; the rest is not supported yet"
     if s.silver not in ("pipeline", "merge", "composite"):
         return "SILVER: pipeline or merge"
     if s.split and not (s.pipes > 1 and (s.silver == "merge" or s.silver == "pipeline" and s.rounds != "0")):
-        return "SPLIT: PIPES>1 with SILVER=merge (or pipeline, python -m zerobus_debezium.vm) only so far"
+        return "SPLIT: PIPES>1 with SILVER=merge or pipeline only; the rest is not supported yet"
     if s.placement:
         if not os.path.isfile(s.placement):
             return f"PLACEMENT: no file {s.placement}"
         if s.pipes != 1 or s.split or s.rounds != "5" or s.dbz_shards > 1:
             return "PLACEMENT: with PIPES=1, SPLIT=0, ROUNDS=5 and no DBZ_SHARDS (the placement says the rest)"
-    if s.engine in PIPELINE_ONLY and (s.silver != "pipeline" or s.placement):
-        return f"{s.engine}: SILVER=pipeline only so far"
     if s.engine in NO_SCHEMA_CHANGE and s.rounds == "5":
         return f"{s.engine}: ROUNDS=3 so far (its capture needs more than an ALTER to follow a schema change)"
     if s.dbz_shards > 1 and not (s.engine == "cockroachdb" and s.sink == "zerobus"):
@@ -206,8 +202,8 @@ def check(s: Settings) -> str:
         return (f"SCHEMA_VIA=volume: {s.engine}'s schema comes through the connection so far"    # reach it)
                 + (", which a Lima VM can't serve: use a cloud VM" if s.lima else ""))
     if s.engine == "yugabytedb" and s.sink == "kafka" and (s.before or s.snap == "remote_query"):
-        return ("yugabytedb: BEFORE and SNAP=remote_query with --sink zerobus only so far (python -m "
-                "zerobus_debezium.vm; the Kafka Connect route has neither)")
+        return ("yugabytedb: BEFORE and SNAP=remote_query with --sink zerobus only (the Kafka Connect route has "
+                "neither): not supported yet")
     if s.before and s.engine not in VM_ENGINES:
         return ("BEFORE: CockroachDB (include.diff), PostgreSQL and YugabyteDB (REPLICA IDENTITY FULL), MySQL "
                 "(binlog_row_image=FULL), SQL Server (CDC's update and delete rows) and Oracle (every column "
@@ -215,12 +211,12 @@ def check(s: Settings) -> str:
     if s.snap not in SNAPS:
         return f"SNAP: {', '.join(SNAPS)}"
     if s.snap == "qbc" and s.engine not in QBC_ENGINES:
-        return f"SNAP=qbc: {', '.join(QBC_ENGINES)} only so far (python -m zerobus_debezium.vm)"
+        return f"SNAP=qbc: {', '.join(QBC_ENGINES)} only; the others are not supported yet"
     if s.snap == "remote_query" and s.engine not in VM_ENGINES:
-        return f"SNAP=remote_query: {', '.join(VM_ENGINES)} only so far (python -m zerobus_debezium.vm)"
+        return f"SNAP=remote_query: {', '.join(VM_ENGINES)} only; the others are not supported yet"
     if s.snap == "object_store":
         if s.engine != "cockroachdb":
-            return "SNAP=object_store: CockroachDB only so far (python -m zerobus_debezium.vm)"
+            return "SNAP=object_store: CockroachDB only; the others are not supported yet"
         if not re.fullmatch(r"/[\w./-]+", s.snap_store_file or "", re.ASCII):
             return ("SNAP=object_store: --snap-store-file /<path on the VM>, a 0600 file with the bucket's URI and "
                     "its credential (azure-blob://, s3:// or gs://), made into the source's external connection there")

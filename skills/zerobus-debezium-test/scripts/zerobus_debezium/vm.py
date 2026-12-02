@@ -1,14 +1,14 @@
-"""vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
+"""vm: the end-to-end run on a VM: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
-the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
+its claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
 remote_query) and Informix and Db2 (--snap files, ROUNDS=3) with SILVER=merge or pipeline; --rounds
-0, --phase 1 and 2, --mix and --round-hook as the shell (zerobus_debezium.modes); --app mautic (MySQL) and --plan
+0, --phase 1 and 2, --mix and --round-hook (zerobus_debezium.modes); --app mautic (MySQL) and --plan
 (zerobus_debezium.app); MySQL's foreign key actions, where its binlog lacks them (fk_mode: by version,
 --fk-actions apply|logged), derived in silver (with_fk_actions).
 CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
 changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
 a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
-the checkpoint too (zerobus_debezium.layout). --silver pipeline (the shell's default), every engine: every table
+the checkpoint too (zerobus_debezium.layout). --silver pipeline (the default), every engine: every table
 routed to AUTO CDC, kept by a serverless triggered pipeline a silver schema (lfc-log-silver's auto_cdc_from_log.py: SCD
 type 1 and 2, sequenced by the engine's position, a restart's replays out of the history where a replay comes
 under a new one; a replay read with before images streamed as of T: lfc_log_silver silver.at_snapshot; drift recorded
@@ -34,7 +34,7 @@ file to the host, as the run's own; the principal kept at the end).
         [--snap remote_query [--no-before]]
     python -m zerobus_debezium.vm <the same> --cleanup <epoch>   # what a run stopped without its cleanup left
 
-Steps (the shell's, in its order): the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
+Steps, in order: the source (zerobus_debezium.source: container, databases, fill, T); the snapshot as
 of T (EXPORT INTO PARQUET ... AS OF SYSTEM TIME; --snap files: on the node, copied off the VM into a Volume; --snap
 object_store: to cloud storage through a CockroachDB external connection made from a file on the VM, read through an
 external volume on the same folder; --snap remote_query: none here, each table read later through the UC
@@ -58,7 +58,7 @@ IDENTITY FULL with --before (on by default), its rows at T read before round 1, 
 triggers zerobus_debezium.source makes) the history check's truth instead of a changefeed. source.lsn is the
 change's, not its commit's: interleaved transactions can land below a round's position (references/trade-offs.md).
 
-Informix (--snap files, ROUNDS=3, as the shell): no UC connection type reads it, so its schema is the model in its
+Informix (--snap files, ROUNDS=3): no UC connection type reads it, so its schema is the model in its
 names (lower case) and its snapshot export.py's CSV files (lfc-source-datagen, through informix-driver), read once
 Debezium streams; T is 0, so every change Debezium sends replays over the snapshot (each key's last wins). Its events
 are ordered by source.change_lsn; Debezium Server gets the Informix JDBC driver and change-stream client (an image
@@ -86,17 +86,17 @@ by SCN and redo record (scn_rs, compared as text); the schema and each table's r
 the PDB as LogMiner's common user, C##DBZUSER; its LFC_AUDIT table the history check's truth.
 
 YugabyteDB (--snap remote_query or files --sink zerobus): PostgreSQL's route on YSQL (port 5433, --secure), with Debezium
-Server's PostgreSQL connector, not Yugabyte's on Kafka Connect (the shell's SINK=kafka): every table REPLICA IDENTITY
+Server's PostgreSQL connector, not Yugabyte's on Kafka Connect (--sink kafka): every table REPLICA IDENTITY
 FULL (pgoutput refuses YugabyteDB's default, CHANGE), and pg_current_wal_lsn(), which YSQL lacks and the connector
 reads at its start, from a function of the run's own (engines.YB_SHIM) ahead of pg_catalog on the connector's
 search_path. T is the slot's hybrid time, the events ordered by ts_ns, as CockroachDB's; --snap files is COPY under
 yb_read_time T before the producers (host_reads.pg_export), at T.
 
---snap files on MySQL, SQL Server and Oracle (the shell's default SNAP), as on Informix and Db2: export.py's CSV
+--snap files on MySQL, SQL Server and Oracle (the default SNAP), as on Informix and Db2: export.py's CSV
 files (lfc-source-datagen, through fill's driver and login) once the producers stream and before round 1, so nothing
 has written since T (MySQL's T, the binlog position, is read then too); binary as hex (intake's --binhex).
 
---sink kafka (CockroachDB; YugabyteDB, the shell's default for it): one Kafka Connect worker into Zerobus's Kafka
+--sink kafka (CockroachDB; YugabyteDB, its default): one Kafka Connect worker into Zerobus's Kafka
 endpoint (kafka_connect) with every source's connector, on Debezium Server's settings; its Envelope transform gives
 each record cdc_log's row, so every step below reads it unchanged. YugabyteDB's is Yugabyte's own connector (it runs
 only on Kafka Connect), with --snap files: COPY under yb_read_time T before the producers, the events ordered by the
@@ -276,12 +276,12 @@ class Stop(Exception):
 
 
 def refuse(s: settings.Settings) -> str:
-    """Why this route doesn't run s yet (the shell does), or ""."""
+    """Why this route doesn't run s (not supported yet), or ""."""
     why = settings.check(s)
     if why:
         return why
     if s.engine not in settings.VM_RUNS:
-        return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
+        return f"vm: --engine {' or '.join(settings.VM_RUNS)} only ({s.engine}: not supported yet)"
     if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap not in ("remote_query", "files") \
             and not (s.engine == "postgres" and s.snap == "qbc"):
         return (f"vm: {s.engine} with --snap remote_query or files{' or qbc' if s.engine == 'postgres' else ''} only so "
@@ -307,12 +307,12 @@ def refuse(s: settings.Settings) -> str:
                      (not s.app or s.silver == "merge" and s.snap == "remote_query",
                       "--app with --silver merge and --snap remote_query (the read after the app made its tables)")):
         if not ok:
-            return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
+            return f"vm: {what} only; the rest is not supported yet"
     return ""
 
 
 def tsv(rows) -> str:
-    """Rows as the shell's yq @tsv rendered them: tab-separated text, NULL as empty."""
+    """Rows as tab-separated text, NULL as empty (the checks' schema.tsv and the like)."""
     return "".join("\t".join("" if v is None else str(v) for v in r) + "\n" for r in rows)
 
 
@@ -816,7 +816,7 @@ def start_kafka(v: Vm, client_id: str) -> None:
 
 def informix_image(v: Vm) -> None:
     """Debezium Server with the Informix JDBC driver and change-stream client in lib/ (Maven Central, from the VM),
-    built once per host as --dbz-image (the shell's)."""
+    built once per host as --dbz-image."""
     m, (jdbc, cs) = "https://repo1.maven.org/maven2/com/ibm/informix", (settings.IFX_JDBC, settings.IFX_CS)
     try:
         v.go(f"{v.P} image exists {v.s.dbz_image} || {{ d=$(mktemp -d) && cd $d && curl -sfLO {m}/jdbc/{jdbc}/"
@@ -1094,7 +1094,7 @@ def connection_schemas(v: Vm) -> None:
     """The run's UC connection, then each source's schema through it: schema-from-connection."""
     s, n = v.s, v.n
     # the schema: each source's information_schema through a POSTGRESQL connection (CockroachDB runs --insecure;
-    # PostgreSQL's password read from the source's file on the VM, as the shell does, and kept in the connection only)
+    # PostgreSQL's password read from the source's file on the VM, and kept in the connection only)
     v.conn = n.connection
     ctype = CONN_TYPE.get(s.engine, "POSTGRESQL")
     user, pw = (("root", "unused-insecure-node") if s.engine == "cockroachdb" else
@@ -1183,7 +1183,7 @@ def qbc_pipelines(v: Vm) -> None:
 
 
 # --- silver by lfc_log_silver on the warehouse, gold by SQL ---------------------------------------------------------
-# merge-silver.py's replay window: a producer's restart re-sends events within minutes, under new ts_ns
+# the replay window: a producer's restart re-sends events within minutes, under new ts_ns
 REPLAY_NS = 10 * 60 * 10**9
 CODE = [os.path.join(SKILLS, "lfc-log-silver", "scripts", "lfc_log_silver", f) for f in
         ("flowthrough.py", "silver.py", "history.py", "combine.py")] + \
@@ -1228,12 +1228,13 @@ def trace(v: Vm, step: str) -> None:
         put += [(f"_schema/sources/{v.destp[db.i]}/schema.yaml", f"schema-{db.i}.yaml") for db in v.dbs]
         for to, frm in put:
             v.upload(f"{v.vol}/{to}", open(v.file(frm), "rb").read())
-        if v.s.engine == "mysql":   # the foreign keys silver derives actions by (with_fk_actions): the model's, which
-            # the schema read through the connection lacks; a fan-in reads them here (lfc_fanin dbz_sources)
+        if getattr(v, "fk_mode", None) == "apply":   # the foreign keys silver derives actions by (with_fk_actions):
+            # the model's, which the schema read through the connection lacks; a fan-in reads them here (lfc_fanin
+            # dbz_sources). Not when the binlog logs them (fk_mode "logged"): a reader would apply them twice
             fks = [{"name": x["name"], "fk_constraints": x["fk_constraints"]} for x in v.model_tables
                    if x.get("fk_constraints")]
             v.upload(f"{v.vol}/_schema/foreign_keys.yaml", yaml.safe_dump({"tables": fks}, sort_keys=False).encode())
-        v.api.mkdir(f"{v.vol}/_schema/tables")   # there before a table evolves, as the shell makes it (a reader lists it)
+        v.api.mkdir(f"{v.vol}/_schema/tables")   # there before a table evolves (a reader lists it)
         for f in CODE:
             v.upload(f"{v.vol}/_pipeline/{step}/{os.path.basename(os.path.dirname(f))}/{os.path.basename(f)}",
                      open(f, "rb").read())
@@ -1371,7 +1372,7 @@ def with_fk_actions(v: Vm, i: int, srcs: dict) -> dict:
 def t_position(v: Vm, i: int) -> str:
     """Source i's T as its log's position: the snapshot's, and where its log starts. SINK=kafka's YugabyteDB: 0 (the
     slot's LSN order has no T in it: T is the slot's hybrid time, the snapshot's read time; every event comes after
-    the slot, so each replays over the snapshot, each key's last winning, as the shell's)."""
+    the slot, so each replays over the snapshot, each key's last winning)."""
     if v.s.engine == "yugabytedb" and v.e.seq == "lsn":
         return position_of("lsn", 0)
     return position_of(v.e.seq, v.dbs[i - 1].t_ns)
@@ -1389,7 +1390,7 @@ def snapshots(v: Vm, i: int) -> dict:
 
 def policy(v: Vm, srcs: dict) -> Policy:
     """Every table by MERGE (SILVER=merge) or AUTO CDC (pipeline), every keyed one's history kept (--plan: its
-    scd2 tables'): the shell's silver, through routing."""
+    scd2 tables'), through routing."""
     return Policy(shared_log=v.log_table, engine=v.s.engine, history="all" if getattr(v, "hist", None) is None else sorted(v.hist),
                   silver_chosen={t: "auto_cdc" if piped(v, t) else "merge_round" for t in srcs})
 
@@ -1454,7 +1455,7 @@ def feed_moved(v: Vm, tos: dict) -> None:
 
 @tracing.traced()
 def union_views(v: Vm) -> None:
-    """The run's schema reads like the shell's: <t> and <t><hs> as views of every source's silver, with _source (the
+    """The run's schema: <t> and <t><hs> as views of every source's silver, with _source (the
     checks and gold read them); made again only when the columns or their types changed (a view keeps the types it
     was made with: a column retyped wider on one source would not fit it)."""
     cols = {t["name"]: [(c["name"], db_type(c)) for c in t["columns"]] for t in schema_tables(v)}
@@ -1658,12 +1659,12 @@ def feeds(v: Vm) -> None:
                 "SELECT tbl, '', CAST(CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, "
                 "'\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;\n", db.database, db.schema))
             continue
-        if v.s.engine in ("informix", "oracle", "db2"):   # lfc_audit, as JSON text (the shell's), on its thread too
+        if v.s.engine in ("informix", "oracle", "db2"):   # lfc_audit, as JSON text, on its thread too
             v.write(f"feed-{db.i}.tsv", v.r.sql(   # (Oracle: SQL*Plus takes a statement a line, so it ends one)
                 "SELECT tbl, '', '{\"after\":' || NVL(row_data, 'null') || ',\"updated\":\"' || seq || '\"}' FROM "
                 "lfc_audit ORDER BY seq;" + ("\n" if v.s.engine == "oracle" else ""), db.database, db.schema))
             continue
-        if v.s.engine == "mysql":   # the audit table as JSON text (the shell's), raw: -B would double a backslash
+        if v.s.engine == "mysql":   # the audit table as JSON text, raw: -B would double a backslash
             v.write(f"feed-{db.i}.tsv", v.r.vm(   # (JSON's \\"); JSON text holds no tab or newline. v.r: a thread
                 "set -o pipefail; " + v.r.client(db.database).replace(" -B ", " -B -r ", 1),
                 "SELECT tbl, '', CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, '\"}') "
@@ -1759,7 +1760,7 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
 
 
 def silver_rounds(v: Vm) -> None:
-    """Silver's first run, then rounds 2 to 5 with their checks (the shell's order), a trace each (--trace)."""
+    """Silver's first run, then rounds 2 to 5 with their checks, a trace each (--trace)."""
     steps = [("round-1", silver_round1), ("round-2", silver_round2)]
     if v.s.phase >= 3:   # --phase 2: silver and round 2, no gold
         steps += [("round-3", silver_round3)] + ([("move", move)] if v.s.move else [])
@@ -1775,7 +1776,7 @@ def silver_rounds(v: Vm) -> None:
         settle(v)   # the last gold check
 
 
-HOOKED = ("round-1", "round-2", "round-3")   # the shell's ROUND_HOOK rounds
+HOOKED = ("round-1", "round-2", "round-3")   # the rounds a --round-hook follows
 
 
 def hook(v: Vm, n: int) -> None:

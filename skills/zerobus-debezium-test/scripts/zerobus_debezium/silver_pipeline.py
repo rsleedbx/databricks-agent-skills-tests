@@ -1,4 +1,4 @@
-"""silver_pipeline: SILVER=pipeline for zerobus_debezium.vm, the shell's default silver. FlowThrough routes every table
+"""silver_pipeline: SILVER=pipeline for zerobus_debezium.vm, its default silver. FlowThrough routes every table
 to AUTO CDC (lfc_log_silver's auto_cdc route), and one serverless triggered pipeline a silver schema keeps them:
 lfc-log-silver's pipelines/auto_cdc_from_log.py over the lists flowthrough.step returns, which give each table its
 SCD type 1 table, its history (SCD type 2, a producer's replays left out), its snapshot flow and its own logs. Each

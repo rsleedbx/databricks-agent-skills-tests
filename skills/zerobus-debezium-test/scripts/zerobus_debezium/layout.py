@@ -1,5 +1,5 @@
-"""layout: which producer and which silver schema take each table when a run splits them, by the shell's one rule,
-crc32(name) % K (canonical_sql.shard_of, which fanout.py's Spark crc32 and placement.py agree with).
+"""layout: which producer and which silver schema take each table when a run splits them, by one rule,
+crc32(name) % K (canonical_sql.shard_of, which placement.py and Spark's crc32 agree with).
 
   DBZ_SHARDS=K       K Debezium Servers a source, server k the tables of shard k, each its own changefeed from T
                      (one CockroachDB connector with 1000 tables doesn't start within the engine's 40 s)

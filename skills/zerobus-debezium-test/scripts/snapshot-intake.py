@@ -8,7 +8,7 @@
 
 One --source a source: <prefix>=<catalog>.<schema>=<its canonical schema.yaml>, and for remote_query
 =<its database>.<its schema>. Every table prints a line as it lands
-(one at a time), and --out gets _snapshot.tsv: table, prefix, "table", rows (merge-silver.py loads the tables with rows).
+(one at a time), and --out gets _snapshot.tsv: table, prefix, "table", rows (silver loads the tables with rows).
 
     python3 -I snapshot-intake.py --profile <p> --warehouse <id> --mode files --volume /Volumes/c/s/snapshot \\
       --format csv --csv '{"nullValue": "\\\\N"}' --source pg1=c.s_snap1=schema-1.yaml --out _snapshot.tsv
