@@ -118,6 +118,7 @@ def dbz_sources(w, p: dict) -> list:
     from lfc_change_source.cdc_log import CdcLog, position_of
     from lfc_change_source.contract import Position
     from lfc_change_source.debezium import TEMPORAL
+    from lfc_log_silver import fk
     from lfc_medallion.coltypes import ctype, spark_type
     part, st = p["parts"], p["parts"]["source_type"]
     schema, seq = dbz_schema(w, part["volume"]), DBZ_SEQ[st]
@@ -139,12 +140,8 @@ def dbz_sources(w, p: dict) -> list:
                 made = have is None or (t, s["prefix"]) in have
                 extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}" if made else None,
                             "position": Position(seq, position_of(seq, s.get("t_ns", 0)))}
-        edges = {t["name"]: [{"cols": f["columns"], "parent": f["parent_table"], "parent_cols": f["parent_columns"],
-                              "on_delete": f["on_delete"]} for f in t.get("fk_constraints") or []
-                             if str(f.get("on_delete") or "").upper().replace("_", " ") in ("CASCADE", "SET NULL")]
-                 for t in fks if t["name"] in sources}
         out.append({"label": s["prefix"], "tag": re.sub(r"[^a-z0-9_]", "_", s["prefix"].lower()), "sources": sources,
-                    "extra": extra, "edges": {k: v for k, v in edges.items() if v}})
+                    "extra": extra, "edges": fk.edges(fks, sources)})
     return out
 
 
