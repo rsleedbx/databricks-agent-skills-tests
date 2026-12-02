@@ -4,12 +4,12 @@ Each runs the TPC models through Debezium Server's own connector and the Zerobus
 
 | Source | Change capture | T, and silver's sequence | Snapshot as of T | Rounds |
 |---|---|---|---|---|
-| PostgreSQL 16 | `wal_level=logical`, a publication and a `pgoutput` slot per database | the slot's LSN; `source.lsn` (`cdc.seq=lsn`) | `COPY ... CSV` | 1 to 5 |
-| SQL Server 2022 Developer | CDC on the database and every table, SQL Server Agent running the capture job | the log's last LSN; `source.change_lsn` as one number (`cdc.seq=change_lsn`) | `export.py` | 1 to 3 (`ROUNDS=3`) |
-| Oracle AI Database 26ai Free (23.26) | ARCHIVELOG, supplemental logging (all columns), LogMiner with the online catalog | the database's SCN; `source.scn` (`cdc.seq=scn`) | `export.py` | 1 to 3 (`ROUNDS=3`) |
-| Db2 11.5 Community | archive logging; ASN capture with Debezium's management scripts (debezium-examples, pinned): `ADDTABLE` per table, the capture agent started and reinitialized | the capture's synch point; `source.change_lsn`'s low 8 bytes (`cdc.seq=db2_lsn`) | `export.py` | 1 to 3 (`ROUNDS=3`) |
-| Informix 14.10 Developer (14.10.FC7W1DE) | `syscdcv1` (the image's script), a logged database per source; Debezium Server with the Informix JDBC driver and change-stream client added | 0: the snapshot is exported once Debezium streams, and every change replays over it; `source.change_lsn` (`cdc.seq=ifx_lsn`) | `export.py` | 1 to 3 (`ROUNDS=3`) |
-| MySQL 8.4 | binlog in row format with GTIDs (as for Mautic) | the snapshot's binlog position, taken after the producers start; `cdc.seq=binlog` | `INTO OUTFILE` | 1 to 5 |
+| PostgreSQL 16 | `wal_level=logical`, a publication and a `pgoutput` slot per database | the slot's LSN; `source.lsn` | `COPY ... CSV` | 1 to 5 |
+| SQL Server 2022 Developer | CDC on the database and every table, SQL Server Agent running the capture job | the log's last LSN; `source.change_lsn` as one number | `export.py` | 1 to 3 (`--rounds 3`) |
+| Oracle AI Database 26ai Free (23.26) | ARCHIVELOG, supplemental logging (all columns), LogMiner with the online catalog | the database's SCN; `source.scn` | `export.py` | 1 to 3 (`--rounds 3`) |
+| Db2 11.5 Community | archive logging; ASN capture with Debezium's management scripts (debezium-examples, pinned): `ADDTABLE` per table, the capture agent started and reinitialized | the capture's synch point; `source.change_lsn`'s low 8 bytes | `export.py` | 1 to 3 (`--rounds 3`) |
+| Informix 14.10 Developer (14.10.FC7W1DE) | `syscdcv1` (the image's script), a logged database per source; Debezium Server with the Informix JDBC driver and change-stream client added | 0: the snapshot is exported once Debezium streams, and every change replays over it; `source.change_lsn` | `export.py` | 1 to 3 (`--rounds 3`) |
+| MySQL 8.4 | binlog in row format with GTIDs (as for Mautic) | the snapshot's binlog position, taken after the producers start; the binlog file, position and row | `export.py` | 1 to 5 |
 
 - **T is taken while nothing writes.** PostgreSQL can't read as of an earlier LSN, and neither SQL Server nor Oracle reads as of a log position the way the snapshot needs. So the harness writes nothing between the fill and the snapshot: the snapshot is the state at T. The rows at T for the history check are kept from that moment (`snapT` files).
 - **Clients.** SQL Server and Oracle use their own command-line clients in their containers (`sources/mssql-sq.sh`, `sources/oracle-sq.sh`). Db2's CLP prints space-padded columns and Informix's `dbaccess` no columns at all, so those two use lfc-source-datagen's `scripts/python/sq.py`: SQL on stdin, tab-separated rows out, through the same drivers as `fill.py`, in a container kept for the run.

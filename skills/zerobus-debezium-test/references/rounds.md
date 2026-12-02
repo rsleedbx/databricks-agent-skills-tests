@@ -23,6 +23,8 @@ After 4 changes reach bronze, Debezium gets SIGKILL (no offset flush) and is sta
 
 ## Round 4: a column added on the source
 
+First found on the shell route's own pipeline (since removed), as below. On `zerobus_debezium.vm` silver records the drift and keeps flowing, then rebuilds the changed table from the new schema ([many-sources.md](many-sources.md)).
+
 `ALTER TABLE shop.customers ADD COLUMN email STRING NOT NULL DEFAULT 'none'`, then one update that sets `email`.
 
 | Step | What happened |
@@ -36,6 +38,8 @@ After 4 changes reach bronze, Debezium gets SIGKILL (no offset flush) and is sta
 So, after a schema change: regenerate the table's flows, **full-refresh that table and its history**, then run a plain update for everything downstream. Silver can always be rebuilt from the snapshot and bronze, so this is cheap at this size.
 
 ## Round 5: a dropped column and a retyped one
+
+As for round 4, the steps below are the shell route's pipeline; `zerobus_debezium.vm` records the drift (`drift-flows-on-5` passes) and rebuilds the table.
 
 `ALTER TABLE shop.orders DROP COLUMN status`, then `ALTER COLUMN amount TYPE DECIMAL(12,2)` (from `DECIMAL(10,2)`, with `enable_experimental_alter_column_type_general`). Then an update to `1234567890.12`, which only the new type holds.
 

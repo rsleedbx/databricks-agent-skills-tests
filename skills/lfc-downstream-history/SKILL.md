@@ -154,7 +154,7 @@ What the probe can't cover:
 
 ## 5. MERGE
 
-**zerobus-debezium-test** builds silver with AUTO CDC and, as an alternative, with MERGE (`scripts/merge-silver.py`): what MERGE has to carry by hand (tombstones, sequence and idempotency columns, replay handling) is in its `references/trade-offs.md`, and `scripts/scd2-history-check.py` checks every SCD type 2 version against the source. Reach for MERGE only when routes 3 and 4 can't express the rule.
+**zerobus-debezium-test** builds silver with AUTO CDC and, as an alternative, with MERGE (**lfc-log-silver**'s FlowThrough rounds, `--silver merge`): what MERGE has to carry by hand (sequence and idempotency columns, replay handling) is in its `references/trade-offs.md`, and `scripts/scd2-history-check.py` checks every SCD type 2 version against the source. Reach for MERGE only when routes 3 and 4 can't express the rule.
 
 ## Testing a route
 

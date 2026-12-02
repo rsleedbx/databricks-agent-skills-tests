@@ -21,11 +21,11 @@ Repeat the whole test, both sides and the check: [test-engine.sh](../../../skill
 ## Your side: PostgreSQL, Debezium, Zerobus
 
 The skill [zerobus-debezium-test](../../../skills/zerobus-debezium-test/SKILL.md) sets it up and checks it. The
-fan-in needs the change log and the snapshot Volume it leaves with `KEEP=1`:
+fan-in needs the change log and the snapshot Volume it leaves with `--keep`:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE=pg MODEL=tpch NSRC=1 PHASE=2 KEEP=1 \
-  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh
+cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> \
+  --catalog <catalog> --vm-ip <vm-ip> --engine postgres --silver merge --model tpch --snap remote_query --phase 2 --keep
 # prints the run's schema: the change log <catalog>.<run schema>.cdc_log, the Volume /Volumes/<catalog>/<run schema>/snapshot
 ```
 

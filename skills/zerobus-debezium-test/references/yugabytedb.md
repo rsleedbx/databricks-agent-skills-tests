@@ -1,6 +1,6 @@
 # YugabyteDB
 
-`SOURCE=yb` runs the same test on YugabyteDB 2026.1.2.0 (`yugabytedb/yugabyte:2026.1.2.0-b137`), tables in a schema named `shop`. Every claim passed on 2026-10-21 (run and commit: internal notes; the run is `run-all.sh`).
+`--engine yugabytedb` runs the same test on YugabyteDB 2026.1.2.0 (`yugabytedb/yugabyte:2026.1.2.0-b137`), tables in a schema named `shop`. Every claim passed on 2026-10-21 (run and commit: internal notes; on the shell route, since removed).
 
 **What works:**
 
@@ -19,7 +19,7 @@
 | Yugabyte's connector `dz.2.5.2.yb.2026.1.2.0.1`, in place of the PostgreSQL connector jar | Doesn't start: `ClassNotFoundException: io.debezium.connector.postgresql.PostgresConnector` (Quarkus expects it) |
 | The same jar next to the PostgreSQL connector jar | Starts and connects to Zerobus, but the engine never runs (health `DOWN`): the jar bundles Debezium core 2.5.2 |
 
-**So `SINK=kafka`** (the shell's default for `SOURCE=yb`; `zerobus_debezium.vm` gets past the first row, [below](#debezium-server-through-zerobus_debeziumvm)): Kafka Connect, without a broker, runs Yugabyte's connector, which is built for Kafka Connect. Its producer writes straight to Zerobus's Kafka-compatible endpoint.
+**So `--sink kafka`** (YugabyteDB's default; Debezium Server's PostgreSQL connector gets past the first row through `zerobus_debezium.vm`, [below](#debezium-server-through-zerobus_debeziumvm)): Kafka Connect, without a broker, runs Yugabyte's connector, which is built for Kafka Connect. Its producer writes straight to Zerobus's Kafka-compatible endpoint.
 
 | Piece | How |
 |---|---|

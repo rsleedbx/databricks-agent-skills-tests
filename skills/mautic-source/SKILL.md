@@ -1,6 +1,6 @@
 ---
 name: mautic-source
-description: "A real application's database as a CDC test source: Mautic 7.2 (open-source marketing automation) installed by itself into MySQL 8.4, with its own sample data, and its own traffic (tracking-pixel page hits, form posts, contacts and segments through its REST API, e-mails sent and opened, its cron jobs) to change it the way the app does. Used by zerobus-debezium-test (SOURCE=mysql APP=mautic) for the n:1 test: N copies of the app into one silver."
+description: "A real application's database as a CDC test source: Mautic 7.2 (open-source marketing automation) installed by itself into MySQL 8.4, with its own sample data, and its own traffic (tracking-pixel page hits, form posts, contacts and segments through its REST API, e-mails sent and opened, its cron jobs) to change it the way the app does. Used by zerobus-debezium-test (--engine mysql --app mautic) for the n:1 test: N copies of the app into one silver."
 parent: zerobus-debezium-test
 ---
 
@@ -16,7 +16,7 @@ serialized PHP in text columns, JSON, binary keys) and its own ways of changing 
 | Traffic | [`scripts/traffic.py`](scripts/traffic.py) | one round: tracking-pixel hits, form posts, contacts created, edited, added to and removed from a segment, and deleted through the API, an e-mail sent to and opened by the newest contacts, and the cron jobs (`mautic:segments:update`, `mautic:campaigns:update`, `mautic:campaigns:trigger`, `mautic:messages:send`, `mautic:webhooks:process`) |
 
 Both run on the host with the containers (the cloud VM of **lfc-source-cloud-vm**), from `zerobus-debezium-test`'s
-harness: `SOURCE=mysql APP=mautic NSRC=<copies>`. Each copy is its own database (`mautic1` ... `mautic<N>`) on one
+harness: `python -m zerobus_debezium.vm --engine mysql --app mautic --snap remote_query --silver merge --nsrc <copies>`. Each copy is its own database (`mautic1` ... `mautic<N>`) on one
 MySQL server, with its own web container; silver merges them, keyed by `_source`.
 
 ## What the app's own traffic showed

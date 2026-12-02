@@ -19,11 +19,11 @@ Azure workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001
 
 The skill [zerobus-debezium-test](../../../skills/zerobus-debezium-test/SKILL.md) sets it up and checks it: SQL Server
 with CDC, the snapshot as of T in a Volume, Debezium Server with the Zerobus sink, the service principal and the
-change log. What the fan-in needs from it is the log and the Volume, which `KEEP=1` leaves:
+change log. What the fan-in needs from it is the log and the Volume, which `--keep` leaves:
 
 ```bash
-PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE=mssql MODEL=tpch NSRC=1 PHASE=2 KEEP=1 \
-  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh
+cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> \
+  --catalog <catalog> --vm-ip <vm-ip> --engine sqlserver --silver merge --model tpch --snap remote_query --phase 2 --keep
 # prints: schema <catalog>.<run schema>, the change log <catalog>.<run schema>.cdc_log,
 #         the Volume /Volumes/<catalog>/<run schema>/snapshot
 ```
