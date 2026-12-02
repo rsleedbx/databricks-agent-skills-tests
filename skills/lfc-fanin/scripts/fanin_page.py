@@ -24,8 +24,8 @@ def header(md: str, key: str) -> str:
 
 
 def your_side(src: str) -> tuple[str, str]:
-    """How the page says to run your side: zerobus_debezium.vm where it runs the engine (fanin_test.py's choice),
-    else debezium-zerobus.sh. (what keeps the run, the command)."""
+    """How the page says to run your side: zerobus_debezium.vm with the flags fanin_test.py ran it with. (what keeps
+    the run, the command)."""
     from pathlib import Path
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # python -I leaves the script's folder out
@@ -33,11 +33,9 @@ def your_side(src: str) -> tuple[str, str]:
     skills = Path(__file__).resolve().parent.parent.parent
     eng = fanin_test.vm_engine(src, skills)
     if not eng:
-        return "`KEEP=1`", (f"PROFILE=<cli-profile> CATALOG=<catalog> VM_IP=<vm-ip> SOURCE={src} MODEL=tpch NSRC=1 "
-                            "PHASE=2 KEEP=1 \\\n  bash skills/zerobus-debezium-test/scripts/debezium-zerobus.sh")
-    snap = " --snap remote_query" if eng == "postgres" else ""
+        raise SystemExit(f"{src}: not an engine zerobus_debezium.vm runs")
     return "`--keep`", ("cd skills/zerobus-debezium-test/scripts && python -m zerobus_debezium.vm --profile <cli-profile> "
-                        f"\\\n  --catalog <catalog> --vm-ip <vm-ip> --engine {eng} --silver merge --model tpch --keep{snap}")
+                        f"\\\n  --catalog <catalog> --vm-ip <vm-ip> {' '.join(fanin_test.engine_args(eng))} --keep")
 
 
 def page(res: str, src: str) -> tuple[str, str]:

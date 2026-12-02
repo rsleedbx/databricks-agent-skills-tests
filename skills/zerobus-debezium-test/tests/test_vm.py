@@ -1002,6 +1002,32 @@ class MySql(unittest.TestCase):
         self.assertEqual(obs, [])
         vm.audit_redo(SimpleNamespace(s=parse("--engine", "postgres")), "customers")   # MySQL's only
 
+    def test_oracle_dates_come_as_milliseconds(self):   # Debezium's Timestamp: a DATE as epoch ms, not micro
+        import subprocess
+        q = vm.ORACLE_FETCH.format(conn="c", pdb="P", schema="TPCH1")
+        self.assertIn("CASE WHEN data_type = 'DATE' THEN 3 WHEN data_type LIKE 'TIMESTAMP%' THEN CAST(data_scale AS INT)", q)
+        with tempfile.TemporaryDirectory() as w:
+            f = os.path.join(w, "s.tsv")
+            open(f, "w").write("ORDERS\t1\tO_ORDERKEY\tBIGINT\t1\t\t\nORDERS\t2\tO_ORDERDATE\tTIMESTAMP_NTZ\t0\t\t3\n")
+            y = subprocess.run([sys.executable, "-I", os.path.join(HERE, "..", "scripts", "schema-tsv-to-canonical.py"), f, "t"],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertIn("name: O_ORDERDATE\n        type: timestamp\n        precision: 3", y)   # the fan-in decodes by it
+        self.assertNotIn("name: O_ORDERKEY\n        type: long\n        precision", y)
+
+    def test_history_check_reads_a_dates_midnight_in_a_timestamp_column(self):   # Oracle's DATE at T, from the model
+        import json
+        import subprocess
+        with tempfile.TemporaryDirectory() as w:
+            f = {n: os.path.join(w, n) for n in ("schema", "snap", "feed", "hist")}
+            open(f["schema"], "w").write("ORDERS\t1\tK\tBIGINT\t1\t\t\nORDERS\t2\tD\tTIMESTAMP_NTZ\t0\t\t3\n")
+            open(f["snap"], "w").write("K\tD\n1\t1992-01-01\n")
+            ev = json.dumps({"after": {"K": 1, "D": "1992-01-02 00:00:00"}, "updated": "5"}).encode().hex()
+            open(f["feed"], "w").write(f"ORDERS\t\t\\x{ev}\n")
+            open(f["hist"], "w").write("1\t1992-01-01 00:00:00.000000\n1\t1992-01-02 00:00:00.000000\n")
+            p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "..", "scripts", "scd2-history-check.py"),
+                                f["schema"], "ORDERS", f["snap"], f["feed"], f["hist"]], capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "2 2 0:"))
+
     def test_schema_query_and_names_in_mysql_quoting(self):
         q = vm.FETCH_MYSQL.format(conn="c", db="shop1", schema="shop1")
         self.assertIn("database => 'shop1'", q)

@@ -24,6 +24,7 @@ from decimal import Decimal
 
 TS = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}(:?\d{2})?)?$")
 TOD = re.compile(r"^(\d{2}:\d{2}:\d{2})(\.\d+)?$")
+DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def norm(v):
@@ -52,7 +53,7 @@ def norm(v):
 
 def main():
     schema_f, table, snap_f, feed_f, hist_f = sys.argv[1:6]
-    cols, keys, times = [], [], set()
+    cols, keys, times, stamps = [], [], set(), set()
     for line in open(schema_f):
         f = line.rstrip("\n").split("\t")   # table, ordinal, column, type, key flag, then possibly more (a default)
         t, col, pk = f[0], f[2], f[4]
@@ -62,8 +63,13 @@ def main():
                 keys.append(col)
             if f[3].lower() in ("time", "timetz"):
                 times.add(col)
+            if f[3].lower() in ("timestamp_ntz", "timestamp"):
+                stamps.add(col)
 
-    def nc(c, v):   # norm, and a time column's whole timestamp (Oracle keeps a time as TIMESTAMP(0)) as its time of day
+    def nc(c, v):   # norm, and a time column's whole timestamp (Oracle keeps a time as TIMESTAMP(0)) as its time of day;
+        # a timestamp column's date alone (Oracle's DATE as the model's select renders it) as its midnight
+        if c in stamps and isinstance(v, str) and DAY.match(v):
+            v = f"{v} 00:00:00"
         x = norm(v)
         return x[11:] if c in times and isinstance(x, str) and len(x) == 26 and x[10] == " " else x
     others = [c for c in cols if c not in keys]

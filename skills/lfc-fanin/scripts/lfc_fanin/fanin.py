@@ -25,9 +25,9 @@ from __future__ import annotations
 import json
 
 # each source_type's position in its Debezium events (lfc-change-source cdc_log SEQUENCES); MySQL: binary values as
-# hex text. YugabyteDB isn't here: its log comes through Kafka Connect, another layout
+# hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
 DBZ_SEQ = {"SQLSERVER": "change_lsn", "POSTGRESQL": "lsn", "MYSQL": "binlog", "ORACLE": "scn_rs", "DB2": "db2_lsn",
-           "INFORMIX": "ifx_lsn", "COCKROACHDB": "ts_ns"}
+           "INFORMIX": "ifx_lsn", "COCKROACHDB": "ts_ns", "YUGABYTEDB": "ts_ns"}
 DBZ_BINHEX = {"MYSQL"}
 DBZ_FK_ACTIONS = {"MYSQL"}   # a log without its foreign keys' ON DELETE actions: silver derives them (lfc-log-silver fk)
 
@@ -92,21 +92,49 @@ def dbz_schema(w, volume: str) -> dict:
     return out
 
 
+def foreign_keys(w, volume: str) -> list:
+    """The tables with their foreign keys (fk_constraints): <volume>/_schema/foreign_keys.yaml, the model's that
+    zerobus_debezium.vm writes (the schema it reads through a connection has none), else _schema/schema.yaml's."""
+    try:
+        return _read_yaml(w, f"{volume}/_schema/foreign_keys.yaml")["tables"]
+    except Exception as e:  # noqa: BLE001  not written: the schema's own
+        if not (not_yet(e) or type(e).__name__ in ("NotFound", "ResourceDoesNotExist")):
+            raise
+    return _read_yaml(w, f"{volume}/_schema/schema.yaml")["tables"]
+
+
+def snapshotted(w, volume: str) -> set | None:
+    """{(table, source prefix)} with a snapshot table: <volume>/_snapshot.tsv (intake's record: the tables with rows
+    at T), or None without one (every table then has its snapshot table)."""
+    try:
+        text = w.files.download(f"{volume}/_snapshot.tsv").contents.read().decode()
+    except Exception as e:  # noqa: BLE001  not written
+        if not_yet(e) or type(e).__name__ in ("NotFound", "ResourceDoesNotExist"):
+            return None
+        raise
+    return {tuple(r.split("\t")[:2]) for r in text.splitlines() if r.count("\t") >= 1}
+
+
 def dbz_sources(w, p: dict) -> list:
     """Each source in _sources.yaml: {label (its destination prefix, its rows' _source), tag (a name for its schema),
     sources: {table: a change source over the customer's log}, extra: {table: its snapshot table and position},
     edges: {child: its foreign keys with an ON DELETE action}}. Columns typed by the canonical schema (lfc_medallion's
     types, Debezium's encodings), a value that doesn't fit NULL and recorded (drift), a missing one its default;
-    ordered by the source type's position; foreign key actions where the log lacks them (DBZ_FK_ACTIONS)."""
+    ordered by the source type's position; foreign key actions where the log lacks them (DBZ_FK_ACTIONS). The log as
+    the source's entry says the skill reads it: replays_ns (a producer's restart re-sends events under new positions
+    within this many: left out of the history) and before (its events carry the row before); 0 and false if not
+    given."""
     import re
 
     from lfc_change_source.cdc_log import CdcLog, position_of
     from lfc_change_source.contract import Position
     from lfc_change_source.debezium import TEMPORAL
+    from lfc_log_silver import fk
     from lfc_medallion.coltypes import ctype, spark_type
     part, st = p["parts"], p["parts"]["source_type"]
     schema, seq = dbz_schema(w, part["volume"]), DBZ_SEQ[st]
-    fks = _read_yaml(w, f"{part['volume']}/_schema/schema.yaml")["tables"] if st in DBZ_FK_ACTIONS else []
+    fks = foreign_keys(w, part["volume"]) if st in DBZ_FK_ACTIONS else []
+    have = snapshotted(w, part["volume"])
     out = []
     for s in _read_yaml(w, f"{part['volume']}/_sources.yaml")["sources"]:
         sources, extra = {}, {}
@@ -117,16 +145,14 @@ def dbz_sources(w, p: dict) -> list:
                                 {c["name"]: spark_type(c) for c in cols}, seq=seq,
                                 precision={c["name"]: c.get("precision") for c in cols if c["name"] in tem},
                                 binhex=st in DBZ_BINHEX, kinds=tem, cast="TRY_CAST",
-                                defaults={c["name"]: c["default"] for c in cols if c.get("default")})
-            if s.get("snapshot_table"):
-                extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}",
+                                defaults={c["name"]: c["default"] for c in cols if c.get("default")},
+                                replays_ns=int(s.get("replays_ns") or 0), before=bool(s.get("before")))
+            if s.get("snapshot_table"):   # a table with no snapshot (no rows at T): built from the log alone
+                made = have is None or (t, s["prefix"]) in have
+                extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}" if made else None,
                             "position": Position(seq, position_of(seq, s.get("t_ns", 0)))}
-        edges = {t["name"]: [{"cols": f["columns"], "parent": f["parent_table"], "parent_cols": f["parent_columns"],
-                              "on_delete": f["on_delete"]} for f in t.get("fk_constraints") or []
-                             if str(f.get("on_delete") or "").upper().replace("_", " ") in ("CASCADE", "SET NULL")]
-                 for t in fks if t["name"] in sources}
         out.append({"label": s["prefix"], "tag": re.sub(r"[^a-z0-9_]", "_", s["prefix"].lower()), "sources": sources,
-                    "extra": extra, "edges": {k: v for k, v in edges.items() if v}})
+                    "extra": extra, "edges": fk.edges(fks, sources)})
     return out
 
 
@@ -165,7 +191,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
     for src in srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
-        snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()}
+        snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
+                 if e["snapshot_table"]}
         sources = fk.with_actions(src["sources"], src["edges"], snaps)
         policy = routing.Policy(shared_log=p["log"], history="all",
                                 own_table={t: "foreign key actions" for t in src["edges"]})

@@ -5,7 +5,8 @@ usage: schema-tsv-to-canonical.py <schema.tsv> <source description> > schema.yam
 
   schema.tsv  table, ordinal, column, Databricks type, 1 when in the primary key, and the column's default (a literal,
               or empty), from debezium-zerobus.sh's fetch_schema; CHAR is a fixed-length string (STRING in Databricks,
-              compared without its padding)
+              compared without its padding). A 7th field, when not empty: a timestamp's digits of fraction (its
+              precision, how Debezium sends it: 0 to 3 as milliseconds)
 
 Writes statschema's format (version, tables, columns with a canonical type, not_null is not known here, primary_key,
 default), plus a comment saying where it came from. The silver views are built from exactly these columns and types.
@@ -31,12 +32,15 @@ def main():
             continue
         t, _, col, ty, pk = f[:5]
         default = f[5] if len(f) > 5 else ""
+        frac = f[6] if len(f) > 6 else ""
         c = {"name": col}
         m = re.match(r"DECIMAL\((\d+),(\d+)\)", ty)
         if m:
             c.update(type="decimal", precision=int(m.group(1)), scale=int(m.group(2)))
         else:
             c["type"] = CANON.get(ty, "string")
+            if frac and c["type"] in ("timestamp", "timestamptz"):
+                c["precision"] = int(frac)
         c["native_type"] = ty
         if pk == "1":
             c["primary_key"] = True

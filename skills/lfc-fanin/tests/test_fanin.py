@@ -80,7 +80,7 @@ class Page(unittest.TestCase):
             self.assertIn("| 2 | 190 (120) | 185 (118) | 300 |", text)
             self.assertIn("engine --source pg --source-type POSTGRESQL", text)
             self.assertIn("zerobus_debezium.vm", text)   # your side: vm runs PostgreSQL
-            self.assertIn("--engine postgres --silver merge --model tpch --keep --snap remote_query", text)
+            self.assertIn("--engine postgres --silver merge --model tpch --snap remote_query --keep", text)
             w("pg-rounds.jsonl", json.dumps(r(1, 2)) + "\n" + json.dumps(r(2, 1)) + "\n")   # round 2 differs
             with self.assertRaises(SystemExit):
                 fanin_page.page(d, "pg")
@@ -110,21 +110,23 @@ class Harness(unittest.TestCase):
         self.assertFalse(fanin_test.round_passed({**ok, "fanin_job": "INTERNAL_ERROR FAILED"}))
         self.assertFalse(fanin_test.round_passed({**ok, "compare": {"tables": 0, "equal": 0}}))
 
-    def test_vm_engines_through_vm_the_rest_through_the_shell(self):
+    def test_every_engine_through_vm(self):
         from pathlib import Path
         sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
         import fanin_test
         skills = Path(HERE).parent.parent
         self.assertEqual((fanin_test.vm_engine("crdb", skills), fanin_test.vm_engine("pg", skills)),
                          ("cockroachdb", "postgres"))
-        for src in ("informix", "mysql", "mssql", "oracle", "db2"):   # vm runs all but db2, but the fan-in isn't checked there yet
-            self.assertEqual(fanin_test.vm_engine(src, skills), "", src)
+        self.assertEqual(fanin_test.vm_engine("nope", skills), "")
+        self.assertEqual(fanin_test.ROUNDS, (1, 2, 3))   # round 3 too: the fan-in leaves the replays out (replays_ns)
         env = {"PROFILE": "p", "CATALOG": "c", "VM_IP": "203.0.113.10", "WAREHOUSE": "w"}
         old = dict(os.environ)
         os.environ.update(env)
         os.environ.pop("SSH_KEY", None)
         try:
             pg, crdb = (fanin_test.vm_args(e, Path("/tmp/o.md")) for e in ("postgres", "cockroachdb"))
+            every = {fanin_test.vm_engine(s, skills): None for s in ("mysql", "mssql", "oracle", "db2", "informix", "yb")}
+            every = {e: fanin_test.vm_args(e, None) for e in every}
             kept, noout = fanin_test.vm_args("cockroachdb", None, keep=True), fanin_test.vm_args("cockroachdb", None)
         finally:
             os.environ.clear()
@@ -138,6 +140,55 @@ class Harness(unittest.TestCase):
         from zerobus_debezium import settings, vm
         self.assertEqual(vm.refuse(settings.parse(pg)), "")   # vm runs what this test asks for
         self.assertEqual(vm.refuse(settings.parse(crdb)), "")
+        self.assertEqual(sorted(every), ["db2", "informix", "mysql", "oracle", "sqlserver", "yugabytedb"])
+        for e, args in every.items():
+            self.assertEqual(vm.refuse(settings.parse(args)), "", e)
+        self.assertEqual(every["db2"][every["db2"].index("--model") + 1], "tpcb")   # tpch's fill fails there
+        self.assertNotIn("--snap", every["informix"])                                # its export's CSV files
+        self.assertEqual(every["yugabytedb"][every["yugabytedb"].index("--sink") + 1], "zerobus")
+        import fanin_page
+        for src, eng in (("db2", "db2"), ("yb", "yugabytedb"), ("pg", "postgres")):   # the page shows what ran
+            self.assertIn(" ".join(fanin_test.engine_args(eng)), fanin_page.your_side(src)[1])
+
+    def test_a_round_waits_on_its_own_run_by_id(self):   # not the CLI's wait, which can drop on a network blip
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        out = types.SimpleNamespace(stdout="Run URL: https://h/jobs/5/runs/972903118339879?o=1\n", stderr="")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fanin_test.subprocess, "run", return_value=out) as r, \
+                mock.patch.dict(os.environ, {"PROFILE": "p"}):
+            self.assertEqual(fanin_test.start_run(Path(d), {}, Path(d) / "log"), "972903118339879")
+            self.assertIn("--no-wait", r.call_args[0][0])
+            self.assertEqual(r.call_count, 1)   # started: never twice
+        states = iter([OSError("reset"), types.SimpleNamespace(state=types.SimpleNamespace(
+            life_cycle_state=types.SimpleNamespace(value="TERMINATED"), result_state=types.SimpleNamespace(value="SUCCESS")))])
+        def get_run(_):
+            x = next(states)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        w = types.SimpleNamespace(jobs=types.SimpleNamespace(get_run=get_run))
+        with mock.patch.object(fanin_test.time, "sleep"):
+            self.assertEqual(fanin_test.wait_run(w, "1"), "TERMINATED SUCCESS")   # a failed read read again
+
+    def test_each_fanin_deploys_from_its_own_bundle_folder(self):   # the CLI's state is in the folder
+        import tempfile
+        sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+        import fanin_test
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("FANIN_RESULTS")
+            os.environ["FANIN_RESULTS"] = d
+            try:
+                a, b = fanin_test.bundle_dir("fanin-crdb-1"), fanin_test.bundle_dir("fanin-mysql-2")
+                (a / ".databricks").mkdir()
+                self.assertEqual(fanin_test.bundle_dir("fanin-crdb-1"), a)   # its state kept for the next round
+                self.assertTrue((a / ".databricks").exists())
+            finally:
+                os.environ.pop("FANIN_RESULTS") if old is None else os.environ.__setitem__("FANIN_RESULTS", old)
+            self.assertNotEqual(a, b)
+            self.assertTrue((b / "databricks.yml").exists() and not (b / ".databricks").exists())
 
     def test_a_round_that_raised_is_a_failed_round(self):
         import json
@@ -172,6 +223,8 @@ class DebeziumSources(unittest.TestCase):
     columns: [{name: x, type: integer}]
 """}
         def download(path):
+            if path not in files:
+                raise Exception(f"[PATH_NOT_FOUND] {path}")   # no _snapshot.tsv: the shell's Volume
             return types.SimpleNamespace(contents=io.BytesIO(files[path].encode()))
         def ls(path):
             raise Exception("[PATH_NOT_FOUND] no such folder")
@@ -186,6 +239,51 @@ class DebeziumSources(unittest.TestCase):
         self.assertEqual(src["edges"]["l"][0]["parent"], "o")                                    # MySQL: derived
         self.assertEqual(src["extra"]["o"]["snapshot_table"], "`c`.`s_snap1`.`o`")
         self.assertEqual(src["extra"]["o"]["position"].value, "42")
+        self.assertEqual((o.replays_ns, o.before), (0, False))   # a _sources.yaml without them (the shell's)
+
+    def test_replays_and_before_images_as_the_skill_reads_the_log(self):
+        import io
+        files = {"/V/_sources.yaml": "sources:\n  - {prefix: crdb1.public, t_ns: 42, snapshot_table: c.s_snap1, "
+                                     "replays_ns: 600000000000, before: true}\n",
+                 "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"}
+        files["/V/_snapshot.tsv"] = "o\tcrdb1.public\ttable\t1\n"
+        w = types.SimpleNamespace(files=types.SimpleNamespace(
+            download=lambda path: types.SimpleNamespace(contents=io.BytesIO(files[path].encode())),
+            list_directory_contents=lambda path: []))
+        (src,) = fanin.dbz_sources(w, {"log": "`c`.`zb`.`cdc_log`", "parts": {"volume": "/V", "source_type": "COCKROACHDB"}})
+        o = src["sources"]["o"]
+        self.assertEqual((o.seq, o.replays_ns, o.before), ("ts_ns", 600000000000, True))
+        self.assertEqual(fanin.DBZ_SEQ["YUGABYTEDB"], "ts_ns")
+
+    def test_mysql_foreign_keys_from_the_models_file(self):   # vm's: the connection's schema has none
+        import io
+        files = {"/V/_sources.yaml": "sources:\n  - {prefix: mysql1.tpch1, t_ns: 7, snapshot_table: c.s_snap1}\n",
+                 "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"
+                                           "  - name: l\n    columns: [{name: id, type: integer, primary_key: true}, "
+                                           "{name: o_id, type: integer}]\n",
+                 "/V/_schema/foreign_keys.yaml": "tables:\n  - name: l\n    fk_constraints: [{columns: [o_id], "
+                                                 "parent_table: o, parent_columns: [id], on_delete: CASCADE}]\n"}
+        def download(path):
+            if path not in files:
+                raise Exception(f"[PATH_NOT_FOUND] {path}")
+            return types.SimpleNamespace(contents=io.BytesIO(files[path].encode()))
+        w = types.SimpleNamespace(files=types.SimpleNamespace(download=download, list_directory_contents=lambda p: []))
+        (src,) = fanin.dbz_sources(w, {"log": "`c`.`zb`.`cdc_log`", "parts": {"volume": "/V", "source_type": "MYSQL"}})
+        self.assertEqual(src["edges"]["l"][0]["parent"], "o")
+
+    def test_a_table_without_rows_at_t_has_no_snapshot_table(self):   # as vm.snapshots: _snapshot.tsv's tables only
+        import io
+        files = {"/V/_sources.yaml": "sources:\n  - {prefix: db2a1.dbz, t_ns: 7, snapshot_table: c.s_snap1}\n",
+                 "/V/_snapshot.tsv": "o\tdb2a1.dbz\ttable\t5\nh\tother.x\ttable\t1\n",
+                 "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"
+                                           "  - name: h\n    columns: [{name: id, type: integer, primary_key: true}]\n"}
+        w = types.SimpleNamespace(files=types.SimpleNamespace(
+            download=lambda path: types.SimpleNamespace(contents=io.BytesIO(files[path].encode())),
+            list_directory_contents=lambda path: []))
+        (src,) = fanin.dbz_sources(w, {"log": "`c`.`zb`.`cdc_log`", "parts": {"volume": "/V", "source_type": "DB2"}})
+        self.assertEqual(src["extra"]["o"]["snapshot_table"], "`c`.`s_snap1`.`o`")
+        self.assertIsNone(src["extra"]["h"]["snapshot_table"])   # another source's row doesn't count
+        self.assertEqual(src["extra"]["h"]["position"].value, "7")
 
 
 if __name__ == "__main__":
