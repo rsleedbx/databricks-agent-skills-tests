@@ -79,9 +79,9 @@ class SnapshotRouteTest(unittest.TestCase):
             engines.snapshot_method("db2")
         with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, vm's
             engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
-        self.assertEqual(engines.snapshot_method("mysql", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
-        with self.assertRaisesRegex(ValueError, "change-source-package"):
-            engines.snapshot_method("postgres", None, "jdbc")
+        self.assertEqual(engines.snapshot_method("informix", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
+        with self.assertRaisesRegex(ValueError, "SNAP=jdbc: db2, informix only in workspace so far"):
+            engines.snapshot_method("mysql", "/Volumes/c/s/v/pkg.whl", "jdbc")   # its position isn't read first yet
         with self.assertRaisesRegex(ValueError, "db2: no query-based connector"):   # the registry's reason
             engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "qbc")
 

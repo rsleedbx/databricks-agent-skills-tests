@@ -32,7 +32,9 @@ SNAP_METHOD = {"files": "volume", "object_store": "object_store", "remote_query"
 # and stream, Debezium Server in a notebook
 ALL = registry.ENGINES
 WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb",), "qbc": ("postgres",)},
-         "workspace": {"qbc": ALL, "jdbc": ALL}}
+         # jdbc's position is the log's newest event, which only Db2's and Informix's rounds were checked with (the
+         # others read theirs before the read: lfc_change_source.intake.POSITION_NOW, not wired here yet)
+         "workspace": {"qbc": ALL, "jdbc": ("db2", "informix")}}
 
 
 def refused(entry: str, snap: str, engine: str) -> str:
