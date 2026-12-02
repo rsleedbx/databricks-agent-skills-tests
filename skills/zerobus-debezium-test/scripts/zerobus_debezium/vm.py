@@ -142,7 +142,8 @@ from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium import (  # noqa: E402
-    app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, settings, silver_pipeline, source)
+    app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
+    source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -2162,6 +2163,7 @@ def run(v: Vm) -> None:
             export_snapshot(v)
         client = make_destination(v)
         start_producers(v, client)
+        outputs.diagram(v)   # what the run made: the source, its capture, the producer, Zerobus and bronze
         if do["snapshot"] and exports_later(v):
             export_csv(v)
         if do["round1"]:
