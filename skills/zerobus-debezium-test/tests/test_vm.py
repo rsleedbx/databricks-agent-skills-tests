@@ -60,7 +60,8 @@ class Refuse(unittest.TestCase):
         self.assertIn("--sink zerobus (kafka: CockroachDB, YugabyteDB) only so far", vm.refuse(parse(
             "--engine", "postgres", "--silver", "merge", "--snap", "remote_query", "--sink", "kafka")))
         self.assertEqual(vm.refuse(parse("--engine", "cockroachdb")), "")   # SILVER=pipeline, the shell's default
-        self.assertIn("pipeline on cockroachdb only", vm.refuse(parse("--engine", "postgres", "--snap", "remote_query")))
+        self.assertEqual(vm.refuse(parse("--engine", "postgres", "--snap", "remote_query")), "")   # pipeline, every engine
+        self.assertEqual(vm.refuse(parse("--engine", "db2", "--snap", "files")), "")
         self.assertIn("ROUNDS=0", vm.refuse(parse("--engine", "cockroachdb", "--silver", "merge", "--pipes", "2")))
 
     def test_shards_of_producers_and_of_silver_run(self):
@@ -716,6 +717,26 @@ class Pipeline(unittest.TestCase):
         finally:
             silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
         self.assertEqual(bodies, [(["a", "a_history"], {"refresh_selection": ["b", "b_history"]})])
+        upper = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "TELLER", "history": "TELLER_history"},
+                                                                  {"target": "BRANCH"}]]})
+        bodies.clear()
+        silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
+        silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
+        try:   # Db2's and Oracle's upper-case tables: the pipeline keeps their names in lower case
+            silver_pipeline.run(upper, {(1, None): ("P", ["TELLER", "TELLER_history"])}, 60)
+        finally:
+            silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
+        self.assertEqual(bodies, [(["teller", "teller_history"], {"refresh_selection": ["branch"]})])
+
+    def test_an_updates_error_names_its_exception(self):   # the update's event says FAILED, its exception why
+        from types import SimpleNamespace
+        from zerobus_debezium import silver_pipeline
+        ev = [{"message": "Update 1 is FAILED.", "origin": {"update_id": "u1"},
+               "error": {"exceptions": [{"message": "[INVALID_REFRESH_SELECTION.TABLE_NOT_FOUND] TELLER"}]}},
+              {"message": "another update's", "origin": {"update_id": "u0"}}]
+        v = SimpleNamespace(api=SimpleNamespace(pages=lambda *a, **k: iter(ev)))
+        self.assertEqual(silver_pipeline.errors(v, "P", "u1"),
+                         "Update 1 is FAILED. [INVALID_REFRESH_SELECTION.TABLE_NOT_FOUND] TELLER")
 
     def test_no_checkpoint_of_auto_cdc_tables(self):
         from types import SimpleNamespace
@@ -744,6 +765,23 @@ class Composite(unittest.TestCase):
             self.assertEqual(v.moved, {"customers": f"{v.T}.cdc_log_customers"})
             self.assertEqual(len(seen), 1)
             self.assertIn("CREATE TABLE `c`.rlee_crdb_shop_dbz_1764400000.cdc_log_customers AS SELECT", seen[0])
+
+    def test_engines_with_a_server_each(self):   # several Debezium Servers a source: COMPOSITE_ENGINES
+        mysql = parse("--engine", "mysql", "--snap", "remote_query", "--placement", self.PLACE)
+        self.assertEqual(vm.refuse(mysql), "")
+        self.assertIn("--placement on cockroachdb, mysql only",
+                      vm.refuse(parse("--engine", "postgres", "--snap", "remote_query", "--placement", self.PLACE)))
+        self.assertTrue(vm.refuse(parse("--engine", "sqlserver", "--snap", "remote_query", "--placement", self.PLACE)))
+
+    def test_mysql_servers_have_their_own_server_id(self):   # a binlog client each
+        from types import SimpleNamespace
+        v = SimpleNamespace(s=parse("--engine", "mysql", "--snap", "remote_query", "--placement", self.PLACE),
+                            e=vm.engines.get("mysql"), tables=["customers", "orders"],
+                            r=SimpleNamespace(conn=lambda db: {"database": db.database}, box=SimpleNamespace(alias="m")))
+        db = SimpleNamespace(i=1, database="shop1", schema="shop1")
+        ids = {pk: vm.source_props(v, db, ["customers"], pk)[1]["debezium.source.database.server.id"]
+               for pk in ("", "-s0", "-s1")}
+        self.assertEqual(ids, {"": "5401", "-s0": "5401", "-s1": "5501"})
 
 
 class Cleanup(unittest.TestCase):

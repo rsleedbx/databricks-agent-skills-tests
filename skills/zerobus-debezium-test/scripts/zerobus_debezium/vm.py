@@ -1,18 +1,19 @@
 """vm: the VM run (debezium-zerobus.sh) in Python: a source on a VM, Debezium Server streaming it into one bronze change
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
 the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
-remote_query) and Informix (--snap files, ROUNDS=3) with SILVER=merge so far (CockroachDB: pipeline too); --rounds
+remote_query) and Informix and Db2 (--snap files, ROUNDS=3) with SILVER=merge or pipeline; --rounds
 0, --phase 1 and 2, --mix and --round-hook as the shell (zerobus_debezium.modes); APP and PLAN still run through the
 shell.
 CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
 changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
 a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
-the checkpoint too (zerobus_debezium.layout). CockroachDB with --silver pipeline (the shell's default): every table
+the checkpoint too (zerobus_debezium.layout). --silver pipeline (the shell's default), every engine: every table
 routed to AUTO CDC, kept by a serverless triggered pipeline a silver schema (lfc-log-silver's auto_cdc_from_log.py: SCD
-type 1 and 2, a restart's replays out of the history; drift recorded on the warehouse), one update of each a round, a
-table whose entry changed fully refreshed; no checkpoint (AUTO CDC keeps its own state)
-(zerobus_debezium.silver_pipeline). --placement <yaml> (composite, CockroachDB with Debezium Server, ROUNDS=5, no
-move): each group's servers, bronze (own: cdc_log_<table>, made at the first round and fed each round as a moved
+type 1 and 2, sequenced by the engine's position, a restart's replays out of the history where a replay comes
+under a new one; a replay read with before images streamed as of T: lfc_log_silver silver.at_snapshot; drift recorded
+on the warehouse), one update of each a round, a table whose entry changed fully refreshed; no checkpoint (AUTO CDC
+keeps its own state) (zerobus_debezium.silver_pipeline). --placement <yaml> (composite: COMPOSITE_ENGINES, with
+Debezium Server, ROUNDS=5, no move): each group's servers, bronze (own: cdc_log_<table>, made at the first round and fed each round as a moved
 table's) and silver (pipeline: AUTO CDC, merge: MERGE) by placement.py's rule (layout.placed); the checkpoint takes
 the MERGEd tables only.
 
@@ -167,6 +168,10 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
 EXPORT_CSV = ("informix", "db2")
 CSV_FILES = EXPORT_CSV + ("postgres", "yugabytedb")   # --snap files as CSV (COPY, before the producers), not Parquet
 KAFKA_ENGINES = ("cockroachdb", "yugabytedb")   # SINK=kafka (Kafka Connect, kafka_connect), so far
+# --placement (ROUNDS=5): engines whose source takes several Debezium Servers each from T (a changefeed each, a binlog
+# client each with its own server id); PostgreSQL and YugabyteDB would need a slot each; SQL Server, Oracle, Db2 and
+# Informix run 3 rounds (no schema change round), which a placement doesn't take yet
+COMPOSITE_ENGINES = ("cockroachdb", "mysql")
 # export.py's engine, schema and login (lfc-source-datagen; the password from /pw), per EXPORT_CSV engine
 EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --server informix",
                "db2": "db2 {schema} --host db2 --user db2inst1 --database LFCDB"}
@@ -278,8 +283,8 @@ def refuse(s: settings.Settings) -> str:
         return f"vm: --snap {s.snap} reads through the UC connection: --schema-via connection"
     if s.engine in EXPORT_CSV and s.snap != "files":
         return f"vm: {s.engine} with --snap files only so far (export.py's CSV; no UC connection type reads it)"
-    if s.silver in ("pipeline", "composite") and s.engine != "cockroachdb":
-        return f"vm: --silver {s.silver} on cockroachdb only so far ({s.engine}: --silver merge)"
+    if s.placement and s.engine not in COMPOSITE_ENGINES:
+        return f"vm: --placement on {', '.join(COMPOSITE_ENGINES)} only so far ({s.engine}: one capture a source)"
     if s.placement and s.sink != "zerobus":
         return "vm: --placement with --sink zerobus only so far (its servers are Debezium Servers)"
     for ok, what in ((s.silver in ("merge", "pipeline", "composite"), "--silver merge, pipeline or a --placement"), (s.sink == "zerobus" or s.engine in KAFKA_ENGINES, "--sink zerobus (kafka: CockroachDB, YugabyteDB)"),
@@ -691,7 +696,7 @@ def source_props(v: Vm, db, part: list | None = None, pk: str = "") -> tuple[str
                 "diff": s.before}
     elif s.engine == "mysql":   # a server id of its own a source (a binlog client each)
         conn = {**v.r.conn(db), "host": v.r.box.alias, "port": 3306, "user": "root", "password": "@SRC_PW@",
-                "server_id": 5400 + db.i}
+                "server_id": 5400 + db.i + 100 * int(pk[2:] or 0)}   # a placement's server k: its own
     elif s.engine == "oracle":   # LogMiner's common user (its password the source's), the source's schema in the PDB
         user, port = LOGIN[s.engine]
         conn = {"host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@", "service": PDB,
@@ -1595,8 +1600,8 @@ def history(v: Vm, t: str) -> None:
     if t not in v.keyed:
         return
     name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
-    if v.s.snap not in settings.REPLAY_SNAPS or v.s.before and v.s.silver == "merge":   # with before images (MERGE's
-        # history), each key's version at T is the row before (AUTO CDC's history takes the read's rows as the versions at T)
+    if v.s.snap not in settings.REPLAY_SNAPS or v.s.before:   # with before images each key's version at T is the row
+        # before its first change (MERGE's history; AUTO CDC's from the read as of T, lfc_log_silver silver.at_snapshot)
         each(v, name, what, cmp_hist, t, f"{t}{v.hs}")   # its first change after T (lfc_log_silver history)
         return
     for db in v.dbs:   # observed, not claimed: the versions at T can differ by the limit; history-current-* is claimed

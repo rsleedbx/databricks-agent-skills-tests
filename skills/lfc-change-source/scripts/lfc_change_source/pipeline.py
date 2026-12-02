@@ -105,6 +105,15 @@ def all_updates(api, pid: str, limit: int | None = None):
     yield from api.pages(f"/api/2.0/pipelines/{pid}/updates", "updates", limit, max_results=100)
 
 
+def update_errors(api, pid: str, update_id: str, limit: int = 20) -> list:
+    """The update's ERROR events, newest first (of the pipeline's newest `limit`): each message and its first
+    exception's ("Update ... is FAILED." says what, the exception why)."""
+    return [" ".join(x for x in (e.get("message", ""), ((e.get("error") or {}).get("exceptions") or [{}])[0]
+                                 .get("message", "")) if x)
+            for e in api.pages(f"/api/2.0/pipelines/{pid}/events", "events", limit, filter="level='ERROR'")
+            if (e.get("origin") or {}).get("update_id") == update_id]
+
+
 def newest_update(api, pid: str) -> str:
     """The id of the pipeline's latest update ("" when it has none)."""
     ups = list_updates(api, pid, 1)

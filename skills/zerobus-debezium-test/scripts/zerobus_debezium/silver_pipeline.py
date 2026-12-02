@@ -83,11 +83,13 @@ def keep(v, key: tuple, schema: str, lists: list, refresh: list) -> tuple:
 def run(v, todo: dict, timeout: int) -> tuple:
     """One update of each pipeline at once (todo: {key: (id, tables to fully refresh)}), waited for: ("COMPLETED",
     "") or the first other state and its errors. An update with a full refresh selection names every other table
-    of its pipeline for a plain refresh, so they take the round's events too."""
+    of its pipeline for a plain refresh, so they take the round's events too. The names in lower case, as the
+    pipeline keeps a dataset's unquoted name (Oracle's and Db2's upper-case tables)."""
     ups = {}
     for key, (pid, r) in todo.items():
-        rest = [n for x in (x for part in v.pipe_lists.get(key, []) for x in part)
-                for n in [x["target"]] + ([x["history"]] if x.get("history") else []) if n not in r]
+        r = [n.lower() for n in r]
+        rest = [n.lower() for x in (x for part in v.pipe_lists.get(key, []) for x in part)
+                for n in [x["target"]] + ([x["history"]] if x.get("history") else []) if n.lower() not in r]
         ups[key] = pipeline.start_update(v.api, pid, refresh=r or None, **({"refresh_selection": rest}
                                                                              if r and rest else {}))
     t0, st = time.time(), {}
@@ -107,11 +109,9 @@ def run(v, todo: dict, timeout: int) -> tuple:
 
 
 def errors(v, pid: str, update: str) -> str:
-    """The update's error events, newest first, short."""
+    """The update's error events, newest first, short: each message and its first exception's."""
     try:
-        got = [e.get("message", "") for e in v.api.pages(f"/api/2.0/pipelines/{pid}/events", "events", 20,
-                                                          filter="level='ERROR'")
-               if (e.get("origin") or {}).get("update_id") == update]
+        got = pipeline.update_errors(v.api, pid, update)
     except Exception as x:  # noqa: BLE001 -- the state says it failed either way
         return f"(events not read: {str(x)[:100]})"
     return " | ".join(got)[:400]
