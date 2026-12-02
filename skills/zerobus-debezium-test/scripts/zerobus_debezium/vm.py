@@ -68,27 +68,32 @@ LFCDB, a schema a source; T the ASN capture's synch point once it moved, the eve
 low 8 bytes (db2_lsn); the schema the model in its names (upper case); the snapshot export.py's CSV files through
 ibm-db, read once Debezium streams, still at T (nothing writes before round 1); LFC_AUDIT the history check's truth.
 
-MySQL (--snap remote_query only): the binlog in row format with full row images (before images on by default), the
+MySQL (--snap remote_query, or files: export.py's CSV, below): the binlog in row format with full row images (before images on by default), the
 events ordered by binlog file, position and row, T the binlog position read once each producer streams (nothing
 written since its start: snapshot.mode=no_data starts it at the position then), its rows at T read before round 1,
 the schema and the read through a MYSQL connection, its audit table the history check's truth, its triggers made
 again after each schema change.
 
-SQL Server (--snap remote_query only, ROUNDS=3: a schema change needs a new CDC capture instance): CDC on every table,
+SQL Server (--snap remote_query or files, ROUNDS=3: a schema change needs a new CDC capture instance): CDC on every table,
 T the log's last LSN (fn_dblog) before the producer starts, the events ordered by source.change_lsn (the same limit:
 the change's LSN, not its commit's), its update and delete rows the before images, its rows at T read before round 1,
 the schema and the snapshot through a SQLSERVER connection (as sa), and its audit table the history check's truth.
 
-Oracle (--snap remote_query, ROUNDS=3: LogMiner's online catalog doesn't follow a schema change): a user (schema) a
+Oracle (--snap remote_query or files, ROUNDS=3: LogMiner's online catalog doesn't follow a schema change): a user (schema) a
 source in FREEPDB1, names in upper case, LogMiner with every column logged (its events carry the row before), ordered
 by SCN and redo record (scn_rs, compared as text); the schema and each table's rows through an ORACLE connection on
 the PDB as LogMiner's common user, C##DBZUSER; its LFC_AUDIT table the history check's truth.
 
-YugabyteDB (--snap remote_query --sink zerobus): PostgreSQL's route on YSQL (port 5433, --secure), with Debezium
+YugabyteDB (--snap remote_query or files --sink zerobus): PostgreSQL's route on YSQL (port 5433, --secure), with Debezium
 Server's PostgreSQL connector, not Yugabyte's on Kafka Connect (the shell's SINK=kafka): every table REPLICA IDENTITY
 FULL (pgoutput refuses YugabyteDB's default, CHANGE), and pg_current_wal_lsn(), which YSQL lacks and the connector
 reads at its start, from a function of the run's own (engines.YB_SHIM) ahead of pg_catalog on the connector's
-search_path. T is the slot's hybrid time, the events ordered by ts_ns, as CockroachDB's.
+search_path. T is the slot's hybrid time, the events ordered by ts_ns, as CockroachDB's; --snap files is COPY under
+yb_read_time T before the producers (host_reads.pg_export), at T.
+
+--snap files on MySQL, SQL Server and Oracle (the shell's default SNAP), as on Informix and Db2: export.py's CSV
+files (lfc-source-datagen, through fill's driver and login) once the producers stream and before round 1, so nothing
+has written since T (MySQL's T, the binlog position, is read then too); binary as hex (intake's --binhex).
 
 --sink kafka (CockroachDB; YugabyteDB, the shell's default for it): one Kafka Connect worker into Zerobus's Kafka
 endpoint (kafka_connect) with every source's connector, on Debezium Server's settings; its Envelope transform gives
@@ -103,6 +108,7 @@ each batch of statements one span, a statement of 1 s or more its own; kept afte
 """
 from __future__ import annotations
 
+import decimal
 import io
 import json
 import os
@@ -164,17 +170,16 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
                       "'timestamp without time zone' WHEN 'datetime' THEN 'timestamp without time zone' WHEN "
                       "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
                       "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
-# the engines whose snapshot is export.py's CSV files once Debezium streams (T 0: every change replays over it)
+# the engines whose snapshot is export.py's CSV files only (no UC connection reads them: no remote_query)
 EXPORT_CSV = ("informix", "db2")
-CSV_FILES = EXPORT_CSV + ("postgres", "yugabytedb")   # --snap files as CSV (COPY, before the producers), not Parquet
+# --snap files by export.py's CSV once Debezium streams, before round 1 (Informix's T 0: every change replays over it)
+EXPORT_PY = EXPORT_CSV + ("mysql", "sqlserver", "oracle")
+CSV_FILES = EXPORT_PY + ("postgres", "yugabytedb")   # --snap files as CSV (COPY, before the producers), not Parquet
 KAFKA_ENGINES = ("cockroachdb", "yugabytedb")   # SINK=kafka (Kafka Connect, kafka_connect), so far
 # --placement (ROUNDS=5): engines whose source takes several Debezium Servers each from T (a changefeed each, a binlog
 # client each with its own server id); PostgreSQL and YugabyteDB would need a slot each; SQL Server, Oracle, Db2 and
 # Informix run 3 rounds (no schema change round), which a placement doesn't take yet
 COMPOSITE_ENGINES = ("cockroachdb", "mysql")
-# export.py's engine, schema and login (lfc-source-datagen; the password from /pw), per EXPORT_CSV engine
-EXPORT_ARGS = {"informix": "informix {database} --host ifx --user informix --server informix",
-               "db2": "db2 {schema} --host db2 --user db2inst1 --database LFCDB"}
 CSV = r'{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}'   # export.py's CSV, as snapshot-intake reads it
 PDB = "FREEPDB1"   # Oracle's: every source's user (schema) is there; the UC connection's service_name
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
@@ -272,10 +277,9 @@ def refuse(s: settings.Settings) -> str:
         return why
     if s.engine not in settings.VM_RUNS:
         return f"vm: --engine {' or '.join(settings.VM_RUNS)} only so far ({s.engine}: debezium-zerobus.sh)"
-    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap != "remote_query" \
-            and not (s.engine == "postgres" and s.snap in ("files", "qbc")) \
-            and not (s.engine == "yugabytedb" and s.sink == "kafka" and s.snap == "files"):
-        return (f"vm: {s.engine} with --snap remote_query{', files or qbc' if s.engine == 'postgres' else ''} only so "
+    if s.engine in ("postgres", "mysql", "sqlserver", "oracle", "yugabytedb") and s.snap not in ("remote_query", "files") \
+            and not (s.engine == "postgres" and s.snap == "qbc"):
+        return (f"vm: {s.engine} with --snap remote_query or files{' or qbc' if s.engine == 'postgres' else ''} only so "
                 f"far (object_store: CockroachDB's EXPORT)")
     if s.lima and not (s.schema_via == "volume" and s.snap == "files"):   # serverless can't reach the laptop
         return "vm: --lima with --schema-via volume and --snap files only (no UC connection reaches a Lima VM)"
@@ -307,6 +311,18 @@ def tsv(rows) -> str:
 
 def sorted_lines(text: str) -> list[str]:
     return sorted((x for x in text.splitlines() if x.strip()), key=lambda x: x.encode())   # LC_ALL=C sort
+
+
+NUMBER = re.compile(r"-?(\d+\.?\d*|\.\d+)")
+
+
+def by_value(text: str) -> str:
+    """Each tab-separated field that is a number written as its value (Decimal, normalized), the rest as it is: a
+    client prints a number its own way (SQL Server's sqlcmd and Oracle's SQL*Plus 0.05 as .05, SQL*Plus 0.00 as 0),
+    Databricks at the column's scale."""
+    def one(f: str) -> str:
+        return format(decimal.Decimal(f).normalize(), "f") if NUMBER.fullmatch(f) else f
+    return "\n".join("\t".join(one(f) for f in x.split("\t")) for x in text.splitlines())
 
 
 def tsv_of(schema_yaml: str) -> str:
@@ -533,7 +549,7 @@ def export_snapshot(v: Vm) -> None:
     if v.s.snap in settings.REPLAY_SNAPS:   # read later through the connection, after the change capture (replay)
         v.snap_s = 0
         return
-    if v.s.engine in EXPORT_CSV:   # once Debezium streams (export_csv)
+    if v.s.engine in EXPORT_PY:   # once Debezium streams (export_csv)
         return
     if v.s.engine in ("postgres", "yugabytedb"):   # COPY ... CSV now (YugabyteDB's as of T): nothing writes yet
         try:
@@ -586,18 +602,16 @@ def export_snapshot(v: Vm) -> None:
 
 @tracing.traced()
 def export_csv(v: Vm) -> None:
-    """Informix and Db2: every table of every source by export.py (lfc-source-datagen, through the engine's driver),
-    one CSV a table in <work>/snap/<table>/<destination prefix>/, once Debezium streams (Informix's T is 0: a change
-    made while it reads replays over it; Db2's is the synch point, and nothing has written since); the rows at T for
-    the history check are make_source's, read before (nothing wrote since)."""
-    t0, r = time.time(), v.r
+    """EXPORT_PY's --snap files: every table of every source by export.py (lfc-source-datagen, through fill's driver
+    and login: source.Run.export_command), one CSV a table in <work>/snap/<table>/<destination prefix>/, once Debezium
+    streams and before round 1 (Informix's T is 0: a change made while it reads replays over it; the others' T, Db2's
+    synch point, SQL Server's LSN, Oracle's SCN, MySQL's binlog position, comes before it and nothing has written
+    since); the rows at T for the history check are make_source's, read before (nothing wrote since)."""
+    t0 = time.time()
     for db in v.dbs:
         out = f"{v.rd}/snap/{db.i}"
         try:
-            v.go(f"rm -rf {out} && mkdir -p {out} && " + r._cache().format(how="--rm") + f" -v {out}:/out:Z {source.PY} "
-                 f"sh -c 'pip install -q --disable-pip-version-check {r.box.pip} && python /dg/export.py "
-                 f"{EXPORT_ARGS[v.s.engine].format(database=db.database, schema=db.schema)} --tables "
-                 f"{','.join(v.tables)} --out /out --password-file /pw'")
+            v.go(v.r.export_command(db, v.tables, out))
         except (RuntimeError, OSError) as x:
             raise Stop(f"export in {db.database} failed: {str(x)[-300:]}") from None
         raw = v.go(f"tar -C {out} -cf - . | base64 -w0")
@@ -1017,13 +1031,17 @@ def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
                if int(k) > 0 and f"{t}/{v.destp[i]}" not in local]
     nvol = int(v.one(f"SELECT COUNT(*) FROM read_files('{v.vol}', format => 'binaryFile', recursiveFileLookup => true, "
                      f"pathGlobFilter => '*.{fmt}')") or 0) if nlocal else 0
-    how = (f"EXPORT INTO PARQUET '{store}/...' ... AS OF SYSTEM TIME, read through an external volume on "
-           f"{snap_location(v)}" if store else f"export.py through ibm-db at T ({v.dbs[0].t_hlc}) once Debezium streams, "
-           "nothing written since" if v.s.engine == "db2" else "export.py through informix-driver once Debezium streams: "
-           "every change it sends replays over the snapshot" if v.s.engine == "informix" else "COPY ... CSV in one "
-           "session after the slot (T), before the producers: nothing written since"
-           + (" (under yb_read_time T)" if v.s.engine == "yugabytedb" else "") if fmt == "csv" else
-           "EXPORT INTO PARQUET ... AS OF SYSTEM TIME")
+    if store:
+        how = f"EXPORT INTO PARQUET '{store}/...' ... AS OF SYSTEM TIME, read through an external volume on {snap_location(v)}"
+    elif s.engine == "informix":
+        how = "export.py through informix-driver once Debezium streams: every change it sends replays over the snapshot"
+    elif s.engine in EXPORT_PY:
+        how = f"export.py through {v.r.box.pip} at T ({v.dbs[0].t_hlc}) once Debezium streams, nothing written since"
+    elif fmt == "csv":
+        how = ("COPY ... CSV in one session after the slot (T), before the producers: nothing written since"
+               + (" (under yb_read_time T)" if s.engine == "yugabytedb" else ""))
+    else:
+        how = "EXPORT INTO PARQUET ... AS OF SYSTEM TIME"
     v.claim("snapshot-in-volume", not nofiles and nvol == nlocal,
             f"the tables as of T ({how}), {nlocal} {fmt} files in {v.vol} "
             f"(snapshot {v.snap_s}s, {'listing' if store else 'upload'} {v.up_s}s)"
@@ -1104,7 +1122,8 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
            ("--mode", "remote_query", "--connection", v.conn,
             *(("--quote", "backtick") if s.engine == "mysql" else ()),
             *(("--db-option", "service_name") if s.engine == "oracle" else ())) if s.snap == "remote_query" else
-           ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV) if s.engine in CSV_FILES else
+           ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV,
+            *(("--binhex",) if s.engine in EXPORT_PY else ())) if s.engine in CSV_FILES else
            ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
              "--out", v.file("_snapshot.tsv"), check=False)
@@ -1499,7 +1518,7 @@ def gold(v: Vm, rnd, observe: bool = False) -> None:
         lines = v.src(v.gold_q + ";", srcq=True).splitlines()[1:]
         a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in lines]
     v.use(1)
-    v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines("\n".join(a)), "observe": observe}
+    v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines(by_value("\n".join(a))), "observe": observe}
     if "future" not in v.pending:   # no refresh running (silver failed): the MV as it is
         settle(v)
 
@@ -1525,7 +1544,7 @@ def settle(v: Vm) -> None:
         v.claim(f"gold-{rnd}", False, f"{v.gold} refresh failed: {err}")
         return
     try:
-        b = sorted_lines(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}"))
+        b = sorted_lines(by_value(v.qtsv(f"SELECT * FROM {v.T}.{v.gold}")))
     except (RuntimeError, OSError) as x:
         v.claim(f"gold-{rnd}", False, f"{v.gold} not read: {str(x)[:300]}")
         return
@@ -2079,8 +2098,8 @@ def run(v: Vm) -> None:
 
 
 def exports_later(v: Vm) -> bool:
-    """The snapshot comes once Debezium streams (Informix's and Db2's export.py), not before the producers."""
-    return v.s.engine in EXPORT_CSV and v.s.snap == "files"
+    """The snapshot comes once Debezium streams (export.py's), not before the producers."""
+    return v.s.engine in EXPORT_PY and v.s.snap == "files"
 
 
 def stopped(signum, frame):

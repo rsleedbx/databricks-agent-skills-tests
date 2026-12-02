@@ -74,13 +74,14 @@ METHODS = {m.name: m for m in (
                "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
                                   exact_ran=f"{_SHELL}, {_VM}"),
                "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", f"{_SHELL}, {_VM}"),
-               "mysql": Cell("to_build", "SELECT ... INTO OUTFILE a table at a time, after the binlog position",
+               "mysql": Cell("tested", "export.py (pymysql) after the binlog position, nothing writing", _VM,
                              exact=_MYSQL, exact_status="tested", exact_ran=_SHELL),
-               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _SHELL),
-               "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", _SHELL, exact=_SCN,
+               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", f"{_SHELL}, {_VM}"),
+               "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", f"{_SHELL}, {_VM}", exact=_SCN,
                               exact_status="to_build"),
                "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", f"{_SHELL}, {_VM}"),
-               "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0", _SHELL)}),
+               "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0",
+                                f"{_SHELL}, {_VM}")}),
     Method("object_store", "the source writes its tables straight to cloud object storage with its own credential; "
            "Databricks reads them through a UC external location the workspace and the run's principal can read "
            "(intake.files, or intake.parquet_in_place: no copy)", "lfc_change_source.intake.files", {

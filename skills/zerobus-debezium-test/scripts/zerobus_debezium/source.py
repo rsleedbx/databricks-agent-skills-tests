@@ -220,6 +220,10 @@ class Run:
                 f"{db or 'sysmaster'} --password-file /pw")
 
     def sql(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
+        """text on the source's client; it ends in a newline: a client script that appends its own last line (Oracle's
+        EXIT) would join it to a statement without one, which SQL*Plus then never runs (no rows, no error)."""
+        if not text.endswith("\n"):
+            text += "\n"
         if how == "srcq" and self.e in ("postgres", "yugabytedb"):
             text = f"SET search_path TO {db};\n" + text
         return self.vm("set -o pipefail; " + self.client(db, schema, how), text)   # psql's status, not tr's
@@ -306,6 +310,16 @@ class Run:
                     f"{self.box.pip} && python /dg/{args}'")
         except RuntimeError as x:
             raise Failed(f"fill of {db.database} failed: {x}") from None
+
+    def export_command(self, db: Db, tables: list[str], out: str) -> str:
+        """export.py (lfc-source-datagen) of db's tables into the host folder out, one CSV a table: fill's connection
+        (its engine, schema and login, the password from /pw) and image, fill.py's own options left out."""
+        img = MSSQL_PY if self.e == "sqlserver" else PY
+        args = self.box.fill.format(db=db.database, schema=db.schema).replace(" --sessions 1", "")
+        assert args.startswith("fill.py "), args
+        return (f"rm -rf {out} && mkdir -p {out} && " + self._cache().format(how="--rm") + f" -v {out}:/out:Z {img} "
+                f"sh -c 'pip install -q --disable-pip-version-check {self.box.pip} && python /dg/export.py "
+                f"{args[len('fill.py '):]} --tables {','.join(tables)} --out /out'")
 
     def start_client(self) -> None:
         """Db2's and Informix's client: sq.py in a container on the network, its driver installed once."""
