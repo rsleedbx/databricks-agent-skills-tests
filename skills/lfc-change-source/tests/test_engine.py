@@ -27,11 +27,13 @@ class Api:
             return {"statement_id": "a", "status": {"state": "FAILED", "error": {
                 "error_code": "BAD_REQUEST", "message": "Inline byte limit exceeded: 26214400"}}}
         return {"statement_id": "b", "status": {"state": "SUCCEEDED"}, **COLS,
-                "result": {"external_links": [{"external_link": "https://x/0"}], "next_chunk_index": 1}}
+                "result": {"external_links": [{"external_link": "https://x/0", "chunk_index": 0, "next_chunk_index": 1}]}}
 
     def get(self, path):
         self.gets.append(path)
-        return {"external_links": [{"external_link": "https://x/1"}]}
+        n = int(path.rsplit("/", 1)[1])   # the API's shape: each link names the next chunk
+        return {"external_links": [{"external_link": f"https://x/{n}", "chunk_index": n,
+                                    **({"next_chunk_index": n + 1} if n < 2 else {})}]}
 
 
 def warehouse(api):
@@ -44,13 +46,13 @@ class ExternalLinks(unittest.TestCase):
     def test_too_big_inline_is_read_as_links(self):
         api = Api()
         wh = warehouse(api)
-        pages = {"https://x/0": [["1", "a"]], "https://x/1": [["2", None]]}
+        pages = {"https://x/0": [["1", "a"]], "https://x/1": [["2", None]], "https://x/2": [["3", "c"]]}
         with mock.patch("urllib.request.urlopen", lambda url, timeout: mock.Mock(read=lambda: json.dumps(pages[url]))):
             rows = wh.sql("SELECT n, s FROM t").collect()
         self.assertEqual([b["disposition"] for b in api.bodies], ["INLINE", "EXTERNAL_LINKS"])
-        self.assertEqual([tuple(r) for r in rows], [(1, "a"), (2, None)])
+        self.assertEqual([tuple(r) for r in rows], [(1, "a"), (2, None), (3, "c")])
         self.assertEqual(rows[1].n, 2)
-        self.assertEqual(api.gets, ["/api/2.0/sql/statements/b/result/chunks/1"])
+        self.assertEqual(api.gets, ["/api/2.0/sql/statements/b/result/chunks/1", "/api/2.0/sql/statements/b/result/chunks/2"])
 
     def test_other_failures_raise(self):
         api = Api()

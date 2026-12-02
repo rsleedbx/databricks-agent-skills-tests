@@ -32,6 +32,14 @@ def _linked(chunk: dict, fetch=None) -> list:
     return rows
 
 
+def _next_chunk(chunk: dict):
+    """The next chunk's index: the chunk's own (INLINE), or its last link's (EXTERNAL_LINKS keeps it there)."""
+    if chunk.get("next_chunk_index") is not None:
+        return chunk["next_chunk_index"]
+    links = chunk.get("external_links") or []
+    return links[-1].get("next_chunk_index") if links else None
+
+
 class Row(tuple):
     """A result row: a tuple with its columns by name too, like pyspark's Row."""
     __slots__ = ()
@@ -184,8 +192,8 @@ class Warehouse:
         make = row_type(names)
         chunk = r.get("result") or {}
         data = list(chunk.get("data_array") or []) + _linked(chunk)
-        while chunk.get("next_chunk_index") is not None:
-            chunk = self.api.get(f"/api/2.0/sql/statements/{sid}/result/chunks/{chunk['next_chunk_index']}")
+        while _next_chunk(chunk) is not None:
+            chunk = self.api.get(f"/api/2.0/sql/statements/{sid}/result/chunks/{_next_chunk(chunk)}")
             data += list(chunk.get("data_array") or []) + _linked(chunk)
         if raw:
             return _Result([make(row) for row in data], sid)

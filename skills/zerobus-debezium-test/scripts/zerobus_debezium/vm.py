@@ -215,6 +215,11 @@ FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_ty
          + f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')"
          + "\n     FROM remote_query('{conn}', database => '{db}', query => \"\n       " + FETCH_INNER
          + "\")\n     ORDER BY 1, 2")
+# SQL Server's DATETIME, DATETIME2 and TIME digits of fraction (information_schema has them, the type names don't):
+# Debezium sends 0 to 3 as milliseconds, 4 to 6 as microseconds, 7 as nanoseconds
+FETCH_MSSQL_PRECISION = """SELECT table_name, column_name, datetime_precision FROM remote_query('{conn}', database => '{db}',
+       query => "SELECT table_name AS table_name, column_name AS column_name, datetime_precision AS datetime_precision
+       FROM information_schema.columns WHERE table_schema = '{schema}' AND data_type IN ('datetime', 'datetime2', 'time')")"""
 FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
        CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'int' THEN 'INT' WHEN 'mediumint' THEN 'INT'
          WHEN 'smallint' THEN 'SMALLINT' WHEN 'tinyint' THEN IF(column_type = 'tinyint(1)', 'BOOLEAN', 'SMALLINT')
@@ -949,6 +954,11 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
         if v.s.engine in ("mysql", "oracle"):   # a DATETIME's, DATE's, TIMESTAMP's digits of fraction: 0 to 3 come
             # as milliseconds; also the schema's (schema-tsv-to-canonical.py), which the fan-in decodes by
             v.precision[db.i] = {(r[0], r[2]): int(r[6]) for r in rows if r[6] is not None}
+        elif v.s.engine == "sqlserver" and v.s.schema_via == "connection":   # DATETIME, DATETIME2 and TIME: their
+            # digits of fraction from information_schema (7 by default); the schema's too, as MySQL's and Oracle's
+            v.precision[db.i] = {(r[0], r[1]): int(r[2]) for r in v.q(FETCH_MSSQL_PRECISION.format(
+                conn=v.conn, db=db.database, schema=db.schema)) if r[2] is not None}
+            rows = [(*r[:6], v.precision[db.i].get((r[0], r[2]))) for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         via = "read on the host" if v.s.schema_via == "volume" else f"through the UC connection {v.conn}"
         y = v.py("schema-tsv-to-canonical.py", v.file(f"schema-{db.i}.tsv"),

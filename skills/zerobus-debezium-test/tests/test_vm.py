@@ -660,6 +660,32 @@ class Silver(unittest.TestCase):
             v.precision = {1: {("customers", "tier"): 3, ("notes", "tier"): 6}}   # a DATETIME(3): milliseconds
             self.assertEqual(vm.sources(v, 1)["customers"].precision, {"tier": 3})
 
+    def test_sqlserver_datetime2_and_time_precision_through_the_connection(self):
+        """The schema through the connection names no fraction digits: they're read from information_schema, so
+        Debezium's nanoseconds (DATETIME2(7), TIME(7)) and milliseconds (DATETIME) decode right."""
+        from types import SimpleNamespace
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            seen = []
+
+            def q(sql):
+                seen.append(sql)
+                if "datetime_precision" in sql:
+                    return [("orders", "placed", 7), ("orders", "at", 3), ("orders", "x", None)]
+                return [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
+            v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
+                                dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")], q=q, use=lambda i: None,
+                                version="2022", file=lambda f: os.path.join(w, f),
+                                write=lambda f, t: open(os.path.join(w, f), "w").write(t),
+                                read=lambda f: open(os.path.join(w, f)).read(),
+                                py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
+            with mock.patch.object(vm, "tsv_of", return_value=""):
+                vm.fetch_schemas(v)
+            tsv = open(os.path.join(w, "schema-1.tsv")).read().splitlines()
+        self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7"])   # the schema's too (the fan-in decodes by it)
+        self.assertEqual(v.precision, {1: {("orders", "placed"): 7, ("orders", "at"): 3}})
+        self.assertIn("data_type IN ('datetime', 'datetime2', 'time')", seen[-1])
+
     def test_sqlserver_by_change_lsn_its_schema_query_and_its_audit_feed(self):
         e, seqx, replay = vm.ordering("sqlserver")
         self.assertEqual((e.seq, replay), ("change_lsn", 0))   # a replay keeps its change's LSN
