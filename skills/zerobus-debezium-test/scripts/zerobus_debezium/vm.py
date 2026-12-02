@@ -805,7 +805,7 @@ def start_kafka(v: Vm, client_id: str) -> None:
     worker = kafka_connect.worker_properties(destination.endpoint(v.api), client_id, v.api.host, [log], s.engine)
     k = kafka_connect.KafkaConnect(v.go, f"{v.rd}/connect", n.producer(1), n.network, v.P, s.engine, conns, worker,
                                    secrets_of(v), os.path.join(SCRIPTS, "kafka-connect"), s.dbz_image,
-                                   wait_s=s.dbz_start_wait)
+                                   wait_s=s.producer_wait)   # its connectors RUNNING (--producer-wait)
     v.producers.append(n.producer(1))
     v.kafka = k   # --rounds 0 asks it whether each connector streams (modes.producers)
     try:

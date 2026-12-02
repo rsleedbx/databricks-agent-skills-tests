@@ -519,6 +519,17 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
     return src
 
 
+def retry_waits(minutes: int) -> tuple:
+    """The waits between ssh tries for minutes, at most 2 minutes apart (15 s, 30 s, ... 120 s): the laptop's route
+    to the VM has dropped for half an hour and more (a sleeping laptop, a VPN reconnect), and an answer lost then
+    fails a check falsely."""
+    out, total, i = [], 0, 1
+    while total < minutes * 60:
+        out.append(min(15 * i, 120))
+        total, i = total + out[-1], i + 1
+    return tuple(out)
+
+
 def vm_run(s: settings.Settings):
     """go for the run's host: the VM over ssh (as the VM user: the root Podman socket needs no sudo), or Lima."""
     if s.lima:
@@ -529,7 +540,8 @@ def vm_run(s: settings.Settings):
                 raise RuntimeError(f"lima: {cmd[:80]}: {(p.stderr or '').strip()[-300:]}")   # its end: a pull's progress comes first
             return p.stdout
         return go
-    return slot.ssh_run(s.vm_ip, os.path.expanduser(s.ssh_key), s.vm_user, sudo=False)
+    return slot.ssh_run(s.vm_ip, os.path.expanduser(s.ssh_key), s.vm_user, sudo=False,
+                        waits=retry_waits(s.vm_retry_min))   # ssh itself failing: tried for --vm-retry-min minutes
 
 
 def main(argv: list[str] | None = None) -> int:

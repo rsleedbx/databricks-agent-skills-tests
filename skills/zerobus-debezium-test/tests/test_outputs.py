@@ -1,5 +1,5 @@
 """zerobus_debezium.outputs offline: the diagram's arguments and its skip, the performance record's shape and where
-it goes.
+it goes; source.retry_waits; the flags the shell had and this route dropped.
 
     python -m pytest skills/zerobus-debezium-test/tests/test_outputs.py
 """
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
-from zerobus_debezium import names, outputs, settings  # noqa: E402
+from zerobus_debezium import names, outputs, settings, source  # noqa: E402
 
 
 def parse(*args):
@@ -82,6 +82,20 @@ class PerfRecord(unittest.TestCase):
                 outputs.perf_record(v)
             with open(os.path.join(runs, "got.json")) as f:
                 self.assertEqual(json.loads(f.read())["config"]["region"], "eastus")
+
+
+class Flags(unittest.TestCase):
+    def test_retry_waits(self):
+        w = source.retry_waits(120)
+        self.assertEqual(w[:3], (15, 30, 45))
+        self.assertEqual(max(w), 120)
+        self.assertGreaterEqual(sum(w), 7200)
+        self.assertLess(sum(w[:-1]), 7200)
+
+    def test_dropped_flags_refused(self):   # the shell's; nothing here reads them, so they aren't taken silently
+        for flag in ("--yb-connector-class", "--record-out", "--record-run", "--fk-in-pipeline"):
+            with self.assertRaises(SystemExit):
+                parse(flag, "x") if flag != "--fk-in-pipeline" else parse(flag)
 
 
 if __name__ == "__main__":

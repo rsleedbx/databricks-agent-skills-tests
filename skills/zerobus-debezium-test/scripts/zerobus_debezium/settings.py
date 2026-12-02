@@ -76,7 +76,7 @@ class Settings:
     round_hook: str | None = None
     wait: int = 180
     silver_wait: int = 3600
-    producer_wait: int = 900
+    producer_wait: int = 900   # Kafka Connect: how long its connectors may take to be RUNNING
     feed_seconds: int = 30
     src_image: str = ""
     src_port: int = 30026
@@ -90,7 +90,6 @@ class Settings:
     dbz_extra: str = ""
     dbz_start_timeout_ms: int = 1800000
     dbz_start_wait: int = 300
-    yb_connector_class: str = "io.debezium.connector.postgresql.PostgresConnector"
     # MySQL's foreign key actions: apply (silver derives them) or logged (in the binlog); default by its version
     fk_actions: str | None = None
     diagram: bool = True
@@ -104,11 +103,9 @@ class Settings:
     lima: str | None = None
     vm_user: str = "azureuser"
     ssh_key: str = "~/.ssh/lfc_test_rsa"
-    vm_retry_min: int = 120
+    vm_retry_min: int = 120   # how long ssh is tried again while it can't connect (source.retry_waits)
     podman: str = "podman --remote --url unix:///run/podman/podman.sock"
     out: str | None = None
-    record_out: str | None = None
-    record_run: str | None = None
     bronze: str = "shared"
     snap: str = "files"
     snap_store_file: str | None = None
