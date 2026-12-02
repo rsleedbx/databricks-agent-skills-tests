@@ -1,6 +1,12 @@
 {
  "copies": [
   {
+   "unit": "deps",
+   "file": "deps.py",
+   "dest": "bin/deps.py",
+   "hash": "6ac8edf8b826982e"
+  },
+  {
    "unit": "repo_reuse_hook",
    "file": "scripts/repo_reuse_hook.py",
    "dest": "bin/repo_reuse_hook/scripts/repo_reuse_hook.py",

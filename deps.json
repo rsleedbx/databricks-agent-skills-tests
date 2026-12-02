@@ -1,0 +1,6 @@
+{
+  "comment": "Repos this one needs, set up by bin/deps.py (a copy of burns' deps.py): burns = the code tools for Claude Code (reuse, nodup, seams, blackbox).",
+  "repos": [
+    {"name": "burns", "remote": "https://github.com/rsleedbx/burns.git", "path": "~/github/burns", "env": "BURNS_HOME"}
+  ]
+}
