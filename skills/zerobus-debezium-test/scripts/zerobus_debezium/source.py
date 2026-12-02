@@ -452,13 +452,16 @@ class Run:
 
 
 def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: str, log=print,
-          sleep=time.sleep) -> Source:
+          sleep=time.sleep, install=None) -> Source:
     """The run's source: its network and container, then for each database the model's tables, the fill (none when
     s.empty), the audit triggers, change capture and T. CockroachDB: one T, the cluster time after every database is
-    filled; Db2: one, the capture register's once it moved; MySQL: none here (T is the snapshot's, later)."""
+    filled; Db2: one, the capture register's once it moved; MySQL: none here (T is the snapshot's, later).
+    install(run, db): an application makes each database's tables and rows instead (APP: no model, fill nor audit)."""
     r, e = Run(go, s, n, log, sleep), s.engine
-    with open(model_yaml) as f:
-        model_tables = yaml.safe_load(f)["tables"]
+    model_tables = []
+    if install is None:
+        with open(model_yaml) as f:
+            model_tables = yaml.safe_load(f)["tables"]
     src = Source(e, [Db(i, n.database(i), _schema(e, n.database(i))) for i in range(1, s.nsrc + 1)])
     r.start_container()
     if e == "informix":   # it answers through its client, so the client starts before the wait
@@ -474,13 +477,17 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
         t0 = time.time()
         try:
             r.create(db)
-            r.sql(ddl_run, db.database, db.schema, "srcq")
+            if install:
+                install(r, db)
+            else:
+                r.sql(ddl_run, db.database, db.schema, "srcq")
         except RuntimeError as x:
             raise Failed(f"{e} setup of {db.database} failed: {x}") from None
-        log(f"{db.database}: {len(model_tables)} tables created in {int(time.time() - t0)}s")
-        if not s.empty:
+        if not install:
+            log(f"{db.database}: {len(model_tables)} tables created in {int(time.time() - t0)}s")
+        if not s.empty and not install:
             r.fill(db)
-        if e != "cockroachdb":
+        if e != "cockroachdb" and not install:
             try:
                 r.sql(audit.triggers(e, model_tables, schema=db.schema), db.database, db.schema)
             except RuntimeError as x:

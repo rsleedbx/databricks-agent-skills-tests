@@ -392,7 +392,7 @@ class Db2(unittest.TestCase):
             vm.model_schema(SimpleNamespace(s=parse("--engine", "db2"), file=lambda n: os.path.join(w, n),
                                             write=lambda n, t: open(os.path.join(w, n), "w").write(t)), 1)
             self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read().splitlines()[:2],
-                             ["ORDERS\t1\tID\tBIGINT\t1", "ORDERS\t2\tAT\tTIME\t0"])
+                             ["ORDERS\t1\tID\tBIGINT\t1", "ORDERS\t2\tAT\tSTRING\t0"])
             with open(os.path.join(w, "schema-1.yaml")) as f:
                 fk = yaml.safe_load(f)["tables"][0]["fk_constraints"][0]
             self.assertEqual(fk, {"parent_table": "CUSTOMERS", "columns": ["CUSTOMER_ID"], "parent_columns": ["ID"]})
@@ -479,7 +479,7 @@ class Informix(unittest.TestCase):
                 f.write("tables:\n- name: Orders\n  columns:\n  - {name: ID, type: long, primary_key: true}\n"
                         "  - {name: At, type: time, precision: 6}\n")
             vm.model_schema(self.fake(w), 1)
-            self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read(), "orders\t1\tid\tBIGINT\t1\norders\t2\tat\tTIME\t0\n")
+            self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read(), "orders\t1\tid\tBIGINT\t1\norders\t2\tat\tSTRING\t0\n")
             self.assertIn("precision: 0", open(os.path.join(w, "schema-1.yaml")).read())
 
     def test_counts_name_tables_unquoted(self):   # "x" is a string to Informix (no DELIMIDENT)

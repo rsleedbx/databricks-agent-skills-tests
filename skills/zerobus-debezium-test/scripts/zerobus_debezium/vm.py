@@ -2,8 +2,8 @@
 log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL warehouse, gold a materialized view, and
 the shell's claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
 remote_query) and Informix and Db2 (--snap files, ROUNDS=3) with SILVER=merge or pipeline; --rounds
-0, --phase 1 and 2, --mix and --round-hook as the shell (zerobus_debezium.modes); APP and PLAN still run through the
-shell.
+0, --phase 1 and 2, --mix and --round-hook as the shell (zerobus_debezium.modes); --app mautic (MySQL) and --plan
+(zerobus_debezium.app); MySQL's foreign key actions, which its binlog lacks, derived in silver (with_fk_actions).
 CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
 changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
 a source, <silver schema>_s<k> the tables of crc32(name) % K == k, each shard its own FlowThrough step, the K at once;
@@ -135,13 +135,13 @@ from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # no
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
-from lfc_log_silver import flowthrough, silver  # noqa: E402
+from lfc_log_silver import fk, flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium import (  # noqa: E402
-    audit, destination, engines, host_reads, kafka_connect, layout, modes, names, settings, silver_pipeline, source)
+    app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, settings, silver_pipeline, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -183,8 +183,9 @@ COMPOSITE_ENGINES = ("cockroachdb", "mysql")
 CSV = r'{"nullValue": "\\N", "escape": "\"", "multiLine": "true"}'   # export.py's CSV, as snapshot-intake reads it
 PDB = "FREEPDB1"   # Oracle's: every source's user (schema) is there; the UC connection's service_name
 TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE",
-         "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "STRING", "time": "TIME",
-         "timetz": "TIMETZ"}
+         "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "STRING",
+         "time": "STRING", "timetz": "STRING"}   # a time: HH:mm:ss.SSSSSS text (the SQL warehouse has no TIME type)
+TIMES = ("time", "timetz")   # decoded from Debezium's microseconds of the day (debezium.decode), kept as text
 # a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale); anything else STRING), as the
 # schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
 PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boolean": "BOOLEAN", "double precision": "DOUBLE",
@@ -296,9 +297,11 @@ def refuse(s: settings.Settings) -> str:
                       s.schema_via == "connection" or s.engine == "cockroachdb",
                       "--schema-via volume (the model)" if s.engine in SCHEMA_MODEL else
                       "--schema-via connection (volume: CockroachDB's, read on the host)"),
-                     (s.rounds in ("0", "3", "5"), "--rounds 0|3|5"),
+                     (s.rounds in ("0", "3", "5") or s.rounds == "app" and s.app, "--rounds 0|3|5 (app: with --app)"),
                      (s.pipes == 1 or s.split, "PIPES=K with SPLIT=1 (FlowThrough keeps a schema's state in one table)"),
-                     (not s.app and s.plan == "none", "a model's tables (no APP, PLAN)")):
+                     (s.plan == "none" or s.silver == "merge", "--plan with --silver merge"),
+                     (not s.app or s.silver == "merge" and s.snap == "remote_query",
+                      "--app with --silver merge and --snap remote_query (the read after the app made its tables)")):
         if not ok:
             return f"vm: {what} only so far (the rest: debezium-zerobus.sh)"
     return ""
@@ -382,7 +385,8 @@ class Vm:
         self.e, self.seqx, self.replay = ordering(s.engine, s.sink)
         self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
-        self.model_yaml = modes.mix_model(s.mix, work) if s.mix else self._model()
+        self.model_yaml = (modes.mix_model(s.mix, work) if s.mix else app.placeholder(work) if s.app else
+                           self._model())   # --app: the app makes it (app.make_source)
         if s.engine in modes.NO_BOOLEAN:
             self.model_yaml, nb = modes.no_boolean(self.model_yaml, os.path.join(work, "model-nobool.yaml"))
             if nb:
@@ -405,6 +409,8 @@ class Vm:
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
         self.kafka = None   # SINK=kafka: the Kafka Connect worker (start_kafka)
+        self.apps, self.app_ports = [], {}   # --app: each source's web container, its port (app.installer)
+        self.plan, self.hist, self.appended = None, None, set()   # --plan: it, its history tables, its append ones
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         self.pipes, self.pipe_lists = {}, {}   # SILVER=pipeline: {(source, shard): its id, its lists}
         from concurrent.futures import ThreadPoolExecutor
@@ -506,6 +512,8 @@ def counts(v: Vm) -> list[tuple[str, int]]:
 @tracing.traced()
 def make_source(v: Vm) -> None:
     s, n = v.s, v.n
+    if s.app:   # the app makes the tables and rows
+        return app.make_source(v)
     shaped, expected, ddl_text, ddl_run = source.model_ddl(v.model_yaml, s.sf, s.engine, s.empty)
     v.write("shaped.yaml", shaped)
     try:
@@ -1228,6 +1236,12 @@ def trace(v: Vm, step: str) -> None:
             f"schema or pipeline files not written to the volume: {what}")
 
 
+def hist_tables(v: Vm) -> set:
+    """The tables whose history silver keeps: every keyed one, or those the plan gives scd2 (app.use_plan)."""
+    h = getattr(v, "hist", None)
+    return v.keyed if h is None else h
+
+
 def schema_tables(v: Vm) -> list:
     with open(v.file("schema.yaml")) as f:
         return yaml.safe_load(f)["tables"]
@@ -1282,15 +1296,41 @@ def sources(v: Vm, i: int) -> dict:
     out = {}
     for t in schema_tables(v):
         cols = {c["name"]: db_type(c) for c in t["columns"]}
+        ins = t["name"] in getattr(v, "appended", ())   # --plan's append: its inserts kept (no key, no before images: appended)
         out[t["name"]] = CdcLog(
             v.destp[i], v.moved.get(t["name"], v.log_table), t["name"], f"{v.destp[i]}.{t['name']}",
-            keys=[c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq=v.e.seq,
-            kinds={c: k for c, ty in cols.items() if (k := debezium.kind_of(ty))},
+            keys=[] if ins else [c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq=v.e.seq,
+            kinds={c["name"]: k for c in t["columns"] if (k := debezium.kind_of(cols[c["name"]]) or
+                   (c.get("type") if c.get("type") in TIMES else None))},
             precision={c: p for (tb, c), p in getattr(v, "precision", {}).get(i, {}).items() if tb == t["name"]},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=v.replay, before=v.s.before, binhex=v.s.engine == "mysql")
+            replays_ns=v.replay, before=v.s.before and not ins, binhex=v.s.engine == "mysql")
     return out
+
+
+def with_fk_actions(v: Vm, i: int, srcs: dict) -> dict:
+    """MySQL: what a parent's delete does through its foreign keys (ON DELETE CASCADE, SET NULL) isn't in the binlog
+    (InnoDB applies it below it, through 9.5), so silver derives it (lfc_log_silver fk): each child's source wrapped,
+    its state before its changes its snapshot. The model's keys (an app's: collected); an appended child keeps its
+    inserts; its state before its changes is the snapshot silver reads (a checkpoint once there is one). Other
+    engines log them."""
+    if v.s.engine != "mysql":
+        return srcs
+    app = getattr(v, "appended", set())
+    es = {c: e for c, e in fk.edges(v.model_tables, [t for t in srcs if t not in app]).items()}
+    if not es:
+        return srcs
+    prev = {}   # after the first round: each child's state, so a checkpoint is its start as it is silver's
+    if i in getattr(v, "last_to", {}):
+        for sch in {silver_of(v, i, t) for t in es}:
+            prev.update(flowthrough.load(v.wh, sch))
+    snaps = {}
+    for t in es:   # its snapshot as silver reads it (flowthrough.snapshot_of: a checkpoint's, else T's)
+        x = flowthrough.snapshot_of(prev, t, v.extra.get(i, {}))
+        if x.get("snapshot_table") and x.get("position") is not None:
+            snaps[t] = (f"SELECT * FROM {x['snapshot_table']}", x["position"])
+    return fk.with_actions(srcs, es, snaps)
 
 
 def t_position(v: Vm, i: int) -> str:
@@ -1313,9 +1353,9 @@ def snapshots(v: Vm, i: int) -> dict:
 
 
 def policy(v: Vm, srcs: dict) -> Policy:
-    """Every table by MERGE (SILVER=merge) or AUTO CDC (pipeline), every keyed one's history kept: the shell's
-    silver, through routing."""
-    return Policy(shared_log=v.log_table, engine=v.s.engine, history="all",
+    """Every table by MERGE (SILVER=merge) or AUTO CDC (pipeline), every keyed one's history kept (--plan: its
+    scd2 tables'): the shell's silver, through routing."""
+    return Policy(shared_log=v.log_table, engine=v.s.engine, history="all" if getattr(v, "hist", None) is None else sorted(v.hist),
                   silver_chosen={t: "auto_cdc" if piped(v, t) else "merge_round" for t in srcs})
 
 
@@ -1386,6 +1426,8 @@ def union_views(v: Vm) -> None:
     if cols == v.view_cols:
         return
     keyed = {t["name"] for t in schema_tables(v) if any(c.get("primary_key") for c in t["columns"])}
+    if getattr(v, "hist", None) is not None:   # --plan: its scd2 tables' history only
+        keyed &= v.hist
     for t, cs in cols.items():
         names = ", ".join(f"`{c}`" for c, _ in cs)
         when = (", __START_AT.v AS __START_AT, __END_AT.v AS __END_AT" if piped(v, t)   # AUTO CDC's: (v, o)
@@ -1411,7 +1453,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         todo = {}   # SILVER=pipeline: {(source, shard): (pipeline id, tables to fully refresh)}
         feed_moved(v, tos)
         for db in v.dbs:
-            every, to, first = sources(v, db.i), tos[db.i], db.i not in v.last_to
+            every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
 
             def part(k, names, db=db, every=every, to=to, first=first):   # a shard's step (one, without SPLIT)
                 sch, srcs = silver_of(v, db.i, names[0]), {t: every[t] for t in names}
@@ -1496,11 +1538,19 @@ def cmp_rows(v: Vm, t: str, frm: str | None = None, where: str = "") -> tuple[bo
 
 
 def same(v: Vm, t: str, rnd) -> None:
+    if t in getattr(v, "appended", ()):   # --plan's append: the rows as inserted, which an update or delete since leaves behind
+        for db in v.dbs:
+            v.use(db.i)
+            ok, r = cmp_rows(v, t)
+            v.observe(f"silver-{t}-{rnd}", f"{db.database}: appended ({'equals the source' if ok else 'differs'}): "
+                                           f"{r}")
+        v.use(1)
+        return
     each(v, f"silver-{t}-{rnd}", f"silver {t} equals the source", cmp_rows, t)
 
 
 def same_hist(v: Vm, t: str, rnd) -> None:
-    if t in v.keyed:
+    if t in hist_tables(v):
         each(v, f"history-current-{t}-{rnd}", f"the current versions in {t}{v.hs} equal the source", cmp_rows, t,
              f"{t}{v.hs}", "__END_AT IS NULL")
 
@@ -1616,7 +1666,7 @@ REPLAY_HISTORY = ("a replay snapshot without before images: a key changed betwee
 
 
 def history(v: Vm, t: str) -> None:
-    if t not in v.keyed:
+    if t not in hist_tables(v):
         return
     name, what = f"history-{t}{v.hs}", "every version equals the source's changefeed (expected, in silver, keys that differ)"
     if v.s.snap not in settings.REPLAY_SNAPS or v.s.before:   # with before images each key's version at T is the row
@@ -1991,10 +2041,10 @@ def cleanup(v: Vm) -> None:
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"
     try:
-        v.go(f"{P} rm -f --ignore {' '.join(v.producers)} {n.source} {n.client} >/dev/null 2>&1; "
+        v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
              f"true")   # a producer's data/ is its container user's: sudo where azureuser can't
-        mine = "|".join([n.source, n.client, *v.producers])   # the client: Db2's and Informix's sq.py
+        mine = "|".join([n.source, n.client, *v.producers, *getattr(v, "apps", [])])   # the client: Db2's and Informix's sq.py
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()
     except (RuntimeError, OSError) as x:
@@ -2040,7 +2090,9 @@ def report(v: Vm) -> str:
              f"- Source: {lab} {v.version}, image {s.src_image}",
              f"- Sources: {s.nsrc} database(s) on the one host, merged by silver; bronze shared; schema drift: "
              f"{s.on_drift}",
-             f"- Model: {s.model} at SF {s.sf}, filled by lfc-source-datagen's fill.py; gold: {v.gold or 'none'}",
+             (f"- Model: {s.app}, installed by itself (mautic-source's setup.py), {len(v.model_tables)} tables, "
+              f"{s.app_rounds} rounds of its traffic; plan: {s.plan}" if s.app else
+              f"- Model: {s.model} at SF {s.sf}, filled by lfc-source-datagen's fill.py; gold: {v.gold or 'none'}"),
              f"- Debezium: {s.dbz_image}, {feed}"
              + (f"; {s.dbz_shards} servers a source (the tables of crc32(name) % {s.dbz_shards})"
                 if s.dbz_shards > 1 else ""),
@@ -2082,11 +2134,15 @@ def run(v: Vm) -> None:
         if do["snapshot"]:
             snapshot_phase(v)
             v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
+            app.make_plan(v)   # --plan: what each table gets in silver
             if do["gold"]:
                 prepare_gold(v)
             trace(v, "1-at-T")
     if do["rounds"]:
         silver_rounds(v)
+    if do["app"]:
+        with round_trace(v, "app"):
+            app.rounds(v, run_silver, hook)
     if do["scale"]:
         with round_trace(v, "scale"):
             modes.scale(v, run_silver, schema_tables(v))
