@@ -207,8 +207,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
-    # create() makes parts afresh each run: the ones deployed already are in _fanin
-    had = p["parts"].get("dashboards") or load(spark, p["catalog"], p["schema"], p["name"]).get("dashboards") or {}
+    had = p["parts"].get("dashboards") or {}   # create() carried over the ones deployed already
     if wh and set(every) - set(had):   # silver's schemas and state are there now; each kept in _fanin once deployed
         from lfc_log_silver import dashboard
         p["parts"]["dashboards"] = dashboard.each(w, wh, p["catalog"], every, p["log"], have=had)
@@ -277,6 +276,8 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
     CONNECTORS[ct][0](w, spark, p, d)
+    if d.get("dashboard_warehouse"):   # the dashboards an earlier run deployed (land() deploys the missing ones)
+        p["parts"]["dashboards"] = load(spark, catalog, schema, name).get("dashboards") or {}
     save(spark, p)
     return p
 

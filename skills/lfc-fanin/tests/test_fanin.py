@@ -43,20 +43,29 @@ class Dashboard(unittest.TestCase):
         step = lambda *a, **k: {"routes": {}, "moves": [], "held": [], "silver": {}, "auto_cdc": []}  # noqa: E731
         with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), mock.patch.object(flowthrough, "step", step), \
                 mock.patch.object(fk, "with_actions", lambda s, e, n: s), mock.patch.object(dashboard, "each", each), \
-                mock.patch.object(fanin, "save", lambda spark, p: None), \
-                mock.patch.object(fanin, "load", lambda spark, c, s, n: stored):
-            stored = {}
+                mock.patch.object(fanin, "save", lambda spark, p: None):
             first = fanin.land(None, spark, p)["dashboards"]
             second = fanin.land(None, spark, p)["dashboards"]
             third = fanin.land(None, spark, p)
-            stored = {"dashboards": second}   # a later job run: create() made parts afresh, _fanin has them
-            p["parts"] = {"source_type": "MYSQL"}
-            fourth = fanin.land(None, spark, p)
         self.assertEqual(seen, [("wh", "c", ["s_a", "s_b"], "`c`.`d`.`cdc_log`"), ("wh", "c", ["s_b"], "`c`.`d`.`cdc_log`")])
         self.assertEqual((first, second), ({"s_a": "u"}, {"s_a": "u", "s_b": "u"}))
         self.assertNotIn("dashboards", third)   # all deployed: not asked again
-        self.assertNotIn("dashboards", fourth)
-        self.assertEqual(len(seen), 2)
+
+    def test_a_later_run_keeps_the_dashboards_deployed(self):   # create() makes parts afresh, then saves them
+        from unittest import mock
+        store = {}
+        fanin.CONNECTORS["probe"] = (lambda w, s, p, d: p.update(parts={"x": 1}), lambda w, s, p: {})
+        try:
+            with mock.patch.object(fanin, "save", lambda spark, p: store.update(parts=dict(p["parts"]))), \
+                    mock.patch.object(fanin, "load", lambda spark, c, s, n: store.get("parts", {})):
+                p = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe", "dashboard_warehouse": "wh"})
+                p["parts"]["dashboards"] = {"s": "u"}   # what land() deployed and saved
+                fanin.save(SPARK, p)
+                again = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe", "dashboard_warehouse": "wh"})
+            self.assertEqual(again["parts"], {"x": 1, "dashboards": {"s": "u"}})
+            self.assertEqual(store["parts"]["dashboards"], {"s": "u"})
+        finally:
+            del fanin.CONNECTORS["probe"]
 
 
 class Refuses(unittest.TestCase):
