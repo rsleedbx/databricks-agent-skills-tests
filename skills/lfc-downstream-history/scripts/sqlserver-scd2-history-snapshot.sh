@@ -44,29 +44,10 @@ echo "LINK history pipeline $(dbx auth describe -o json 2>/dev/null | yq -r '.de
 # hupdate: one history update; HSTATE, HERRS, HUPD (its update ID). A platform rollout abort (nothing written) is run once more; no update
 # ID (an expired login, an API error) stops the run.
 HRETRY=0
-hupdate() {
-  local u n
-  for n in 1 2; do
-    u=$(dbx pipelines start-update "$DP" --json '{}' -o json | yq '.update_id')
-    [ -n "$u" ] && [ "$u" != null ] || { echo "history start-update failed: stopping the run"; exit 2; }
-    HUPD=$u
-    for _ in $(seq 1 60); do HSTATE=$(dbx pipelines get-update "$DP" "$u" -o json | yq '.update.state')
-      case $HSTATE in COMPLETED|FAILED|CANCELED) break;; esac; sleep 10; done
-    dbx api get "/api/2.0/pipelines/$DP/events?max_results=250" -o json > "$W/hev.json"
-    HERRS=$(U=$u yq -r '.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.error_class // ""' "$W/hev.json" | grep -v '^$' | sort -u | tr '\n' ' ')
-    [ "$HSTATE" = COMPLETED ] && break
-    # the error, for the log (the pipeline is deleted at cleanup): a Python exception's own line, else the first line
-    U=$u yq -r '[.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.message // ""] | map(select(. != "")) | .[0] // ""' "$W/hev.json" > "$W/herr.txt"
-    { grep -E '^[A-Za-z.]*(Error|Exception): ' "$W/herr.txt" | tail -1 || head -1 "$W/herr.txt"; } | cut -c1-300 | sed 's/^/  history error: /'
-    dbx pipelines stop "$DP" >/dev/null 2>&1
-    # run once more after a platform rollout abort (nothing written), or after a read of the table at a moment its
-    # schema didn't resolve (UNRESOLVED_COLUMN, seen right after a stopped ingestion update): the next run catches up
-    case $HERRS in *AUTO_MIGRATION_ENVIRONMENT_VERSION_ENABLEMENT_BLOCKED*|*UNRESOLVED_COLUMN*) ;; *) break;; esac
-    observe "history-retry-$((++HRETRY))" "history update failed ($HERRS), running once more"
-    echo "history update: $HERRS(try $n), running once more"
-  done
-  echo "history update $HSTATE ${HERRS}"
-}
+# one history pipeline update (lib.sh pupdate); also run once more after a read of the table at a moment its schema
+# didn't resolve (UNRESOLVED_COLUMN, seen right after a stopped ingestion update): the next run catches up
+hretry() { observe "history-retry-$((++HRETRY))" "history update failed ($PERRS), running once more"; }
+hupdate() { PUPDATE_RETRY_ON=UNRESOLVED_COLUMN PUPDATE_ON_RETRY=hretry pupdate "$DP" history; HSTATE=$PSTATE; HERRS=$PERRS; HUPD=$PUPD; }
 # the versions as the source had them, across the refresh (history-snapshot-scd2.py's versions table), in start order
 scd2() { q "SELECT CONCAT_WS(' ', TRANSFORM(ARRAY_SORT(COLLECT_LIST(STRUCT(id, COALESCE(src_start_at, TIMESTAMP'1900-01-01') AS s, x))), e -> e.x)) FROM (SELECT id, src_start_at, CONCAT(id, '=', v, IF(src_end_at IS NULL, '', '(closed)')) x FROM $HT.versions)" 2>&1 | cut -c1-400; }
 open_versions() { q "SELECT COUNT(*) FROM $HT.versions WHERE src_end_at IS NULL" 2>&1 | tr -d '[:space:]'; }
