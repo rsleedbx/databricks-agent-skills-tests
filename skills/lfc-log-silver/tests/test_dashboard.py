@@ -9,7 +9,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
+for dep in ("lfc-rest", "lfc-change-source", "lfc-routing"):   # the checkout's, not an older installed copy
+    sys.path.insert(0, os.path.join(HERE, "..", "..", dep, "scripts"))
 
 from lfc_log_silver import dashboard  # noqa: E402
 from lfc_rest import dashboard as rest_dashboard  # noqa: E402

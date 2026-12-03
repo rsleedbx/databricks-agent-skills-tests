@@ -2,7 +2,8 @@
 snapshot and route, with links to its raw CDC, raw snapshot and silver (lvdash/flowthrough.lvdash.json), and the
 routing plan, decisions, rounds and runs (lvdash/routing.lvdash.json). A page whose tables aren't there is left out:
 a run without lfc-routing's tables has the FlowThrough pages only. Every run can deploy it (each(), after its first
-silver round): zerobus_debezium vm, run and stream with --dashboard, a fan-in with dashboard_warehouse. A query can't know the workspace's address, so the files hold __HOST__, __WSID__ and __DASHBOARD__
+silver round): zerobus_debezium vm, run and stream with --dashboard, a fan-in with dashboard_warehouse. A query
+can't know the workspace's address, so the files hold __HOST__, __WSID__ and __DASHBOARD__
 (its own id, for the Raw CDC page's link), filled in by lfc-rest's dashboard.deploy.
 
     python3 -I dashboard.py --profile <p> --warehouse <id> --catalog <c> --schema <s> [--log <catalog.schema.table>]
@@ -75,7 +76,8 @@ def deployed(api, catalog: str, me: str) -> dict:
     head = f"FlowThrough {catalog}."
     got = jobs.folder_entries(api, f"/Users/{me}/flowthrough")   # none when there's no folder
     # a schema name has no dot: one that does after the head is another catalog's (`<catalog>.x`.s)
-    return {n.removeprefix(head): w["resource_id"] for w in got if w.get("object_type") == "DASHBOARD"
+    return {n.removeprefix(head): w["resource_id"] for w in got
+            if w.get("object_type") == "DASHBOARD" and w.get("resource_id")
             and (n := w.get("path", "").rsplit("/", 1)[-1].removesuffix(".lvdash.json")).startswith(head)
             and "." not in n.removeprefix(head)}
 
