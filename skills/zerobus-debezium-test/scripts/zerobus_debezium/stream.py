@@ -160,6 +160,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
                                                              "the first round (lfc_log_silver.dashboard)")
     a = ap.parse_args(argv)
+    if snap_rules.observe_refused(a.observe, a.rounds):
+        raise SystemExit(snap_rules.observe_refused(a.observe, a.rounds))
 
     e = engines.get(a.engine)
     try:   # checked before Debezium starts

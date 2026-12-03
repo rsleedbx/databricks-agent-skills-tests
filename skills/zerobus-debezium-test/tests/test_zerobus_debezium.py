@@ -106,6 +106,12 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(got["observe_rounds"], 1)
         self.assertEqual(got["extra"], {"customers": {"snapshot_table": "`c`.`snap`.`t`", "position": None}})
 
+    def test_observe_leaves_a_round_to_pin_the_plan(self):
+        from zerobus_debezium import snaps
+        self.assertEqual(snaps.observe_refused(1, 2), "")
+        self.assertIn("0 to 1", snaps.observe_refused(2, 2))   # every round observed: the plan never checked
+        self.assertTrue(snaps.observe_refused(-1, 2))
+
     def test_stream_checks_its_connection_takes_the_method(self):
         from zerobus_debezium import stream
         jdbc_c, pg_c = {"name": "j", "connection_type": "JDBC"}, {"name": "p", "connection_type": "POSTGRESQL"}

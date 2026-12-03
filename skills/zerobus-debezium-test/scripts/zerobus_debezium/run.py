@@ -160,6 +160,8 @@ def main(argv=None) -> int:
     ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")
     a = ap.parse_args(argv)
+    if snaps.observe_refused(a.observe, 2):   # run: silver-1 and silver-3
+        raise SystemExit(snaps.observe_refused(a.observe, 2))
 
     e = engines.get(a.engine)
     try:   # checked before Debezium starts

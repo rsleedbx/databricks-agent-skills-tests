@@ -287,7 +287,7 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     ct = d.get("connector_type")
     if ct not in CONNECTORS:
         raise ValueError(f"connector_type {ct!r}: one of {', '.join(CONNECTORS)}")
-    if not re.fullmatch(r"[0-9]+", str(d.get("observe_rounds") or 0)):
+    if not re.fullmatch(r"[0-9]+", str(d.get("observe_rounds") or 0).strip()):   # as land()'s int() reads it
         raise ValueError(f"observe_rounds {d['observe_rounds']!r}: a whole number of runs (0: none observed)")
     ensure_state(spark, catalog, schema)
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,

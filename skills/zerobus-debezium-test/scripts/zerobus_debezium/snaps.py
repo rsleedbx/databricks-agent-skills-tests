@@ -75,6 +75,14 @@ OBSERVE = ("the first silver rounds (that many) by flowthrough.observe: each key
            "the log, its proposed route recorded, a keyless one left out; the round after pins the plan")
 
 
+def observe_refused(observe: int, rounds: int) -> str:
+    """Why --observe can't take `observe` in a run of `rounds` silver rounds ('' when it can): a later round has to
+    pin the plan, or the run never checks it."""
+    if 0 <= observe < rounds:
+        return ""
+    return f"--observe {observe}: 0 to {rounds - 1}, so a later one of the run's {rounds} silver rounds pins the plan"
+
+
 def policy(engine: str, snap: str, shared_log: str, **choices) -> Policy:
     """The run's routing.Policy, whatever its entry point: its engine, its snapshot method (--snap, in the registry's
     name) and the caller's choices (history, silver_chosen, own_table, ...)."""
