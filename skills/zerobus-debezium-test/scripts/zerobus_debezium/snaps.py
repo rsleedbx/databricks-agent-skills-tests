@@ -70,6 +70,11 @@ def apart(name: str, snap: str, sep: str = "_") -> str:
     return f"{name}{sep}jdbc" if snap == "jdbc" else name
 
 
+# --observe's help in run and stream (vm: settings.observe), passed to flowthrough.step as observe_rounds
+OBSERVE = ("the first silver rounds (that many) by flowthrough.observe: each keyed table a view over its snapshot and "
+           "the log, its proposed route recorded, a keyless one left out; the round after pins the plan")
+
+
 def policy(engine: str, snap: str, shared_log: str, **choices) -> Policy:
     """The run's routing.Policy, whatever its entry point: its engine, its snapshot method (--snap, in the registry's
     name) and the caller's choices (history, silver_chosen, own_table, ...)."""

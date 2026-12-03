@@ -249,6 +249,39 @@ class FlowThrough(unittest.TestCase):
             got = flowthrough.observe(sess, "`c`.`s`", sources, policy, ready={"a": SNAP, "b": SNAP}, now=1030.0)
             self.assertEqual((got["views"], got["pinned"], state["a"][0]["silver"]), (["b"], 1, "merge_round"))
 
+    def test_step_observes_its_first_rounds_then_pins_the_plan(self):
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        sources = {"a": src("a"), "b": src("b"), "k": replace(src("k"), keys=[])}   # k: keyless, no before images
+        extra = {"a": {"snapshot_table": SNAP, "position": None}, "b": {"snapshot_table": None}}
+        state, seen = {}, []
+
+        def sql(q):
+            seen.append(q)
+            return types.SimpleNamespace(collect=lambda: [])
+        sess = types.SimpleNamespace(sql=sql)
+        with mock.patch.object(flowthrough, "load", lambda *_: dict(state)), \
+                mock.patch.object(flowthrough, "save", lambda _s, _c, routes, got, at: state.update(
+                    {n: (r, got.get(n, 0), at) for n, r in routes.items()})):
+            for i in (1, 2):
+                got = flowthrough.step(sess, "`c`.`s`", sources, None, policy, extra=extra, observe_rounds=2,
+                                       now=1000.0 + i)
+                self.assertEqual((got["routes"], got["left_out"], got["moves"], got["auto_cdc"]),
+                                 ({"view": 2}, ["k"], [], []))
+                self.assertEqual({n: r["observed"] for n, (r, _, _) in state.items()}, {"a": i, "b": i})
+            self.assertTrue(any(q.startswith("CREATE OR REPLACE VIEW `c`.`s`.`a`") and f"FROM {SNAP}" in q for q in seen))
+            self.assertFalse(any(q.startswith("CREATE OR REPLACE TABLE") for q in seen))   # nothing stored
+            self.assertFalse(flowthrough.observing(state, sources, 2))                       # round 3: pinned
+            self.assertTrue(flowthrough.observing(state, sources, 3))
+            pinned = {**state, "a": ({**state["a"][0], "why": ""}, 0, 0.0)}                # step() gave a its route
+            self.assertFalse(flowthrough.observing(pinned, sources, 3))                    # none observed after a pin
+            self.assertFalse(flowthrough.observing({}, {"k": sources["k"]}, 2))            # nothing keyed to observe
+            with mock.patch.object(flowthrough, "measure", side_effect=LookupError("step's own round")):
+                with self.assertRaises(LookupError):
+                    flowthrough.step(sess, "`c`.`s`", sources, None, policy, extra=extra, observe_rounds=2)
+
 
 CLONE = "CREATE OR REPLACE TABLE `c`.`ck`.`m__ck` DEEP CLONE `c`.`s`.`m`"
 

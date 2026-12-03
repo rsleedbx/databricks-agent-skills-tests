@@ -126,24 +126,47 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
         silver._save(session, schema, [(n, "observe", "", 0, s, made[n].snapshot_table) for n, (_, s) in done.items()])
     routes = {n: {"class": plan[n].cls, "log": plan[n].log, "shards": plan[n].shards,
                   "silver": "view", "group": "", "why": "observing", "snapshot_table": ready.get(n),
-                  "destination": sources[n].destination,
+                  "destination": sources[n].destination, "observed": rounds_observed(prev) + 1,
                   "proposed": route_dict(plan[n])} for n in sources if n not in pinned and sources[n].keys}
     save(session, schema, routes, got, now)
     by_method: dict = {}
     for r in plan.values():
         by_method[r.silver] = by_method.get(r.silver, 0) + 1
     return {"proposed": by_method, "rates": {n: float(f"{r:.4g}") for n, r in rates.items() if r},
-            "views": sorted(made), "snapshots_ready": len(ready), "tables": len(sources), "pinned": len(pinned)}
+            "views": sorted(made), "snapshots_ready": len(ready), "tables": len(sources), "pinned": len(pinned),
+            "left_out": sorted(n for n in sources if n not in pinned and not sources[n].keys)}
+
+
+def rounds_observed(prev: dict) -> int:
+    """The observe() rounds run so far on a schema's state (load()'s): the most any table records."""
+    return max((r.get("observed", 0) for r, _, _ in prev.values()), default=0)
+
+
+def observing(prev: dict, sources: dict, rounds: int) -> bool:
+    """step(observe_rounds=rounds)'s choice: observe() while no table is pinned, a keyed one is there to observe, and
+    fewer than `rounds` observe rounds ran."""
+    return rounds > 0 and rounds_observed(prev) < rounds and any(s.keys for s in sources.values()) \
+        and not any(prev[n][0].get("why") != "observing" for n in sources if n in prev)
 
 
 def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = None, reads_per_day: dict | None = None,
-          extra: dict | None = None, threads: int = 16, now: float | None = None) -> dict:
+          extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0) -> dict:
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
-    method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them)."""
+    method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them).
+    observe_rounds: the first rounds (that many) are observe()'s: every keyed table a view over its snapshot (extra's)
+    and the log, its proposed route recorded, a keyless one left out ("left_out"); the same keys, with "observing"
+    (observe()'s result). The round after them pins the plan (observing())."""
     from lfc_change_source import tracing
     from lfc_routing import routing
     sources = _keyed(sources)
+    if observe_rounds and observing(load(session, schema), sources, observe_rounds):
+        ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
+        got = observe(session, schema, sources, policy, ready, sizes, reads_per_day, threads, now)
+        kept = len(sources) - len(got["left_out"])   # observing: none pinned
+        return {"routes": {"view": kept} if kept else {},
+                "rates": got["rates"], "moves": [], "held": [], "silver": {}, "auto_cdc": [], "auto_cdc_changed": False,
+                "left_out": got["left_out"], "observing": got}
     with tracing.span("measure"):
         now, prev, got, rates = measure(session, schema, sources, now)
     routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)

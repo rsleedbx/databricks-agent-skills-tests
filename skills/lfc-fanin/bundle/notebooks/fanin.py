@@ -40,11 +40,11 @@ dbutils.library.restartPython()
 
 for k, v in {"pipeline_name": "<pipeline-name>", "connector_type": "fanin_dbz_zbus", "dest_catalog": "<destination-catalog>",
              "dest_schema": "<destination-schema>", "change_log": "", "snapshot_volume": "", "source_type": "",
-             "changefeed_path": "", "tables": "", "dashboard_warehouse": ""}.items():
+             "changefeed_path": "", "tables": "", "dashboard_warehouse": "", "observe_rounds": ""}.items():
     dbutils.widgets.text(k, v)
 arg = {k: dbutils.widgets.get(k) for k in ("pipeline_name", "connector_type", "dest_catalog", "dest_schema", "change_log",
                                          "snapshot_volume", "source_type", "changefeed_path", "tables",
-                                         "dashboard_warehouse")}
+                                         "dashboard_warehouse", "observe_rounds")}
 
 
 def objects(tables: str) -> list:
@@ -73,8 +73,8 @@ ingestion = fanin.create(
         "connector_type": arg["connector_type"],
         "objects": objects(arg["tables"]),
         "code_archive": dbutils.widgets.get("tests_repo_archive"),   # restartPython cleared the first cell's variables
-        **{k: arg[k] for k in ("change_log", "snapshot_volume", "source_type", "changefeed_path", "dashboard_warehouse")
-           if arg[k]},
+        **{k: arg[k] for k in ("change_log", "snapshot_volume", "source_type", "changefeed_path", "dashboard_warehouse",
+                               "observe_rounds") if arg[k]},
     },
 )
 print(f"Fan-in created: {ingestion['name']} ({ingestion['connector_type']}), change log {ingestion['log']}")

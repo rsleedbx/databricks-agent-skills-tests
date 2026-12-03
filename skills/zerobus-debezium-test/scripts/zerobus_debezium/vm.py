@@ -1501,6 +1501,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
     settle(v)
     t0 = time.time()
+    v.observing, v.left_out = False, set()   # --observe: this round observe()'s, the keyless tables it leaves out
     try:
         own_logs(v)   # a placement's own bronze, before the round's copy into it
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
@@ -1515,7 +1516,11 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                     v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i}"
                              f"{'' if len(silver_parts(v)) == 1 else f', shard {k}'} (lfc_log_silver; "
                              f"zerobus_debezium.vm run {v.n.epoch})'")
-                ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i])
+                ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
+                                       observe_rounds=v.s.observe)
+                if "observing" in ran:
+                    v.observing = True
+                    v.left_out |= set(ran["left_out"])
                 mine = [t for t in refresh or [] if t in srcs]
                 if mine:
                     prev = flowthrough.load(v.wh, sch)
@@ -1546,7 +1551,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
             v.log(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}")
         for sch in set(v.dashboards) - set(had):
             v.link(f"dashboard {v.s.catalog}.{sch}", v.dashboards[sch])
-    if v.gold and with_gold:
+    if v.gold and with_gold and not v.left_out:   # observed: a keyless table has no silver to read yet
         def refresh_gold(rname):   # a trace of its own: it can outlast its round's
             with tracing.root("gold-refresh", session=[rname]):
                 t = time.time()
@@ -1600,6 +1605,9 @@ def cmp_rows(v: Vm, t: str, frm: str | None = None, where: str = "") -> tuple[bo
 
 
 def same(v: Vm, t: str, rnd) -> None:
+    if t in getattr(v, "left_out", ()):   # --observe: keyless, built when the plan is pinned
+        v.observe(f"silver-{t}-{rnd}", "observing: a keyless table has no silver until the plan is pinned")
+        return
     if t in getattr(v, "appended", ()):   # --plan's append: the rows as inserted, which an update or delete since leaves behind
         for db in v.dbs:
             v.use(db.i)
@@ -1623,6 +1631,10 @@ def gold(v: Vm, rnd, observe: bool = False) -> None:
     run_silver) ends, at the next settle(), so the refresh runs while the checks and the next round's changes do.
     observe: its refresh's incrementalization recorded too."""
     if not v.gold:
+        return
+    if getattr(v, "left_out", None):   # --observe: no refresh this round (run_silver)
+        v.observe(f"gold-{rnd}", f"observing: {', '.join(sorted(v.left_out))} (keyless) have no silver until the "
+                                 "plan is pinned, so gold waits for it")
         return
     a = []
     for db in v.dbs:

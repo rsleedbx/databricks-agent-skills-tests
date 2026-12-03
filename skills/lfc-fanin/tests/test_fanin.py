@@ -55,6 +55,26 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("_dashboards", third)   # all deployed: not asked again
         self.assertEqual(saved, [first, second])   # each change kept in _fanin, none when nothing changed
 
+    def test_land_observes_its_first_runs(self):
+        from unittest import mock
+
+        from lfc_log_silver import fk, flowthrough
+        srcs = [{"tag": "a", "label": "a", "sources": {}, "edges": {}, "extra": {}, "snapshot_method": ""}]
+        spark = types.SimpleNamespace(sql=lambda *a, **k: types.SimpleNamespace(collect=lambda: [[None]]))
+        p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
+             "ingestion_definition": {"observe_rounds": "2"}, "parts": {"source_type": "MYSQL"}}
+        seen = []
+
+        def step(*a, **k):
+            seen.append(k["observe_rounds"])
+            return {"routes": {"view": 1}, "moves": [], "held": [], "silver": {}, "auto_cdc": [], "left_out": ["k"],
+                    "observing": {"proposed": {"merge_round": 1}}}
+        with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), mock.patch.object(flowthrough, "step", step), \
+                mock.patch.object(fk, "with_actions", lambda s, e, n: s):
+            got = fanin.land(None, spark, p)
+        self.assertEqual(seen, [2])   # the bundle's string, as a count
+        self.assertEqual((got["a"]["left_out"], got["a"]["observing"]), (["k"], {"proposed": {"merge_round": 1}}))
+
     def test_a_later_run_keeps_the_dashboards_deployed(self):   # create() makes parts afresh, then saves them
         from unittest import mock
         store = {}

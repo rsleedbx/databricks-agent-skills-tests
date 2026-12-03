@@ -6,7 +6,9 @@ ingestion_definition with a connector_type and objects), with these connector ty
                    _schema/ (what zerobus-debezium-test writes there), source_type the database. create() makes a
                    view cdc_log over your log in catalog.schema; land() runs one FlowThrough round (lfc-log-silver
                    flowthrough: routing, then each table's silver), no pipeline; with dashboard_warehouse (a SQL
-                   warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema
+                   warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema; with
+                   observe_rounds (n), the first n land()s observe (flowthrough.step's observe_rounds) and the next
+                   pins the plan
   fanin_crdb_cdf   CockroachDB changefeed files (format='json') in a Volume: changefeed_path holds a folder a table
                    (changefeed_folder, default the table's name); table objects with primary_keys, in key order;
                    land() copies the new files into <catalog>.<schema>.cdc_log (lfc-change-source land.changefeed)
@@ -201,10 +203,12 @@ def _dbz_land(w, spark, p: dict) -> dict:
         policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
                                 snapshot_method=src["snapshot_method"],
                                 own_table={t: "foreign key actions" for t in src["edges"]})
-        got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"])
+        got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"],
+                               observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
-        out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
+        out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver", "left_out", "observing")
+                             if k in got}
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)

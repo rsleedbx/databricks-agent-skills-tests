@@ -5,11 +5,12 @@ application.properties text. No database, no workspace.
 """
 import os
 import sys
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-for dep in ("lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-rest"):
+for dep in ("lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-rest", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(HERE, "..", "..", dep, "scripts"))
 
 from zerobus_debezium import engines  # noqa: E402
@@ -92,6 +93,18 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(snaps.apart("dbz-mysql-dbz-my", "jdbc", "-"), "dbz-mysql-dbz-my-jdbc")   # TYPE JDBC, not MYSQL
         self.assertEqual(snaps.apart("s_snap_dbz_my", "jdbc"), "s_snap_dbz_my_jdbc")   # not qbc's streaming tables
         self.assertEqual(snaps.apart("s_snap_dbz_my", "qbc"), "s_snap_dbz_my")
+
+    def test_run_passes_observe_to_flowthrough(self):
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        from zerobus_debezium import run
+        wh = types.SimpleNamespace(sql=lambda q: None)
+        src = types.SimpleNamespace(watermark=lambda wh: "to")
+        with mock.patch.object(flowthrough, "step", lambda *a, **k: k):
+            got = run.silver_round(wh, "`c`.`s`", src, "`c`.`snap`.`t`", "`c`.`b`.`cdc_log`", "postgres", "qbc", 1)
+        self.assertEqual(got["observe_rounds"], 1)
+        self.assertEqual(got["extra"], {"customers": {"snapshot_table": "`c`.`snap`.`t`", "position": None}})
 
     def test_stream_checks_its_connection_takes_the_method(self):
         from zerobus_debezium import stream

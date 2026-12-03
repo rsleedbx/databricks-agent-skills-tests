@@ -1364,5 +1364,22 @@ class Yugabyte(unittest.TestCase):
         self.assertEqual((e.seq, replay), ("ts_ns", vm.REPLAY_NS))   # by ts_ns, as CockroachDB: replays look back
 
 
+class Observe(unittest.TestCase):
+    def test_observe_takes_the_rounds_before_round_3(self):
+        self.assertEqual(parse("--engine", "postgres", "--observe", "2").observe, 2)
+        self.assertEqual(parse("--engine", "postgres").observe, 0)
+        with self.assertRaises(SystemExit):   # round 3's history checks and the move need the pinned plan
+            parse("--engine", "postgres", "--observe", "3")
+
+    def test_a_keyless_table_left_out_is_observed_not_claimed(self):
+        from types import SimpleNamespace
+        seen, claims = [], []
+        v = SimpleNamespace(left_out={"events"}, gold="g", observe=lambda c, d: seen.append(c),
+                            claim=lambda *a: claims.append(a))
+        vm.same(v, "events", 1)
+        vm.gold(v, 1)
+        self.assertEqual((seen, claims), (["silver-events-1", "gold-1"], []))
+
+
 if __name__ == "__main__":
     unittest.main()

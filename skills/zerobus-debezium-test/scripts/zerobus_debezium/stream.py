@@ -156,6 +156,7 @@ def main(argv=None) -> int:
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--round-wait", type=int, default=90, help="seconds between silver rounds")
     ap.add_argument("--keep-running", action="store_true", help="leave Debezium streaming at the end")
+    ap.add_argument("--observe", type=int, default=0, help=snap_rules.OBSERVE)
     ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
                                                              "the first round (lfc_log_silver.dashboard)")
     a = ap.parse_args(argv)
@@ -245,13 +246,16 @@ def main(argv=None) -> int:
             # kinds are fixed-width, so the same key orders them too
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
             got = flowthrough.step(wh, silver_schema, srcs, to, snap_rules.policy(a.engine, how, log),
-                                   extra={t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs})
+                                   extra={t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
+                                   observe_rounds=a.observe)
             if a.dashboard:   # after the round made silver's state; one that failed is tried again next round
                 dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_dbz_{tag}"], log, have=dash)
-            bad = check(wh, silver_schema, srcs, snaps, to, at)
-            n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in srcs}
+            built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait
+            bad = check(wh, silver_schema, built, snaps, to, at)
+            n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
+            wait = f"; observing, no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""
             claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),
-                  f"routes {got['routes']} at {to}: rows {n}, (extra, missing) vs snapshot + log {bad}")
+                  f"routes {got['routes']} at {to}: rows {n}, (extra, missing) vs snapshot + log {bad}{wait}")
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the producer is stopped below
         claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
     finally:

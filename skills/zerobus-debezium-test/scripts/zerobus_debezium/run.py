@@ -100,12 +100,15 @@ def silver_source(wh, e, log: str, prefix: str) -> CdcLog:
     return CdcLog(prefix, log, "customers", d[0][0], keys=[e.key], columns=cols, seq=e.seq)
 
 
-def silver_round(wh, schema: str, src: CdcLog, snapshot_table: str, log: str, engine: str, snap: str) -> dict:
+def silver_round(wh, schema: str, src: CdcLog, snapshot_table: str, log: str, engine: str, snap: str,
+                 observe: int = 0) -> dict:
     """One FlowThrough round (layer 4) for the test table: routing's plan, the snapshot read in place at position
-    None (before every change in the log: each key's later changes win), up to the log's watermark."""
+    None (before every change in the log: each key's later changes win), up to the log's watermark; observe: --observe
+    (snaps.OBSERVE)."""
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
     return flowthrough.step(wh, schema, {"customers": src}, src.watermark(wh), snaps.policy(engine, snap, log),
-                            extra={"customers": {"snapshot_table": snapshot_table, "position": None}})
+                            extra={"customers": {"snapshot_table": snapshot_table, "position": None}},
+                            observe_rounds=observe)
 
 
 def differ(wh, a: str, b: str) -> int:
@@ -153,6 +156,7 @@ def main(argv=None) -> int:
                     "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
     ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
                                                              "the first silver round (lfc_log_silver.dashboard)")
+    ap.add_argument("--observe", type=int, default=0, help=snaps.OBSERVE)
     ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")
     a = ap.parse_args(argv)
@@ -236,7 +240,7 @@ def main(argv=None) -> int:
             if snap and snap["state"] == "COMPLETED":   # FlowThrough's silver over the snapshot and the log
                 try:
                     src = silver_source(wh, e, log, prefix)
-                    got_s = silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
+                    got_s = silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how, a.observe)
                     have = rows(wh, f"{silver_schema}.`customers`", ids)
                     if a.dashboard:
                         dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_{tag}"], log, have=dash)
@@ -259,7 +263,7 @@ def main(argv=None) -> int:
         claim("no-duplicates", got == want, f"{len(got)} events for {len(want)} changes")
         if src is not None:   # the next round: silver after the restart's changes, then the whole table vs the source
             try:
-                silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
+                silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how, a.observe)
                 if a.dashboard:
                     dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_{tag}"], log, have=dash)
                 have = rows(wh, f"{silver_schema}.`customers`", ids)

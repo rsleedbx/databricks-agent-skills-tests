@@ -72,10 +72,13 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   route changes. Before the plan is pinned, `flowthrough.observe` keeps every table a view while its snapshot is
   taken: a view over the log alone at first, recreated over its snapshot table once that is ready (a metadata change),
   and the route the plan would give it kept as `proposed` in `<schema>._flowthrough`. `step` with the pinned policy
-  then moves each view to its route, from its snapshot and the log. A keyless table whose log carries before images
-  is keyed by its whole row (`silver.keyed`, lfc-change-source `by_row`): an update is its row before deleted and its
-  row after upserted, so it takes its route like any table (MERGE where a group or AUTO CDC can't take it), is
-  checkpointed, and keeps no history; it is a set, so rows the source holds twice are one. Without before images a
+  then moves each view to its route, from its snapshot and the log. A run takes it with `step(..., observe_rounds=n)`:
+  its first n rounds are `observe`'s (each table's snapshot from `extra`; the result has step's keys, with `observing`
+  and `left_out`), counted in `_flowthrough`, and the next pins the plan (none is observed once a table is pinned).
+  zerobus-debezium-test's `vm`, `run` and `stream` pass `--observe n`, lfc-fanin `observe_rounds`. A keyless table
+  whose log carries before images is keyed by its whole row (`silver.keyed`, lfc-change-source `by_row`): an update
+  is its row before deleted and its row after upserted, so it takes its route like any table (MERGE where a group or
+  AUTO CDC can't take it), is checkpointed, and keeps no history; it is a set, so rows the source holds twice are one. Without before images a
   keyless table is left out while observed (a view can't pick its rows, and it has no route to decide): it shows up
   at the first `step`, built from its snapshot at its position and then appended; checkpoints leave it out too (its
   rows are its log's inserts).

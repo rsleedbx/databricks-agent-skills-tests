@@ -90,6 +90,9 @@ class Settings:
     fk_actions: str | None = None
     diagram: bool = True
     dashboard: bool = False   # the FlowThrough dashboard on each silver schema, after the first silver round
+    # the first silver rounds (that many, at most 2: round 3's history checks and the move need the pinned plan) by
+    # flowthrough.observe: each keyed table a view, its proposed route recorded; round <observe>+1 pins the plan
+    observe: int = 0
     # a perf/runs folder with record.sh one level up (else LFC_PERF_DIR): the run's configuration and numbers there
     perf_dir: str | None = None
     prefix: str | None = None
@@ -157,6 +160,8 @@ def parse(argv: list[str]) -> Settings:
         s = dataclasses.replace(s, phase=2)   # no rounds: nothing for gold to follow
     if s.placement:
         s = dataclasses.replace(s, silver="composite", move=False)   # the placement says each group's silver
+    if not 0 <= s.observe <= 2:
+        raise SystemExit(f"--observe {s.observe}: 0 to 2 (round 3's history checks and the move need the pinned plan)")
     return s
 
 
