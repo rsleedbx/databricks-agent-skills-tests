@@ -29,7 +29,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 | `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ✅ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
 | `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
 | `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
-| `jdbc` | ○ | ○ | ◐ | ◐ | ◐ | ◐ | ✅ | ◐ |
+| `jdbc` | ○ | ○ | ✅ | ✅ | ✅ | ✅ | ✅ | ◐ |
 | `remote_query` | ✅ (exact —) | ✅ | ✅ | ✅ | ✅ | ✅ (exact ○) | — | — |
 | `transport` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
 
@@ -46,6 +46,10 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `qbc` sqlserver: zerobus_debezium.run, zerobus_debezium.vm
 - `qbc` oracle: zerobus_debezium.run, zerobus_debezium.vm
 - `jdbc` db2: zerobus_debezium.run
+- `jdbc` postgres: zerobus_debezium.run
+- `jdbc` mysql: zerobus_debezium.run
+- `jdbc` sqlserver: zerobus_debezium.run
+- `jdbc` oracle: zerobus_debezium.run
 - `remote_query` cockroachdb: zerobus_debezium.vm
 - `remote_query` yugabytedb: zerobus_debezium.vm
 - `remote_query` postgres: zerobus_debezium.vm
