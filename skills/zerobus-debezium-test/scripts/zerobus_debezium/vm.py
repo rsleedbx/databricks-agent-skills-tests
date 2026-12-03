@@ -1530,10 +1530,6 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                 return ran
             v.ran = shards(v, part)
             v.last_to[db.i] = to
-        if v.s.dashboard and not v.dashboards:   # once (again if none deployed), with silver's schemas and state
-            v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table)
-            for sch, url in v.dashboards.items():
-                v.link(f"dashboard {v.s.catalog}.{sch}", url)
         if todo:
             st, err = silver_pipeline.run(v, todo, v.s.silver_wait)
             if st != "COMPLETED":
@@ -1542,6 +1538,11 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
+    if v.s.dashboard:   # after the round's timing; a schema whose deploy failed is tried again next round
+        had = v.dashboards
+        v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table, have=had)
+        for sch in set(v.dashboards) - set(had):
+            v.link(f"dashboard {v.s.catalog}.{sch}", v.dashboards[sch])
     if v.gold and with_gold:
         def refresh_gold(rname):   # a trace of its own: it can outlast its round's
             with tracing.root("gold-refresh", session=[rname]):

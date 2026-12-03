@@ -206,11 +206,12 @@ def _dbz_land(w, spark, p: dict) -> dict:
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
     wh = p["ingestion_definition"].get("dashboard_warehouse")
-    if wh and not p["parts"].get("dashboards"):   # once, now silver's schemas and state are there (kept in _fanin)
+    every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
+    had = p["parts"].get("dashboards") or {}
+    if wh and set(every) - set(had):   # silver's schemas and state are there now; each kept in _fanin once deployed
         from lfc_log_silver import dashboard
-        p["parts"]["dashboards"] = dashboard.each(
-            w, wh, p["catalog"], [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs], p["log"])
-        if p["parts"]["dashboards"]:
+        p["parts"]["dashboards"] = dashboard.each(w, wh, p["catalog"], every, p["log"], have=had)
+        if p["parts"]["dashboards"] != had:
             save(spark, p)
             out["dashboards"] = p["parts"]["dashboards"]
     if many:   # n:1: one table a name, every source's rows with its _source

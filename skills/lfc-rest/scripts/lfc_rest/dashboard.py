@@ -41,22 +41,23 @@ def merged(docs: list) -> dict:
     return out
 
 
-def _lines(ds: dict) -> list:
-    return list(ds.get("queryLines") or [ds.get("query", "")])
+def _query(ds: dict) -> str:
+    """A dataset's query as Lakeview runs it: its queryLines joined as they are."""
+    return "".join(ds.get("queryLines") or [ds.get("query", "")])
 
 
-def _tables(line: str, ctes: set) -> list:
-    """The bare-table matches on a line: string literals blanked first (same length), CTE names and a function's or
+def _tables(q: str) -> list:
+    """The bare-table matches in a query: string literals blanked first (same length), CTE names and a function's or
     DISTINCT's FROM left out."""
-    text = _LITERAL.sub(lambda m: " " * len(m.group(0)), line)
+    text = _LITERAL.sub(lambda m: " " * len(m.group(0)), q)
+    ctes = {m.group(1).strip("`") for m in _CTE.finditer(text)}
     return [m for m in _READ.finditer(text) if m.group(3).strip("`") not in ctes
             and not (m.group(1).upper() == "FROM" and _NOT_READ.search(text[:m.start()]))]
 
 
 def reads(ds: dict) -> set:
     """The bare tables a dataset's query reads (FROM / JOIN), without backticks."""
-    ctes = {m.group(1).strip("`") for m in _CTE.finditer(" ".join(_lines(ds)))}
-    return {m.group(3).strip("`") for line in _lines(ds) for m in _tables(line, ctes)}
+    return {m.group(3).strip("`") for m in _tables(_query(ds))}
 
 
 def parts(name: str) -> list:
@@ -66,8 +67,8 @@ def parts(name: str) -> list:
 
 def placed(doc: dict, where: dict | None, there) -> tuple[dict, list]:
     """doc with each bare table in `where` ({name: its full name}) read from there, and without the datasets that
-    read a table that isn't there (there(name): called with the bare name or the full one) and the pages that use
-    them: (the doc, the names of the pages left out)."""
+    read a table that isn't there (there(name): called with the bare name or the full one), the pages that use them,
+    and the datasets and pages that link to a page left out (/pages/<name>): (the doc, the pages left out)."""
     where = where or {}
     seen: dict = {}
 
@@ -76,28 +77,31 @@ def placed(doc: dict, where: dict | None, there) -> tuple[dict, list]:
             seen[t] = bool(there(where.get(t, t)))
         return seen[t]
 
-    datasets, gone = [], set()
-    for ds in doc["datasets"]:
-        if not all(ok(t) for t in reads(ds)):
-            gone.add(ds["name"])
-            continue
-        if reads(ds) & set(where):   # each line on its own: Lakeview joins them as they are
-            ctes = {m.group(1).strip("`") for m in _CTE.finditer(" ".join(_lines(ds)))}
-
-            def put(line: str) -> str:
-                for m in reversed(_tables(line, ctes)):
-                    t = m.group(3).strip("`")
-                    if t in where:
-                        line = line[:m.start(3)] + where[t] + line[m.end(3):]
-                return line
-            ds = {**{k: v for k, v in ds.items() if k != "query"}, "queryLines": [put(x) for x in _lines(ds)]}
-        datasets.append(ds)
-
     def uses(p: dict) -> set:
         return {q["query"]["datasetName"] for x in p["layout"] for q in x["widget"].get("queries", [])
                 if "datasetName" in q.get("query", {})}
-    out = [p["name"] for p in doc["pages"] if uses(p) & gone]
-    return {**doc, "datasets": datasets, "pages": [p for p in doc["pages"] if p["name"] not in out]}, out
+
+    gone = {ds["name"] for ds in doc["datasets"] if not all(ok(t) for t in reads(ds))}
+    while True:   # a page left out takes the datasets that link to it, and so their pages
+        out = {p["name"] for p in doc["pages"] if uses(p) & gone}
+        more = {ds["name"] for ds in doc["datasets"] if ds["name"] not in gone
+                and any(f"/pages/{n}?" in _query(ds) or f"/pages/{n}/" in _query(ds) for n in out)}
+        if not more:
+            break
+        gone |= more
+    datasets = []
+    for ds in doc["datasets"]:
+        if ds["name"] in gone:
+            continue
+        if reads(ds) & set(where):   # one line, as Lakeview joins them
+            q = _query(ds)
+            for m in reversed(_tables(q)):
+                if m.group(3).strip("`") in where:
+                    q = q[:m.start(3)] + where[m.group(3).strip("`")] + q[m.end(3):]
+            ds = {**{k: v for k, v in ds.items() if k != "query"}, "queryLines": [q]}
+        datasets.append(ds)
+    left = [p["name"] for p in doc["pages"] if p["name"] in out]
+    return {**doc, "datasets": datasets, "pages": [p for p in doc["pages"] if p["name"] not in out]}, left
 
 
 def deploy(api, warehouse: str, catalog: str, schema: str, files, title: str, host: str | None = None,

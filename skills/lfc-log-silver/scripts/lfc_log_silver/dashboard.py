@@ -38,7 +38,7 @@ def where(log: str | None = None, routing: str | None = None) -> dict:
     out = {LOG: log} if log else {}
     if routing:
         with open(FILES[1]) as f:
-            q = ".".join(f"`{x.strip('`')}`" for x in routing.split("."))
+            q = ".".join(f"`{x}`" for x in d.parts(routing))
             out.update({t: f"{q}.`{t}`" for ds in json.load(f)["datasets"] for t in d.reads(ds)})
     return out
 
@@ -52,13 +52,14 @@ def deploy(api, warehouse: str, catalog: str, schema: str, log: str | None = Non
                     subfolder="flowthrough", where=where(log, routing))
 
 
-def each(api, warehouse: str, catalog: str, schemas, log: str | None = None, routing: str | None = None) -> dict:
-    """The dashboard on each silver schema (unquoted names), over the run's change log (log, routing: as where()
-    takes them): {schema: its URL} for each deployed, each said on stderr; one that fails is said and left out (a
-    dashboard never fails a run)."""
+def each(api, warehouse: str, catalog: str, schemas, log: str | None = None, routing: str | None = None,
+         have: dict | None = None) -> dict:
+    """The dashboard on each silver schema (unquoted names) not in `have` yet, over the run's change log (log,
+    routing: as where() takes them): `have` with {schema: its URL} added for each deployed, each said on stderr; one
+    that fails is said and left out, for a later call to try again (a dashboard never fails a run)."""
     import sys
-    out = {}
-    for sch in schemas:
+    out = dict(have or {})
+    for sch in [x for x in schemas if x not in out]:
         try:
             out[sch] = deploy(api, warehouse, catalog, sch, log=log, routing=routing)
             print(f"dashboard {catalog}.{sch}: {out[sch]}", file=sys.stderr)

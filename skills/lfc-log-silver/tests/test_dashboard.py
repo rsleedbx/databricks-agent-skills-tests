@@ -55,3 +55,7 @@ def test_each_schema_deployed_and_one_failing_left_out(monkeypatch):
     monkeypatch.setattr(dashboard, "deploy", deploy)
     assert dashboard.each("api", "wh", "c", ["s1", "bad"], "`c`.`b`.`cdc_log`") == {"s1": "https://ws/s1"}
     assert seen[0] == ("wh", "c", "s1", "`c`.`b`.`cdc_log`")
+    seen.clear()   # a later call: only the one missing
+    assert dashboard.each("api", "wh", "c", ["s1", "bad"], have={"s1": "u"}) == {"s1": "u"}
+    assert [x[2] for x in seen] == ["bad"]
+    assert dashboard.where(routing="`my.cat`.ctl")["routing_plan"] == "`my.cat`.`ctl`.`routing_plan`"

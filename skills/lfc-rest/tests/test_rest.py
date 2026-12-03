@@ -220,9 +220,18 @@ def test_reads_leave_out_literals_ctes_and_a_function_from():
     assert dashboard.reads(ds) == {"real_t", "other t"}
     out, _ = dashboard.placed({"datasets": [{"name": "d", **ds}], "pages": []}, {"real_t": "`c`.`s`.`real_t`"},
                               lambda t: True)
-    assert out["datasets"][0]["queryLines"][0].startswith("WITH w AS (SELECT 1 FROM `c`.`s`.`real_t`)")
-    assert out["datasets"][0]["queryLines"][1] == ds["queryLines"][1]   # line by line, as Lakeview joins them
+    assert out["datasets"][0]["queryLines"] == ["".join(ds["queryLines"]).replace("FROM real_t", "FROM `c`.`s`.`real_t`")]
+    split = {"queryLines": ["SELECT * FROM", " real_t"]}   # joined as they are: the name on the next line counts
+    assert dashboard.reads(split) == {"real_t"}
     assert dashboard.parts("`a.b`.c.`d`") == ["a.b", "c", "d"]
+
+
+def test_a_page_linking_to_one_left_out_goes_too():
+    from lfc_rest import dashboard
+    doc = _doc({"a": "SELECT 1 FROM gone", "b": "SELECT concat('h/published/pages/pa?o=1') FROM t", "c": "SELECT 1 FROM t"},
+               {"pa": ["a"], "pb": ["b"], "pc": ["c"]})
+    out, left = dashboard.placed(doc, None, lambda t: t == "t")
+    assert left == ["pa", "pb"] and [p["name"] for p in out["pages"]] == ["pc"]
 
 
 def test_table_exists_false_when_its_schema_is_missing():
