@@ -107,8 +107,12 @@ METHODS = {m.name: m for m in (
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {
                "db2": Cell("tested", "the JCC driver", _RUN),
                "informix": Cell("built", "the Informix JDBC driver"),
-               "postgres": Cell("built", "the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)"),
-               **{e: Cell("built", "the engine's driver") for e in ("mysql", "sqlserver", "oracle")},
+               "postgres": Cell("tested", "the PostgreSQL driver (sslmode=prefer on a server with no TLS listener); "
+                                "its LSN can be read before it (intake.POSITION_NOW), the rounds take qbc's positions", _RUN),
+               "mysql": Cell("tested", "the MySQL driver, TLS required", _RUN),
+               "sqlserver": Cell("tested", "the SQL Server driver, encrypted, the server's certificate trusted", _RUN),
+               "oracle": Cell("tested", "the Oracle thin driver through the PDB's service, as LogMiner's common user, "
+                              "Oracle Net encryption required", _RUN),
                **{e: Cell("to_build", "the PostgreSQL driver speaks its protocol; no driver entry for it "
                           "(lfc_source_contract.jdbc.MAVEN)") for e in ("cockroachdb", "yugabytedb")}}),
     Method("remote_query", "CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse",

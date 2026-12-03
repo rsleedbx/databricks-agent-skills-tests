@@ -32,10 +32,10 @@ SNAP_METHOD = {"files": "volume", "object_store": "object_store", "remote_query"
 # and stream, Debezium Server in a notebook
 ALL = registry.ENGINES
 WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb",), "qbc": ALL},
-         # jdbc: Db2 only so far. Its position is the log's newest event, which only Db2's rounds were checked with
-         # (the others read theirs before the read, lfc_change_source.intake.POSITION_NOW, not wired here yet), and
-         # jdbc.url has no Informix form (the notebook doesn't take Informix)
-         "workspace": {"qbc": ALL, "jdbc": ("db2",)}}
+         # jdbc: qbc's positions (run: none, the snapshot read after the capture landed a change; stream: the log's
+         # newest event, read just before it), not the source's (intake.POSITION_NOW). Not Informix: jdbc.url has no
+         # form for it, and its rounds run through stream on existing tables, not tried with jdbc
+         "workspace": {"qbc": ALL, "jdbc": tuple(e for e in ALL if e != "informix")}}
 
 
 def refused(entry: str, snap: str, engine: str) -> str:
@@ -61,6 +61,13 @@ def default_snap(entry: str, engine: str) -> str:
     if entry == "workspace":
         return {m: n for n, m in SNAP_METHOD.items()}[registry.default(engine)]
     return "remote_query" if engine != "cockroachdb" and not refused("vm", "remote_query", engine) else "files"
+
+
+def apart(name: str, snap: str, sep: str = "_") -> str:
+    """A name a snapshot method keeps to itself: jdbc's, beside qbc's. A UC connection's type is fixed when it is made,
+    and qbc's pipeline makes streaming tables a jdbc write can't replace, so jdbc's connection and snapshot schema get
+    `<sep>jdbc` after the name; the other methods keep it."""
+    return f"{name}{sep}jdbc" if snap == "jdbc" else name
 
 
 def policy(engine: str, snap: str, shared_log: str, **choices) -> Policy:

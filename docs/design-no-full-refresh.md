@@ -99,10 +99,10 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
 - `jdbc`: Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job (intake.jdbc).
   - db2: the JCC driver
   - informix: the Informix JDBC driver
-  - postgres: the PostgreSQL driver (LSN read before it: intake.POSITION_NOW)
-  - mysql: the engine's driver
-  - sqlserver: the engine's driver
-  - oracle: the engine's driver
+  - postgres: the PostgreSQL driver (sslmode=prefer on a server with no TLS listener); its LSN can be read before it (intake.POSITION_NOW), the rounds take qbc's positions
+  - mysql: the MySQL driver, TLS required
+  - sqlserver: the SQL Server driver, encrypted, the server's certificate trusted
+  - oracle: the Oracle thin driver through the PDB's service, as LogMiner's common user, Oracle Net encryption required
   - cockroachdb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
   - yugabytedb: the PostgreSQL driver speaks its protocol; no driver entry for it (lfc_source_contract.jdbc.MAVEN)
 - `remote_query`: CREATE TABLE AS SELECT from remote_query through a UC connection, on the SQL warehouse.

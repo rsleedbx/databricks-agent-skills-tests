@@ -10,7 +10,7 @@ gateway's live tests do, not against the source.
         --keys intpk=pk --connection <uc connection> --notebook /Users/<me>/debezium-server-zerobus \\
         --package <zerobus_debezium wheel> --zb-client-id <application id> --scope <scope> [--capture] [--restart-ok]
 
-Writes, in <catalog>: <schema>.cdc_log (the shared log), <schema>_snap_dbz_<name>, <schema>_silver_dbz_<name> (dropped
+Writes, in <catalog>: <schema>.cdc_log (the shared log), <schema>_snap_dbz_<name>[_jdbc], <schema>_silver_dbz_<name> (dropped
 and made again each run: a run's silver starts from its own snapshot); the
 producer's folder in <schema>.<volume>. Prints one line a claim and a JSON summary.
 """
@@ -145,7 +145,7 @@ def main(argv=None) -> int:
     ap.add_argument("--snap", choices=tuple(snap_rules.WIRED["workspace"]),
                     help="the snapshot method (lfc_change_source.snapshot): qbc, a query-based pipeline through "
                          "--connection (the engine's own type); jdbc, Spark's jdbc read in a job through --connection "
-                         "(TYPE JDBC; Db2 so far); default: the engine's (qbc, else jdbc)")
+                         "(TYPE JDBC; not Informix yet); default: the engine's (qbc, else jdbc)")
     ap.add_argument("--change-source-package", help="the jdbc snapshot's lfc_change_source wheel or archive")
     ap.add_argument("--host", help="with --user: the database's address (else the slot's up gives the login)")
     ap.add_argument("--port", type=int)
@@ -212,7 +212,8 @@ def main(argv=None) -> int:
               "idle_timeout_sec": "", "max_runtime_sec": "7200"}
     folder = f"/Volumes/{a.catalog}/{a.schema}/{a.volume}/{name}"
     p = WorkspaceDebeziumServer(Spec(name, log), api, a.notebook, folder, params)
-    snap_schema, silver_schema = f"{a.schema}_snap_dbz_{tag}", destination.q(a.catalog, f"{a.schema}_silver_dbz_{tag}")
+    snap_schema = snap_rules.apart(f"{a.schema}_snap_dbz_{tag}", how)   # jdbc's beside qbc's streaming tables
+    silver_schema = destination.q(a.catalog, f"{a.schema}_silver_dbz_{tag}")
     try:
         t0 = time.time()
         p.start()

@@ -80,12 +80,18 @@ class SnapshotRouteTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, vm's
             engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
-        with self.assertRaisesRegex(ValueError, "SNAP=jdbc: db2 only in workspace so far"):
-            engines.snapshot_method("mysql", "/Volumes/c/s/v/pkg.whl", "jdbc")   # its position isn't read first yet
-        with self.assertRaisesRegex(ValueError, "db2 only in workspace"):   # its default, which no URL form serves
-            engines.snapshot_method("informix", "/Volumes/c/s/v/pkg.whl")
+        for name in ("postgres", "mysql", "sqlserver", "oracle"):   # jdbc beside their default, qbc
+            self.assertEqual(engines.snapshot_method(name, "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")
+        with self.assertRaisesRegex(ValueError, "SNAP=jdbc: .*oracle.* only in workspace so far"):
+            engines.snapshot_method("informix", "/Volumes/c/s/v/pkg.whl")   # its default, which no URL form serves
         with self.assertRaisesRegex(ValueError, "db2: no query-based connector"):   # the registry's reason
             engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "qbc")
+
+    def test_jdbc_keeps_its_connection_and_schema_apart_from_qbc(self):
+        from zerobus_debezium import snaps
+        self.assertEqual(snaps.apart("dbz-mysql-dbz-my", "jdbc", "-"), "dbz-mysql-dbz-my-jdbc")   # TYPE JDBC, not MYSQL
+        self.assertEqual(snaps.apart("s_snap_dbz_my", "jdbc"), "s_snap_dbz_my_jdbc")   # not qbc's streaming tables
+        self.assertEqual(snaps.apart("s_snap_dbz_my", "qbc"), "s_snap_dbz_my")
 
     def test_stream_checks_its_connection_takes_the_method(self):
         from zerobus_debezium import stream
@@ -108,6 +114,12 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(t, "DBZ.CUSTOMERS")
         self.assertEqual(SNAPSHOTS["jdbc"].snapshot_table("c", "s", t), "`c`.`s`.`customers`")
         self.assertEqual(jdbc.url("db2", "h", 30024, "LFCDB", tls=False), "jdbc:db2://h:30024/LFCDB")
+        self.assertEqual(jdbc.table_name("oracle", ora["schema"], ora["table"]), "LFC_USER.CUSTOMERS")
+        self.assertEqual(jdbc.url("oracle", "h", 1521, ora["database"]),   # the PDB's service, encryption required
+                         "jdbc:oracle:thin:@//h:1521/FREEPDB1?oracle.net.encryption_client=REQUIRED")
+        self.assertEqual(jdbc.url("oracle", "h", 2484, "FREEPDB1", tls="tcps"), "jdbc:oracle:thin:@tcps://h:2484/FREEPDB1")
+        with self.assertRaisesRegex(ValueError, "informix: postgres"):
+            jdbc.url("informix", "h", 9088, "lfcddemo")
         with self.assertRaises(ValueError):
             SNAPSHOTS["qbc"].source_names("db2", "LFCDB", "DBZ", "customers")
 

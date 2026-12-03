@@ -58,6 +58,7 @@ class Jdbc(unittest.TestCase):
 
     def test_urls_keep_tls_on(self):
         self.assertTrue(jdbc.url("postgres", "h", 5432, "d").endswith("?sslmode=require"))
+        self.assertTrue(jdbc.url("postgres", "h", 5432, "d", tls=False).endswith("?sslmode=prefer"))   # no TLS listener
         self.assertIn("sslMode=REQUIRED", jdbc.url("mysql", "h", 3306, "d"))
         self.assertIn("encrypt=true", jdbc.url("sqlserver", "h", 1433, "d"))
 

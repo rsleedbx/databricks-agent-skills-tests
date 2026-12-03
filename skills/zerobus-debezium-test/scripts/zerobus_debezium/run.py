@@ -64,7 +64,7 @@ def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, lo
     jdbc), through a UC connection of the kind it reads (federation's type, or TYPE JDBC), into snap_schema."""
     src = e.source(conn)
     how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
-    name = f"{a.connection_prefix}-{a.engine}-{a.slot_name}"
+    name = snaps.apart(f"{a.connection_prefix}-{a.engine}-{a.slot_name}", how, "-")   # TYPE JDBC: its own
     if how == "qbc":
         uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
                                                service=src.get("service"), comment="zerobus-debezium-test snapshot"))
@@ -146,12 +146,12 @@ def main(argv=None) -> int:
     ap.add_argument("--base", type=int, default=100, help="the first id the rounds use")
     ap.add_argument("--skip-setup", action="store_true", help="the source is prepared already")
     ap.add_argument("--snapshot", choices=["auto", "none"], default="auto",
-                    help="after round 1: a query-based pipeline through a UC connection, or (Db2) Spark's jdbc source "
-                         "through a TYPE JDBC one; none: no snapshot")
-    ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>")
+                    help="after round 1: the --snap method's snapshot (a query-based pipeline through the engine's UC "
+                         "connection, or Spark's jdbc source through a TYPE JDBC one); none: no snapshot")
+    ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>, -jdbc after it for jdbc's")
     ap.add_argument("--snap", choices=tuple(snaps.WIRED["workspace"]), help="the snapshot method (lfc_change_source.snapshot): qbc, a "
                     "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
-    ap.add_argument("--change-source-package", help="the jdbc snapshot (Db2): what its notebook pip-installs for "
+    ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")
     a = ap.parse_args(argv)
 
@@ -221,7 +221,8 @@ def main(argv=None) -> int:
         claim("round-1", got == want, f"inserts, update, delete while streaming: {new}")
         if a.snapshot == "auto":   # Debezium streams and round 1 has landed: the snapshot's turn
             try:   # a failed snapshot is a failed claim: the rounds after it still run
-                snap = take_snapshot(api, wh, e, conn, a, f"{a.schema}_snap_{tag}", f"{name}-snapshot", log)
+                snap = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_snap_{tag}", how),
+                                     f"{name}-snapshot", log)
                 have = rows(wh, snap["table"], ids) if snap["state"] == "COMPLETED" else {}
                 claim("snapshot", snap["state"] == "COMPLETED" and have == e.state_after(1, a.base),
                       f"{snap['how']} {snap['state']} in {snap['seconds']} s into {snap['table']}: {have} "
@@ -256,11 +257,16 @@ def main(argv=None) -> int:
                 silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
                 have = rows(wh, f"{silver_schema}.`customers`", ids)
                 claim("silver-3", have == e.state_after(3, a.base), f"after the restart's changes: {have}")
-                ver = take_snapshot(api, wh, e, conn, a, f"{a.schema}_verify_{tag}", f"{name}-verify", log)
-                n = differ(wh, f"{silver_schema}.`customers`", ver["table"]) if ver["state"] == "COMPLETED" else -1
+                ver = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_verify_{tag}", how),
+                                    f"{name}-verify", log)
                 total = wh.sql(f"SELECT count(*) FROM {silver_schema}.`customers`").collect()[0][0]
-                claim("silver-equals-source", n == 0, f"{n} rows differ of {total}, against a new {ver['how']} "
-                      f"snapshot of the source ({ver['link']})")
+                if ver["state"] == "COMPLETED":
+                    n = differ(wh, f"{silver_schema}.`customers`", ver["table"])
+                    claim("silver-equals-source", n == 0, f"{n} rows differ of {total}, against a new {ver['how']} "
+                          f"snapshot of the source ({ver['link']})")
+                else:
+                    claim("silver-equals-source", False, f"the new {ver['how']} snapshot {ver['state']} "
+                          f"({ver['link']}){' ' + str(ver['error'])[:300] if ver.get('error') else ''}")
             except Exception as x:  # noqa: BLE001
                 claim("silver-3", False, f"{type(x).__name__}: {str(x)[:400]}")
         late = [x for x in landed(wh, log, prefix, e.key, e.seq) if x[1] not in ids][len(old):]

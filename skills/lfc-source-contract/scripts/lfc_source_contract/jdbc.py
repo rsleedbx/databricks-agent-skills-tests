@@ -39,18 +39,24 @@ ALLOW = "dbtable,query,sessionInitStatement,numPartitions"
 TAG = "$lfc_sql$"                                       # guarded()'s dollar quote
 
 
-def url(engine: str, host: str, port: int, database: str, tls: bool = True) -> str:
-    """The JDBC URL, with TLS on (lfc-source-setup: trust the server's certificate, never turn TLS off). tls: Db2's
-    only, for a server that has no TLS listener (the others always ask for it)."""
+def url(engine: str, host: str, port: int, database: str, tls: bool | str = True) -> str:
+    """The JDBC URL, with TLS on (lfc-source-setup: trust the server's certificate, never turn TLS off). tls False: a
+    server with no TLS listener (Db2's: no TLS asked; PostgreSQL's: sslmode=prefer, TLS whenever the server has it). Oracle: database is the service name
+    (the PDB's, where the tables are), over Oracle Net with its encryption required (tls True; the server accepts it by
+    default) or TCPS (tls "tcps", a server with a TLS listener)."""
     if engine == "postgres":
-        return f"jdbc:postgresql://{host}:{port}/{database}?sslmode=require"
+        return f"jdbc:postgresql://{host}:{port}/{database}?sslmode=" + ("require" if tls else "prefer")
     if engine == "mysql":
         return f"jdbc:mysql://{host}:{port}/{database}?sslMode=REQUIRED&allowMultiQueries=true"
     if engine == "sqlserver":
         return f"jdbc:sqlserver://{host}:{port};databaseName={database};encrypt=true;trustServerCertificate=true"
+    if engine == "oracle":
+        if tls == "tcps":
+            return f"jdbc:oracle:thin:@tcps://{host}:{port}/{database}"
+        return f"jdbc:oracle:thin:@//{host}:{port}/{database}" + ("?oracle.net.encryption_client=REQUIRED" if tls else "")
     if engine == "db2":   # sslConnection=true when the server has TLS; the Db2 Community image listens without it
         return f"jdbc:db2://{host}:{port}/{database}" + (":sslConnection=true;" if tls else "")
-    raise ValueError(f"url: {engine}: postgres, mysql, sqlserver or db2 (the others: their driver's own form)")
+    raise ValueError(f"url: {engine}: postgres, mysql, sqlserver, oracle or db2 (the others: their driver's own form)")
 
 
 def table_name(engine: str, schema: str, table: str) -> str:
