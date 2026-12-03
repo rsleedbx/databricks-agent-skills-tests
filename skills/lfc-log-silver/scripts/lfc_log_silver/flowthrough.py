@@ -125,6 +125,7 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
                             position=(positions or {}).get(n) if ready.get(n) else None) for n, s in sources.items()
             if s.keys and n not in pinned and (n not in prev or prev[n][0].get("snapshot_table") != ready.get(n))}
     if made:   # recorded with their snapshot table, so a later one recreates them (silver.renewed)
+        made = silver.aligned(session, made)   # a snapshot lacking a column: its default, as build() reads it
         done = silver.views(session, made, schema, threads)
         silver._save(session, schema, [(n, "observe", "", 0, s, made[n].snapshot_table) for n, (_, s) in done.items()])
     routes = {n: {"class": plan[n].cls, "log": plan[n].log, "shards": plan[n].shards,

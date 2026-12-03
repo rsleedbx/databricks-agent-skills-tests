@@ -26,6 +26,7 @@ d) fills p["parts"], land(w, spark, p) returns what it landed.
 from __future__ import annotations
 
 import json
+import re
 
 # each source_type's position in its Debezium events (lfc-change-source cdc_log SEQUENCES); MySQL: binary values as
 # hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
@@ -286,7 +287,7 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     ct = d.get("connector_type")
     if ct not in CONNECTORS:
         raise ValueError(f"connector_type {ct!r}: one of {', '.join(CONNECTORS)}")
-    if not str(d.get("observe_rounds") or 0).isdigit():
+    if not re.fullmatch(r"[0-9]+", str(d.get("observe_rounds") or 0)):
         raise ValueError(f"observe_rounds {d['observe_rounds']!r}: a whole number of runs (0: none observed)")
     ensure_state(spark, catalog, schema)
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
