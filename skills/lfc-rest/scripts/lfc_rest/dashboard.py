@@ -82,8 +82,10 @@ def placed(doc: dict, where: dict | None, there) -> tuple[dict, list]:
             continue
         if reads(ds):
             put = lambda m: where.get(m.group(1), f"`{m.group(1)}`")   # noqa: E731
-            ds = {**{k: v for k, v in ds.items() if k != "query"},
-                  "queryLines": [TABLE.sub(put, x) for x in ds.get("queryLines") or [ds.get("query", "")]]}
+            lines = [TABLE.sub(put, x) for x in ds.get("queryLines") or [ds.get("query", "")]]
+            if TABLE.search("".join(lines)):   # a name split across lines: the query as one line
+                lines = [TABLE.sub(put, "".join(lines))]
+            ds = {**{k: v for k, v in ds.items() if k != "query"}, "queryLines": lines}
         datasets.append(ds)
     left = [p["name"] for p in doc["pages"] if p["name"] in out]
     return {**doc, "datasets": datasets, "pages": [p for p in doc["pages"] if p["name"] not in out]}, left
@@ -109,7 +111,10 @@ def deploy(api, warehouse: str, catalog: str, schema: str, files, title: str, ho
         with open(f) as fh:
             docs.append(json.load(fh))
     full = lambda t: ".".join(parts(t)) if len(parts(t)) > 1 else f"{catalog}.{schema}.{t}"   # noqa: E731
-    text = json.dumps(placed(merged(docs), where, lambda t: uc.table_exists(api, full(t)))[0], indent=1)
+    doc, left = placed(merged(docs), where, lambda t: uc.table_exists(api, full(t)))
+    if not doc["pages"]:   # not deployed: a caller tries again once the tables are there
+        raise RuntimeError(f"no page has its tables in {catalog}.{schema} (left out: {', '.join(left)})")
+    text = json.dumps(doc, indent=1)
     bare = lambda f: (f or "").removeprefix("/Workspace").rstrip("/")   # noqa: E731  with or without /Workspace
     # the list gives no folder: each one of that name is read for its own
     have = [d for d in api.pages("/api/2.0/lakeview/dashboards", "dashboards", page_size=100)

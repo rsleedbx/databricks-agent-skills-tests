@@ -185,6 +185,9 @@ def test_tables_placed_and_a_page_without_its_table_left_out():
     split = {"name": "s", "queryLines": ["SELECT * FROM", " __TABLE_t__"]}   # lines kept, a bare name quoted
     assert dashboard.placed({"datasets": [split], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
         == ["SELECT * FROM", " `t`"]
+    across = {"name": "a", "queryLines": ["SELECT * FROM __TABLE_", "t__"]}   # a marker split: one line
+    assert dashboard.placed({"datasets": [across], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
+        == ["SELECT * FROM `t`"]
     assert dashboard.parts("`a.b`.c.`d``e`") == ["a.b", "c", "d`e"]
 
 
@@ -223,6 +226,9 @@ def test_dashboard_deployed_by_rest_created_then_its_own_id_filled_in(tmp_path):
     assert [p["name"] for p in body["pages"]] == ["p"]   # q reads a table that isn't there
     assert body["datasets"][0]["queryLines"] == ["SELECT 'https://ws/d1?o=42' FROM `t`"]
     assert calls[-1][:2] == ("POST", "/api/2.0/lakeview/dashboards/d1/published")
+    f.write_text(__import__("json").dumps(_doc({"y": "SELECT 1 FROM __TABLE_gone__"}, {"q": ["y"]})))
+    with pytest.raises(RuntimeError, match="no page has its tables"):   # not counted as deployed: tried again
+        dashboard.deploy(Rest(do, host="https://ws"), "wh", "c", "s", str(f), "T")
 
 
 def test_table_exists_false_when_its_schema_is_missing():
