@@ -34,6 +34,7 @@ def test_one_dashboard_has_every_page_and_each_widget_its_dataset():
 
 
 def test_a_run_without_routing_tables_gets_the_flowthrough_pages_over_its_log():
+    assert dashboard.where("c-1.bronze.cdc_log") == {"cdc_log": "`c-1`.`bronze`.`cdc_log`"}   # quoted
     w = dashboard.where("`c-1`.`bronze`.`cdc_log`", "c-1.ctl")
     assert w["cdc_log"] == "`c-1`.`bronze`.`cdc_log`" and w["routing_plan"] == "`c-1`.`ctl`.`routing_plan`"
     out, gone = rest_dashboard.placed(one(), dashboard.where("`c-1`.`bronze`.`cdc_log`"),

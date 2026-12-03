@@ -207,7 +207,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
-    had = p["parts"].get("dashboards") or {}
+    # create() makes parts afresh each run: the ones deployed already are in _fanin
+    had = p["parts"].get("dashboards") or load(spark, p["catalog"], p["schema"], p["name"]).get("dashboards") or {}
     if wh and set(every) - set(had):   # silver's schemas and state are there now; each kept in _fanin once deployed
         from lfc_log_silver import dashboard
         p["parts"]["dashboards"] = dashboard.each(w, wh, p["catalog"], every, p["log"], have=had)

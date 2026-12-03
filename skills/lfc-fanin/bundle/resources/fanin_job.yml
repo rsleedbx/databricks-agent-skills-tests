@@ -16,5 +16,6 @@ resources:
               source_type: ${var.source_type}
               changefeed_path: ${var.changefeed_path}
               tables: ${var.tables}
+              dashboard_warehouse: ${var.dashboard_warehouse}
               tests_repo_archive: ${var.tests_repo_archive}
       max_concurrent_runs: 1
