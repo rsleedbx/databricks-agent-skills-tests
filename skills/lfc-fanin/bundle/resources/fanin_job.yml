@@ -17,5 +17,6 @@ resources:
               changefeed_path: ${var.changefeed_path}
               tables: ${var.tables}
               dashboard_warehouse: ${var.dashboard_warehouse}
+              observe_rounds: ${var.observe_rounds}
               tests_repo_archive: ${var.tests_repo_archive}
       max_concurrent_runs: 1

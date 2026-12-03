@@ -45,6 +45,12 @@ routing tables), newer dashboard files, a new warehouse or a deleted dashboard n
 `dashboard.py` (same name, updated in place). A schema that is no longer the fan-in's (a source renamed, one source
 become several) keeps its dashboard and its URL in `_fanin`.
 
+With `observe_rounds` (n) in `ingestion_definition` (`BUNDLE_VAR_observe_rounds`), the first n `land`s observe
+(lfc-log-silver `flowthrough.step`'s `observe_rounds`): each keyed table is a view over its snapshot and the log, and
+the route the plan would give it is recorded as `proposed` (the FlowThrough dashboard shows it); a keyless table
+has no silver yet (`left_out`). The next `land` pins the plan and moves each view to its route. The count is kept in
+silver's `_flowthrough`, so it holds across job runs.
+
 Its `fanin_dbz_zbus` silver is FlowThrough's ([docs/design.md](../../docs/design.md)): each run routes each table by
 its size and measured rate (lfc-routing) and keeps its silver by that cell (lfc-log-silver: a shared group, a view, a
 MERGE), with every keyed table's history (SCD type 2), a keyless table appended, a value that doesn't fit recorded in

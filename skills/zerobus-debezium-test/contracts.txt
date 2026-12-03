@@ -5,6 +5,7 @@ zerobus_debezium.snaps.refused: why an entry point can't take a snapshot method 
 zerobus_debezium.snaps.default_snap: the snapshot method an entry point takes for an engine when the run names none | entry point, engine -> snapshot method
 zerobus_debezium.snaps.apart: a name a snapshot method keeps to itself (jdbc's connection and snapshot schema beside qbc's) | name, snapshot method, separator -> name
 zerobus_debezium.snaps.policy: a run's routing policy from its engine, its snapshot method and the caller's choices, whatever its entry point | engine, snapshot method, change log, choices -> policy
+zerobus_debezium.snaps.observe_refused: why a run can't observe that many silver rounds (no later round would pin the plan), or nothing | observed rounds, silver rounds -> reason
 zerobus_debezium.names.of: every name a run creates on the VM and in the workspace, from its prefix, engine, model and epoch | prefix, engine, model, epoch -> names
 zerobus_debezium.names.patterns: the patterns that match every name a run with this prefix creates, for sweep | prefix -> patterns
 zerobus_debezium.settings.main: checks a run's settings and prints them, or the reason they can't run | argv -> settings, exit code

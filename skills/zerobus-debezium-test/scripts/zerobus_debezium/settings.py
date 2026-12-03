@@ -90,6 +90,9 @@ class Settings:
     fk_actions: str | None = None
     diagram: bool = True
     dashboard: bool = False   # the FlowThrough dashboard on each silver schema, after the first silver round
+    # the first silver rounds (that many: 1 or 2, ROUNDS=3 or 5; round 3's checks and the move need the pinned plan) by
+    # flowthrough.observe: each keyed table a view, its proposed route recorded; round <observe>+1 pins the plan
+    observe: int = 0
     # a perf/runs folder with record.sh one level up (else LFC_PERF_DIR): the run's configuration and numbers there
     perf_dir: str | None = None
     prefix: str | None = None
@@ -180,6 +183,10 @@ def check(s: Settings) -> str:
         return "PHASE: 1 (bronze), 2 (silver) or 3 (gold and every round)"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
+    if s.observe and (not 0 < s.observe <= 2 or s.rounds not in ("3", "5") or s.observe >= s.phase
+                      or s.plan != "none"):
+        return "OBSERVE: 1 or 2, with ROUNDS=3 or 5, no PLAN, and a later round that pins the plan (PHASE=2: 1; " \
+               "round 3's history checks, the move, a plan's and the app's checks need the pinned plan)"
     if s.pipes > 1 and s.rounds != "0" and not (s.silver in ("merge", "pipeline") and s.split):
         return "PIPES>1: with ROUNDS=0 or SPLIT=1 only; the rest is not supported yet"
     if s.silver not in ("pipeline", "merge", "composite"):

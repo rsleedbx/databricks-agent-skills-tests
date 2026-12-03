@@ -725,6 +725,20 @@ class Silver(unittest.TestCase):
             self.assertEqual(vm.upto(v, 1).value, "00000000000002731465")
             self.assertEqual(vm.lit(v, "00000000000002731465"), "'00000000000002731465'")
 
+    def test_an_observed_round_has_views_of_what_it_made(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2)
+            v.observed, v.left_out = {"customers", "notes"}, {"notes"}   # --observe: no history, no keyless notes
+            vm.union_views(v)
+            self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
+            v.observed, v.left_out = {"notes"}, {"notes"}   # customers' schema pinned, notes' still observes
+            vm.union_views(v)
+            self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen[1:]],
+                             ["`customers`", "`customers_history`"])
+            v.observed, v.left_out = set(), set()      # pinned: every view, made again
+            vm.union_views(v)
+            self.assertEqual(len(seen), 6)
+
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
@@ -1362,6 +1376,26 @@ class Yugabyte(unittest.TestCase):
                          ("pg", "YugabyteDB", ("yugabyte", 5433)))
         e, _, replay = vm.ordering("yugabytedb")
         self.assertEqual((e.seq, replay), ("ts_ns", vm.REPLAY_NS))   # by ts_ns, as CockroachDB: replays look back
+
+
+class Observe(unittest.TestCase):
+    def test_observe_takes_the_rounds_before_round_3(self):
+        self.assertEqual(settings.check(parse("--engine", "postgres", "--observe", "2")), "")
+        self.assertEqual(parse("--engine", "postgres").observe, 0)
+        self.assertEqual(settings.check(parse("--engine", "postgres", "--observe", "1", "--phase", "2")), "")
+        for bad in (["--observe", "3"], ["--observe", "1", "--rounds", "0"],   # round 3 on, no rounds: pinned
+                    ["--observe", "2", "--phase", "2"],                      # rounds 1 and 2 only: never pinned
+                    ["--observe", "1", "--plan", "auto"]):                   # a plan's checks: its tables built
+            self.assertIn("OBSERVE:", settings.check(parse("--engine", "postgres", *bad)))
+
+    def test_a_keyless_table_left_out_is_observed_not_claimed(self):
+        from types import SimpleNamespace
+        seen, claims = [], []
+        v = SimpleNamespace(left_out={"events"}, gold="g", observe=lambda c, d: seen.append(c),
+                            claim=lambda *a: claims.append(a))
+        vm.same(v, "events", 1)
+        vm.gold(v, 1)
+        self.assertEqual((seen, claims), (["silver-events-1", "gold-1"], []))
 
 
 if __name__ == "__main__":

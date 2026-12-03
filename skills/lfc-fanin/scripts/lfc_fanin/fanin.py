@@ -6,7 +6,9 @@ ingestion_definition with a connector_type and objects), with these connector ty
                    _schema/ (what zerobus-debezium-test writes there), source_type the database. create() makes a
                    view cdc_log over your log in catalog.schema; land() runs one FlowThrough round (lfc-log-silver
                    flowthrough: routing, then each table's silver), no pipeline; with dashboard_warehouse (a SQL
-                   warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema
+                   warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema; with
+                   observe_rounds (n), the first n land()s observe (flowthrough.step's observe_rounds) and the next
+                   pins the plan
   fanin_crdb_cdf   CockroachDB changefeed files (format='json') in a Volume: changefeed_path holds a folder a table
                    (changefeed_folder, default the table's name); table objects with primary_keys, in key order;
                    land() copies the new files into <catalog>.<schema>.cdc_log (lfc-change-source land.changefeed)
@@ -24,6 +26,7 @@ d) fills p["parts"], land(w, spark, p) returns what it landed.
 from __future__ import annotations
 
 import json
+import re
 
 # each source_type's position in its Debezium events (lfc-change-source cdc_log SEQUENCES); MySQL: binary values as
 # hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
@@ -192,6 +195,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
     to = Position(seq, str(newest) if newest is not None else position_of(seq, 0))
     srcs = dbz_sources(w, p)
     many, out = len(srcs) > 1, {}
+    waiting, observed = set(), set()   # observe_rounds: keyless tables with no silver yet; tables a source observed
     for src in srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
@@ -201,10 +205,14 @@ def _dbz_land(w, spark, p: dict) -> dict:
         policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
                                 snapshot_method=src["snapshot_method"],
                                 own_table={t: "foreign key actions" for t in src["edges"]})
-        got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"])
+        got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"],
+                               observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
-        out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
+        out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver", "left_out", "observing")
+                             if k in got}
+        waiting |= set(got.get("left_out", ()))
+        observed |= set(sources) if "observing" in got else set()
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
@@ -222,7 +230,9 @@ def _dbz_land(w, spark, p: dict) -> dict:
     if many:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():
-            names = [t] + ([t + history.SUFFIX] if s0.keys else [])
+            if t in waiting:   # observed, keyless: no silver to stack yet
+                continue
+            names = [t] + ([t + history.SUFFIX] if s0.keys and t not in observed else [])   # every source's: pinned
             for n in names:
                 extra_cols = [("__START_AT", kind), ("__END_AT", kind)] if n != t else []
                 cols = {x["tag"]: list(x["sources"][t].columns.items()) + extra_cols for x in srcs if t in x["sources"]}
@@ -277,6 +287,8 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     ct = d.get("connector_type")
     if ct not in CONNECTORS:
         raise ValueError(f"connector_type {ct!r}: one of {', '.join(CONNECTORS)}")
+    if not re.fullmatch(r"[0-9]+", str(d.get("observe_rounds") or 0).strip()):   # as land()'s int() reads it
+        raise ValueError(f"observe_rounds {d['observe_rounds']!r}: a whole number of runs (0: none observed)")
     ensure_state(spark, catalog, schema)
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
