@@ -27,6 +27,27 @@ class Names(unittest.TestCase):
         self.assertFalse(fanin.not_yet(Exception("[TABLE_OR_VIEW_NOT_FOUND] `c`.`s`.`cdc_log` cannot be found")))
 
 
+class Dashboard(unittest.TestCase):
+    def test_first_land_deploys_it_on_each_silver_schema_once(self):
+        from unittest import mock
+
+        from lfc_log_silver import dashboard, fk, flowthrough
+        srcs = [{"tag": t, "label": t, "sources": {}, "edges": {}, "extra": {}, "snapshot_method": ""} for t in "ab"]
+        spark = types.SimpleNamespace(sql=lambda *a, **k: types.SimpleNamespace(collect=lambda: [[None]]))
+        p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
+             "ingestion_definition": {"dashboard_warehouse": "wh"}, "parts": {"source_type": "MYSQL"}}
+        seen = []
+        each = lambda w, wh, c, schemas, log: seen.append((wh, c, schemas, log)) or {x: "u" for x in schemas}  # noqa: E731
+        step = lambda *a, **k: {"routes": {}, "moves": [], "held": [], "silver": {}, "auto_cdc": []}  # noqa: E731
+        with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), mock.patch.object(flowthrough, "step", step), \
+                mock.patch.object(fk, "with_actions", lambda s, e, n: s), mock.patch.object(dashboard, "each", each), \
+                mock.patch.object(fanin, "save", lambda spark, p: None):
+            out = fanin.land(None, spark, p)
+            fanin.land(None, spark, p)
+        self.assertEqual(seen, [("wh", "c", ["s_a", "s_b"], "`c`.`d`.`cdc_log`")])
+        self.assertEqual(out["dashboards"], {"s_a": "u", "s_b": "u"})
+
+
 class Refuses(unittest.TestCase):
     def test_dbz_needs_log_volume_and_source_type(self):
         for d, why in (({}, "change_log"), ({"change_log": "c.s.l", "snapshot_volume": "/Volumes/c/s/v"}, "source_type"),

@@ -5,7 +5,8 @@ ingestion_definition with a connector_type and objects), with these connector ty
                    snapshot_volume the Volume with _sources.yaml (each source's snapshot table and position) and
                    _schema/ (what zerobus-debezium-test writes there), source_type the database. create() makes a
                    view cdc_log over your log in catalog.schema; land() runs one FlowThrough round (lfc-log-silver
-                   flowthrough: routing, then each table's silver), no pipeline
+                   flowthrough: routing, then each table's silver), no pipeline; with dashboard_warehouse (a SQL
+                   warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema
   fanin_crdb_cdf   CockroachDB changefeed files (format='json') in a Volume: changefeed_path holds a folder a table
                    (changefeed_folder, default the table's name); table objects with primary_keys, in key order;
                    land() copies the new files into <catalog>.<schema>.cdc_log (lfc-change-source land.changefeed)
@@ -204,6 +205,14 @@ def _dbz_land(w, spark, p: dict) -> dict:
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
+    wh = p["ingestion_definition"].get("dashboard_warehouse")
+    if wh and not p["parts"].get("dashboards"):   # once, now silver's schemas and state are there (kept in _fanin)
+        from lfc_log_silver import dashboard
+        p["parts"]["dashboards"] = dashboard.each(
+            w, wh, p["catalog"], [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs], p["log"])
+        if p["parts"]["dashboards"]:
+            save(spark, p)
+            out["dashboards"] = p["parts"]["dashboards"]
     if many:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():

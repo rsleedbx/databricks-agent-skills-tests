@@ -26,7 +26,7 @@ from lfc_change_source import SNAPSHOTS
 from lfc_change_source.cdc_log import SEQUENCES, CdcLog
 from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
-from lfc_log_silver import flowthrough
+from lfc_log_silver import dashboard, flowthrough
 from lfc_rest import Rest, uc
 from lfc_source_contract import federation, jdbc
 from lfc_source_contract.slot import Slot
@@ -151,6 +151,8 @@ def main(argv=None) -> int:
     ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>, -jdbc after it for jdbc's")
     ap.add_argument("--snap", choices=tuple(snaps.WIRED["workspace"]), help="the snapshot method (lfc_change_source.snapshot): qbc, a "
                     "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
+    ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
+                                                             "the first silver round (lfc_log_silver.dashboard)")
     ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")
     a = ap.parse_args(argv)
@@ -235,6 +237,8 @@ def main(argv=None) -> int:
                     src = silver_source(wh, e, log, prefix)
                     got_s = silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
                     have = rows(wh, f"{silver_schema}.`customers`", ids)
+                    if a.dashboard:
+                        dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_{tag}"], log)
                     claim("silver-1", have == e.state_after(1, a.base),
                           f"routes {got_s['routes']}: {have} ({api.host}/explore/data/{a.catalog}/"
                           f"{a.schema}_silver_{tag}/customers)")

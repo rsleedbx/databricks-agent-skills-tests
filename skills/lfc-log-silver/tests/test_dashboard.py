@@ -1,0 +1,57 @@
+"""lfc_log_silver.dashboard offline: one dashboard from the FlowThrough and routing files, the log and the routing
+tables placed, the routing pages left out where there are no routing tables.
+
+    python -m pytest skills/lfc-log-silver/tests/test_dashboard.py
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
+
+from lfc_log_silver import dashboard  # noqa: E402
+from lfc_rest import dashboard as rest_dashboard  # noqa: E402
+
+
+def one():
+    docs = []
+    for f in dashboard.FILES:
+        with open(f) as fh:
+            docs.append(json.load(fh))
+    return rest_dashboard.merged(docs)
+
+
+def test_one_dashboard_has_every_page_and_each_widget_its_dataset():
+    d = one()
+    assert [p["name"] for p in d["pages"]] == ["flowthrough", "raw_cdc", "snapshot", "silver", "plan", "decisions",
+                                               "history", "introspection", "runs"]
+    names = {x["name"] for x in d["datasets"]}
+    used = {q["query"]["datasetName"] for p in d["pages"] for x in p["layout"]
+            for q in x["widget"].get("queries", []) if "datasetName" in q.get("query", {})}
+    assert used <= names
+
+
+def test_a_run_without_routing_tables_gets_the_flowthrough_pages_over_its_log():
+    w = dashboard.where("`c-1`.`bronze`.`cdc_log`", "c-1.ctl")
+    assert w["cdc_log"] == "`c-1`.`bronze`.`cdc_log`" and w["routing_plan"] == "`c-1`.`ctl`.`routing_plan`"
+    out, gone = rest_dashboard.placed(one(), dashboard.where("`c-1`.`bronze`.`cdc_log`"),
+                                      lambda t: t in ("`c-1`.`bronze`.`cdc_log`", "_flowthrough", "_log_silver"))
+    assert gone == ["plan", "decisions", "history", "introspection", "runs"]
+    q = {x["name"]: " ".join(x["queryLines"]) for x in out["datasets"]}
+    assert "FROM `c-1`.`bronze`.`cdc_log`" in q["cdc"] and "FROM cdc_log" not in q["raw_cdc"]
+    assert "FROM _flowthrough" in q["tables"]   # the silver schema's own: bare
+
+
+def test_each_schema_deployed_and_one_failing_left_out(monkeypatch):
+    seen = []
+
+    def deploy(api, wh, catalog, sch, log=None):
+        seen.append((wh, catalog, sch, log))
+        if sch == "bad":
+            raise RuntimeError("no warehouse")
+        return f"https://ws/{sch}"
+    monkeypatch.setattr(dashboard, "deploy", deploy)
+    assert dashboard.each("api", "wh", "c", ["s1", "bad"], "`c`.`b`.`cdc_log`") == {"s1": "https://ws/s1"}
+    assert seen[0] == ("wh", "c", "s1", "`c`.`b`.`cdc_log`")

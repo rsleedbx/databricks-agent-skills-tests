@@ -86,12 +86,18 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   changed keys since its snapshot (`since`), lfc-routing `routing.upkeep` on them, then the hot tables' logs
   compacted (lfc-change-source `land.compact`: each key's last change) and the much-changed ones checkpointed. A
   MERGE table's checkpoint is a `DEEP CLONE` into one kept `<name>__ck`, so a later one copies only changed files.
-- The dashboard [scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json](scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json) shows that schema: change events a
-  minute by table and the newest one's age (its `cdc_log`, a view over the log), snapshots waiting and ready, each
-  table's route now and proposed, and the stored tables' positions (`_log_silver`). Each table's row starts with
+- The dashboard (one, whatever ran) shows that schema. Its FlowThrough pages
+  ([scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json](scripts/lfc_log_silver/lvdash/flowthrough.lvdash.json)):
+  change events a minute by table and the newest one's age (`cdc_log`, or the log `--log` names), snapshots waiting
+  and ready, each table's route now and proposed, and the stored tables' positions (`_log_silver`). Its routing pages
+  ([scripts/lfc_log_silver/lvdash/routing.lvdash.json](scripts/lfc_log_silver/lvdash/routing.lvdash.json), lfc-routing's
+  tables, in the schema `--routing` names): the latest plan, the decisions, every round, introspection runs and the
+  change capture, snapshot and ingestion runs. A page whose tables aren't there is left out, so a run without routing
+  tables gets the FlowThrough pages. Every run can deploy it after its first silver round (`dashboard.each`):
+  zerobus-debezium-test's `vm`, `run` and `stream` with `--dashboard`, a fan-in with `dashboard_warehouse`. Each table's row starts with
   links to its raw CDC (the Raw CDC page, filtered to it), raw snapshot and silver (CDC + snapshot, Catalog Explorer's
   sample data). `python3 -I scripts/lfc_log_silver/dashboard.py --profile <p> --warehouse <id> --catalog <c> --schema
-  <s> [--host https://<your workspace address>]` fills in the address, the workspace id and its own id, then creates or
+  <s> [--log <c.s.t>] [--routing <c.s>] [--host https://<your workspace address>]` fills in the address, the workspace id and its own id, then creates or
   updates it and publishes it. Its formats, read back from what the dashboard editor saves (the documented
   `link.templatedURL` and `displayAs: link` are ignored): a column's link is
   `"actions": {"click": {"type": "link", "urlTemplate": "{{ <url column> }}"}}`, the URL column only in the widget's

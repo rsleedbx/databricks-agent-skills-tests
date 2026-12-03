@@ -94,6 +94,11 @@ def table(api, full_name: str) -> dict:
     return api.get(f"{UC}/tables/{_n(full_name)}")
 
 
+def table_exists(api, full_name: str) -> bool:
+    """Whether the table (or view) is there, without reading it (the exists call: no permission on it needed)."""
+    return bool(api.get(f"{UC}/tables/{_n(full_name)}/exists").get("table_exists"))
+
+
 def tables(api, catalog_name: str, schema_name: str, limit: int | None = None):
     yield from api.pages(f"{UC}/tables", "tables", limit, catalog_name=catalog_name, schema_name=schema_name,
                          max_results=1000)

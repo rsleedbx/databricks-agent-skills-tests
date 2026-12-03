@@ -136,7 +136,7 @@ from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # no
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
-from lfc_log_silver import fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
@@ -1528,6 +1528,10 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                 return ran
             v.ran = shards(v, part)
             v.last_to[db.i] = to
+        if v.s.dashboard and not hasattr(v, "dashboards"):   # once, when silver's schemas and state are there
+            v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table)
+            for sch, url in v.dashboards.items():
+                v.link(f"dashboard {v.s.catalog}.{sch}", url)
         if todo:
             st, err = silver_pipeline.run(v, todo, v.s.silver_wait)
             if st != "COMPLETED":

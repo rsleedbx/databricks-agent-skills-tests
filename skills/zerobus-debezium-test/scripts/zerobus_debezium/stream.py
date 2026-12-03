@@ -32,7 +32,7 @@ from lfc_change_source.cdc_log import SEQUENCES, CdcLog
 from lfc_change_source.contract import Position
 from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
-from lfc_log_silver import combine, flowthrough
+from lfc_log_silver import combine, dashboard, flowthrough
 from lfc_rest import Rest, uc
 from lfc_source_contract import federation, jdbc
 from lfc_source_contract.slot import Slot
@@ -156,6 +156,8 @@ def main(argv=None) -> int:
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--round-wait", type=int, default=90, help="seconds between silver rounds")
     ap.add_argument("--keep-running", action="store_true", help="leave Debezium streaming at the end")
+    ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
+                                                             "the first round (lfc_log_silver.dashboard)")
     a = ap.parse_args(argv)
 
     e = engines.get(a.engine)
@@ -243,6 +245,8 @@ def main(argv=None) -> int:
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
             got = flowthrough.step(wh, silver_schema, srcs, to, snap_rules.policy(a.engine, how, log),
                                    extra={t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs})
+            if a.dashboard and not i:   # once, after the first round made silver's state
+                dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_dbz_{tag}"], log)
             bad = check(wh, silver_schema, srcs, snaps, to, at)
             n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in srcs}
             claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),
