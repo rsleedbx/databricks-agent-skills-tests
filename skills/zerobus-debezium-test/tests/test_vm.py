@@ -1384,7 +1384,8 @@ class Observe(unittest.TestCase):
         self.assertEqual(parse("--engine", "postgres").observe, 0)
         self.assertEqual(settings.check(parse("--engine", "postgres", "--observe", "1", "--phase", "2")), "")
         for bad in (["--observe", "3"], ["--observe", "1", "--rounds", "0"],   # round 3 on, no rounds: pinned
-                    ["--observe", "2", "--phase", "2"]):                     # rounds 1 and 2 only: never pinned
+                    ["--observe", "2", "--phase", "2"],                      # rounds 1 and 2 only: never pinned
+                    ["--observe", "1", "--plan", "auto"]):                   # a plan's checks: its tables built
             self.assertIn("OBSERVE:", settings.check(parse("--engine", "postgres", *bad)))
 
     def test_a_keyless_table_left_out_is_observed_not_claimed(self):

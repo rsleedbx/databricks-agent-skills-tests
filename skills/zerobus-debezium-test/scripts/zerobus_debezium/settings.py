@@ -183,9 +183,10 @@ def check(s: Settings) -> str:
         return "PHASE: 1 (bronze), 2 (silver) or 3 (gold and every round)"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
-    if s.observe and (not 0 < s.observe <= 2 or s.rounds not in ("3", "5") or s.observe >= s.phase):
-        return "OBSERVE: 1 or 2, with ROUNDS=3 or 5 and a later round that pins the plan (PHASE=2: 1; round 3's " \
-               "history checks, the move and the app's digests need the pinned plan)"
+    if s.observe and (not 0 < s.observe <= 2 or s.rounds not in ("3", "5") or s.observe >= s.phase
+                      or s.plan != "none"):
+        return "OBSERVE: 1 or 2, with ROUNDS=3 or 5, no PLAN, and a later round that pins the plan (PHASE=2: 1; " \
+               "round 3's history checks, the move, a plan's and the app's checks need the pinned plan)"
     if s.pipes > 1 and s.rounds != "0" and not (s.silver in ("merge", "pipeline") and s.split):
         return "PIPES>1: with ROUNDS=0 or SPLIT=1 only; the rest is not supported yet"
     if s.silver not in ("pipeline", "merge", "composite"):
