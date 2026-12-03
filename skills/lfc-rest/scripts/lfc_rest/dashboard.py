@@ -133,13 +133,18 @@ def deploy(api, warehouse: str, catalog: str, schema: str, files, title: str, ho
             return api.patch(f"/api/2.0/lakeview/dashboards/{did}", d, **q)["dashboard_id"]
         return api.post("/api/2.0/lakeview/dashboards", {**d, "parent_path": folder}, **q)["dashboard_id"]
 
-    did = put(have[0]["dashboard_id"] if have else None, filled(text, host, wsid, "__DASHBOARD__"))
+    # an existing one: its id is known, one update; a new one: made, then its own id filled into its links
+    did = have[0]["dashboard_id"] if have else put(None, filled(text, host, wsid, "__DASHBOARD__"))
     try:
-        put(did, filled(text, host, wsid, did))   # its own id, now known, in the links to its pages
+        put(did, filled(text, host, wsid, did))
         api.post(f"/api/2.0/lakeview/dashboards/{did}/published", {"warehouse_id": warehouse, "embed_credentials": False})
     except Exception:
         if not have:   # made by this call and not finished: no caller has its URL to remove it
-            trash(api, did)
+            try:
+                trash(api, did)
+            except Exception as x:  # noqa: BLE001 -- the deploy's own error is the one raised
+                import sys
+                print(f"dashboard {did}: not trashed after a failed deploy: {x}", file=sys.stderr)
         raise
     return f"{host}/dashboardsv3/{did}/published?o={wsid}"
 
