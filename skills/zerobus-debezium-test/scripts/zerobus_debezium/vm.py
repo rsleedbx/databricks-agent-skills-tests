@@ -1067,17 +1067,25 @@ def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
                                       f"{snap_location(v)})" if store else ""))
 
 
+def sources_yaml(v: Vm) -> str:
+    """_sources.yaml, what a reader of the run's log and snapshots needs (lfc_fanin.dbz_sources): each source's
+    destination prefix, T, database, snapshot schema, how silver reads its log (replays_ns, before) and how its
+    snapshot was taken (snapshot_method, the snapshot registry's name)."""
+    s, n = v.s, v.n
+    srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
+                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}", replays_ns: {v.replay}, '
+                   f'before: {"true" if s.before else "false"}, '
+                   f'snapshot_method: {snaps.SNAP_METHOD.get(s.snap, s.snap)}}}\n' for db in v.dbs)
+    return (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): destination = <prefix>.<table>\n"
+            f"source_key: {'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}")
+
+
 def contract(v: Vm, rq: bool) -> None:
     """The connection, each source's schema through it (Informix: the model), then the snapshot contract: a Delta
     table a source table in <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's
     remote_query."""
-    s, n = v.s, v.n
-    srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
-                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}", replays_ns: {v.replay}, '
-                   f'before: {"true" if s.before else "false"}}}\n' for db in v.dbs)   # how silver reads its log
-    v.upload(f"{v.vol}/_sources.yaml", (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): "
-                                        f"destination = <prefix>.<table>\nsource_key: "
-                                        f"{'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}").encode())
+    s = v.s
+    v.upload(f"{v.vol}/_sources.yaml", sources_yaml(v).encode())
     if s.engine in SCHEMA_MODEL or s.schema_via == "volume":   # the model in its names, or read on the host
         try:
             fetch_schemas(v)

@@ -28,6 +28,8 @@ import json
 # hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
 DBZ_SEQ = {"SQLSERVER": "change_lsn", "POSTGRESQL": "lsn", "MYSQL": "binlog", "ORACLE": "scn_rs", "DB2": "db2_lsn",
            "INFORMIX": "ifx_lsn", "COCKROACHDB": "ts_ns", "YUGABYTEDB": "ts_ns"}
+# the snapshot registry's engine for each (lfc_change_source.snapshot): routing refuses a method it can't take
+DBZ_ENGINE = {t: "postgres" if t == "POSTGRESQL" else t.lower() for t in DBZ_SEQ}
 DBZ_BINHEX = {"MYSQL"}
 DBZ_FK_ACTIONS = {"MYSQL"}   # a log without its foreign keys' ON DELETE actions: silver derives them (lfc-log-silver fk)
 
@@ -123,7 +125,8 @@ def dbz_sources(w, p: dict) -> list:
     ordered by the source type's position; foreign key actions where the log lacks them (DBZ_FK_ACTIONS). The log as
     the source's entry says the skill reads it: replays_ns (a producer's restart re-sends events under new positions
     within this many: left out of the history) and before (its events carry the row before); 0 and false if not
-    given."""
+    given. snapshot_method: how its snapshot was taken (the snapshot registry's name, which routing's Policy takes),
+    '' if not given (the engine's default)."""
     import re
 
     from lfc_change_source.cdc_log import CdcLog, position_of
@@ -152,7 +155,7 @@ def dbz_sources(w, p: dict) -> list:
                 extra[t] = {"snapshot_table": f"{quoted(s['snapshot_table'])}.{_q(t)}" if made else None,
                             "position": Position(seq, position_of(seq, s.get("t_ns", 0)))}
         out.append({"label": s["prefix"], "tag": re.sub(r"[^a-z0-9_]", "_", s["prefix"].lower()), "sources": sources,
-                    "extra": extra, "edges": fk.edges(fks, sources)})
+                    "extra": extra, "edges": fk.edges(fks, sources), "snapshot_method": s.get("snapshot_method") or ""})
     return out
 
 
@@ -194,7 +197,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
         snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
                  if e["snapshot_table"]}
         sources = fk.with_actions(src["sources"], src["edges"], snaps)
-        policy = routing.Policy(shared_log=p["log"], history="all",
+        policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
+                                snapshot_method=src["snapshot_method"],
                                 own_table={t: "foreign key actions" for t in src["edges"]})
         got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"])
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
