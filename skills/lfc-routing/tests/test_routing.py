@@ -154,6 +154,25 @@ class SnapshotRegistryTest(unittest.TestCase):
 
 
 class OverridesTest(unittest.TestCase):
+    def test_small_tables_take_snapshot_small_when_set(self):
+        from lfc_routing import routing
+        from lfc_routing.routing import SMALL_MAX_BYTES, Policy
+        p = Policy(shared_log="l", engine="mysql", snapshot_method="qbc")
+        self.assertEqual(routing.snapshot_method("t", 10, p), "qbc")   # off by default: the run's method
+        p.snapshot_small = "auto"
+        self.assertEqual(routing.snapshot_method("t", 10, p), "remote_query")   # no job to start
+        self.assertEqual(routing.snapshot_method("t", SMALL_MAX_BYTES + 1, p), "qbc")   # past the cutoff
+        p.snapshot_chosen = {"t": "jdbc"}
+        self.assertEqual(routing.snapshot_method("t", 10, p), "jdbc")   # chosen by name wins
+        db2 = Policy(shared_log="l", engine="db2", snapshot_small="auto")
+        self.assertEqual(routing.snapshot_method("t", 10, db2), "jdbc")   # no UC connection type for remote_query
+        db2.snapshot_small = "remote_query"
+        with self.assertRaisesRegex(ValueError, "remote_query: db2"):   # set by name: refused with the reason
+            routing.snapshot_method("t", 10, db2)
+        big = Policy(shared_log="l", snapshot_small="jdbc", snapshot_small_bytes=1 << 40, snapshot_big_bytes=1 << 30,
+                     snapshot_big="object_store")
+        self.assertEqual(routing.snapshot_method("t", 2 << 30, big), "object_store")   # big before small
+
     def test_snapshot_override_values_are_the_registry(self):
         from lfc_routing import routing, tables
         self.assertEqual(tables.ALLOWED["override_snapshot_by"], routing.SNAPSHOT_METHODS)
