@@ -45,22 +45,7 @@ DP=$(dbx pipelines create -o json --json "{\"name\":\"$HS\",\"catalog\":\"$CATAL
 echo "LINK history pipeline $(dbx auth describe -o json 2>/dev/null | yq -r '.details.host // ""')/pipelines/$DP"
 # hupdate: one history update; HSTATE, HERRS. A platform rollout abort (nothing written) is run once more; no update
 # ID (an expired login, an API error) stops the run.
-hupdate() {
-  local u n
-  for n in 1 2; do
-    u=$(dbx pipelines start-update "$DP" --json '{}' -o json | yq '.update_id')
-    [ -n "$u" ] && [ "$u" != null ] || { echo "history start-update failed: stopping the run"; exit 2; }
-    for _ in $(seq 1 60); do HSTATE=$(dbx pipelines get-update "$DP" "$u" -o json | yq '.update.state')
-      case $HSTATE in COMPLETED|FAILED|CANCELED) break;; esac; sleep 10; done
-    dbx api get "/api/2.0/pipelines/$DP/events?max_results=250" -o json > "$W/hev.json"
-    HERRS=$(U=$u yq -r '.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.error_class // ""' "$W/hev.json" | grep -v '^$' | sort -u | tr '\n' ' ')
-    [ "$HSTATE" = COMPLETED ] && break
-    dbx pipelines stop "$DP" >/dev/null 2>&1
-    [[ "$HERRS" == *AUTO_MIGRATION_ENVIRONMENT_VERSION_ENABLEMENT_BLOCKED* ]] || break
-    echo "history update: platform rollout abort (try $n), running once more"
-  done
-  echo "history update $HSTATE ${HERRS}"
-}
+hupdate() { pupdate "$DP" history; HSTATE=$PSTATE; HERRS=$PERRS; }   # one history pipeline update (lib.sh pupdate)
 scd2() { q "SELECT CONCAT_WS(' ', SORT_ARRAY(COLLECT_LIST(CONCAT(id, '=', v, IF(__END_AT IS NULL, '', '(closed)'))))) FROM $HT.history" 2>&1 | cut -c1-400; }
 dest() { q "SELECT CONCAT_WS(' ', SORT_ARRAY(COLLECT_LIST(CONCAT(id, '=', v)))) FROM $T.$TB" 2>&1; }
 hist() { q "SELECT CONCAT_WS(' ', COLLECT_LIST(CONCAT(version, ':', operation))) FROM (SELECT version, operation FROM (DESCRIBE HISTORY $T.$TB) ORDER BY version)" 2>&1 | cut -c1-400; }

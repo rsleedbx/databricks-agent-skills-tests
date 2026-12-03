@@ -49,26 +49,7 @@ audit_create() {
   DPS+=("$DP"); AT="\`$CATALOG\`.$as"
   echo "LINK audit pipeline $1 $(dbx auth describe -o json 2>/dev/null | yq -r '.details.host // ""')/pipelines/$DP"
 }
-# dupdate: one audit pipeline update; DSTATE, DERRS. A failed one is stopped (no automatic retries), except a platform
-# rollout abort (AUTO_MIGRATION_ENVIRONMENT_VERSION_ENABLEMENT_BLOCKED: nothing written, reverted on the next run),
-# which is run once more.
-dupdate() {
-  local u n
-  for n in 1 2; do
-    u=$(dbx pipelines start-update "$DP" --json '{}' -o json | yq '.update_id')
-    # no update started (an expired login, an API error): stop the run, a claim on no update would be read as a result
-    [ -n "$u" ] && [ "$u" != null ] || { echo "audit pipeline start-update failed: stopping the run"; exit 2; }
-    for _ in $(seq 1 60); do DSTATE=$(dbx pipelines get-update "$DP" "$u" -o json | yq '.update.state')
-      case $DSTATE in COMPLETED|FAILED|CANCELED) break;; esac; sleep 15; done
-    dbx api get "/api/2.0/pipelines/$DP/events?max_results=250" -o json > "$W/dev.json"
-    DERRS=$(U=$u yq -r '.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.error_class // ""' "$W/dev.json" | grep -v '^$' | sort -u | tr '\n' ' ')
-    [ "$DSTATE" = COMPLETED ] && break
-    dbx pipelines stop "$DP" >/dev/null 2>&1
-    [[ "$DERRS" == *AUTO_MIGRATION_ENVIRONMENT_VERSION_ENABLEMENT_BLOCKED* ]] || break
-    echo "audit update: platform rollout abort (try $n), running once more"
-  done
-  echo "audit update $DSTATE ${DERRS}"
-}
+dupdate() { pupdate "$DP" audit; DSTATE=$PSTATE; DERRS=$PERRS; }   # one audit pipeline update (lib.sh pupdate)
 scd2() { q "SELECT CONCAT_WS(' ', SORT_ARRAY(COLLECT_LIST(CONCAT(id, '=', v, IF(__END_AT IS NULL, '', '(closed)'))))) FROM $AT.audit_scd2" 2>&1 | cut -c1-400; }
 logc() { q "SELECT CONCAT_WS(', ', COLLECT_LIST(c)) FROM (SELECT CONCAT(_origin, ' ', _change_type, ':', COUNT(*)) c FROM $AT.audit_log GROUP BY _origin, _change_type ORDER BY 1)" 2>&1 | cut -c1-300; }
 hist() { q "SELECT CONCAT_WS(' ', COLLECT_LIST(CONCAT(version, ':', operation))) FROM (SELECT version, operation FROM (DESCRIBE HISTORY $T.$TB) ORDER BY version)" 2>&1 | cut -c1-400; }

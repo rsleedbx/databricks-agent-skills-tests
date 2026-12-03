@@ -15,6 +15,7 @@
 #                              (LFC_DEADLINE epoch seconds or LFC_DEADLINE_MIN minutes: stop and report "timed out")
 #   settle <table> <column>    after a source change, update until an error or <column> shows in the destination
 #   expect <want> <sql>        query; after an early stop that didn't give <want>, one more update and query again
+#   pupdate <id> <label> [t1,t2]  one update of a downstream pipeline (audit, silver), waited for; PSTATE, PERRS
 #   errs_for <table>, needs_refresh <table>, q <sql>, claim, observe, result_md <title>
 #
 # FP_TABLES (space-separated destination tables) drives the integrated-CDC early stop. The EXIT trap stops the
@@ -195,6 +196,36 @@ pipeline_diagram() {
 set_objects() {
   dbx pipelines get "$AP" -o json | O="[$1]" yq -o json '.spec | .ingestion_definition.objects = (strenv(O) | from_json)' > "$W/spec.json"
   dbx pipelines update "$AP" --json @"$W/spec.json" >/dev/null
+}
+
+# pupdate <pipeline id> <label> [table,...]: one update of a downstream pipeline (an audit, history or silver layer,
+# not $AP), waited for; sets PSTATE, PERRS (error classes of that update), PUPD (its id). The listed tables get a full
+# refresh. A failed update is stopped (no automatic retries) and its first error line logged (the pipeline may be gone
+# by the time anyone reads the run), except a platform rollout abort (AUTO_MIGRATION_ENVIRONMENT_VERSION_ENABLEMENT_BLOCKED:
+# nothing written, reverted on the next run), which is run once more; PUPDATE_RETRY_ON='<class>|<class>' adds classes
+# to that, PUPDATE_ON_RETRY=<function> is called before the retry. No update started (an expired login, an API error):
+# the run stops, as a claim on no update would be read as a result.
+pupdate() {
+  local id=$1 label=$2 body='{}' u n retry="AUTO_MIGRATION_ENVIRONMENT_VERSION_ENABLEMENT_BLOCKED${PUPDATE_RETRY_ON:+|$PUPDATE_RETRY_ON}"
+  [ -n "${3:-}" ] && body=$(echo "$3" | yq -o json -I0 'split(",") | {"full_refresh_selection": .}')
+  for n in 1 2; do
+    u=$(dbx pipelines start-update "$id" --json "$body" -o json | yq '.update_id')
+    [ -n "$u" ] && [ "$u" != null ] || { echo "$label pipeline start-update failed: stopping the run"; exit 2; }
+    PUPD=$u
+    for _ in $(seq 1 90); do PSTATE=$(dbx pipelines get-update "$id" "$u" -o json | yq '.update.state')
+      case $PSTATE in COMPLETED|FAILED|CANCELED) break;; esac; sleep 10; done
+    dbx api get "/api/2.0/pipelines/$id/events?max_results=250" -o json > "$W/pev.json"
+    PERRS=$(U=$u yq -r '.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.error_class // ""' "$W/pev.json" | grep -v '^$' | sort -u | tr '\n' ' ')
+    [ "$PSTATE" = COMPLETED ] && break
+    # the error, for the log: a Python exception's own line, else the first line
+    U=$u yq -r '[.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.message // ""] | map(select(. != "")) | .[0] // ""' "$W/pev.json" > "$W/perr.txt"
+    { grep -E '^[A-Za-z.]*(Error|Exception): ' "$W/perr.txt" | tail -1 || head -1 "$W/perr.txt"; } | cut -c1-300 | sed "s/^/  $label error: /"
+    dbx pipelines stop "$id" >/dev/null 2>&1
+    printf '%s' "$PERRS" | grep -qE "$retry" || break
+    [ -n "${PUPDATE_ON_RETRY:-}" ] && "$PUPDATE_ON_RETRY"
+    echo "$label update: $PERRS(try $n), running once more"
+  done
+  echo "$label update ${3:+(full refresh $3) }$PSTATE ${PERRS}"
 }
 
 # stg_cdc: (standard CDC) the gateway's change files in its staging volume, one JSON line per change: table_id.name,
