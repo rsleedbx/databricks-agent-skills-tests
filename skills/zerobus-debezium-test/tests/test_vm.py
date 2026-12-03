@@ -725,6 +725,16 @@ class Silver(unittest.TestCase):
             self.assertEqual(vm.upto(v, 1).value, "00000000000002731465")
             self.assertEqual(vm.lit(v, "00000000000002731465"), "'00000000000002731465'")
 
+    def test_an_observed_round_has_views_of_what_it_made(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2)
+            v.observing, v.left_out = True, {"notes"}   # --observe: no history, notes (keyless) not made yet
+            vm.union_views(v)
+            self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
+            v.observing, v.left_out = False, set()      # pinned: every view, made again
+            vm.union_views(v)
+            self.assertEqual(len(seen), 4)
+
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)

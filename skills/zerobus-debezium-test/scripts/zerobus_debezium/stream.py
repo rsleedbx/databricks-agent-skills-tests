@@ -251,7 +251,8 @@ def main(argv=None) -> int:
             if a.dashboard:   # after the round made silver's state; one that failed is tried again next round
                 dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_dbz_{tag}"], log, have=dash)
             built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait
-            bad = check(wh, silver_schema, built, snaps, to, at)
+            # an observed table is a view: the whole log, read in the same statement as what it's checked against
+            bad = check(wh, silver_schema, built, snaps, None if "observing" in got else to, at)
             n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
             wait = f"; observing, no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""
             claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),

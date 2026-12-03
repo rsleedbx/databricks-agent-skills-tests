@@ -194,6 +194,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
     to = Position(seq, str(newest) if newest is not None else position_of(seq, 0))
     srcs = dbz_sources(w, p)
     many, out = len(srcs) > 1, {}
+    waiting, observed = set(), False   # observe_rounds: keyless tables with no silver yet; a source still observed
     for src in srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
@@ -209,6 +210,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver", "left_out", "observing")
                              if k in got}
+        waiting |= set(got.get("left_out", ()))
+        observed |= "observing" in got
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
@@ -226,7 +229,9 @@ def _dbz_land(w, spark, p: dict) -> dict:
     if many:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():
-            names = [t] + ([t + history.SUFFIX] if s0.keys else [])
+            if t in waiting:   # observed, keyless: no silver to stack yet
+                continue
+            names = [t] + ([t + history.SUFFIX] if s0.keys and not observed else [])   # history: once pinned
             for n in names:
                 extra_cols = [("__START_AT", kind), ("__END_AT", kind)] if n != t else []
                 cols = {x["tag"]: list(x["sources"][t].columns.items()) + extra_cols for x in srcs if t in x["sources"]}

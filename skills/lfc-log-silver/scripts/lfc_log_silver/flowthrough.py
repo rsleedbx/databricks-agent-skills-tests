@@ -102,13 +102,15 @@ def measure(session, schema: str, sources: dict, now: float | None = None) -> tu
 
 
 def observe(session, schema: str, sources: dict, policy, ready: dict | None = None, sizes: dict | None = None,
-            reads_per_day: dict | None = None, threads: int = 16, now: float | None = None) -> dict:
+            reads_per_day: dict | None = None, threads: int = 16, now: float | None = None,
+            positions: dict | None = None) -> dict:
     """While the snapshot is taken and the plan isn't pinned: every table a view (no stored table, no MERGE), its rate
     measured, and the route the plan would give it recorded as `proposed` for the customer to check. ready: {name: its
     snapshot table} for each snapshot that is complete; a table's view is created on the first round over the log alone
     (the rows changed so far), and recreated once over its snapshot when that becomes ready (a metadata change). Then
     step() with the pinned policy moves each view to its route, from its snapshot and the log. Returns the proposal
-    by method, the rates, and the views made this round."""
+    by method, the rates, and the views made this round. positions: {name: its snapshot's position} (step()'s extra),
+    the log read after it."""
     from lfc_routing import routing
     ready = ready or {}
     sources = _keyed(sources)
@@ -119,7 +121,8 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
     pinned = {n for n in sources if n in prev and prev[n][0].get("why") != "observing"}
     # a keyless table without before images has no route to decide (always appended) and a view can't pick its rows
     # (no key): observe leaves it out; the first step builds it from its snapshot at its position, then appends (SKILL.md, FlowThrough)
-    made = {n: silver.Table(s, "view", snapshot_table=ready.get(n)) for n, s in sources.items()
+    made = {n: silver.Table(s, "view", snapshot_table=ready.get(n),
+                            position=(positions or {}).get(n) if ready.get(n) else None) for n, s in sources.items()
             if s.keys and n not in pinned and (n not in prev or prev[n][0].get("snapshot_table") != ready.get(n))}
     if made:   # recorded with their snapshot table, so a later one recreates them (silver.renewed)
         done = silver.views(session, made, schema, threads)
@@ -138,8 +141,9 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
 
 
 def rounds_observed(prev: dict) -> int:
-    """The observe() rounds run so far on a schema's state (load()'s): the most any table records."""
-    return max((r.get("observed", 0) for r, _, _ in prev.values()), default=0)
+    """The observe() rounds run so far on a schema's state (load()'s): the most any table records (one observed
+    before the count was kept: 1)."""
+    return max((r.get("observed", 1 if r.get("why") == "observing" else 0) for r, _, _ in prev.values()), default=0)
 
 
 def observing(prev: dict, sources: dict, rounds: int) -> bool:
@@ -162,7 +166,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     sources = _keyed(sources)
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
-        got = observe(session, schema, sources, policy, ready, sizes, reads_per_day, threads, now)
+        at = {n: (extra or {})[n].get("position") for n in ready}
+        got = observe(session, schema, sources, policy, ready, sizes, reads_per_day, threads, now, at)
         kept = len(sources) - len(got["left_out"])   # observing: none pinned
         return {"routes": {"view": kept} if kept else {},
                 "rates": got["rates"], "moves": [], "held": [], "silver": {}, "auto_cdc": [], "auto_cdc_changed": False,

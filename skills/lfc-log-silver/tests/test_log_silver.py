@@ -278,6 +278,8 @@ class FlowThrough(unittest.TestCase):
             pinned = {**state, "a": ({**state["a"][0], "why": ""}, 0, 0.0)}                # step() gave a its route
             self.assertFalse(flowthrough.observing(pinned, sources, 3))                    # none observed after a pin
             self.assertFalse(flowthrough.observing({}, {"k": sources["k"]}, 2))            # nothing keyed to observe
+            old = {"a": ({"why": "observing"}, 0, 0.0)}                                   # observed before the count
+            self.assertEqual(flowthrough.rounds_observed(old), 1)
             with mock.patch.object(flowthrough, "measure", side_effect=LookupError("step's own round")):
                 with self.assertRaises(LookupError):
                     flowthrough.step(sess, "`c`.`s`", sources, None, policy, extra=extra, observe_rounds=2)

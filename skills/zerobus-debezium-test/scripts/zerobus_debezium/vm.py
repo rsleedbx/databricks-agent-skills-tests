@@ -1475,22 +1475,27 @@ def feed_moved(v: Vm, tos: dict) -> None:
 def union_views(v: Vm) -> None:
     """The run's schema: <t> and <t><hs> as views of every source's silver, with _source (the
     checks and gold read them); made again only when the columns or their types changed (a view keeps the types it
-    was made with: a column retyped wider on one source would not fit it)."""
+    was made with: a column retyped wider on one source would not fit it). An --observe round has no history and no
+    keyless table yet: their views wait for the round that pins the plan."""
     cols = {t["name"]: [(c["name"], db_type(c)) for c in t["columns"]] for t in schema_tables(v)}
-    if cols == v.view_cols:
+    observing = getattr(v, "observing", False)
+    if cols == v.view_cols and not observing:
         return
     keyed = {t["name"] for t in schema_tables(v) if any(c.get("primary_key") for c in t["columns"])}
     if getattr(v, "hist", None) is not None:   # --plan: its scd2 tables' history only
         keyed &= v.hist
     for t, cs in cols.items():
+        if t in getattr(v, "left_out", ()):
+            continue
         names = ", ".join(f"`{c}`" for c, _ in cs)
         when = (", __START_AT.v AS __START_AT, __END_AT.v AS __END_AT" if piped(v, t)   # AUTO CDC's: (v, o)
                 else ", __START_AT, __END_AT")   # as MERGE's history has them: the position
-        for name, frm, more in [(t, t, "")] + ([(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed else []):
+        hist = [(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed and not observing else []
+        for name, frm, more in [(t, t, "")] + hist:
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]
             v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
-    v.view_cols = cols
+    v.view_cols = None if observing else cols   # observed: made again, whole, once pinned
 
 
 @tracing.traced("silver")
