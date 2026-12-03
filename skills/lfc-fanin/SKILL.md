@@ -40,7 +40,9 @@ fanin.land(w, spark, p)
 
 With `dashboard_warehouse` (a SQL warehouse id) in `ingestion_definition` (the bundle's `BUNDLE_VAR_dashboard_warehouse`),
 the first `land` deploys lfc-log-silver's FlowThrough dashboard on each silver schema and keeps its URLs in `_fanin`; a
-schema whose deploy failed is tried again the next run.
+schema whose deploy failed is tried again the next run. Each schema is deployed once: tables that come later (the
+routing tables), newer dashboard files, a new warehouse or a deleted dashboard need a redeploy, with lfc-log-silver's
+`dashboard.py` (same name, updated in place).
 
 Its `fanin_dbz_zbus` silver is FlowThrough's ([docs/design.md](../../docs/design.md)): each run routes each table by
 its size and measured rate (lfc-routing) and keeps its silver by that cell (lfc-log-silver: a shared group, a view, a

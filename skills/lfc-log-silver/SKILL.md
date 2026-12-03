@@ -96,7 +96,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   tables gets the FlowThrough pages. Every run can deploy it after its first silver round (`dashboard.each`):
   zerobus-debezium-test's `vm`, `run` and `stream` with `--dashboard`, a fan-in with `dashboard_warehouse`; a schema
   whose deploy failed is tried again the next round. A page whose tables come after its schema's deploy shows on the
-  next deploy (this script, or the next run), not by itself; one with no page that has its tables isn't deployed
+  next deploy (this script, or a new vm, run or stream run), not by itself; one with no page that has its tables isn't deployed
   (tried again). Over a shared log (n:1: vm's sources, a fan-in's), each source's dashboard counts every source's
   events on its CDC pages; its table pages are its own. The files name each table a query reads as
   `__TABLE_<name>__`, so no SQL is parsed to find them (a query copied from the dashboard editor needs its table
