@@ -23,9 +23,13 @@ def filled(text: str, host: str, wsid: str, dashboard: str) -> str:
 
 def merged(docs: list) -> dict:
     """One dashboard from several (dicts): their datasets and pages in order, the first one's uiSettings. A dataset or
-    page name in two of them is a ValueError (a widget names its dataset, a link its page)."""
+    page or widget name in two of them is a ValueError (a widget names its dataset, a link its page)."""
     out: dict = {"datasets": [], "pages": []}
     for d in docs:
+        widgets = lambda doc: {w["widget"]["name"] for p in doc.get("pages", []) for w in p["layout"]}   # noqa: E731
+        twice = sorted(widgets(out) & widgets(d))
+        if twice:
+            raise ValueError(f"widgets {twice} in two dashboard files")
         for k in ("datasets", "pages"):
             twice = sorted({x["name"] for x in out[k]} & {x["name"] for x in d.get(k, [])})
             if twice:

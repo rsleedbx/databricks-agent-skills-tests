@@ -156,7 +156,7 @@ def test_an_api_error_is_not_retried_and_retries_stop():
 def _doc(datasets, pages):
     """A dashboard: datasets {name: query}, pages {name: [dataset names its widgets query]}."""
     return {"datasets": [{"name": n, "queryLines": [q]} for n, q in datasets.items()],
-            "pages": [{"name": p, "layout": [{"widget": {"name": f"w{i}", "queries": [{"query": {"datasetName": d}}]}}
+            "pages": [{"name": p, "layout": [{"widget": {"name": f"{p}-w{i}", "queries": [{"query": {"datasetName": d}}]}}
                                              for i, d in enumerate(ds)]} for p, ds in pages.items()]}
 
 
@@ -168,6 +168,10 @@ def test_dashboards_merged_in_order_and_a_name_in_two_refused():
     assert m["uiSettings"] == {"k": 1}
     with pytest.raises(ValueError, match="pages"):
         dashboard.merged([a, _doc({"z": "SELECT 1"}, {"p": ["z"]})])
+    c = _doc({"z": "SELECT 1"}, {"r": ["z"]})
+    c["pages"][0]["layout"][0]["widget"]["name"] = "p-w0"   # a's page p's widget
+    with pytest.raises(ValueError, match="widgets"):
+        dashboard.merged([a, c])
 
 
 def test_tables_placed_and_a_page_without_its_table_left_out():
