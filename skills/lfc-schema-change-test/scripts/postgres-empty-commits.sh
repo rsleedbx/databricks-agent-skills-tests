@@ -99,11 +99,16 @@ ops_of() { local v="OPS_$1"; echo "${!v}"; }
 nc_of() { local v="NC_$1"; echo "${!v}"; }
 has_op() { ops_of "$1" | tr ' ' '\n' | grep -q "^$2:$3$"; }   # has_op <table> <OPERATION> <rows>
 
+# ran: the round's updates completed (bronze, and silver when it runs): a claim on a failed update measured nothing
+ran() { [ "$STATE" = COMPLETED ] && { [ "${SILVER:-1}" != 1 ] || [ "${SSTATE:-}" = COMPLETED ]; }; }
+verdict() { ran || { echo "FAIL"; return; }; [ "$1" = 1 ] && echo PASS || echo FAIL; }   # verdict <1 if the check held>
+whynot() { ran || echo " (update $STATE${SSTATE:+, silver $SSTATE}: nothing measured)"; }
+
 # --- round 1: the field report's sync ---------------------------------------------------------------------------------
 mark; change 1; sleep "$WAIT"; update; supdate; round 1
 unchanged1=$(for t in s1_b s1_c s1_d; do has_op $t MERGE 0 && echo $t; done | wc -l | tr -d ' ')
-claim unchanged-scd1-zero-merge "$([ "$unchanged1" = 3 ] && echo PASS || echo FAIL)" \
-  "unchanged SCD1 tables with a MERGE of 0 source rows: $unchanged1 of 3 (field report: all)"
+claim unchanged-scd1-zero-merge "$(verdict "$([ "$unchanged1" = 3 ] && echo 1)")" \
+  "unchanged SCD1 tables with a MERGE of 0 source rows: $unchanged1 of 3 (field report: all)$(whynot)"
 del1=$(for t in s1_a s1_b s1_c s1_d; do has_op $t DELETE 0 && echo $t; done | wc -l | tr -d ' ')
 observe round1-scd1-zero-delete "SCD1 tables with a DELETE of 0 rows: $del1 of 4 (field report: all 8 tables)"
 u2=$(for t in s2_b s2_c s2_d; do [ "$(nc_of $t)" -gt 0 ] && echo $t; done | wc -l | tr -d ' ')
@@ -118,8 +123,8 @@ observe round2-delete-within-minutes "tables with a DELETE a few minutes after r
 # --- round 3: no source change ----------------------------------------------------------------------------------------
 mark; sleep "$WAIT"; update; supdate; round 3
 any3=$(for t in $TABLES; do [ "$(nc_of $t)" -gt 0 ] && echo $t; done | wc -l | tr -d ' ')
-claim no-change-no-commit "$([ "$any3" = 0 ] && echo PASS || echo FAIL)" \
-  "tables with a commit after a sync with no source change: $any3 of 8 (field report: none)"
+claim no-change-no-commit "$(verdict "$([ "$any3" = 0 ] && echo 1)")" \
+  "tables with a commit after a sync with no source change: $any3 of 8 (field report: none)$(whynot)"
 
 # --- round 4: after the tombstone clean-up timer ----------------------------------------------------------------------
 echo "waiting ${ROUND4_WAIT:-1900}s for round 4"; sleep "${ROUND4_WAIT:-1900}"
