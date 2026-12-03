@@ -28,7 +28,7 @@ Each route says why (`why`: the bytes, the rate, or that one is unknown). A tabl
 | `big_slow` (big, few changes) | the shared log | `merge_changed`: a MERGE in rounds that change it |
 | `big_fast` (big, many changes) | its own log, sharded by key hash once one stream can't carry it | `auto_cdc`: flows in a continuous pipeline, setup paid once |
 
-Every class's snapshot is a Delta table of its own (`snapshot_by`: `qbc`, or `files` past `snapshot_big_bytes`), never
+Every class's snapshot is a Delta table of its own (`snapshot_by`: the run's method or the engine's default, or by size `snapshot_big` / `snapshot_small`), never
 in the log.
 
 A small table costs per object (a MERGE has a fixed floor of seconds whatever it merges), a big one per byte. Most
@@ -43,7 +43,7 @@ a small table out of its group (a `view` if slow, `merge_round` if fast; `Route.
 - its reads a day (`plan`'s `reads_per_day`, from query history) are over `shared_max_reads_per_day` (off by default);
 - it has a log of its own.
 
-Thresholds (`Policy`): `fast_events_per_s` (default 1), `own_log_events_per_s` (10,000), `small_max_bytes` (1 GiB: a snapshot this size or less is small), `snapshot_big_bytes` (10 TB: past it, `snapshot_big`'s snapshot method), and
+Thresholds (`Policy`): `fast_events_per_s` (default 1), `own_log_events_per_s` (10,000), `small_max_bytes` (1 GiB: a snapshot this size or less is small), `snapshot_big_bytes` (10 TB: past it, `snapshot_big`'s snapshot method), `snapshot_small_bytes` (1 GiB: this size or less, `snapshot_small`'s, when set; `auto` is `remote_query` where the engine takes it, no job to start, else `jdbc`), and
 `shard_events_per_s` (Zerobus's documented 100,000 records a second per stream). They are starting points, set per
 deployment.
 

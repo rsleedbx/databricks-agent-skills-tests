@@ -46,6 +46,13 @@ class RegistryTest(unittest.TestCase):
                          {"cockroachdb": "volume", "yugabytedb": "volume", "postgres": "qbc", "mysql": "qbc",
                           "sqlserver": "qbc", "oracle": "qbc", "db2": "jdbc", "informix": "jdbc"})
 
+    def test_small_defaults(self):   # routing's snapshot_small "auto": no job to start where the engine takes it
+        self.assertEqual(snapshot.small_default(""), "remote_query")
+        self.assertEqual({e: snapshot.small_default(e) for e in snapshot.ENGINES},
+                         {"cockroachdb": "remote_query", "yugabytedb": "remote_query", "postgres": "remote_query",
+                          "mysql": "remote_query", "sqlserver": "remote_query", "oracle": "remote_query",
+                          "db2": "jdbc", "informix": "jdbc"})
+
     def test_an_exact_read_that_cant_be_done_is_shown_as_not_possible(self):
         c = snapshot.cell("remote_query", "cockroachdb")
         self.assertEqual(c.exact_status, "no")   # probed: CockroachDB's AS OF SYSTEM TIME can't go through remote_query

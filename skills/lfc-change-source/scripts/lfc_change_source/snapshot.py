@@ -187,6 +187,16 @@ def default(engine: str) -> str:
     return next((m for m in PREFER if not check(m, engine)), "volume") if engine else "qbc"
 
 
+# a small table's: no job or pipeline to start (remote_query, on the warehouse), else Spark's read in a job
+SMALL_PREFER = ("remote_query", "jdbc")
+
+
+def small_default(engine: str) -> str:
+    """The method for a small table of `engine` (routing's snapshot_small "auto"): the first of SMALL_PREFER it takes,
+    else its default; remote_query when the engine isn't known."""
+    return next((m for m in SMALL_PREFER if not check(m, engine)), default(engine)) if engine else SMALL_PREFER[0]
+
+
 def engines(method: str, status: tuple = ("tested", "built")) -> tuple:
     return tuple(e for e in ENGINES if cell(method, e).status in status)
 
