@@ -286,6 +286,8 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     ct = d.get("connector_type")
     if ct not in CONNECTORS:
         raise ValueError(f"connector_type {ct!r}: one of {', '.join(CONNECTORS)}")
+    if not str(d.get("observe_rounds") or 0).isdigit():
+        raise ValueError(f"observe_rounds {d['observe_rounds']!r}: a whole number of runs (0: none observed)")
     ensure_state(spark, catalog, schema)
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}

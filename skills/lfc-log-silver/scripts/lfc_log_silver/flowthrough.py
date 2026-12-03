@@ -129,7 +129,7 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
         silver._save(session, schema, [(n, "observe", "", 0, s, made[n].snapshot_table) for n, (_, s) in done.items()])
     routes = {n: {"class": plan[n].cls, "log": plan[n].log, "shards": plan[n].shards,
                   "silver": "view", "group": "", "why": "observing", "snapshot_table": ready.get(n),
-                  "destination": sources[n].destination, "observed": rounds_observed(prev) + 1,
+                  "destination": sources[n].destination, "observed": rounds_observed(prev, sources) + 1,
                   "proposed": route_dict(plan[n])} for n in sources if n not in pinned and sources[n].keys}
     save(session, schema, routes, got, now)
     by_method: dict = {}
@@ -140,16 +140,17 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
             "left_out": sorted(n for n in sources if n not in pinned and not sources[n].keys)}
 
 
-def rounds_observed(prev: dict) -> int:
-    """The observe() rounds run so far on a schema's state (load()'s): the most any table records (one observed
-    before the count was kept: 1)."""
-    return max((r.get("observed", 1 if r.get("why") == "observing" else 0) for r, _, _ in prev.values()), default=0)
+def rounds_observed(prev: dict, names=None) -> int:
+    """The observe() rounds run so far on a schema's state (load()'s), of `names` (default: every table): the most
+    any of them records (one observed before the count was kept: 1)."""
+    return max((r.get("observed", 1 if r.get("why") == "observing" else 0) for n, (r, _, _) in prev.items()
+                if names is None or n in names), default=0)
 
 
 def observing(prev: dict, sources: dict, rounds: int) -> bool:
     """step(observe_rounds=rounds)'s choice: observe() while no table is pinned, a keyed one is there to observe, and
     fewer than `rounds` observe rounds ran."""
-    return rounds > 0 and rounds_observed(prev) < rounds and any(s.keys for s in sources.values()) \
+    return rounds > 0 and rounds_observed(prev, sources) < rounds and any(s.keys for s in sources.values()) \
         and not any(prev[n][0].get("why") != "observing" for n in sources if n in prev)
 
 

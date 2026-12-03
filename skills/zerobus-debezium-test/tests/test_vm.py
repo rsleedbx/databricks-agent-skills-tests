@@ -1376,10 +1376,10 @@ class Yugabyte(unittest.TestCase):
 
 class Observe(unittest.TestCase):
     def test_observe_takes_the_rounds_before_round_3(self):
-        self.assertEqual(parse("--engine", "postgres", "--observe", "2").observe, 2)
+        self.assertEqual(settings.check(parse("--engine", "postgres", "--observe", "2")), "")
         self.assertEqual(parse("--engine", "postgres").observe, 0)
-        with self.assertRaises(SystemExit):   # round 3's history checks and the move need the pinned plan
-            parse("--engine", "postgres", "--observe", "3")
+        for bad in (["--observe", "3"], ["--observe", "1", "--rounds", "0"]):   # round 3 on, no rounds: pinned
+            self.assertIn("OBSERVE:", settings.check(parse("--engine", "postgres", *bad)))
 
     def test_a_keyless_table_left_out_is_observed_not_claimed(self):
         from types import SimpleNamespace

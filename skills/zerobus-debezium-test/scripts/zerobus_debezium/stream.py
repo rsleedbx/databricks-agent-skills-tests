@@ -254,9 +254,10 @@ def main(argv=None) -> int:
             # an observed table is a view: the whole log, read in the same statement as what it's checked against
             bad = check(wh, silver_schema, built, snaps, None if "observing" in got else to, at)
             n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
-            wait = f"; observing, no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""
+            wait = f"; no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""
+            at_ = f"observing (views), against the whole log{wait}" if "observing" in got else f"at {to}"
             claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),
-                  f"routes {got['routes']} at {to}: rows {n}, (extra, missing) vs snapshot + log {bad}{wait}")
+                  f"routes {got['routes']} {at_}: (extra, missing) vs snapshot + log {bad}; rows {n} after")
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the producer is stopped below
         claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
     finally:

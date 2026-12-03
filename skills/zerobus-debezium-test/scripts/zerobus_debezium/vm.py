@@ -1526,7 +1526,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                 if "observing" in ran:
                     v.observing = True
                     v.left_out |= set(ran["left_out"])
-                mine = [t for t in refresh or [] if t in srcs]
+                mine = [] if "observing" in ran else [t for t in refresh or [] if t in srcs]   # views: none built
                 if mine:
                     prev = flowthrough.load(v.wh, sch)
                     keyed = {t: silver.keyed(srcs[t]) for t in mine}   # a keyless one by its whole row (--before)

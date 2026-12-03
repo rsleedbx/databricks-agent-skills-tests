@@ -280,6 +280,7 @@ class FlowThrough(unittest.TestCase):
             self.assertFalse(flowthrough.observing({}, {"k": sources["k"]}, 2))            # nothing keyed to observe
             old = {"a": ({"why": "observing"}, 0, 0.0)}                                   # observed before the count
             self.assertEqual(flowthrough.rounds_observed(old), 1)
+            self.assertEqual(flowthrough.rounds_observed({**old, "gone": ({"observed": 5}, 0, 0.0)}, sources), 1)
             with mock.patch.object(flowthrough, "measure", side_effect=LookupError("step's own round")):
                 with self.assertRaises(LookupError):
                     flowthrough.step(sess, "`c`.`s`", sources, None, policy, extra=extra, observe_rounds=2)

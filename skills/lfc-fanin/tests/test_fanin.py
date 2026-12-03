@@ -55,6 +55,10 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("_dashboards", third)   # all deployed: not asked again
         self.assertEqual(saved, [first, second])   # each change kept in _fanin, none when nothing changed
 
+    def test_create_refuses_observe_rounds_that_are_not_a_count(self):
+        with self.assertRaisesRegex(ValueError, "observe_rounds 'two'"):
+            fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "fanin_dbz_zbus", "observe_rounds": "two"})
+
     def test_land_observes_its_first_runs(self):
         from unittest import mock
 
