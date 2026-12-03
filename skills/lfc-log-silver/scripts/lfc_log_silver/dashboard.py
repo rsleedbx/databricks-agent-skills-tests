@@ -74,8 +74,10 @@ def deployed(api, catalog: str, me: str) -> dict:
     from lfc_change_source import jobs
     head = f"FlowThrough {catalog}."
     got = jobs.folder_entries(api, f"/Users/{me}/flowthrough")   # none when there's no folder
+    # a schema name has no dot: one that does after the head is another catalog's (`<catalog>.x`.s)
     return {n.removeprefix(head): w["resource_id"] for w in got if w.get("object_type") == "DASHBOARD"
-            and (n := w.get("path", "").rsplit("/", 1)[-1].removesuffix(".lvdash.json")).startswith(head)}
+            and (n := w.get("path", "").rsplit("/", 1)[-1].removesuffix(".lvdash.json")).startswith(head)
+            and "." not in n.removeprefix(head)}
 
 
 def main(argv=None) -> None:

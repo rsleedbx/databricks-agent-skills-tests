@@ -25,7 +25,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract"):   # a checkout: the sibling skills' packages
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages
     sys.path.insert(0, os.path.join(HERE, "..", "..", "..", dep, "scripts"))
 
 from lfc_change_source import jobs, pipeline  # noqa: E402

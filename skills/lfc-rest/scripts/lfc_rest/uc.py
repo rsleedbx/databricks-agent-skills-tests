@@ -101,7 +101,7 @@ def table_exists(api, full_name: str) -> bool:
         return bool(api.get(f"{UC}/tables/{_n(full_name)}/exists").get("table_exists"))
     except Exception as e:  # noqa: BLE001
         if getattr(e, "error_code", "") in ("SCHEMA_DOES_NOT_EXIST", "CATALOG_DOES_NOT_EXIST", "NOT_FOUND",
-                                            "TABLE_OR_VIEW_NOT_FOUND"):
+                                            "TABLE_OR_VIEW_NOT_FOUND", "RESOURCE_DOES_NOT_EXIST"):
             return False
         raise
 

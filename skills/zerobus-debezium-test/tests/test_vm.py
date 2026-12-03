@@ -924,7 +924,7 @@ class Cleanup(unittest.TestCase):
         from unittest import mock
         from zerobus_debezium import names
         n = names.of("rlee", "cockroachdb", "shop", 1764400000)
-        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb", "--dashboard"), api=None, me="me",
+        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb"), api=None, me="me",   # no --dashboard
                             go=lambda c, i=None: "", tables=None)
         mine = vm.silver_schemas(v)[0]
         with mock.patch.object(vm.destination, "find_principal", return_value=None), \

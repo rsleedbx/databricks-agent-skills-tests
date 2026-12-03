@@ -2243,9 +2243,11 @@ def leftovers(v: Vm) -> None:
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
     v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
         if v.s.snap == "qbc" else []
-    if v.s.dashboard:   # --dashboard's, on its silver schemas (--cleanup takes the run's own flags)
+    try:   # --dashboard's on its silver schemas, with the flag given again or not
         mine = set(silver_schemas(v))
         v.dashboards = {s: d for s, d in dashboard.deployed(v.api, v.s.catalog, v.me).items() if s in mine}
+    except Exception as x:  # noqa: BLE001 -- the rest is still cleaned up
+        print(f"cleanup: the run's dashboards weren't looked up: {str(x)[:200]}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:

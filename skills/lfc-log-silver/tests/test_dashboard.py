@@ -60,3 +60,13 @@ def test_each_schema_deployed_and_one_failing_left_out(monkeypatch):
     assert dashboard.each("api", "wh", "c", ["s1", "bad"], have={"s1": "u"}) == {"s1": "u"}
     assert [x[2] for x in seen] == ["bad"]
     assert dashboard.where(routing="`my.cat`.ctl")["routing_plan"] == "`my.cat`.`ctl`.`routing_plan`"
+
+
+def test_deployed_reads_this_catalogs_schemas_from_the_folder():
+    from lfc_rest import Rest
+    objs = [{"path": "/Users/me/flowthrough/FlowThrough c.s1.lvdash.json", "object_type": "DASHBOARD", "resource_id": "d1"},
+            {"path": "/Users/me/flowthrough/FlowThrough c.x.s2.lvdash.json", "object_type": "DASHBOARD", "resource_id": "d2"},
+            {"path": "/Users/me/flowthrough/FlowThrough cc.s3.lvdash.json", "object_type": "DASHBOARD", "resource_id": "d3"},
+            {"path": "/Users/me/flowthrough/notes", "object_type": "NOTEBOOK"}]
+    api = Rest(lambda m, p, q, b: {"objects": objs} if q == {"path": "/Users/me/flowthrough"} else {})
+    assert dashboard.deployed(api, "c", "me") == {"s1": "d1"}
