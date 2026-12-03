@@ -1,5 +1,5 @@
-"""live_flowthrough.py: a keyless table through flowthrough's observe and then step (pinned): observe leaves it out (a
-view can't pick a keyless table's rows), the first step builds it from its snapshot at its position (the insert also in
+"""live_flowthrough.py: a keyless table through flowthrough.step(observe_rounds=1), observe and then step (pinned):
+observe leaves it out (a view can't pick a keyless table's rows), the first step builds it from its snapshot at its position (the insert also in
 the snapshot counts once), the next appends, and the saved route says append; a keyed table is a view while observed,
 then its route. Not an offline test.
 
@@ -56,14 +56,16 @@ extra = {n: {"snapshot_table": f"{S}.snap_{n}", "position": pos} for n in source
 policy = routing.Policy(shared_log=LOG)
 log(ev("customers", "create", {"id": 2}, {"id": 2, "name": "b"}, 100), ev("events", "create", None, {"e": "e2", "n": 2}, 100),
     ev("events", "create", None, {"e": "e1", "n": 1}, 40))   # captured before the snapshot (at 50), also in it
-flowthrough.observe(wh, S, sources, policy, ready={n: f"{S}.snap_{n}" for n in sources})
+# step's observe_rounds=1: this round observe()'s (the snapshots from extra), the next pins the plan
+got = flowthrough.step(wh, S, sources, Position("ts_ns", "100"), policy, extra=extra, observe_rounds=1)
 kind = lambda t: q(f"DESCRIBE TABLE EXTENDED {S}.`{t}`")  # noqa: E731
 is_view = lambda t: any(r[0] == "Type" and r[1] == "VIEW" for r in kind(t))  # noqa: E731
-ok = is_view("customers") and not q(f"SHOW TABLES IN {S} LIKE 'events'")
+ok = is_view("customers") and not q(f"SHOW TABLES IN {S} LIKE 'events'") and got["left_out"] == ["events"] \
+    and "observing" in got
 print("observe: customers a view, events not made yet", "ok" if ok else "MISMATCH")
-flowthrough.step(wh, S, sources, Position("ts_ns", "200"), policy, extra=extra)
+flowthrough.step(wh, S, sources, Position("ts_ns", "200"), policy, extra=extra, observe_rounds=1)
 log(ev("events", "create", None, {"e": "e3", "n": 3}, 300), ev("customers", "update", {"id": 1}, {"id": 1, "name": "a2"}, 300))
-flowthrough.step(wh, S, sources, Position("ts_ns", "400"), policy, extra=extra)
+flowthrough.step(wh, S, sources, Position("ts_ns", "400"), policy, extra=extra, observe_rounds=1)
 want = {"events": [("e1", "1"), ("e2", "2"), ("e3", "3")], "customers": [("1", "a2"), ("2", "b")]}
 for t, exp in want.items():
     got = sorted(tuple(None if v is None else str(v) for v in r) for r in q(f"SELECT * FROM {S}.`{t}`"))
