@@ -151,3 +151,108 @@ def test_an_api_error_is_not_retried_and_retries_stop():
     with pytest.raises(OSError):
         api.get("/x")
     assert len(calls) == len(Rest.CONNECTION_WAITS) + 1
+
+
+def _doc(datasets, pages):
+    """A dashboard: datasets {name: query}, pages {name: [dataset names its widgets query]}."""
+    return {"datasets": [{"name": n, "queryLines": [q]} for n, q in datasets.items()],
+            "pages": [{"name": p, "layout": [{"widget": {"name": f"{p}-w{i}", "queries": [{"query": {"datasetName": d}}]}}
+                                             for i, d in enumerate(ds)]} for p, ds in pages.items()]}
+
+
+def test_dashboards_merged_in_order_and_a_name_in_two_refused():
+    from lfc_rest import dashboard
+    a, b = _doc({"x": "SELECT 1 FROM __TABLE_t__"}, {"p": ["x"]}), _doc({"y": "SELECT 1 FROM __TABLE_u__"}, {"q": ["y"]})
+    m = dashboard.merged([{**a, "uiSettings": {"k": 1}}, b])
+    assert [d["name"] for d in m["datasets"]] == ["x", "y"] and [p["name"] for p in m["pages"]] == ["p", "q"]
+    assert m["uiSettings"] == {"k": 1}
+    with pytest.raises(ValueError, match="pages"):
+        dashboard.merged([a, _doc({"z": "SELECT 1"}, {"p": ["z"]})])
+    c = _doc({"z": "SELECT 1"}, {"r": ["z"]})
+    c["pages"][0]["layout"][0]["widget"]["name"] = "p-w0"   # a's page p's widget
+    with pytest.raises(ValueError, match="widgets"):
+        dashboard.merged([a, c])
+
+
+def test_tables_placed_and_a_page_without_its_table_left_out():
+    from lfc_rest import dashboard
+    doc = _doc({"cdc": "SELECT * FROM __TABLE_cdc_log__ WHERE x IN (SELECT y FROM __TABLE_cdc_log__)",
+                "rows": "SELECT * FROM IDENTIFIER(:t) -- FROM a comment", "plan": "SELECT * FROM __TABLE_routing_plan__"},
+               {"flow": ["cdc", "rows"], "plan": ["plan"]})
+    assert [dashboard.reads(d) for d in doc["datasets"]] == [{"cdc_log"}, set(), {"routing_plan"}]
+    asked = []
+    out, gone = dashboard.placed(doc, {"cdc_log": "`c`.`b`.`cdc_log`"}, lambda t: asked.append(t) or t != "routing_plan")
+    assert gone == ["plan"] and [p["name"] for p in out["pages"]] == ["flow"]
+    assert [d["name"] for d in out["datasets"]] == ["cdc", "rows"]
+    assert out["datasets"][0]["queryLines"] == ["SELECT * FROM `c`.`b`.`cdc_log` WHERE x IN (SELECT y FROM `c`.`b`.`cdc_log`)"]
+    assert asked == ["`c`.`b`.`cdc_log`", "routing_plan"]   # each table asked once, by where it is
+    split = {"name": "s", "queryLines": ["SELECT * FROM", " __TABLE_t__"]}   # lines kept, a bare name quoted
+    assert dashboard.placed({"datasets": [split], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
+        == ["SELECT * FROM", " `t`"]
+    across = {"name": "a", "queryLines": ["SELECT * FROM __TABLE_", "t__"]}   # a marker split: one line
+    assert dashboard.placed({"datasets": [across], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
+        == ["SELECT * FROM `t`"]
+    assert dashboard.parts("`a.b`.c.`d``e`") == ["a.b", "c", "d`e"]
+    assert dashboard.quoted("`a.b`.c.`d``e`") == "`a.b`.`c`.`d``e`"
+    assert dashboard.reads({"queryLines": ["FROM __TABLE__log_silver__ JOIN __TABLE_t___x"]}) == {"_log_silver", "t"}
+
+
+def test_a_page_linking_to_one_left_out_goes_too():
+    from lfc_rest import dashboard
+    doc = _doc({"a": "SELECT 1 FROM __TABLE_gone__", "b": "SELECT concat('h/published/pages/pa?o=1') FROM __TABLE_t__",
+                "c": "SELECT 1 FROM __TABLE_t__"}, {"pa": ["a"], "pb": ["b"], "pc": ["c"]})
+    out, left = dashboard.placed(doc, None, lambda t: t == "t")
+    assert left == ["pa", "pb"] and [p["name"] for p in out["pages"]] == ["pc"]
+
+
+def test_dashboard_deployed_by_rest_created_then_its_own_id_filled_in(tmp_path):
+    from lfc_rest import dashboard
+    f = tmp_path / "d.lvdash.json"
+    f.write_text(__import__("json").dumps(_doc({"x": "SELECT '__HOST__/__DASHBOARD__?o=__WSID__' FROM __TABLE_t__",
+                                                "y": "SELECT 1 FROM __TABLE_gone__"}, {"p": ["x"], "q": ["y"]})))
+    calls = []
+
+    def do(m, p, q, b):
+        calls.append((m, p, q, b))
+        if p.endswith("current-metastore-assignment"):
+            return {"workspace_id": 42}
+        if p.endswith("/Me"):
+            return {"userName": "me@x"}
+        if p.endswith("/exists"):
+            return {"table_exists": "/c.s.t/" in p}
+        if p == "/api/2.0/lakeview/dashboards" and m == "GET":
+            return {"dashboards": []}
+        return {"dashboard_id": "d1"}
+    url = dashboard.deploy(Rest(do, host="https://ws"), "wh", "c", "s", str(f), "T")
+    assert url == "https://ws/dashboardsv3/d1/published?o=42"
+    post, patch = [c for c in calls if c[1] == "/api/2.0/lakeview/dashboards" and c[0] == "POST"], \
+        [c for c in calls if c[0] == "PATCH"]
+    assert post[0][3]["parent_path"] == "/Workspace/Users/me@x/dashboards" and post[0][2]["dataset_schema"] == "s"
+    body = __import__("json").loads(patch[0][3]["serialized_dashboard"])
+    assert [p["name"] for p in body["pages"]] == ["p"]   # q reads a table that isn't there
+    assert body["datasets"][0]["queryLines"] == ["SELECT 'https://ws/d1?o=42' FROM `t`"]
+    assert calls[-1][:2] == ("POST", "/api/2.0/lakeview/dashboards/d1/published")
+    f.write_text(__import__("json").dumps(_doc({"y": "SELECT 1 FROM __TABLE_gone__"}, {"q": ["y"]})))
+    with pytest.raises(RuntimeError, match="no page has its tables"):   # not counted as deployed: tried again
+        dashboard.deploy(Rest(do, host="https://ws"), "wh", "c", "s", str(f), "T")
+    f.write_text(__import__("json").dumps(_doc({"x": "SELECT 1 FROM __TABLE_t__"}, {"p": ["x"]})))
+    calls.clear()
+
+    def no_publish(m, p, q, b):
+        if p.endswith("/published"):
+            raise RuntimeError("warehouse gone")
+        return do(m, p, q, b)
+    with pytest.raises(RuntimeError, match="warehouse gone"):   # made here, not finished: trashed
+        dashboard.deploy(Rest(no_publish, host="https://ws"), "wh", "c", "s", str(f), "T")
+    assert calls[-1][:2] == ("DELETE", "/api/2.0/lakeview/dashboards/d1")
+
+
+def test_table_exists_false_when_its_schema_is_missing():
+    from lfc_rest import uc
+
+    class NotFound(Exception):
+        error_code = "SCHEMA_DOES_NOT_EXIST"
+
+    def do(m, p, q, b):
+        raise NotFound("Schema 'c.s' does not exist")
+    assert uc.table_exists(Rest(do), "c.s.t") is False

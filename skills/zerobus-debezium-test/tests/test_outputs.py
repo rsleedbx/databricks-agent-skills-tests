@@ -54,6 +54,12 @@ class Diagram(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+class Dashboard(unittest.TestCase):
+    def test_off_by_default(self):
+        self.assertFalse(parse().dashboard)
+        self.assertTrue(parse("--dashboard").dashboard)
+
+
 class PerfRecord(unittest.TestCase):
     def test_the_shells_record(self):
         with tempfile.TemporaryDirectory() as w:

@@ -36,6 +36,9 @@ variables:
   tables:
     description: fanin_crdb_cdf - database.schema.table:key1|key2, comma separated
     default: ""
+  dashboard_warehouse:
+    description: fanin_dbz_zbus - a SQL warehouse id; the first run deploys the FlowThrough dashboard on each silver schema
+    default: ""
   tests_repo_archive:
     description: where pip installs lfc-change-source and lfc-fanin from, and the silver code comes from
     default: https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip

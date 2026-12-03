@@ -919,6 +919,19 @@ class Cleanup(unittest.TestCase):
                          (["rlee-debezium-1764400000"], f"id-of-{n.principal}", n.connection,
                           ["rlee_crdb_shop_dbz_1764400000_snap1"]))
 
+    def test_cleanup_epoch_finds_the_runs_dashboards(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from zerobus_debezium import names
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb"), api=None, me="me",   # no --dashboard
+                            go=lambda c, i=None: "", tables=None)
+        mine = vm.silver_schemas(v)[0]
+        with mock.patch.object(vm.destination, "find_principal", return_value=None), \
+                mock.patch.object(vm.dashboard, "deployed", return_value={mine: "d1", "someone_elses": "d2"}):
+            vm.leftovers(v)
+        self.assertEqual(v.dashboards, {mine: "d1"})
+
 
     def test_cleanup_removes_the_client_container_too(self):   # Informix's and Db2's sq.py, on the run's network
         from types import SimpleNamespace
@@ -938,6 +951,24 @@ class Cleanup(unittest.TestCase):
         self.assertIn(f"network rm {n.network}", cmds[0])
         self.assertIn(n.client, cmds[1])
         self.assertIn("rm -rf -- /h 2>/dev/null || sudo -n rm -rf -- /h", cmds[0])   # a producer's data/ isn't ours
+
+    def test_cleanup_trashes_the_runs_dashboards(self):
+        from types import SimpleNamespace
+        from lfc_rest import Rest
+        from zerobus_debezium import names
+        gone = []
+        api = Rest(lambda m, p, q, b: gone.append((m, p)) or {})
+        v = SimpleNamespace(n=names.of("rlee", "postgres", "shop", 1764400000), P="podman", s=parse("--engine", "postgres"),
+                            producers=[], rd="/h", sp_id=None, exported=False, conn=None, snap_schemas=[], api=api,
+                            log=lambda m: None, go=lambda c, i=None: "0",
+                            dashboards={"s1": "https://ws/dashboardsv3/d1/published?o=1"})
+        old = vm.uc.delete_schema
+        vm.uc.delete_schema = lambda api, name: None
+        try:
+            vm.cleanup(v)
+        finally:
+            vm.uc.delete_schema = old
+        self.assertIn(("DELETE", "/api/2.0/lakeview/dashboards/d1"), gone)
 
 class FeedMoved(unittest.TestCase):
     def test_copies_what_it_lacks_up_to_the_rounds_position(self):   # review: no event lost to a late landing

@@ -8,7 +8,8 @@ A run cleans up when it exits; a run that's killed, or kept with --keep, leaves 
         networks <prefix>-<src>-dbz-<E>, folders /tmp/dbz-<prefix>-<src>-<E>
     the workspace: pipelines <prefix>-<src>-<model>-dbz-silver-<E>[-p<k>], jobs (merge, fan-out), connections
         <prefix>-<src>-dbz-<E>, service principals <prefix>-zerobus-dbz-<E>, folders /Users/<me>/<src>_dbz_<E>, schemas
-        <prefix>_<src>_<model>_dbz_<E>[_snap<i>|_s<k>|_silver<i>] in the catalog
+        <prefix>_<src>_<model>_dbz_<E>[_snap<i>|_s<k>|_silver<i>] in the catalog, and --dashboard's dashboards on
+        them (/Users/<me>/flowthrough/FlowThrough <catalog>.<schema>)
 (<src>: crdb, yb, pg, mysql, mssql, oracle, db2, informix; <prefix>: the user's, so other users' runs on a shared VM
 are left alone). It skips runs younger than --min-age seconds (one may still be running) and the epochs in
 --keep-runs; --only-runs sweeps just those, whatever their age. Prints its plan; removes nothing without --apply.
@@ -24,11 +25,13 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract"):   # a checkout: the sibling skills' packages
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages
     sys.path.insert(0, os.path.join(HERE, "..", "..", "..", dep, "scripts"))
 
 from lfc_change_source import jobs, pipeline  # noqa: E402
+from lfc_log_silver import dashboard  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
+from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 
 from zerobus_debezium import destination, names, runs, settings, source  # noqa: E402
 
@@ -112,6 +115,14 @@ def sweep_workspace(sw: Sweep, api, pat: dict, prefix: str, me: str, catalog: st
     for w in jobs.folder_entries(api, f"/Users/{me}"):
         if pat["folder"].match(w.get("path", "")) and sw.old(w["path"]):
             sw.act(f"folder {w['path']}", lambda w=w: jobs.delete_folder(api, w["path"]))
+    try:   # --dashboard's, on the run's silver schemas; a failed lookup leaves the schemas still swept
+        found = dashboard.deployed(api, catalog, me)
+    except Exception as x:  # noqa: BLE001
+        print(f"dashboards not looked up: {str(x)[:200]}")
+        found = {}
+    for sch, did in found.items():
+        if pat["schema"].match(sch) and sw.old(sch):
+            sw.act(f"dashboard FlowThrough {catalog}.{sch}", lambda did=did: trash_dashboard(api, did))
     for s in uc.schemas(api, catalog):
         if pat["schema"].match(s["name"]) and sw.old(s["name"]):
             sw.act(f"schema {catalog}.{s['name']}", lambda s=s: uc.delete_schema(api, f"{catalog}.{s['name']}"))

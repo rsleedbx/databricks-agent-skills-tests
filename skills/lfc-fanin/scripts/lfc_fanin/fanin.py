@@ -5,7 +5,8 @@ ingestion_definition with a connector_type and objects), with these connector ty
                    snapshot_volume the Volume with _sources.yaml (each source's snapshot table and position) and
                    _schema/ (what zerobus-debezium-test writes there), source_type the database. create() makes a
                    view cdc_log over your log in catalog.schema; land() runs one FlowThrough round (lfc-log-silver
-                   flowthrough: routing, then each table's silver), no pipeline
+                   flowthrough: routing, then each table's silver), no pipeline; with dashboard_warehouse (a SQL
+                   warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema
   fanin_crdb_cdf   CockroachDB changefeed files (format='json') in a Volume: changefeed_path holds a folder a table
                    (changefeed_folder, default the table's name); table objects with primary_keys, in key order;
                    land() copies the new files into <catalog>.<schema>.cdc_log (lfc-change-source land.changefeed)
@@ -204,6 +205,20 @@ def _dbz_land(w, spark, p: dict) -> dict:
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver")}
+    wh = p["ingestion_definition"].get("dashboard_warehouse")
+    every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
+    # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
+    had = p["parts"].get("dashboards") or {}
+    if wh and set(every) - set(had):   # silver's schemas and state are there now; each kept in _fanin once deployed
+        from lfc_log_silver import dashboard
+        p["parts"]["dashboards"] = dashboard.each(w, wh, p["catalog"], every, p["log"], have=had)
+        if p["parts"]["dashboards"] != had:
+            out["_dashboards"] = p["parts"]["dashboards"]   # beside the sources' labels
+            try:   # silver is built: a failed write is said, and the next run deploys these again
+                save(spark, p)
+            except Exception as x:  # noqa: BLE001
+                import sys
+                print(f"fanin: the dashboards weren't kept in _fanin: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
     if many:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():
@@ -266,6 +281,9 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
     CONNECTORS[ct][0](w, spark, p, d)
+    had = load(spark, catalog, schema, name).get("dashboards")   # an earlier run's (land() deploys the missing ones)
+    if had:
+        p["parts"]["dashboards"] = had
     save(spark, p)
     return p
 

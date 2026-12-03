@@ -136,8 +136,9 @@ from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # no
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
-from lfc_log_silver import fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
+from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
 
@@ -382,6 +383,7 @@ class Vm:
         self.go = traced_go
         self.r = source.Run(self.go, s, n, log=lambda m: None)
         self.t0, self.results, self.links, self.failed = time.time(), [], [], False
+        self.dashboards: dict = {}   # --dashboard: {silver schema: its URL}, trashed at cleanup
         self.P, self.rd = s.podman, n.host_dir
         self.T = f"{destination.q(s.catalog)}.{n.schema}"   # the run's schema, quoted
         self.log_table = f"{self.T}.cdc_log"
@@ -1536,6 +1538,14 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
+    if v.s.dashboard:   # after the round's timing; a schema whose deploy failed is tried again next round
+        had = v.dashboards
+        try:   # never fails the round
+            v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table, have=had)
+        except Exception as x:  # noqa: BLE001
+            v.log(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}")
+        for sch in set(v.dashboards) - set(had):
+            v.link(f"dashboard {v.s.catalog}.{sch}", v.dashboards[sch])
     if v.gold and with_gold:
         def refresh_gold(rname):   # a trace of its own: it can outlast its round's
             with tracing.root("gold-refresh", session=[rname]):
@@ -2108,6 +2118,7 @@ def cleanup(v: Vm) -> None:
                      ("query-based pipelines", lambda: [pipeline.delete(v.api, p) for p in v.qbc]),
                      ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
+                     *((f"dashboard {u}", lambda u=u: trash_dashboard(v.api, u)) for u in getattr(v, "dashboards", {}).values()),
                      *((f"schema {x}", lambda x=x: uc.delete_schema(v.api, f"{v.s.catalog}.{x}")) for x in
                        [n.schema, *v.snap_schemas, *silver_schemas(v)])):   # each its own: one missing, the rest go
         try:
@@ -2221,7 +2232,7 @@ def stopped(signum, frame):
 
 def leftovers(v: Vm) -> None:
     """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection,
-    its query-based snapshot pipelines and its schemas, and --snap object_store's files (cleanup drops what isn't there quietly)."""
+    its query-based snapshot pipelines, its schemas and their dashboards, and --snap object_store's files (cleanup drops what isn't there quietly)."""
     n = v.n
     got = v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E '^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' "
                f"|| true")
@@ -2232,6 +2243,11 @@ def leftovers(v: Vm) -> None:
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
     v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
         if v.s.snap == "qbc" else []
+    try:   # --dashboard's on its silver schemas, with the flag given again or not
+        mine = set(silver_schemas(v))
+        v.dashboards = {s: d for s, d in dashboard.deployed(v.api, v.s.catalog, v.me).items() if s in mine}
+    except Exception as x:  # noqa: BLE001 -- the rest is still cleaned up
+        print(f"cleanup: the run's dashboards weren't looked up: {str(x)[:200]}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:

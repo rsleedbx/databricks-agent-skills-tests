@@ -27,6 +27,54 @@ class Names(unittest.TestCase):
         self.assertFalse(fanin.not_yet(Exception("[TABLE_OR_VIEW_NOT_FOUND] `c`.`s`.`cdc_log` cannot be found")))
 
 
+class Dashboard(unittest.TestCase):
+    def test_first_land_deploys_it_on_each_silver_schema_once(self):
+        from unittest import mock
+
+        from lfc_log_silver import dashboard, fk, flowthrough
+        srcs = [{"tag": t, "label": t, "sources": {}, "edges": {}, "extra": {}, "snapshot_method": ""} for t in "ab"]
+        spark = types.SimpleNamespace(sql=lambda *a, **k: types.SimpleNamespace(collect=lambda: [[None]]))
+        p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
+             "ingestion_definition": {"dashboard_warehouse": "wh"},
+             "parts": {"source_type": "MYSQL", "dashboards": {"s": "a schema of one source, before there were two"}}}
+        seen, saved = [], []
+
+        def each(w, wh, c, schemas, log, have):   # s_b fails the first time
+            seen.append((wh, c, [x for x in schemas if x not in have], log))
+            return {**have, **{x: "u" for x in schemas if x not in have and (x != "s_b" or len(seen) > 1)}}
+        step = lambda *a, **k: {"routes": {}, "moves": [], "held": [], "silver": {}, "auto_cdc": []}  # noqa: E731
+        with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), mock.patch.object(flowthrough, "step", step), \
+                mock.patch.object(fk, "with_actions", lambda s, e, n: s), mock.patch.object(dashboard, "each", each), \
+                mock.patch.object(fanin, "save", lambda spark, p: saved.append(dict(p["parts"]["dashboards"]))):
+            first = fanin.land(None, spark, p)["_dashboards"]
+            second = fanin.land(None, spark, p)["_dashboards"]
+            third = fanin.land(None, spark, p)
+        self.assertEqual(seen, [("wh", "c", ["s_a", "s_b"], "`c`.`d`.`cdc_log`"), ("wh", "c", ["s_b"], "`c`.`d`.`cdc_log`")])
+        old = {"s": "a schema of one source, before there were two"}   # kept, the same on every run
+        self.assertEqual((first, second), ({**old, "s_a": "u"}, {**old, "s_a": "u", "s_b": "u"}))
+        self.assertNotIn("_dashboards", third)   # all deployed: not asked again
+        self.assertEqual(saved, [first, second])   # each change kept in _fanin, none when nothing changed
+
+    def test_a_later_run_keeps_the_dashboards_deployed(self):   # create() makes parts afresh, then saves them
+        from unittest import mock
+        store = {}
+        fanin.CONNECTORS["probe"] = (lambda w, s, p, d: p.update(parts={"x": 1}), lambda w, s, p: {})
+        try:
+            with mock.patch.object(fanin, "save", lambda spark, p: store.update(parts=dict(p["parts"]))), \
+                    mock.patch.object(fanin, "load", lambda spark, c, s, n: store.get("parts", {})):
+                p = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe", "dashboard_warehouse": "wh"})
+                self.assertNotIn("dashboards", p["parts"])   # none deployed yet
+                p["parts"]["dashboards"] = {"s": "u"}   # what land() deployed and saved
+                fanin.save(SPARK, p)
+                off = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe"})   # kept, warehouse or not
+                again = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe", "dashboard_warehouse": "wh"})
+            self.assertEqual(off["parts"]["dashboards"], {"s": "u"})
+            self.assertEqual(again["parts"], {"x": 1, "dashboards": {"s": "u"}})
+            self.assertEqual(store["parts"]["dashboards"], {"s": "u"})
+        finally:
+            del fanin.CONNECTORS["probe"]
+
+
 class Refuses(unittest.TestCase):
     def test_dbz_needs_log_volume_and_source_type(self):
         for d, why in (({}, "change_log"), ({"change_log": "c.s.l", "snapshot_volume": "/Volumes/c/s/v"}, "source_type"),
