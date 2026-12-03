@@ -46,6 +46,11 @@ def reads(ds: dict) -> set:
     return set(TABLE.findall(_query(ds)))
 
 
+def quoted(name: str) -> str:
+    """A qualified name quoted part by part (a backtick in a part doubled): c-1.s -> `c-1`.`s`."""
+    return ".".join("`" + x.replace("`", "``") + "`" for x in parts(name))
+
+
 def parts(name: str) -> list:
     """A qualified name's parts, split on the dots outside backticks, unquoted (a doubled backtick is one):
     `a.b`.c -> ["a.b", "c"]."""
@@ -129,8 +134,13 @@ def deploy(api, warehouse: str, catalog: str, schema: str, files, title: str, ho
         return api.post("/api/2.0/lakeview/dashboards", {**d, "parent_path": folder}, **q)["dashboard_id"]
 
     did = put(have[0]["dashboard_id"] if have else None, filled(text, host, wsid, "__DASHBOARD__"))
-    put(did, filled(text, host, wsid, did))   # its own id, now known, in the links to its pages
-    api.post(f"/api/2.0/lakeview/dashboards/{did}/published", {"warehouse_id": warehouse, "embed_credentials": False})
+    try:
+        put(did, filled(text, host, wsid, did))   # its own id, now known, in the links to its pages
+        api.post(f"/api/2.0/lakeview/dashboards/{did}/published", {"warehouse_id": warehouse, "embed_credentials": False})
+    except Exception:
+        if not have:   # made by this call and not finished: no caller has its URL to remove it
+            trash(api, did)
+        raise
     return f"{host}/dashboardsv3/{did}/published?o={wsid}"
 
 

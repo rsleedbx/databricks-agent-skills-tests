@@ -35,11 +35,10 @@ def where(log: str | None = None, routing: str | None = None) -> dict:
     """{bare table: full name}: the change log (log: its full name, when it isn't <schema>.cdc_log) and the routing
     tables (routing: their catalog.schema, when it isn't the silver schema)."""
     _, d = _rest()
-    quoted = lambda n: ".".join(f"`{x}`" for x in d.parts(n))   # noqa: E731
-    out = {LOG: quoted(log)} if log else {}
+    out = {LOG: d.quoted(log)} if log else {}
     if routing:
         with open(FILES[1]) as f:
-            q = quoted(routing)
+            q = d.quoted(routing)
             out.update({t: f"{q}.`{t}`" for ds in json.load(f)["datasets"] for t in d.reads(ds)})
     return out
 

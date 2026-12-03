@@ -189,6 +189,7 @@ def test_tables_placed_and_a_page_without_its_table_left_out():
     assert dashboard.placed({"datasets": [across], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
         == ["SELECT * FROM `t`"]
     assert dashboard.parts("`a.b`.c.`d``e`") == ["a.b", "c", "d`e"]
+    assert dashboard.quoted("`a.b`.c.`d``e`") == "`a.b`.`c`.`d``e`"
     assert dashboard.reads({"queryLines": ["FROM __TABLE__log_silver__ JOIN __TABLE_t___x"]}) == {"_log_silver", "t"}
 
 
@@ -230,6 +231,16 @@ def test_dashboard_deployed_by_rest_created_then_its_own_id_filled_in(tmp_path):
     f.write_text(__import__("json").dumps(_doc({"y": "SELECT 1 FROM __TABLE_gone__"}, {"q": ["y"]})))
     with pytest.raises(RuntimeError, match="no page has its tables"):   # not counted as deployed: tried again
         dashboard.deploy(Rest(do, host="https://ws"), "wh", "c", "s", str(f), "T")
+    f.write_text(__import__("json").dumps(_doc({"x": "SELECT 1 FROM __TABLE_t__"}, {"p": ["x"]})))
+    calls.clear()
+
+    def no_publish(m, p, q, b):
+        if p.endswith("/published"):
+            raise RuntimeError("warehouse gone")
+        return do(m, p, q, b)
+    with pytest.raises(RuntimeError, match="warehouse gone"):   # made here, not finished: trashed
+        dashboard.deploy(Rest(no_publish, host="https://ws"), "wh", "c", "s", str(f), "T")
+    assert calls[-1][:2] == ("DELETE", "/api/2.0/lakeview/dashboards/d1")
 
 
 def test_table_exists_false_when_its_schema_is_missing():
