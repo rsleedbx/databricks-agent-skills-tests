@@ -108,7 +108,7 @@ class SnapshotRouteTest(unittest.TestCase):
 
     def test_observe_leaves_a_round_to_pin_the_plan(self):
         from zerobus_debezium import snaps
-        self.assertEqual(snaps.observe_refused(1, 2), "")
+        self.assertEqual((snaps.observe_refused(1, 2), snaps.observe_refused(0, 0)), ("", ""))
         self.assertIn("0 to 1", snaps.observe_refused(2, 2))   # every round observed: the plan never checked
         self.assertTrue(snaps.observe_refused(-1, 2))
 

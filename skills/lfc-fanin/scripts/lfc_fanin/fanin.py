@@ -195,7 +195,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
     to = Position(seq, str(newest) if newest is not None else position_of(seq, 0))
     srcs = dbz_sources(w, p)
     many, out = len(srcs) > 1, {}
-    waiting, observed = set(), False   # observe_rounds: keyless tables with no silver yet; a source still observed
+    waiting, observed = set(), set()   # observe_rounds: keyless tables with no silver yet; tables a source observed
     for src in srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
@@ -212,7 +212,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver", "left_out", "observing")
                              if k in got}
         waiting |= set(got.get("left_out", ()))
-        observed |= "observing" in got
+        observed |= set(sources) if "observing" in got else set()
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
@@ -232,7 +232,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         for t, s0 in srcs[0]["sources"].items():
             if t in waiting:   # observed, keyless: no silver to stack yet
                 continue
-            names = [t] + ([t + history.SUFFIX] if s0.keys and not observed else [])   # history: once pinned
+            names = [t] + ([t + history.SUFFIX] if s0.keys and t not in observed else [])   # every source's: pinned
             for n in names:
                 extra_cols = [("__START_AT", kind), ("__END_AT", kind)] if n != t else []
                 cols = {x["tag"]: list(x["sources"][t].columns.items()) + extra_cols for x in srcs if t in x["sources"]}

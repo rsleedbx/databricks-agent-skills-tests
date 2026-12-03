@@ -728,12 +728,16 @@ class Silver(unittest.TestCase):
     def test_an_observed_round_has_views_of_what_it_made(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
-            v.observing, v.left_out = True, {"notes"}   # --observe: no history, notes (keyless) not made yet
+            v.observed, v.left_out = {"customers", "notes"}, {"notes"}   # --observe: no history, no keyless notes
             vm.union_views(v)
             self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
-            v.observing, v.left_out = False, set()      # pinned: every view, made again
+            v.observed, v.left_out = {"notes"}, {"notes"}   # customers' schema pinned, notes' still observes
             vm.union_views(v)
-            self.assertEqual(len(seen), 4)
+            self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen[1:]],
+                             ["`customers`", "`customers_history`"])
+            v.observed, v.left_out = set(), set()      # pinned: every view, made again
+            vm.union_views(v)
+            self.assertEqual(len(seen), 6)
 
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:

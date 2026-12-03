@@ -1478,8 +1478,8 @@ def union_views(v: Vm) -> None:
     was made with: a column retyped wider on one source would not fit it). An --observe round has no history and no
     keyless table yet: their views wait for the round that pins the plan."""
     cols = {t["name"]: [(c["name"], db_type(c)) for c in t["columns"]] for t in schema_tables(v)}
-    observing = getattr(v, "observing", False)
-    if cols == v.view_cols and not observing:
+    observed = getattr(v, "observed", set())   # tables a schema observed this round (any source's)
+    if cols == v.view_cols and not observed:
         return
     keyed = {t["name"] for t in schema_tables(v) if any(c.get("primary_key") for c in t["columns"])}
     if getattr(v, "hist", None) is not None:   # --plan: its scd2 tables' history only
@@ -1490,12 +1490,12 @@ def union_views(v: Vm) -> None:
         names = ", ".join(f"`{c}`" for c, _ in cs)
         when = (", __START_AT.v AS __START_AT, __END_AT.v AS __END_AT" if piped(v, t)   # AUTO CDC's: (v, o)
                 else ", __START_AT, __END_AT")   # as MERGE's history has them: the position
-        hist = [(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed and not observing else []
+        hist = [(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed and t not in observed else []
         for name, frm, more in [(t, t, "")] + hist:
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]
             v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
-    v.view_cols = None if observing else cols   # observed: made again, whole, once pinned
+    v.view_cols = None if observed else cols   # observed: made again, whole, once pinned
 
 
 @tracing.traced("silver")
@@ -1506,7 +1506,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
     settle(v)
     t0 = time.time()
-    v.observing, v.left_out = False, set()   # --observe: this round observe()'s, the keyless tables it leaves out
+    v.observed, v.left_out = set(), set()   # --observe: the tables observed this round, the keyless ones left out
     try:
         own_logs(v)   # a placement's own bronze, before the round's copy into it
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
@@ -1523,8 +1523,8 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                              f"zerobus_debezium.vm run {v.n.epoch})'")
                 ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
                                        observe_rounds=v.s.observe)
-                if "observing" in ran:
-                    v.observing = True
+                if "observing" in ran:   # decided a schema: another (pinned, or keyless only) takes its route
+                    v.observed |= set(srcs)
                     v.left_out |= set(ran["left_out"])
                 mine = [] if "observing" in ran else [t for t in refresh or [] if t in srcs]   # views: none built
                 if mine:

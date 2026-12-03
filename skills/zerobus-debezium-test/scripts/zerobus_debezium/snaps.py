@@ -78,7 +78,7 @@ OBSERVE = ("the first silver rounds (that many) by flowthrough.observe: each key
 def observe_refused(observe: int, rounds: int) -> str:
     """Why --observe can't take `observe` in a run of `rounds` silver rounds ('' when it can): a later round has to
     pin the plan, or the run never checks it."""
-    if 0 <= observe < rounds:
+    if observe == 0 or 0 < observe < rounds:   # none observed: any run, --rounds 0 too
         return ""
     return f"--observe {observe}: 0 to {rounds - 1}, so a later one of the run's {rounds} silver rounds pins the plan"
 
