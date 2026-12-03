@@ -49,7 +49,8 @@ class Dashboard(unittest.TestCase):
             second = fanin.land(None, spark, p)["dashboards"]
             third = fanin.land(None, spark, p)
         self.assertEqual(seen, [("wh", "c", ["s_a", "s_b"], "`c`.`d`.`cdc_log`"), ("wh", "c", ["s_b"], "`c`.`d`.`cdc_log`")])
-        self.assertEqual((first, second), ({"s_a": "u"}, {"s_a": "u", "s_b": "u"}))
+        old = {"s": "a schema of one source, before there were two"}   # kept, the same on every run
+        self.assertEqual((first, second), ({**old, "s_a": "u"}, {**old, "s_a": "u", "s_b": "u"}))
         self.assertNotIn("dashboards", third)   # all deployed: not asked again
 
     def test_a_later_run_keeps_the_dashboards_deployed(self):   # create() makes parts afresh, then saves them
