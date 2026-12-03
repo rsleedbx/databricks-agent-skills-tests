@@ -52,14 +52,15 @@ def deploy(api, warehouse: str, catalog: str, schema: str, log: str | None = Non
                     subfolder="flowthrough", where=where(log, routing))
 
 
-def each(api, warehouse: str, catalog: str, schemas, log: str | None = None) -> dict:
-    """The dashboard on each silver schema (unquoted names), over the run's change log: {schema: its URL} for each
-    deployed, each said on stderr; one that fails is said and left out (a dashboard never fails a run)."""
+def each(api, warehouse: str, catalog: str, schemas, log: str | None = None, routing: str | None = None) -> dict:
+    """The dashboard on each silver schema (unquoted names), over the run's change log (log, routing: as where()
+    takes them): {schema: its URL} for each deployed, each said on stderr; one that fails is said and left out (a
+    dashboard never fails a run)."""
     import sys
     out = {}
     for sch in schemas:
         try:
-            out[sch] = deploy(api, warehouse, catalog, sch, log=log)
+            out[sch] = deploy(api, warehouse, catalog, sch, log=log, routing=routing)
             print(f"dashboard {catalog}.{sch}: {out[sch]}", file=sys.stderr)
         except Exception as x:  # noqa: BLE001 -- said, the run goes on
             print(f"dashboard {catalog}.{sch} skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)

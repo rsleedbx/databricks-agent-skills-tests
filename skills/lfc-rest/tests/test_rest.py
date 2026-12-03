@@ -211,3 +211,26 @@ def test_dashboard_deployed_by_rest_created_then_its_own_id_filled_in(tmp_path):
     assert [p["name"] for p in body["pages"]] == ["p"]   # q reads a table that isn't there
     assert body["datasets"][0]["queryLines"] == ["SELECT 'https://ws/d1?o=42' FROM t"]
     assert calls[-1][:2] == ("POST", "/api/2.0/lakeview/dashboards/d1/published")
+
+
+def test_reads_leave_out_literals_ctes_and_a_function_from():
+    from lfc_rest import dashboard
+    ds = {"queryLines": ["WITH w AS (SELECT 1 FROM real_t) SELECT EXTRACT(HOUR FROM at), TRIM(BOTH FROM s), ",
+                         "'x FROM not_t', a IS DISTINCT FROM b FROM w JOIN `other t` ON 1 = 1"]}
+    assert dashboard.reads(ds) == {"real_t", "other t"}
+    out, _ = dashboard.placed({"datasets": [{"name": "d", **ds}], "pages": []}, {"real_t": "`c`.`s`.`real_t`"},
+                              lambda t: True)
+    assert out["datasets"][0]["queryLines"][0].startswith("WITH w AS (SELECT 1 FROM `c`.`s`.`real_t`)")
+    assert out["datasets"][0]["queryLines"][1] == ds["queryLines"][1]   # line by line, as Lakeview joins them
+    assert dashboard.parts("`a.b`.c.`d`") == ["a.b", "c", "d"]
+
+
+def test_table_exists_false_when_its_schema_is_missing():
+    from lfc_rest import uc
+
+    class NotFound(Exception):
+        error_code = "SCHEMA_DOES_NOT_EXIST"
+
+    def do(m, p, q, b):
+        raise NotFound("Schema 'c.s' does not exist")
+    assert uc.table_exists(Rest(do), "c.s.t") is False

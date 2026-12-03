@@ -95,8 +95,15 @@ def table(api, full_name: str) -> dict:
 
 
 def table_exists(api, full_name: str) -> bool:
-    """Whether the table (or view) is there, without reading it (the exists call: no permission on it needed)."""
-    return bool(api.get(f"{UC}/tables/{_n(full_name)}/exists").get("table_exists"))
+    """Whether the table (or view) is there, without reading it (the exists call: no permission on it needed); its
+    schema or catalog missing: False."""
+    from . import not_found
+    try:
+        return bool(api.get(f"{UC}/tables/{_n(full_name)}/exists").get("table_exists"))
+    except Exception as e:  # noqa: BLE001
+        if not_found(e):
+            return False
+        raise
 
 
 def tables(api, catalog_name: str, schema_name: str, limit: int | None = None):

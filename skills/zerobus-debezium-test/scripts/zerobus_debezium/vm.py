@@ -138,6 +138,7 @@ from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
+from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
 
@@ -382,6 +383,7 @@ class Vm:
         self.go = traced_go
         self.r = source.Run(self.go, s, n, log=lambda m: None)
         self.t0, self.results, self.links, self.failed = time.time(), [], [], False
+        self.dashboards: dict = {}   # --dashboard: {silver schema: its URL}, trashed at cleanup
         self.P, self.rd = s.podman, n.host_dir
         self.T = f"{destination.q(s.catalog)}.{n.schema}"   # the run's schema, quoted
         self.log_table = f"{self.T}.cdc_log"
@@ -1528,7 +1530,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                 return ran
             v.ran = shards(v, part)
             v.last_to[db.i] = to
-        if v.s.dashboard and not hasattr(v, "dashboards"):   # once, when silver's schemas and state are there
+        if v.s.dashboard and not v.dashboards:   # once (again if none deployed), with silver's schemas and state
             v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table)
             for sch, url in v.dashboards.items():
                 v.link(f"dashboard {v.s.catalog}.{sch}", url)
@@ -2112,6 +2114,7 @@ def cleanup(v: Vm) -> None:
                      ("query-based pipelines", lambda: [pipeline.delete(v.api, p) for p in v.qbc]),
                      ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
+                     *((f"dashboard {u}", lambda u=u: trash_dashboard(v.api, u)) for u in getattr(v, "dashboards", {}).values()),
                      *((f"schema {x}", lambda x=x: uc.delete_schema(v.api, f"{v.s.catalog}.{x}")) for x in
                        [n.schema, *v.snap_schemas, *silver_schemas(v)])):   # each its own: one missing, the rest go
         try:

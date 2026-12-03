@@ -47,7 +47,7 @@ def test_a_run_without_routing_tables_gets_the_flowthrough_pages_over_its_log():
 def test_each_schema_deployed_and_one_failing_left_out(monkeypatch):
     seen = []
 
-    def deploy(api, wh, catalog, sch, log=None):
+    def deploy(api, wh, catalog, sch, log=None, routing=None):
         seen.append((wh, catalog, sch, log))
         if sch == "bad":
             raise RuntimeError("no warehouse")

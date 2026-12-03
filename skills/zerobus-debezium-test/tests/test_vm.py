@@ -939,6 +939,24 @@ class Cleanup(unittest.TestCase):
         self.assertIn(n.client, cmds[1])
         self.assertIn("rm -rf -- /h 2>/dev/null || sudo -n rm -rf -- /h", cmds[0])   # a producer's data/ isn't ours
 
+    def test_cleanup_trashes_the_runs_dashboards(self):
+        from types import SimpleNamespace
+        from lfc_rest import Rest
+        from zerobus_debezium import names
+        gone = []
+        api = Rest(lambda m, p, q, b: gone.append((m, p)) or {})
+        v = SimpleNamespace(n=names.of("rlee", "postgres", "shop", 1764400000), P="podman", s=parse("--engine", "postgres"),
+                            producers=[], rd="/h", sp_id=None, exported=False, conn=None, snap_schemas=[], api=api,
+                            log=lambda m: None, go=lambda c, i=None: "0",
+                            dashboards={"s1": "https://ws/dashboardsv3/d1/published?o=1"})
+        old = vm.uc.delete_schema
+        vm.uc.delete_schema = lambda api, name: None
+        try:
+            vm.cleanup(v)
+        finally:
+            vm.uc.delete_schema = old
+        self.assertIn(("DELETE", "/api/2.0/lakeview/dashboards/d1"), gone)
+
 class FeedMoved(unittest.TestCase):
     def test_copies_what_it_lacks_up_to_the_rounds_position(self):   # review: no event lost to a late landing
         from lfc_change_source.contract import Position

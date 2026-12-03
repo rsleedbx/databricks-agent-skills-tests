@@ -192,6 +192,11 @@ class FakeApi:
     def get(self, path, /, **q):
         if "ServicePrincipals" in path:
             return {"Resources": [{"id": "9", "displayName": f"rlee-zerobus-dbz-{OLD}"}]}
+        if path == "/api/2.0/workspace/list" and q.get("path", "").endswith("/flowthrough"):
+            return {"objects": [{"path": f"/Users/r.lee@example.com/flowthrough/FlowThrough c.rlee_pg_tpch_dbz_{OLD}"
+                                         "_silver1.lvdash.json", "object_type": "DASHBOARD", "resource_id": "d9"},
+                                {"path": "/Users/r.lee@example.com/flowthrough/FlowThrough c.mine.lvdash.json",
+                                 "object_type": "DASHBOARD", "resource_id": "d8"}]}
         if path == "/api/2.0/workspace/list":
             return {"objects": [{"path": f"/Users/r.lee@example.com/pg_dbz_{OLD}"},
                                 {"path": "/Users/r.lee@example.com/notes"}]}
@@ -231,7 +236,9 @@ class Sweep(unittest.TestCase):
                 f"would remove  job rlee-pg-tpch-dbz-silver-{OLD}-merge",
                 f"would remove  connection rlee-pg-dbz-{OLD}", f"would remove  service principal rlee-zerobus-dbz-{OLD}",
                 f"would remove  folder /Users/r.lee@example.com/pg_dbz_{OLD}",
-                f"would remove  schema c.rlee_pg_tpch_dbz_{OLD}_silver1"}
+                f"would remove  schema c.rlee_pg_tpch_dbz_{OLD}_silver1",
+                f"would remove  dashboard /Users/r.lee@example.com/flowthrough/FlowThrough c.rlee_pg_tpch_dbz_{OLD}"
+                "_silver1.lvdash.json"}
         self.assertEqual(set(out), want)   # the young run, the kept one and others' objects are left
 
     def test_apply_and_only_runs(self):
