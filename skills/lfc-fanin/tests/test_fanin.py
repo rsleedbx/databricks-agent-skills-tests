@@ -35,7 +35,8 @@ class Dashboard(unittest.TestCase):
         srcs = [{"tag": t, "label": t, "sources": {}, "edges": {}, "extra": {}, "snapshot_method": ""} for t in "ab"]
         spark = types.SimpleNamespace(sql=lambda *a, **k: types.SimpleNamespace(collect=lambda: [[None]]))
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
-             "ingestion_definition": {"dashboard_warehouse": "wh"}, "parts": {"source_type": "MYSQL"}}
+             "ingestion_definition": {"dashboard_warehouse": "wh"},
+             "parts": {"source_type": "MYSQL", "dashboards": {"s": "a schema of one source, before there were two"}}}
         seen = []
         def each(w, wh, c, schemas, log, have):   # s_b fails the first time
             seen.append((wh, c, [x for x in schemas if x not in have], log))
