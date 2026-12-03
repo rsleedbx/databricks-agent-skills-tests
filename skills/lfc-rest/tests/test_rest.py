@@ -162,7 +162,7 @@ def _doc(datasets, pages):
 
 def test_dashboards_merged_in_order_and_a_name_in_two_refused():
     from lfc_rest import dashboard
-    a, b = _doc({"x": "SELECT 1 FROM t"}, {"p": ["x"]}), _doc({"y": "SELECT 1 FROM u"}, {"q": ["y"]})
+    a, b = _doc({"x": "SELECT 1 FROM __TABLE_t__"}, {"p": ["x"]}), _doc({"y": "SELECT 1 FROM __TABLE_u__"}, {"q": ["y"]})
     m = dashboard.merged([{**a, "uiSettings": {"k": 1}}, b])
     assert [d["name"] for d in m["datasets"]] == ["x", "y"] and [p["name"] for p in m["pages"]] == ["p", "q"]
     assert m["uiSettings"] == {"k": 1}
@@ -170,10 +170,10 @@ def test_dashboards_merged_in_order_and_a_name_in_two_refused():
         dashboard.merged([a, _doc({"z": "SELECT 1"}, {"p": ["z"]})])
 
 
-def test_bare_tables_read_placed_and_a_page_without_its_table_left_out():
+def test_tables_placed_and_a_page_without_its_table_left_out():
     from lfc_rest import dashboard
-    doc = _doc({"cdc": "SELECT * FROM cdc_log WHERE x IN (SELECT y FROM `cdc_log`)",
-                "rows": "SELECT * FROM IDENTIFIER(:t) JOIN c.s.other", "plan": "SELECT * FROM routing_plan"},
+    doc = _doc({"cdc": "SELECT * FROM __TABLE_cdc_log__ WHERE x IN (SELECT y FROM __TABLE_cdc_log__)",
+                "rows": "SELECT * FROM IDENTIFIER(:t) -- FROM a comment", "plan": "SELECT * FROM __TABLE_routing_plan__"},
                {"flow": ["cdc", "rows"], "plan": ["plan"]})
     assert [dashboard.reads(d) for d in doc["datasets"]] == [{"cdc_log"}, set(), {"routing_plan"}]
     asked = []
@@ -182,13 +182,25 @@ def test_bare_tables_read_placed_and_a_page_without_its_table_left_out():
     assert [d["name"] for d in out["datasets"]] == ["cdc", "rows"]
     assert out["datasets"][0]["queryLines"] == ["SELECT * FROM `c`.`b`.`cdc_log` WHERE x IN (SELECT y FROM `c`.`b`.`cdc_log`)"]
     assert asked == ["`c`.`b`.`cdc_log`", "routing_plan"]   # each table asked once, by where it is
+    split = {"name": "s", "queryLines": ["SELECT * FROM", " __TABLE_t__"]}   # lines kept, a bare name quoted
+    assert dashboard.placed({"datasets": [split], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
+        == ["SELECT * FROM", " `t`"]
+    assert dashboard.parts("`a.b`.c.`d``e`") == ["a.b", "c", "d`e"]
+
+
+def test_a_page_linking_to_one_left_out_goes_too():
+    from lfc_rest import dashboard
+    doc = _doc({"a": "SELECT 1 FROM __TABLE_gone__", "b": "SELECT concat('h/published/pages/pa?o=1') FROM __TABLE_t__",
+                "c": "SELECT 1 FROM __TABLE_t__"}, {"pa": ["a"], "pb": ["b"], "pc": ["c"]})
+    out, left = dashboard.placed(doc, None, lambda t: t == "t")
+    assert left == ["pa", "pb"] and [p["name"] for p in out["pages"]] == ["pc"]
 
 
 def test_dashboard_deployed_by_rest_created_then_its_own_id_filled_in(tmp_path):
     from lfc_rest import dashboard
     f = tmp_path / "d.lvdash.json"
-    f.write_text(__import__("json").dumps(_doc({"x": "SELECT '__HOST__/__DASHBOARD__?o=__WSID__' FROM t",
-                                                "y": "SELECT 1 FROM gone"}, {"p": ["x"], "q": ["y"]})))
+    f.write_text(__import__("json").dumps(_doc({"x": "SELECT '__HOST__/__DASHBOARD__?o=__WSID__' FROM __TABLE_t__",
+                                                "y": "SELECT 1 FROM __TABLE_gone__"}, {"p": ["x"], "q": ["y"]})))
     calls = []
 
     def do(m, p, q, b):
@@ -209,29 +221,8 @@ def test_dashboard_deployed_by_rest_created_then_its_own_id_filled_in(tmp_path):
     assert post[0][3]["parent_path"] == "/Workspace/Users/me@x/dashboards" and post[0][2]["dataset_schema"] == "s"
     body = __import__("json").loads(patch[0][3]["serialized_dashboard"])
     assert [p["name"] for p in body["pages"]] == ["p"]   # q reads a table that isn't there
-    assert body["datasets"][0]["queryLines"] == ["SELECT 'https://ws/d1?o=42' FROM t"]
+    assert body["datasets"][0]["queryLines"] == ["SELECT 'https://ws/d1?o=42' FROM `t`"]
     assert calls[-1][:2] == ("POST", "/api/2.0/lakeview/dashboards/d1/published")
-
-
-def test_reads_leave_out_literals_ctes_and_a_function_from():
-    from lfc_rest import dashboard
-    ds = {"queryLines": ["WITH w AS (SELECT 1 FROM real_t) SELECT EXTRACT(HOUR FROM at), TRIM(BOTH FROM s), ",
-                         "'x FROM not_t', a IS DISTINCT FROM b FROM w JOIN `other t` ON 1 = 1"]}
-    assert dashboard.reads(ds) == {"real_t", "other t"}
-    out, _ = dashboard.placed({"datasets": [{"name": "d", **ds}], "pages": []}, {"real_t": "`c`.`s`.`real_t`"},
-                              lambda t: True)
-    assert out["datasets"][0]["queryLines"] == ["".join(ds["queryLines"]).replace("FROM real_t", "FROM `c`.`s`.`real_t`")]
-    split = {"queryLines": ["SELECT * FROM", " real_t"]}   # joined as they are: the name on the next line counts
-    assert dashboard.reads(split) == {"real_t"}
-    assert dashboard.parts("`a.b`.c.`d`") == ["a.b", "c", "d"]
-
-
-def test_a_page_linking_to_one_left_out_goes_too():
-    from lfc_rest import dashboard
-    doc = _doc({"a": "SELECT 1 FROM gone", "b": "SELECT concat('h/published/pages/pa?o=1') FROM t", "c": "SELECT 1 FROM t"},
-               {"pa": ["a"], "pb": ["b"], "pc": ["c"]})
-    out, left = dashboard.placed(doc, None, lambda t: t == "t")
-    assert left == ["pa", "pb"] and [p["name"] for p in out["pages"]] == ["pc"]
 
 
 def test_table_exists_false_when_its_schema_is_missing():

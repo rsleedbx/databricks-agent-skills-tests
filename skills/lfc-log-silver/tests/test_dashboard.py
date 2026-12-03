@@ -40,8 +40,8 @@ def test_a_run_without_routing_tables_gets_the_flowthrough_pages_over_its_log():
                                       lambda t: t in ("`c-1`.`bronze`.`cdc_log`", "_flowthrough", "_log_silver"))
     assert gone == ["plan", "decisions", "history", "introspection", "runs"]
     q = {x["name"]: " ".join(x["queryLines"]) for x in out["datasets"]}
-    assert "FROM `c-1`.`bronze`.`cdc_log`" in q["cdc"] and "FROM cdc_log" not in q["raw_cdc"]
-    assert "FROM _flowthrough" in q["tables"]   # the silver schema's own: bare
+    assert "FROM `c-1`.`bronze`.`cdc_log`" in q["cdc"] and "__TABLE_" not in "".join(q.values())
+    assert "FROM `_flowthrough`" in q["tables"]   # the silver schema's own: bare
 
 
 def test_each_schema_deployed_and_one_failing_left_out(monkeypatch):

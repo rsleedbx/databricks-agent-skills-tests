@@ -94,7 +94,11 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   tables, in the schema `--routing` names): the latest plan, the decisions, every round, introspection runs and the
   change capture, snapshot and ingestion runs. A page whose tables aren't there is left out, so a run without routing
   tables gets the FlowThrough pages. Every run can deploy it after its first silver round (`dashboard.each`):
-  zerobus-debezium-test's `vm`, `run` and `stream` with `--dashboard`, a fan-in with `dashboard_warehouse`. Each table's row starts with
+  zerobus-debezium-test's `vm`, `run` and `stream` with `--dashboard`, a fan-in with `dashboard_warehouse`; a schema
+  whose deploy failed is tried again the next round. A page whose tables come after its schema's deploy shows on the
+  next deploy (this script, or the next run), not by itself. The files name each table a query reads as
+  `__TABLE_<name>__`, so no SQL is parsed to find them (a query copied from the dashboard editor needs its table
+  names put back that way). Each table's row starts with
   links to its raw CDC (the Raw CDC page, filtered to it), raw snapshot and silver (CDC + snapshot, Catalog Explorer's
   sample data). `python3 -I scripts/lfc_log_silver/dashboard.py --profile <p> --warehouse <id> --catalog <c> --schema
   <s> [--log <c.s.t>] [--routing <c.s>] [--host https://<your workspace address>]` fills in the address, the workspace id and its own id, then creates or

@@ -203,6 +203,7 @@ def main(argv=None) -> int:
     silver_schema = destination.q(a.catalog, f"{a.schema}_silver_{tag}")
     wh.sql(f"DROP SCHEMA IF EXISTS {silver_schema} CASCADE")   # a run's snapshot is new, so is its silver
     snap = src = None
+    dash: dict = {}   # --dashboard: {silver schema: its URL}, tried again at the next silver round if it failed
     old = landed(wh, log, prefix, e.key, e.seq)
     if landed(wh, log, prefix, e.key, e.seq, ids):
         raise SystemExit(f"ids {a.base}..{a.base + 9} are in the log already: pick another --base")
@@ -238,7 +239,7 @@ def main(argv=None) -> int:
                     got_s = silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
                     have = rows(wh, f"{silver_schema}.`customers`", ids)
                     if a.dashboard:
-                        dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_{tag}"], log)
+                        dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_{tag}"], log, have=dash)
                     claim("silver-1", have == e.state_after(1, a.base),
                           f"routes {got_s['routes']}: {have} ({api.host}/explore/data/{a.catalog}/"
                           f"{a.schema}_silver_{tag}/customers)")
@@ -259,6 +260,8 @@ def main(argv=None) -> int:
         if src is not None:   # the next round: silver after the restart's changes, then the whole table vs the source
             try:
                 silver_round(wh, silver_schema, src, snap["table"], log, a.engine, how)
+                if a.dashboard:
+                    dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_{tag}"], log, have=dash)
                 have = rows(wh, f"{silver_schema}.`customers`", ids)
                 claim("silver-3", have == e.state_after(3, a.base), f"after the restart's changes: {have}")
                 ver = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_verify_{tag}", how),
@@ -285,7 +288,7 @@ def main(argv=None) -> int:
         except Exception as x:  # noqa: BLE001 -- the round's own error is the one to raise
             print(f"cleanup: {name}: {x}", file=sys.stderr)
     ok = all(x["ok"] for x in results)
-    print(json.dumps({"engine": a.engine, "ok": ok, "producer": name, "log": log,
+    print(json.dumps({"engine": a.engine, "ok": ok, "producer": name, "log": log, "dashboards": dash,
                       "results": results}, indent=1))
     return 0 if ok else 1
 

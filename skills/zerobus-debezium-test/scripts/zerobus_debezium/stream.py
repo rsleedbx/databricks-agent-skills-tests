@@ -216,6 +216,7 @@ def main(argv=None) -> int:
     p = WorkspaceDebeziumServer(Spec(name, log), api, a.notebook, folder, params)
     snap_schema = snap_rules.apart(f"{a.schema}_snap_dbz_{tag}", how)   # jdbc's beside qbc's streaming tables
     silver_schema = destination.q(a.catalog, f"{a.schema}_silver_dbz_{tag}")
+    dash: dict = {}   # --dashboard: {silver schema: its URL}
     try:
         t0 = time.time()
         p.start()
@@ -245,8 +246,8 @@ def main(argv=None) -> int:
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
             got = flowthrough.step(wh, silver_schema, srcs, to, snap_rules.policy(a.engine, how, log),
                                    extra={t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs})
-            if a.dashboard and not i:   # once, after the first round made silver's state
-                dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_dbz_{tag}"], log)
+            if a.dashboard:   # after the round made silver's state; one that failed is tried again next round
+                dash = dashboard.each(api, wh.id, a.catalog, [f"{a.schema}_silver_dbz_{tag}"], log, have=dash)
             bad = check(wh, silver_schema, srcs, snaps, to, at)
             n = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in srcs}
             claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),
@@ -262,6 +263,7 @@ def main(argv=None) -> int:
                 print(f"cleanup: {name}: {x}", file=sys.stderr)
     ok = all(x["ok"] for x in results)
     print(json.dumps({"engine": a.engine, "ok": ok, "producer": name, "log": log, "silver": silver_schema,
+                      "dashboards": dash,
                       "results": results}, indent=1))
     return 0 if ok else 1
 
