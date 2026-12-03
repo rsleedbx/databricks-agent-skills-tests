@@ -629,6 +629,15 @@ def fake_vm(work, nsrc=1, engine="cockroachdb", args=()):
 
 
 class Silver(unittest.TestCase):
+    def test_sources_yaml_says_how_each_snapshot_was_taken(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, engine="postgres", args=("--snap", "files"))
+            v.dbs[0].database = "shop_1"
+            (src,) = yaml.safe_load(vm.sources_yaml(v))["sources"]
+            self.assertEqual(src["snapshot_method"], "volume")   # the registry's name for --snap files
+            self.assertEqual((src["prefix"], src["replays_ns"], src["before"]), (v.destp[1], 0, False))
+
     def test_sources_typed_by_the_union_with_defaults_drift_and_replays(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w)

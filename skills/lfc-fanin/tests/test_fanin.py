@@ -240,11 +240,12 @@ class DebeziumSources(unittest.TestCase):
         self.assertEqual(src["extra"]["o"]["snapshot_table"], "`c`.`s_snap1`.`o`")
         self.assertEqual(src["extra"]["o"]["position"].value, "42")
         self.assertEqual((o.replays_ns, o.before), (0, False))   # a _sources.yaml without them (the shell's)
+        self.assertEqual(src["snapshot_method"], "")   # ... and without the method: the engine's default
 
     def test_replays_and_before_images_as_the_skill_reads_the_log(self):
         import io
         files = {"/V/_sources.yaml": "sources:\n  - {prefix: crdb1.public, t_ns: 42, snapshot_table: c.s_snap1, "
-                                     "replays_ns: 600000000000, before: true}\n",
+                                     "replays_ns: 600000000000, before: true, snapshot_method: volume}\n",
                  "/V/_schema/schema.yaml": "tables:\n  - name: o\n    columns: [{name: id, type: integer, primary_key: true}]\n"}
         files["/V/_snapshot.tsv"] = "o\tcrdb1.public\ttable\t1\n"
         w = types.SimpleNamespace(files=types.SimpleNamespace(
@@ -253,6 +254,17 @@ class DebeziumSources(unittest.TestCase):
         (src,) = fanin.dbz_sources(w, {"log": "`c`.`zb`.`cdc_log`", "parts": {"volume": "/V", "source_type": "COCKROACHDB"}})
         o = src["sources"]["o"]
         self.assertEqual((o.seq, o.replays_ns, o.before), ("ts_ns", 600000000000, True))
+        self.assertEqual(src["snapshot_method"], "volume")   # what the fan-in's routing Policy takes
+
+    def test_each_source_type_is_a_registry_engine_routing_takes(self):
+        from lfc_change_source import snapshot
+        from lfc_routing import routing
+        self.assertEqual(sorted(fanin.DBZ_ENGINE.values()), sorted(snapshot.ENGINES))
+        for st, e in fanin.DBZ_ENGINE.items():   # unset: the engine's default, which it takes
+            pol = routing.Policy(shared_log="`c`.`s`.`cdc_log`", engine=e)
+            self.assertIn(routing.snapshot_method("t", 0, pol), routing.SNAPSHOT_METHODS, st)
+        with self.assertRaisesRegex(ValueError, "qbc"):   # a method the engine can't take: refused, with why
+            routing.snapshot_method("t", 0, routing.Policy(shared_log="l", engine="db2", snapshot_method="qbc"))
         self.assertEqual(fanin.DBZ_SEQ["YUGABYTEDB"], "ts_ns")
 
     def test_mysql_foreign_keys_from_the_models_file(self):   # vm's: the connection's schema has none

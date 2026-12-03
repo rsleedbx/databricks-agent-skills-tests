@@ -16,3 +16,4 @@ zerobus_debezium.source.model_ddl: the model at the run's scale and its DDL in t
 zerobus_debezium.source.start: the run's own source on the VM: its network and container, a database per source with the model's tables filled, the audit triggers, change capture and T | settings, names, shaped model, DDL, run -> source
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
+zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
