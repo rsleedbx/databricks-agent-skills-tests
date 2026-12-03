@@ -59,9 +59,12 @@ class Dashboard(unittest.TestCase):
             with mock.patch.object(fanin, "save", lambda spark, p: store.update(parts=dict(p["parts"]))), \
                     mock.patch.object(fanin, "load", lambda spark, c, s, n: store.get("parts", {})):
                 p = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe", "dashboard_warehouse": "wh"})
+                self.assertNotIn("dashboards", p["parts"])   # none deployed yet
                 p["parts"]["dashboards"] = {"s": "u"}   # what land() deployed and saved
                 fanin.save(SPARK, p)
+                off = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe"})   # kept, warehouse or not
                 again = fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "probe", "dashboard_warehouse": "wh"})
+            self.assertEqual(off["parts"]["dashboards"], {"s": "u"})
             self.assertEqual(again["parts"], {"x": 1, "dashboards": {"s": "u"}})
             self.assertEqual(store["parts"]["dashboards"], {"s": "u"})
         finally:

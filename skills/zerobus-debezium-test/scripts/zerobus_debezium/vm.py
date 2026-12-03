@@ -1540,7 +1540,10 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     v.update_s = int(time.time() - t0)
     if v.s.dashboard:   # after the round's timing; a schema whose deploy failed is tried again next round
         had = v.dashboards
-        v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table, have=had)
+        try:   # never fails the round
+            v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table, have=had)
+        except Exception as x:  # noqa: BLE001
+            v.log(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}")
         for sch in set(v.dashboards) - set(had):
             v.link(f"dashboard {v.s.catalog}.{sch}", v.dashboards[sch])
     if v.gold and with_gold:

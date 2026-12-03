@@ -212,8 +212,12 @@ def _dbz_land(w, spark, p: dict) -> dict:
         from lfc_log_silver import dashboard
         p["parts"]["dashboards"] = dashboard.each(w, wh, p["catalog"], every, p["log"], have=had)
         if p["parts"]["dashboards"] != had:
-            save(spark, p)
             out["dashboards"] = p["parts"]["dashboards"]
+            try:   # silver is built: a failed write is said, and the next run deploys these again
+                save(spark, p)
+            except Exception as x:  # noqa: BLE001
+                import sys
+                print(f"fanin: the dashboards weren't kept in _fanin: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
     if many:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():
@@ -276,8 +280,9 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
     CONNECTORS[ct][0](w, spark, p, d)
-    if d.get("dashboard_warehouse"):   # the dashboards an earlier run deployed (land() deploys the missing ones)
-        p["parts"]["dashboards"] = load(spark, catalog, schema, name).get("dashboards") or {}
+    had = load(spark, catalog, schema, name).get("dashboards")   # an earlier run's (land() deploys the missing ones)
+    if had:
+        p["parts"]["dashboards"] = had
     save(spark, p)
     return p
 

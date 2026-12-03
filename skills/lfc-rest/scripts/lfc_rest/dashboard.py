@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 
-TABLE = re.compile(r"__TABLE_(\w+)__")   # a table a query reads: __TABLE_<name>__
+TABLE = re.compile(r"__TABLE_(\w+?)__(?![A-Za-z0-9])")   # a table a query reads: __TABLE_<name>__
 
 
 def filled(text: str, host: str, wsid: str, dashboard: str) -> str:

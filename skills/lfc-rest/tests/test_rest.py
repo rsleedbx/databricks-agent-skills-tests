@@ -189,6 +189,7 @@ def test_tables_placed_and_a_page_without_its_table_left_out():
     assert dashboard.placed({"datasets": [across], "pages": []}, None, lambda t: True)[0]["datasets"][0]["queryLines"] \
         == ["SELECT * FROM `t`"]
     assert dashboard.parts("`a.b`.c.`d``e`") == ["a.b", "c", "d`e"]
+    assert dashboard.reads({"queryLines": ["FROM __TABLE__log_silver__ JOIN __TABLE_t___x"]}) == {"_log_silver", "t"}
 
 
 def test_a_page_linking_to_one_left_out_goes_too():
