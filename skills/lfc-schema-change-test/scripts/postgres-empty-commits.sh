@@ -62,19 +62,28 @@ hist() {
 }
 top() { q "SELECT max(version) FROM (DESCRIBE HISTORY ${2:-$T}.$1)"; }
 ST="\`$CATALOG\`.$SS"
-# mark: V_<table> = the bronze table's newest version, W_<table> = its silver table's (SILVER=1)
-mark() { local t; for t in $TABLES; do printf -v "V_$t" '%s' "$(top "$t")"; [ "${SILVER:-1}" = 1 ] && printf -v "W_$t" '%s' "$(top "silver_$t" "$ST")"; done; }
+# mark: V_<table> = the bronze table's newest version, W_<table> = its silver table's (SILVER=1). A version that isn't
+# a number (the history query failed) stops the run: counting it as "no commits" would pass a claim on nothing measured.
+num() { [[ "$2" =~ ^[0-9]+$ ]] || { echo "history of $1 unreadable: ${2:0:200}"; exit 2; }; }
+mark() {
+  local t v
+  for t in $TABLES; do
+    v=$(top "$t" 2>&1); num "$t" "$v"; printf -v "V_$t" '%s' "$v"
+    [ "${SILVER:-1}" = 1 ] || continue
+    v=$(top "silver_$t" "$ST" 2>&1); num "silver_$t" "$v"; printf -v "W_$t" '%s' "$v"
+  done
+}
 # round <n>: one OBSERVED row per table with its commits since mark; sets NC_<table> (commits) and OPS_<table> (op:rows ...)
 round() {
   local t h
   for t in $TABLES; do
-    local vv="V_$t"; h=$(hist "$t" "${!vv}")
+    local vv="V_$t"; h=$(hist "$t" "${!vv}") || { echo "history of $t unreadable"; exit 2; }
     printf -v "NC_$t" '%s' "$(printf '%s' "$h" | grep -c . || true)"
     printf -v "OPS_$t" '%s' "$(printf '%s' "$h" | awk -F'\t' '{printf "%s%s:%s", (NR>1?" ":""), $2, $3}')"
     local nc="NC_$t" ops="OPS_$t"
     observe "round$1-$t" "${!nc} commits: ${!ops:-none}"
     [ "${SILVER:-1}" = 1 ] || continue
-    local wv="W_$t"; h=$(hist "silver_$t" "${!wv:--1}" "$ST")
+    local wv="W_$t"; h=$(hist "silver_$t" "${!wv}" "$ST") || { echo "history of silver_$t unreadable"; exit 2; }
     printf -v "SNC_$t" '%s' "$(printf '%s' "$h" | grep -c . || true)"
     printf -v "SOPS_$t" '%s' "$(printf '%s' "$h" | awk -F'\t' '{printf "%s%s:%s", (NR>1?" ":""), $2, $3}')"
     local snc="SNC_$t" sops="SOPS_$t"

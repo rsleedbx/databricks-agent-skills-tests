@@ -85,7 +85,7 @@ if [ "$(q "SELECT MAX(version) FROM (DESCRIBE HISTORY $T.$TB)" 2>&1)" = "$V0" ];
     [ $RUNS -ge 30 ] && break
     hupdate >/dev/null; RUNS=$((RUNS + 1)); OV=$(open_versions)
     # a run inside the reload's empty window must fail on the guard, not snapshot an empty table (all versions closed)
-    GUARD=$(U=$HUPD yq -r '.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.message // ""' "$W/hev.json" 2>/dev/null | grep -c "being reloaded by a full refresh")
+    GUARD=$(U=$HUPD yq -r '.events[] | select(.origin.update_id == strenv(U)) | .error.exceptions[]?.message // ""' "$W/pev.json" 2>/dev/null | grep -c "being reloaded by a full refresh")
     if [ "$HSTATE" = COMPLETED ] && [ "${OV:-0}" = 0 ]; then BADRUN="${BADRUN:-}$RUNS "; fi
     [ "$HSTATE" = COMPLETED ] && [[ "${OV:-}" =~ ^[0-9]+$ ]] && [ "$OV" -gt 0 ] && READ=$((READ + 1))
     [ "$HSTATE" = FAILED ] && [ "${GUARD:-0}" -gt 0 ] && GUARDED=$((GUARDED + 1))
