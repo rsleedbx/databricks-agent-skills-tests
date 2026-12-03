@@ -115,7 +115,12 @@ def sweep_workspace(sw: Sweep, api, pat: dict, prefix: str, me: str, catalog: st
     for w in jobs.folder_entries(api, f"/Users/{me}"):
         if pat["folder"].match(w.get("path", "")) and sw.old(w["path"]):
             sw.act(f"folder {w['path']}", lambda w=w: jobs.delete_folder(api, w["path"]))
-    for sch, did in dashboard.deployed(api, catalog, me).items():   # --dashboard's, on the run's silver schemas
+    try:   # --dashboard's, on the run's silver schemas; a failed lookup leaves the schemas still swept
+        found = dashboard.deployed(api, catalog, me)
+    except Exception as x:  # noqa: BLE001
+        print(f"dashboards not looked up: {str(x)[:200]}")
+        found = {}
+    for sch, did in found.items():
         if pat["schema"].match(sch) and sw.old(sch):
             sw.act(f"dashboard FlowThrough {catalog}.{sch}", lambda did=did: trash_dashboard(api, did))
     for s in uc.schemas(api, catalog):
