@@ -29,6 +29,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract"):   # a check
     sys.path.insert(0, os.path.join(HERE, "..", "..", "..", dep, "scripts"))
 
 from lfc_change_source import jobs, pipeline  # noqa: E402
+from lfc_log_silver import dashboard  # noqa: E402
 from lfc_rest import Rest, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 
@@ -114,11 +115,9 @@ def sweep_workspace(sw: Sweep, api, pat: dict, prefix: str, me: str, catalog: st
     for w in jobs.folder_entries(api, f"/Users/{me}"):
         if pat["folder"].match(w.get("path", "")) and sw.old(w["path"]):
             sw.act(f"folder {w['path']}", lambda w=w: jobs.delete_folder(api, w["path"]))
-    head = f"FlowThrough {catalog}."   # --dashboard's: lfc_log_silver.dashboard on a silver schema, in this folder
-    for w in jobs.folder_entries(api, f"/Users/{me}/flowthrough"):
-        sch = w.get("path", "").rsplit("/", 1)[-1].removesuffix(".lvdash.json").removeprefix(head)
-        if w.get("object_type") == "DASHBOARD" and pat["schema"].match(sch) and sw.old(sch):
-            sw.act(f"dashboard {w['path']}", lambda w=w: trash_dashboard(api, w["resource_id"]))
+    for sch, did in dashboard.deployed(api, catalog, me).items():   # --dashboard's, on the run's silver schemas
+        if pat["schema"].match(sch) and sw.old(sch):
+            sw.act(f"dashboard FlowThrough {catalog}.{sch}", lambda did=did: trash_dashboard(api, did))
     for s in uc.schemas(api, catalog):
         if pat["schema"].match(s["name"]) and sw.old(s["name"]):
             sw.act(f"schema {catalog}.{s['name']}", lambda s=s: uc.delete_schema(api, f"{catalog}.{s['name']}"))

@@ -2232,7 +2232,7 @@ def stopped(signum, frame):
 
 def leftovers(v: Vm) -> None:
     """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection,
-    its query-based snapshot pipelines and its schemas, and --snap object_store's files (cleanup drops what isn't there quietly)."""
+    its query-based snapshot pipelines, its schemas and their dashboards, and --snap object_store's files (cleanup drops what isn't there quietly)."""
     n = v.n
     got = v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E '^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' "
                f"|| true")
@@ -2243,6 +2243,9 @@ def leftovers(v: Vm) -> None:
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
     v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
         if v.s.snap == "qbc" else []
+    if v.s.dashboard:   # --dashboard's, on its silver schemas (--cleanup takes the run's own flags)
+        mine = set(silver_schemas(v))
+        v.dashboards = {s: d for s, d in dashboard.deployed(v.api, v.s.catalog, v.me).items() if s in mine}
 
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:

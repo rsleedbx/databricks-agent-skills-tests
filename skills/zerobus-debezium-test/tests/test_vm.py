@@ -919,6 +919,19 @@ class Cleanup(unittest.TestCase):
                          (["rlee-debezium-1764400000"], f"id-of-{n.principal}", n.connection,
                           ["rlee_crdb_shop_dbz_1764400000_snap1"]))
 
+    def test_cleanup_epoch_finds_the_runs_dashboards(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from zerobus_debezium import names
+        n = names.of("rlee", "cockroachdb", "shop", 1764400000)
+        v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb", "--dashboard"), api=None, me="me",
+                            go=lambda c, i=None: "", tables=None)
+        mine = vm.silver_schemas(v)[0]
+        with mock.patch.object(vm.destination, "find_principal", return_value=None), \
+                mock.patch.object(vm.dashboard, "deployed", return_value={mine: "d1", "someone_elses": "d2"}):
+            vm.leftovers(v)
+        self.assertEqual(v.dashboards, {mine: "d1"})
+
 
     def test_cleanup_removes_the_client_container_too(self):   # Informix's and Db2's sq.py, on the run's network
         from types import SimpleNamespace

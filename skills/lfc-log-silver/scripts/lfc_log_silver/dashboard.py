@@ -68,6 +68,16 @@ def each(api, warehouse: str, catalog: str, schemas, log: str | None = None, rou
     return out
 
 
+def deployed(api, catalog: str, me: str) -> dict:
+    """{silver schema: dashboard id} of the dashboards deploy() made on `catalog`'s schemas (in user me's flowthrough
+    folder; api: an lfc_rest Rest): what a cleanup or a sweep trashes with lfc_rest.dashboard.trash."""
+    from lfc_change_source import jobs
+    head = f"FlowThrough {catalog}."
+    got = jobs.folder_entries(api, f"/Users/{me}/flowthrough")   # none when there's no folder
+    return {n.removeprefix(head): w["resource_id"] for w in got if w.get("object_type") == "DASHBOARD"
+            and (n := w.get("path", "").rsplit("/", 1)[-1].removesuffix(".lvdash.json")).startswith(head)}
+
+
 def main(argv=None) -> None:
     import argparse
     ap = argparse.ArgumentParser(description="The FlowThrough dashboard on one silver schema")

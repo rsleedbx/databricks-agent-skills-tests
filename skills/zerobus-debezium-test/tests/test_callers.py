@@ -237,8 +237,7 @@ class Sweep(unittest.TestCase):
                 f"would remove  connection rlee-pg-dbz-{OLD}", f"would remove  service principal rlee-zerobus-dbz-{OLD}",
                 f"would remove  folder /Users/r.lee@example.com/pg_dbz_{OLD}",
                 f"would remove  schema c.rlee_pg_tpch_dbz_{OLD}_silver1",
-                f"would remove  dashboard /Users/r.lee@example.com/flowthrough/FlowThrough c.rlee_pg_tpch_dbz_{OLD}"
-                "_silver1.lvdash.json"}
+                f"would remove  dashboard FlowThrough c.rlee_pg_tpch_dbz_{OLD}_silver1"}
         self.assertEqual(set(out), want)   # the young run, the kept one and others' objects are left
 
     def test_apply_and_only_runs(self):

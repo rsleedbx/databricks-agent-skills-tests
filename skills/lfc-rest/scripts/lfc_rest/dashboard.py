@@ -12,6 +12,7 @@ pages), with the pages that link to it. No SQL is parsed. lfc-log-silver's FlowT
 from __future__ import annotations
 
 import json
+import os
 import re
 
 TABLE = re.compile(r"__TABLE_(\w+?)__(?![A-Za-z0-9])")   # a table a query reads: __TABLE_<name>__
@@ -27,13 +28,12 @@ def merged(docs: list) -> dict:
     out: dict = {"datasets": [], "pages": []}
     for d in docs:
         widgets = lambda doc: {w["widget"]["name"] for p in doc.get("pages", []) for w in p["layout"]}   # noqa: E731
-        twice = sorted(widgets(out) & widgets(d))
-        if twice:
-            raise ValueError(f"widgets {twice} in two dashboard files")
-        for k in ("datasets", "pages"):
-            twice = sorted({x["name"] for x in out[k]} & {x["name"] for x in d.get(k, [])})
+        for k, names in (("datasets", lambda x: {y["name"] for y in x.get("datasets", [])}),
+                         ("pages", lambda x: {y["name"] for y in x.get("pages", [])}), ("widgets", widgets)):
+            twice = sorted(names(out) & names(d))
             if twice:
                 raise ValueError(f"{k} {twice} in two dashboard files")
+        for k in ("datasets", "pages"):
             out[k] += d.get(k, [])
         if "uiSettings" in d and "uiSettings" not in out:
             out["uiSettings"] = d["uiSettings"]
@@ -81,7 +81,7 @@ def placed(doc: dict, where: dict | None, there) -> tuple[dict, list]:
     while True:   # a page left out takes the datasets that link to it, and so their pages
         out = {p["name"] for p in doc["pages"] if uses(p) & gone}
         more = {ds["name"] for ds in doc["datasets"] if ds["name"] not in gone
-                and any(f"/pages/{n}?" in _query(ds) or f"/pages/{n}/" in _query(ds) for n in out)}
+                and any(re.search(rf"/pages/{re.escape(n)}(?![A-Za-z0-9_])", _query(ds)) for n in out)}
         if not more:
             break
         gone |= more
@@ -116,7 +116,7 @@ def deploy(api, warehouse: str, catalog: str, schema: str, files, title: str, ho
     folder = folder or f"/Workspace/Users/{api.me()['userName']}/{subfolder}"
     api.post("/api/2.0/workspace/mkdirs", {"path": folder})   # the repo's bin/workspace_files.py isn't packaged
     docs = []
-    for f in [files] if isinstance(files, str) else files:
+    for f in [files] if isinstance(files, (str, os.PathLike)) else files:
         with open(f) as fh:
             docs.append(json.load(fh))
     full = lambda t: ".".join(parts(t)) if len(parts(t)) > 1 else f"{catalog}.{schema}.{t}"   # noqa: E731

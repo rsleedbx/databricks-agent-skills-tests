@@ -213,7 +213,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         from lfc_log_silver import dashboard
         p["parts"]["dashboards"] = dashboard.each(w, wh, p["catalog"], every, p["log"], have=had)
         if p["parts"]["dashboards"] != had:
-            out["dashboards"] = p["parts"]["dashboards"]
+            out["_dashboards"] = p["parts"]["dashboards"]   # beside the sources' labels
             try:   # silver is built: a failed write is said, and the next run deploys these again
                 save(spark, p)
             except Exception as x:  # noqa: BLE001
