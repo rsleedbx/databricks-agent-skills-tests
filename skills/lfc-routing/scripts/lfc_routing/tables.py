@@ -22,31 +22,56 @@ OVERRIDES = {"override_role": "role", "override_class": "class", "override_cell"
              "override_snapshot_by": "snapshot_by", "override_log": "log"}
 # what each override takes, and what each value does: the comment on its column, so a person or an assistant (Genie)
 # can suggest a value as well as write it. NULL in every column: take the plan's (routing_plan) choice
+# what each value does, said once: in routing_decisions' override_* comments and routing_plan's column comments, so a
+# person or an assistant (Genie) reading either table can explain a value ("what is small_slow?") and suggest one
+ROLES = ("dimension: a described thing others point at (customer); current rows, and its history if asked. "
+         "lookup: small reference data (country codes); current rows. "
+         "bridge: links two tables (a key of two foreign keys); current rows. "
+         "fact: business events with several parents (orders); current rows. "
+         "log: rows only added, never changed (audit, clicks); appended. "
+         "queue: rows added and removed, rarely changed (jobs to do); current rows.")
+CLASSES_TEXT = ("small_slow: small, few changes (most tables). small_fast: small, many changes. "
+                "big_slow: big (over 1 GB), few changes. big_fast: big and busy; gets a log of its own, sharded.")
+CELLS = ("view: a view over its snapshot and log; nothing stored, every read pays the work (rarely read tables). "
+         "shared: its changes in a group table with other small tables, one MERGE a round for the group "
+         "(cheapest for many small tables; reads cast from VARIANT). "
+         "merge_round: a table of its own, MERGEd every round (read often, or streaming reads, CDF, time travel). "
+         "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables). "
+         "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for).")
+SNAPSHOTS_TEXT = ("One of lfc_change_source.snapshot's methods: qbc (a Lakeflow Connect query-based pipeline), jdbc, "
+                  "remote_query (on the warehouse), volume (an export uploaded to a Volume), object_store "
+                  "(the source writes to cloud storage), transport (a gateway's own; no second read). By default a "
+                  "table of 1 GB or less takes remote_query (no pipeline a table: many tables would hit SDP's limits), "
+                  "a bigger one the engine's default (qbc, else jdbc, else volume).")
 COMMENTS = {
-    "override_role": "The table's role, which picks how silver keeps its rows. NULL: the plan's. "
-                     "dimension: a described thing others point at (customer); current rows, and its history if asked. "
-                     "lookup: small reference data (country codes); current rows. "
-                     "bridge: links two tables (a key of two foreign keys); current rows. "
-                     "fact: business events with several parents (orders); current rows. "
-                     "log: rows only added, never changed (audit, clicks); appended. "
-                     "queue: rows added and removed, rarely changed (jobs to do); current rows.",
+    "override_role": "The table's role, which picks how silver keeps its rows. NULL: the plan's. " + ROLES,
     "override_class": "Its size and change rate, which pick its log and silver cell. NULL: the plan's (measured). "
-                      "small_slow: small, few changes (most tables). small_fast: small, many changes. "
-                      "big_slow: big (over 1 GB), few changes. big_fast: big and busy; gets a log of its own, sharded.",
-    "override_cell": "How silver keeps it each round (cost and freshness). NULL: the plan's. "
-                     "view: a view over its snapshot and log; nothing stored, every read pays the work (rarely read tables). "
-                     "shared: its changes in a group table with other small tables, one MERGE a round for the group "
-                     "(cheapest for many small tables; reads cast from VARIANT). "
-                     "merge_round: a table of its own, MERGEd every round (read often, or streaming reads, CDF, time travel). "
-                     "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables). "
-                     "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for).",
-    "override_snapshot_by": "How its one snapshot is taken. NULL: the plan's (by size, else the engine's default: "
-                            "qbc, else jdbc, else volume). One of lfc_change_source.snapshot's methods: qbc, jdbc, "
-                            "remote_query (on the warehouse), volume (an export uploaded to a Volume), object_store "
-                            "(the source writes to cloud storage), transport (a gateway's own; no second read).",
+                      + CLASSES_TEXT,
+    "override_cell": "How silver keeps it each round (cost and freshness). NULL: the plan's. " + CELLS,
+    "override_snapshot_by": "How its one snapshot is taken. NULL: the plan's. " + SNAPSHOTS_TEXT,
     "override_log": "The change log it goes to. NULL: the shared log. A catalog.schema.table name: a log of its own "
                     "(a split): its changes land there from now on, the shared log stops taking them, its snapshot is "
                     "kept (make before break, no gap). For a table whose changes slow the others' reads.",
+}
+PLAN_COMMENTS = {
+    "round": "The routing round this row is from (routing_iteration.n); the latest round is the plan in force.",
+    "tbl": "The source table, or the group of repeating tables (same name and columns across databases) it stands for.",
+    "role": "The table's role, guessed from its keys and foreign keys, which picks how silver keeps its rows. " + ROLES
+            + " Override: routing_decisions.override_role.",
+    "class": "Its size and change rate, which pick its log and silver cell. " + CLASSES_TEXT + " auto_slow, auto_fast: "
+             "its size isn't known yet (no statistics); its snapshot's real bytes decide small or big once it's taken. "
+             "Override: routing_decisions.override_class.",
+    "cell": "How silver keeps it each round (cost and freshness). " + CELLS + " Override: routing_decisions.override_cell.",
+    "snapshot_by": "How its one snapshot is taken. " + SNAPSHOTS_TEXT + " Override: routing_decisions.override_snapshot_by.",
+    "log": "The change log its changes come from: shared (the one log every table writes to) or a log of its own. "
+           "Override: routing_decisions.override_log.",
+    "keys": "The columns that identify a row: the primary key, else every column (as a query-based pipeline and a "
+            "gateway take a table without one).",
+    "key_kind": "Where keys came from: primary_key, or every column for a table without one.",
+    "members": "How many tables this row stands for (a group of repeating tables: one decision applies to all).",
+    "variant": "true: a member whose columns differ from its group's, kept as its own row.",
+    "introspection_runs": "The introspection runs (introspection_runs.run, by source) this plan was made from.",
+    "why": "Why the plan chose this: the table's size, change rate, parents and children, and any decision applied.",
 }
 PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "snapshot_by", "log", "keys", "key_kind", "members", "variant",
                 "introspection_runs", "why")
@@ -78,10 +103,12 @@ def decisions_comment(schema: str, warehouse: str | None = None) -> str:
 def ddl(schema: str, warehouse: str | None = None) -> list:
     """CREATE TABLE IF NOT EXISTS for the three tables in `schema` (a quoted catalog.schema); the iteration table keeps
     its change data feed, for the history of who asked for which round."""
-    return [f"CREATE TABLE IF NOT EXISTS {schema}.routing_plan (round INT, tbl STRING, role STRING, class STRING, "
-            "cell STRING, snapshot_by STRING, log STRING, `keys` ARRAY<STRING>, key_kind STRING, members INT, variant BOOLEAN, "
-            "introspection_runs STRING, why STRING) "
-            "COMMENT 'lfc_routing: classify''s plan, a row a table a round'",
+    types = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN"}
+    cols = ", ".join(f"`{c}` {types.get(c, 'STRING')} COMMENT '{_sq(PLAN_COMMENTS[c])}'" for c in PLAN_COLUMNS)
+    return [f"CREATE TABLE IF NOT EXISTS {schema}.routing_plan ({cols}) "
+            "COMMENT 'lfc_routing: classify''s plan, a row a table a round: how FlowThrough takes each source table (its "
+            "role, class, silver cell, snapshot method and log). Each column''s comment says what its values mean; "
+            "routing_decisions overrides them.'",
             f"CREATE TABLE IF NOT EXISTS {schema}.routing_decisions (tbl STRING COMMENT 'the table (or group of "
             "repeating tables) in routing_plan.tbl', "
             + ", ".join(f"{c} STRING COMMENT '{_sq(COMMENTS[c])}'" for c in OVERRIDES)
