@@ -37,6 +37,22 @@ from zerobus_debezium import destination, engines, route, settings  # noqa: E402
 READY = {"cockroachdb": "POLLING_TASKS"}   # the connector's line that says it streams (CockroachDB logs no "Starting streaming")
 
 
+def zerobus_sink(api, client_id: str, log: str) -> dict:
+    """Debezium Server's Zerobus sink into the change log (quoted or not), its secret a placeholder the host fills
+    (@ZB_SECRET@): events up to 10 MB."""
+    return engines.sink_properties(destination.endpoint(api), api.host, client_id, "@ZB_SECRET@", log.replace("`", ""),
+                                   max_record_bytes=10000000)
+
+
+def host_producer(go, home: str, template: str, text: str, name: str, log: str, tables, image: str, network: str,
+                  podman: str, folder: str, seq: str, ready: str | None, secrets: dict, wait_s: int = 600) -> DebeziumServer:
+    """A Debezium Server in a container on the host, not started: its settings template written there (0600; the
+    secrets stay placeholders, filled from their files on the host at the start)."""
+    go(f"umask 077; cat > {template}", text)
+    return DebeziumServer(Spec(name, log.replace("`", ""), tuple(tables)), go, home, template, image, network,
+                          podman=podman, wait_s=wait_s, folder=folder, seq=seq, ready=ready, secrets=secrets)
+
+
 def host_of(a) -> str:
     """The source's address as the container sees it: host.containers.internal for a source on the host itself."""
     return a.dbz_db_host or ("host.containers.internal" if (a.host or a.slot_host) == a.vm_ip else (a.host or a.slot_host))
@@ -81,13 +97,11 @@ def main(argv=None) -> int:
            "publication": a.publication or "dbz_publication",
            **({"diff": r.before, "server_name": n["prefix"]} if a.engine == "cockroachdb" else {})}
     props = e.source_properties(src, "/debezium/data", name, heartbeat_ms=10000, tables=tables)
-    props.update(engines.sink_properties(destination.endpoint(r.api), r.api.host, a.zb_client_id, "@ZB_SECRET@",
-                                         log.replace("`", ""), max_record_bytes=10000000))
-    go(f"umask 077; cat > {rd}/template.properties", engines.render(props))
+    props.update(zerobus_sink(r.api, a.zb_client_id, log))
     go(f"{P} network exists {shlex.quote(net)} || {P} network create {shlex.quote(net)} >/dev/null")
-    d = DebeziumServer(Spec(box, log.replace("`", ""), tuple(tables.split(","))), go, rd, f"{rd}/template.properties",
-                       a.dbz_image, net, podman=P, wait_s=600, folder=f"{rd}/server", seq=e.seq,
-                       ready=READY.get(a.engine), secrets={"@ZB_SECRET@": f"{rd}/zb.secret", "@SRC_PW@": f"{rd}/src.pw"})
+    d = host_producer(go, rd, f"{rd}/template.properties", engines.render(props), box, log, tables.split(","),
+                      a.dbz_image, net, P, f"{rd}/server", e.seq, READY.get(a.engine),
+                      {"@ZB_SECRET@": f"{rd}/zb.secret", "@SRC_PW@": f"{rd}/src.pw"})
     started = False
     try:
         t0 = time.time()

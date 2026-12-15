@@ -69,3 +69,5 @@ zerobus_debezium.compare_routes.digests: each table's rows and digest in the sou
 zerobus_debezium.compare_routes.rate: a change log's events, how fast they were sent, and how long after the source's last commit the last went | warehouse, log [x] -> events, rate, drain
 zerobus_debezium.compare_routes.table: the comparison as markdown, each table's source and routes, and whether they match | rows, routes -> markdown
 zerobus_debezium.compare_routes.main: both routes side by side on one source, the workload once they stream, then the comparison | argv [x] -> exit code
+zerobus_debezium.run_in_vm.zerobus_sink: Debezium Server's Zerobus sink settings into the change log, its secret a placeholder the host fills | workspace, principal, log [x] -> settings
+zerobus_debezium.run_in_vm.host_producer: a Debezium Server in a container on the host, its settings template written there, not started | host runner, settings, names, image, network, secrets [x] -> producer

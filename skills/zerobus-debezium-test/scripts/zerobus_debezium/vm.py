@@ -135,7 +135,6 @@ from lfc_change_source import debezium, pipeline, tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
@@ -146,7 +145,7 @@ from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through 
     CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MSSQL_PRECISION, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
     app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
-    snaps, source)
+    run_in_vm, snaps, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -685,16 +684,12 @@ def start_producers(v: Vm, client_id: str) -> None:
         pk = "" if one else f"-s{k}"   # server k, its tables
         name = n.producer(db.i, None if one else k)
         tables, props = source_props(v, db, part, pk)
-        props.update(engines.sink_properties(destination.endpoint(v.api), v.api.host, client_id, "@ZB_SECRET@",
-                                             f"{s.catalog}.{n.schema}.cdc_log", max_record_bytes=10000000))
+        props.update(run_in_vm.zerobus_sink(v.api, client_id, f"{s.catalog}.{n.schema}.cdc_log"))
         text = engines.render(props) + "".join(x + "\n" for x in s.dbz_extra.splitlines() if x.strip())
-        tpl = f"{v.rd}/src{db.i}{pk}.template.properties"
-        v.go(f"umask 077; cat > {tpl}", text)
-        spec = Spec(name, f"{s.catalog}.{n.schema}.cdc_log", tuple(tables.split(",")))
-        d = DebeziumServer(spec,
-                           v.go, v.rd, tpl, s.dbz_image, n.network, podman=v.P, wait_s=s.dbz_start_wait,
-                           folder=f"{v.rd}/src{db.i}{pk}", seq=e.seq,
-                           ready="POLLING_TASKS" if s.engine == "cockroachdb" else None, secrets=secrets_of(v))
+        d = run_in_vm.host_producer(v.go, v.rd, f"{v.rd}/src{db.i}{pk}.template.properties", text, name,
+                                    f"{s.catalog}.{n.schema}.cdc_log", tables.split(","), s.dbz_image, n.network, v.P,
+                                    f"{v.rd}/src{db.i}{pk}", e.seq, run_in_vm.READY.get(s.engine), secrets_of(v),
+                                    wait_s=s.dbz_start_wait)
         v.producers.append(name)   # before its start: a start that fails leaves a container for cleanup
         try:
             d.start()
