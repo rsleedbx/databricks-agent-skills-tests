@@ -156,10 +156,10 @@ def main(argv=None) -> int:
     tag = a.slot_name.replace("-", "_")
     silvers = {r: f"{a.base}_{r}_silver_{KIND[r]}_{tag}" for r in routes}
     for r in routes:
-        print(f"{r}: {rate(wh, destination.q(catalog, f'{a.base}_{r}', 'cdc_log'))} (exit {procs[r].returncode})")
+        print(f"{r}: {rate(wh, destination.q(catalog, f'{a.base}_{r}', 'cdc_log'))} (exit {procs[r].returncode})", flush=True)
     rows = digests(wh, a.connection, a.database, a.source_schema, catalog, [t for t in a.tables.split(",") if t],
                    silvers)
-    print(table(rows, routes))
+    print(table(rows, routes), flush=True)
     same = all(got[r] == got["source"] for _, got in rows for r in routes)
     if a.cleanup:
         for r in routes:
