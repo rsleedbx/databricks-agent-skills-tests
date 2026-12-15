@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
   "lfc-change-source",
   "lfc-log-silver",
+  "lfc-medallion",   # compare_routes: lfc_medallion.checksum
   "lfc-rest>=0.2.0",   # Rest.rm_tree, Rest.files
   "lfc-routing",
   "lfc-source-cloud-vm",

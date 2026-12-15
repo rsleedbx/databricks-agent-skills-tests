@@ -64,3 +64,8 @@ zerobus_debezium.workspace_server.errors: Debezium's last error lines | log [x] 
 zerobus_debezium.workspace_server.stop_reason: why the producer's loop stops now, or nothing | times, state, exit code, stop file, idle, settings -> reason
 zerobus_debezium.workspace_server.Files: files kept on local disk with their copy in the Volume, restored at the start and copied when they change | pairs [x] -> -
 zerobus_debezium.workspace_server.run: Debezium Server for one producer inside the workspace until a stop trigger, its status in the Volume | widgets, session, secrets [x] -> why, rows
+zerobus_debezium.compare_routes.tpcc_workload: CockroachDB's TPC-C transactions on a slot's tpcc database for a while, item touched first | slot, admin login, duration, rate [x] -> -
+zerobus_debezium.compare_routes.digests: each table's rows and digest in the source through a UC connection and in each route's silver | warehouse, connection, database, schema, catalog, tables, silver schemas [x] -> rows
+zerobus_debezium.compare_routes.rate: a change log's events, how fast they were sent, and how long after the source's last commit the last went | warehouse, log [x] -> events, rate, drain
+zerobus_debezium.compare_routes.table: the comparison as markdown, each table's source and routes, and whether they match | rows, routes -> markdown
+zerobus_debezium.compare_routes.main: both routes side by side on one source, the workload once they stream, then the comparison | argv [x] -> exit code
