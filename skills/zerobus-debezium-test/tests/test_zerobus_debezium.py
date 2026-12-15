@@ -78,8 +78,10 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl"), "jdbc")
         with self.assertRaisesRegex(ValueError, "change-source-package"):
             engines.snapshot_method("db2")
-        with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, vm's
-            engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
+        # CockroachDB's default (the export, vm's) isn't one the workspace takes: remote_query instead
+        self.assertEqual(engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl"), "remote_query")
+        with self.assertRaisesRegex(ValueError, "volume"):
+            engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl", "files")
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
         for name in ("postgres", "mysql", "sqlserver", "oracle"):   # jdbc beside their default, qbc
             self.assertEqual(engines.snapshot_method(name, "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")

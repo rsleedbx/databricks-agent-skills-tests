@@ -18,14 +18,14 @@ SKILLS = os.path.join(HERE, "..", "..", "..")
 for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages, when not installed
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
-from lfc_change_source import SNAPSHOTS, debezium, pipeline  # noqa: E402
+from lfc_change_source import SNAPSHOTS, debezium, intake, pipeline  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_log_silver import dashboard, flowthrough  # noqa: E402
 from lfc_rest import uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_source_contract import federation, jdbc  # noqa: E402
 
-from zerobus_debezium import destination, snaps  # noqa: E402
+from zerobus_debezium import destination, remote_schema, snaps  # noqa: E402
 
 
 def destinations(wh, log: str, prefix: str, tables: list) -> dict:
@@ -60,9 +60,12 @@ def snapshot(api, wh, engine: str, how: str, conn: str, catalog: str, snap_schem
              tables: dict, keys: dict, jdbc_notebook: str = "", change_source_package: str | None = None) -> dict:
     """Each table's snapshot by the method `how` (engines.snapshot_method) through the UC connection conn, into
     catalog.snap_schema. tables: {table: (database, schema, source table)}; keys: {table: [columns]}. qbc: one
-    query-based pipeline (pipeline_name) for all of them, from scratch; jdbc: one job (jdbc_notebook). The method's
+    query-based pipeline (pipeline_name) for all of them, from scratch; jdbc: one job (jdbc_notebook); remote_query:
+    each table read on the warehouse, typed by its columns through the connection (remote_schema). The method's
     result ("state", "seconds", "error", ...) with "how", "tables" ({table: snapshot table}) and "link"."""
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(catalog, snap_schema)}")
+    if how == "remote_query":
+        return remote_snapshot(wh, engine, conn, catalog, snap_schema, tables)
     if how == "qbc":
         q = SNAPSHOTS["qbc"]
         names = {t: q.source_names(engine, *src) for t, src in tables.items()}
@@ -78,6 +81,37 @@ def snapshot(api, wh, engine: str, how: str, conn: str, catalog: str, snap_schem
         return {"how": how, **got, "link": got.get("url"),
                 "tables": {t: j.snapshot_table(catalog, snap_schema, s) for t, s in src.items()}}
     raise ValueError(f"{engine}: snapshot method {how}: not one the workspace takes")
+
+
+def source_name(engine: str, schema: str, table: str) -> str:
+    """A source table as its own SQL names it, quoted (MySQL's backticks, the others' double quotes)."""
+    if engine == "mysql":
+        return f"`{schema}`.`{table}`"
+    return '"' + schema.replace('"', '""') + '"."' + table.replace('"', '""') + '"'
+
+
+def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, tables: dict) -> dict:
+    """--snap remote_query: each table's rows read once through conn on the warehouse (intake.remote_query) into
+    catalog.snap_schema.`table`, typed by the source's columns (remote_schema.columns). A replay read: no position of
+    its own. Its result as snapshot() gives it, with "columns" ({table: columns}) and "rows" ({table: count})."""
+    import time
+    t0 = time.time()
+    by_src: dict = {}
+    for t, (database, schema, src) in tables.items():
+        by_src.setdefault((database, schema), {})[src] = t
+    out, cols, rows = {}, {}, {}
+    for (database, schema), names in by_src.items():
+        got = remote_schema.columns(wh, engine, conn, database, schema, tables=set(names))
+        for src, t in names.items():
+            if src not in got:
+                raise RuntimeError(f"{database}.{schema}.{src}: no columns through {conn}")
+            target = destination.q(catalog, snap_schema, t)
+            typed = [{"name": c["name"], "type": remote_schema.STORED.get(c["type"], c["type"])} for c in got[src]]
+            r = intake.remote_query(wh, conn, database, source_name(engine, schema, src), target, typed,
+                                    option="service_name" if engine == "oracle" else "database")
+            out[t], cols[t], rows[t] = destination.q(catalog, snap_schema, t), got[src], r["rows"]
+    return {"how": "remote_query", "state": "COMPLETED", "seconds": round(time.time() - t0, 1), "link": None,
+            "tables": out, "columns": cols, "rows": rows}
 
 
 def cdc_source(e, log: str, prefix: str, table: str, dest: str, keys: list, columns: dict,
@@ -106,15 +140,18 @@ def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str
 
 def producer_params(engine: str, package: str, catalog: str, schema: str, volume: str, login: dict, db_name: str,
                     scope: str, pw_key: str, zb_client_id: str, slot_name: str, publication: str,
-                    max_runtime_sec: int, db_schema: str | None = None, tables: str | None = None) -> dict:
+                    max_runtime_sec: int, db_schema: str | None = None, tables: str | None = None,
+                    conn_options: str | None = None) -> dict:
     """The widgets of notebooks/debezium-server-zerobus.py for one producer (no secret: scope/key names). login:
-    {"host", "port", "user"}; db_schema and tables only when given (the notebook's defaults otherwise)."""
+    {"host", "port", "user"}; db_schema, tables and conn_options (JSON: the connector's extra settings, CockroachDB's
+    {"diff": true} for before images) only when given (the notebook's defaults otherwise)."""
     out = {"engine": engine, "package": package, "catalog": catalog, "schema": schema, "volume": volume,
            "db_host": login["host"], "db_port": str(login["port"]), "db_user": login["user"], "db_name": db_name,
            "secret_scope": scope, "secret_key": pw_key, "zb_client_id": zb_client_id,
            "zb_secret_key": "zb-client-secret", "slot_name": slot_name, "publication_name": publication,
            "idle_timeout_sec": "", "max_runtime_sec": str(max_runtime_sec)}
-    out.update({k: v for k, v in (("db_schema", db_schema), ("tables", tables)) if v is not None})
+    out.update({k: v for k, v in (("db_schema", db_schema), ("tables", tables), ("conn_options", conn_options))
+                if v is not None})
     return out
 
 

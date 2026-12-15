@@ -47,6 +47,7 @@ dbutils.widgets.text("zb_secret_key", "<oauth-secret-key>")
 dbutils.widgets.text("zb_endpoint", "")   # empty: https://<workspace id>.zerobus.<region>.<cloud domain>
 dbutils.widgets.text("tables", "")   # table.include.list (schema.table, ...); empty: the skill's test table
 dbutils.widgets.text("db_schema", "")   # Oracle: the tables' schema (schema.include.list); empty: the test's
+dbutils.widgets.text("conn_options", "")   # JSON: the connector's extra settings (CockroachDB: {"diff": true})
 dbutils.widgets.text("slot_name", "dbz_slot")              # PostgreSQL
 dbutils.widgets.text("publication_name", "dbz_publication")  # PostgreSQL
 dbutils.widgets.text("heartbeat_ms", "10000")   # keeps the source's confirmed position moving while it's quiet
@@ -59,7 +60,7 @@ dbutils.widgets.text("start_timeout_sec", "600")   # not streaming by then: stop
 W = {k: dbutils.widgets.get(k) for k in [
     "name", "engine", "package", "archive", "catalog", "schema", "volume", "log_table", "db_host", "db_port", "db_name",
     "db_user", "secret_scope", "secret_key", "zb_client_id", "zb_secret_key", "zb_endpoint", "tables", "db_schema",
-    "slot_name",
+    "conn_options", "slot_name",
     "publication_name", "heartbeat_ms", "debezium_version", "java_major", "idle_timeout_sec", "max_runtime_sec",
     "start_timeout_sec"]}
 if not W["catalog"]:
@@ -202,6 +203,8 @@ if W["db_name"]:
     conn["service" if W["engine"] == "oracle" else "database"] = W["db_name"]
 if W["db_schema"]:
     conn["owner"] = W["db_schema"]
+if W["conn_options"]:
+    conn.update(json.loads(W["conn_options"]))
 # the schema history on local disk (Debezium appends to it, which a Volume refuses: "Illegal seek"), restored from the
 # Volume's copy and copied back whenever it changes (sync_history)
 HIST, HIST_VOL = f"{RUN}/schema-history.dat", f"{FOLDER}/schema-history.dat"

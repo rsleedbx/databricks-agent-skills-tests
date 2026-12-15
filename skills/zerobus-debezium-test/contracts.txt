@@ -27,5 +27,19 @@ zerobus_debezium.workspace.fresh_schema: a silver schema made again, empty, for 
 zerobus_debezium.workspace.silver_step: one FlowThrough round with routing's policy for the engine and snapshot method | warehouse, schema, CDC layers, position, engine, snapshot method, log [x] -> round result
 zerobus_debezium.workspace.producer_params: the in-workspace Debezium Server notebook's settings for one producer, secrets by scope and key only | engine, package, catalog, schema, login, scope, principal -> settings
 zerobus_debezium.workspace.cleanup: what one producer made removed, each step on its own (dashboards, snapshot pipelines, Volume folders, secrets, connections, then schemas) | catalog, user, schemas, names [x] -> what failed
-zerobus_debezium.run_in_ws.names_of: what an in-workspace producer's objects are called, from its engine and slot name, so a cleanup finds them | settings, catalog, snapshot method -> names
-zerobus_debezium.run_in_ws.cleanup: removes what an in-workspace producer made; the change log and its connection stay | settings, catalog, snapshot method [x] -> exit code
+zerobus_debezium.workspace.source_name: a source table as its own SQL names it, quoted | engine, schema, table -> quoted name
+zerobus_debezium.workspace.remote_snapshot: each table's rows read once through a UC connection on the warehouse, typed by the source's columns | engine, connection, catalog, schema, tables [x] -> state, snapshot tables, rows
+zerobus_debezium.remote_schema.rows: the schema query's rows for an engine through a UC connection | warehouse, engine, connection, database, schema [x] -> rows
+zerobus_debezium.remote_schema.columns: each table's columns in order with their Databricks types, primary key and literal defaults | warehouse, engine, connection, database, schema [x] -> {table: columns}
+zerobus_debezium.remote_schema.keys: each table's primary key columns | {table: columns} -> {table: key}
+zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
+zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason
+zerobus_debezium.route.positions: each table's newest event position in the change log, the snapshot's position | warehouse, log, engine, destinations [x] -> {table: position}
+zerobus_debezium.route.check: each silver table against the snapshot and the change log up to a position | warehouse, silver schema, CDC layers, snapshot tables, position [x] -> {table: (extra, missing)}
+zerobus_debezium.route.Route: one producer's run whichever host runs Debezium: settings checked, workspace signed in, the names of what it makes | settings, kind, entry point [x] -> route
+zerobus_debezium.route.Route.prepare: the connection checked, the warehouse, each table's key, the source's login and capture | route [x] -> login
+zerobus_debezium.route.Route.rounds: once the producer streams: changes landed, the snapshot, the CDC layer, the silver rounds | route, producer [x] -> claims
+zerobus_debezium.route.Route.cleanup: the workspace's side of what one producer made removed | route, folders, secrets [x] -> exit code
+zerobus_debezium.run_in_ws.main: Debezium Server in a workspace notebook into the change log, then the route's rounds | argv [x] -> exit code
+zerobus_debezium.run_in_vm.host_of: the source's address as a container on the host sees it | settings -> address
+zerobus_debezium.run_in_vm.main: Debezium Server in a container on a host over ssh into the change log, then the route's rounds | argv [x] -> exit code

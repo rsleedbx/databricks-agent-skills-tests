@@ -1,0 +1,127 @@
+"""remote_schema: a source's columns through a Unity Catalog connection (remote_query on the SQL warehouse): each
+table's columns in order, their Databricks types, the primary key and literal defaults. The route reads them to type
+a snapshot and to find each table's key; the test harness (vm) writes them as statschema's schema.yaml.
+
+    cols = remote_schema.columns(wh, "cockroachdb", "my-conn", "tpcc", "public")
+    # {"orders": [{"name": "o_id", "type": "INT", "pk": True, "default": ""}, ...], ...}
+"""
+from __future__ import annotations
+
+CONN_TYPE = {"mysql": "MYSQL", "sqlserver": "SQLSERVER", "oracle": "ORACLE"}   # the UC connection's type, else POSTGRESQL
+# the schema query's filter and data_type per engine: CockroachDB's hidden rowid; SQL Server's CDC table in dbo, and
+# its type names as PostgreSQL's (FETCH's CASE)
+HIDDEN = {"cockroachdb": " AND c.is_hidden = 'NO'", "sqlserver": " AND c.table_name <> 'systranschemas'"}
+DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal' THEN 'numeric' WHEN 'bit' THEN "
+                      "'boolean' WHEN 'float' THEN 'double precision' WHEN 'datetime2' THEN "
+                      "'timestamp without time zone' WHEN 'datetime' THEN 'timestamp without time zone' WHEN "
+                      "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
+                      "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
+# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale); anything else STRING), as the
+# schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
+PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boolean": "BOOLEAN", "double precision": "DOUBLE",
+            "real": "FLOAT", "date": "DATE", "timestamp without time zone": "TIMESTAMP_NTZ",
+            "timestamp with time zone": "TIMESTAMP", "time without time zone": "TIME", "time with time zone": "TIMETZ",
+            "character": "CHAR"}
+# a column default kept only when it's a literal (quoted, or a number), its cast cut off
+LITERAL_DEFAULT = (r"^-?[0-9.]+(:::?[A-Za-z ]+)?$", r":::?[A-Za-z ]+$")
+# a source's columns from its information_schema: table, ordinal, column, data_type, precision, scale, 1 in the key,
+# default (run through the UC connection, or on the host with SCHEMA_VIA=volume)
+FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, c.numeric_precision,
+              c.numeric_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, c.column_default
+       FROM information_schema.columns c
+       LEFT JOIN information_schema.table_constraints tc
+         ON tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
+       LEFT JOIN information_schema.key_column_usage k
+         ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+        AND k.column_name = c.column_name
+       WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}"""
+# a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
+FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_type "
+         + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
+         + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END, in_pk,"
+         + f"\n       COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
+         + f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')"
+         + "\n     FROM remote_query('{conn}', database => '{db}', query => \"\n       " + FETCH_INNER
+         + "\")\n     ORDER BY 1, 2")
+# SQL Server's DATETIME, DATETIME2 and TIME digits of fraction (information_schema has them, the type names don't):
+# Debezium sends 0 to 3 as milliseconds, 4 to 6 as microseconds, 7 as nanoseconds
+FETCH_MSSQL_PRECISION = """SELECT table_name, column_name, datetime_precision FROM remote_query('{conn}', database => '{db}',
+       query => "SELECT table_name AS table_name, column_name AS column_name, datetime_precision AS datetime_precision
+       FROM information_schema.columns WHERE table_schema = '{schema}' AND data_type IN ('datetime', 'datetime2', 'time')")"""
+FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
+       CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'int' THEN 'INT' WHEN 'mediumint' THEN 'INT'
+         WHEN 'smallint' THEN 'SMALLINT' WHEN 'tinyint' THEN IF(column_type = 'tinyint(1)', 'BOOLEAN', 'SMALLINT')
+         WHEN 'decimal' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')')
+         WHEN 'double' THEN 'DOUBLE' WHEN 'float' THEN 'FLOAT' WHEN 'date' THEN 'DATE'
+         WHEN 'datetime' THEN 'TIMESTAMP_NTZ' WHEN 'timestamp' THEN 'TIMESTAMP' WHEN 'time' THEN 'TIME'
+         WHEN 'char' THEN 'CHAR' WHEN 'binary' THEN 'BINARY' WHEN 'varbinary' THEN 'BINARY' WHEN 'blob' THEN 'BINARY'
+         ELSE 'STRING' END, in_pk, COALESCE(dflt, ''), IF(data_type = 'datetime', datetime_precision, NULL)
+     FROM remote_query('{conn}', database => '{db}', query => "
+       SELECT table_name AS table_name, ordinal_position AS ordinal_position, column_name AS column_name,
+              data_type AS data_type, column_type AS column_type, numeric_precision AS numeric_precision,
+              numeric_scale AS numeric_scale, datetime_precision AS datetime_precision,
+              IF(column_key = 'PRI', 1, 0) AS in_pk,
+              CASE WHEN column_default IS NULL OR extra LIKE '%DEFAULT_GENERATED%' THEN NULL
+                   WHEN data_type IN ('bigint', 'int', 'mediumint', 'smallint', 'tinyint', 'decimal', 'double', 'float')
+                   THEN column_default ELSE CONCAT(CHAR(39), REPLACE(column_default, CHAR(39), CONCAT(CHAR(39),
+                   CHAR(39))), CHAR(39)) END AS dflt
+       FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name <> 'audit'")
+     ORDER BY 1, 2"""
+# Oracle's, through an ORACLE connection on the PDB: the same columns from all_tab_columns (an INT is NUMBER with no
+# precision; DATE, TIMESTAMP(0) and TIME aren't told apart from a timestamp here). Its numbers arrive as
+# DECIMAL(38,10), so each is cast to INT before it becomes text. Last, a DATE's or TIMESTAMP's digits of fraction as
+# Debezium sends it: a DATE as epoch milliseconds (3), a TIMESTAMP(p) by p (data_scale)
+ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
+       CASE WHEN data_type = 'NUMBER' AND data_precision IS NULL AND data_scale = 0 THEN 'BIGINT'
+         WHEN data_type = 'NUMBER' AND data_precision IS NULL THEN 'DECIMAL(38,10)'
+         WHEN data_type = 'NUMBER' AND data_scale = 0 AND data_precision <= 9 THEN 'INT'
+         WHEN data_type = 'NUMBER' AND data_scale = 0 AND data_precision <= 18 THEN 'BIGINT'
+         WHEN data_type = 'NUMBER'
+           THEN CONCAT('DECIMAL(', CAST(data_precision AS INT), ',', CAST(data_scale AS INT), ')')
+         WHEN data_type IN ('FLOAT', 'BINARY_DOUBLE') THEN 'DOUBLE' WHEN data_type = 'BINARY_FLOAT' THEN 'FLOAT'
+         WHEN data_type LIKE 'TIMESTAMP%WITH%' THEN 'TIMESTAMP'
+         WHEN data_type = 'DATE' OR data_type LIKE 'TIMESTAMP%' THEN 'TIMESTAMP_NTZ'
+         WHEN data_type IN ('RAW', 'BLOB') THEN 'BINARY' ELSE 'STRING' END, CAST(in_pk AS INT), '',
+       CASE WHEN data_type = 'DATE' THEN 3 WHEN data_type LIKE 'TIMESTAMP%' THEN CAST(data_scale AS INT) END
+     FROM remote_query('{conn}', service_name => '{pdb}', query => "
+       SELECT c.table_name, c.column_id AS ordinal_position, c.column_name, c.data_type, c.data_precision,
+              c.data_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk
+       FROM all_tab_columns c
+       LEFT JOIN (SELECT cc.table_name, cc.column_name FROM all_constraints p JOIN all_cons_columns cc
+                    ON cc.owner = p.owner AND cc.constraint_name = p.constraint_name
+                  WHERE p.owner = '{schema}' AND p.constraint_type = 'P') k
+         ON k.table_name = c.table_name AND k.column_name = c.column_name
+       WHERE c.owner = '{schema}' AND SUBSTR(c.table_name, 1, 4) <> 'LFC_'
+         AND c.table_name IN (SELECT table_name FROM all_tables WHERE owner = '{schema}')")
+     ORDER BY 1, 2"""
+
+# a schema type the warehouse stores as another: CHAR as STRING (compared without its padding), a time of day as its
+# HH:mm:ss.SSSSSS text (the SQL warehouse has no TIME type)
+STORED = {"CHAR": "STRING", "TIME": "STRING", "TIMETZ": "STRING"}
+
+
+def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") -> list:
+    """The schema query's rows for the engine (table, ordinal, column, Databricks type, 1 in the key, a literal
+    default[, a timestamp's digits of fraction]) through the UC connection conn."""
+    if engine == "oracle":
+        q = ORACLE_FETCH.format(conn=conn, pdb=pdb or database, schema=schema)
+    elif engine == "mysql":
+        q = FETCH_MYSQL.format(conn=conn, db=database, schema=schema)
+    else:
+        q = FETCH.format(conn=conn, db=database, schema=schema, hidden=HIDDEN.get(engine, ""),
+                         dtype=DTYPE.get(engine, "c.data_type"))
+    return [tuple(r) for r in wh.sql(q).collect()]
+
+
+def columns(wh, engine: str, conn: str, database: str, schema: str, tables=None, pdb: str = "") -> dict:
+    """{table: [{"name", "type", "pk", "default"}, in order]}: the tables named (default: every table)."""
+    out: dict = {}
+    for r in rows(wh, engine, conn, database, schema, pdb):
+        if tables is None or r[0] in tables:
+            out.setdefault(r[0], []).append({"name": r[2], "type": r[3], "pk": bool(int(r[4] or 0)), "default": r[5] or ""})
+    return out
+
+
+def keys(cols: dict) -> dict:
+    """{table: [its primary key's columns]}; a keyless table's list is empty."""
+    return {t: [c["name"] for c in cs if c["pk"]] for t, cs in cols.items()}

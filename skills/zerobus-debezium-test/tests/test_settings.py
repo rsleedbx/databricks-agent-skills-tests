@@ -125,8 +125,8 @@ class OneRuleSet(unittest.TestCase):
         self.assertEqual({e: snaps.default_snap("vm", e) for e in ("cockroachdb", "mysql", "db2", "informix")},
                          {"cockroachdb": "files", "mysql": "remote_query", "db2": "files", "informix": "files"})
         self.assertEqual([snaps.default_snap("workspace", e) for e in ("postgres", "db2", "cockroachdb")],
-                         ["qbc", "jdbc", "files"])   # the registry's default: qbc, else jdbc, else volume (files)
-        self.assertIn("workspace takes qbc, jdbc", snaps.refused("workspace", "files", "cockroachdb"))
+                         ["qbc", "jdbc", "remote_query"])   # the registry's default, else remote_query where wired
+        self.assertIn("workspace takes qbc, jdbc, remote_query", snaps.refused("workspace", "files", "cockroachdb"))
 
     def test_one_policy_builder_names_the_registry_method(self):
         p = snaps.policy("cockroachdb", "files", "`c`.`s`.`cdc_log`", history="all")

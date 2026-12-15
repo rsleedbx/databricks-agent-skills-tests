@@ -35,7 +35,9 @@ WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb
          # jdbc: qbc's positions (run: none, the snapshot read after the capture landed a change; stream: the log's
          # newest event, read just before it), not the source's (intake.POSITION_NOW). Not Informix: jdbc.url has no
          # form for it, and its rounds run through stream on existing tables, not tried with jdbc
-         "workspace": {"qbc": ALL, "jdbc": tuple(e for e in ALL if e != "informix")}}
+         "workspace": {"qbc": ALL, "jdbc": tuple(e for e in ALL if e != "informix"),
+                       # remote_query: on the warehouse through the route's UC connection (workspace.snapshot)
+                       "remote_query": tuple(e for e in ALL if e not in ("informix", "db2"))}}
 
 
 def refused(entry: str, snap: str, engine: str) -> str:
@@ -57,9 +59,11 @@ def refused(entry: str, snap: str, engine: str) -> str:
 def default_snap(entry: str, engine: str) -> str:
     """The --snap an entry point takes for `engine` when none is given. vm: remote_query where it's wired (no file
     leaves the source; before images give history its version at T), else files (CockroachDB's EXPORT as of T, the
-    export of an engine no UC connection reads); workspace: the registry's default (qbc, else jdbc)."""
+    export of an engine no UC connection reads); workspace: the registry's default (qbc, else jdbc), else
+    remote_query where the default isn't one the workspace takes (CockroachDB's files)."""
     if entry == "workspace":
-        return {m: n for n, m in SNAP_METHOD.items()}[registry.default(engine)]
+        d = {m: n for n, m in SNAP_METHOD.items()}[registry.default(engine)]
+        return "remote_query" if refused(entry, d, engine) and not refused(entry, "remote_query", engine) else d
     return "remote_query" if engine != "cockroachdb" and not refused("vm", "remote_query", engine) else "files"
 
 

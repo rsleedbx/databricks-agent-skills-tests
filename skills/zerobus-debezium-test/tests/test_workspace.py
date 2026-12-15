@@ -12,7 +12,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from zerobus_debezium import engines, run_in_ws, workspace  # noqa: E402
+from zerobus_debezium import engines, route, run_in_vm, workspace  # noqa: E402
 
 
 class Wh:
@@ -105,17 +105,44 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(len(failed), 1)
         self.assertIn("pipeline x-snapshot", failed[0])
 
-    def test_run_in_ws_cleanup_finds_the_producer_by_its_names(self):
+    def test_route_cleanup_finds_the_producer_by_its_names(self):
         got = {}
         api = types.SimpleNamespace(me=lambda: {"userName": "me@x"})
-        a = types.SimpleNamespace(engine="postgres", slot_name="pg-a", schema="s", volume="debezium", scope="sc")
-        with mock.patch.object(workspace, "cleanup", lambda *x, **k: got.update(args=x, kw=k) or []):
-            self.assertEqual(run_in_ws.cleanup(api, a, "c", "qbc"), 0)
+        a = types.SimpleNamespace(engine="postgres", slot_name="pg-a", schema="s", volume="debezium", cleanup=True,
+                                  observe=0, rounds=2, change_source_package=None, snap=None, profile="p", catalog="c")
+        with mock.patch.object(route.Rest, "connect", lambda p: api), \
+                mock.patch.object(route, "target_catalog", lambda api, c: c), \
+                mock.patch.object(workspace, "cleanup", lambda *x, **k: got.update(args=x, kw=k) or []):
+            r = route.Route(a, "dbz", "run_in_ws")
+            self.assertEqual(r.cleanup(folders=[r.names["folder"]], secrets=[("sc", r.names["pw_key"])]), 0)
         self.assertEqual(got["args"][1:], ("c", "me@x", ["s_silver_dbz_pg_a", "s_snap_dbz_pg_a"]))
         self.assertEqual(got["kw"], {"pipelines": ["dbz-postgres-pg-a-snapshot"],
                                      "folders": ["/Volumes/c/s/debezium/dbz-postgres-pg-a"],
                                      "secrets": [("sc", "pg-a-dbz-password")]})
+        with mock.patch.object(route.Rest, "connect", lambda p: api), mock.patch.object(route, "target_catalog", lambda api, c: c):
+            vm = route.Route(a, "dbzvm", "run_in_vm").names   # the other route's producer: its own names
+        self.assertEqual((vm["silver"], vm["name"]), ("s_silver_dbzvm_pg_a", "dbzvm-postgres-pg-a"))
 
+    def test_a_source_on_the_host_is_reached_from_its_container(self):
+        a = types.SimpleNamespace(dbz_db_host=None, host=None, slot_host="203.0.113.10", vm_ip="203.0.113.10")
+        self.assertEqual(run_in_vm.host_of(a), "host.containers.internal")
+        self.assertEqual(run_in_vm.host_of(types.SimpleNamespace(**{**vars(a), "vm_ip": "198.51.100.1"})), "203.0.113.10")
+
+
+class RemoteSnapshot(unittest.TestCase):
+    def test_each_table_typed_by_its_columns_char_as_string(self):
+        calls = []
+        cols = {"order": [{"name": "o_id", "type": "INT", "pk": True, "default": ""},
+                          {"name": "o_c", "type": "CHAR", "pk": False, "default": ""}]}
+        with mock.patch.object(workspace.remote_schema, "columns", lambda *x, **k: cols), \
+                mock.patch.object(workspace.intake, "remote_query",
+                                  lambda wh, conn, db, src, target, typed, option: calls.append((db, src, target, typed, option)) or {"rows": 3}):
+            got = workspace.snapshot(API, Wh(), "cockroachdb", "remote_query", "conn", "c", "s_snap", "unused",
+                                     {"order": ("tpcc", "public", "order")}, {})
+        self.assertEqual(calls, [("tpcc", '"public"."order"', "`c`.`s_snap`.`order`",
+                                  [{"name": "o_id", "type": "INT"}, {"name": "o_c", "type": "STRING"}], "database")])
+        self.assertEqual((got["how"], got["tables"], got["rows"]), ("remote_query", {"order": "`c`.`s_snap`.`order`"}, {"order": 3}))
+        self.assertEqual(workspace.remote_schema.keys(cols), {"order": ["o_id"]})
 
 if __name__ == "__main__":
     unittest.main()
