@@ -2,7 +2,7 @@
 one copy of the skills folder, each on its own port, and what each one's result file says.
 
     rs = runs.Runs(results_dir)
-    rs.start("crdb", ["--profile", p, "--catalog", c, "--vm-ip", ip], port=30040)
+    rs.start("crdb", ["--profile", p, "--vm-ip", ip], port=30040)
     rs.wait()   # each run: rs.done[name] = Result(...)
 
 A run is a child process (its own signal handlers, its own cleanup on SIGINT/SIGTERM, its stdout in <name>.log),
@@ -62,12 +62,17 @@ def parser(prog: str, doc: str) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=f"python -m zerobus_debezium.{prog}", description=doc.split("\n\n")[0],
                                  allow_abbrev=False)
     ap.add_argument("--profile", required=True)
-    ap.add_argument("--catalog", required=True)
+    ap.add_argument("--catalog", default=None, help="default: the workspace's (lfc_rest.target_catalog)")
     ap.add_argument("--vm-ip", default=None)
     ap.add_argument("--lima", default=None)
     ap.add_argument("--vm-user", default=settings.Settings.vm_user)
     ap.add_argument("--ssh-key", default=settings.Settings.ssh_key)
     return ap
+
+
+def workspace_argv(a) -> list[str]:
+    """The workspace flags for vm.py (and sweep) from a caller's parsed flags: --catalog only when given."""
+    return ["--profile", a.profile, *(["--catalog", a.catalog] if a.catalog else [])]
 
 
 def host_argv(a) -> list[str]:

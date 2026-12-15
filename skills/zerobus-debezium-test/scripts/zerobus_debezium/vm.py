@@ -25,7 +25,7 @@ information_schema read on the host (host_reads), mapped as the connection's que
 the volume's _schema/. --sp-client-id with --sp-secret-file: someone else's service principal (its secret from the
 file to the host, as the run's own; the principal kept at the end).
 
-    python -m zerobus_debezium.vm --profile <p> --catalog <c> --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
+    python -m zerobus_debezium.vm --profile <p> [--catalog <c>] --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge|pipeline \\
         [--rounds 0|3|5] [--phase 1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
         [--dbz-shards K] [--pipes K --split] [--placement placements/<file>.yaml] \\
@@ -137,7 +137,7 @@ from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
-from lfc_rest import Rest, uc  # noqa: E402
+from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
@@ -2284,9 +2284,14 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
         print("vm: --profile (the workspace's Databricks CLI profile)", file=sys.stderr)
         return 2
     api = Rest.connect(s.profile)
+    try:
+        catalog = target_catalog(api, s.catalog or None)
+    except ValueError as x:
+        print(f"vm: {x}", file=sys.stderr)
+        return 2
     me = api.me()["userName"]
     import dataclasses
-    s = dataclasses.replace(s, prefix=s.prefix or names.prefix_of(me), keep=s.keep and epoch is None)
+    s = dataclasses.replace(s, catalog=catalog, prefix=s.prefix or names.prefix_of(me), keep=s.keep and epoch is None)
     wh = Warehouse(s.warehouse, api) if s.warehouse else Warehouse.pick(api)
     n = names.of(s.prefix, s.engine, s.model, epoch or int(time.time()))
     work = tempfile.mkdtemp(prefix="dbz-vm-")

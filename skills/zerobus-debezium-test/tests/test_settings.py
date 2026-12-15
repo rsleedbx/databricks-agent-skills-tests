@@ -46,6 +46,11 @@ class Defaults(unittest.TestCase):
         self.assertFalse(parse("--no-plan-change").plan_change)
 
 
+    def test_the_catalog_is_optional(self):   # "": vm.main uses the workspace's default (lfc_rest.target_catalog)
+        self.assertEqual(settings.parse(["--vm-ip", "203.0.113.10"]).catalog, "")
+        self.assertEqual(parse().catalog, "c")
+
+
 class Refusals(unittest.TestCase):
     def test_dropped_modes_are_named(self):
         for flag, value in (("--bronze", "per-table"), ("--bronze", "fanout"),

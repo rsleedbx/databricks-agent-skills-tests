@@ -1,7 +1,7 @@
 """run_all: the repeatable test. Runs the committed skills, unchanged, through python -m zerobus_debezium.vm, and
 records which commit passed.
 
-    python -m zerobus_debezium.run_all --profile <p> --catalog <c> --vm-ip <vm> [--sources "crdb yb"] [--port 30040]
+    python -m zerobus_debezium.run_all --profile <p> [--catalog <c>] --vm-ip <vm> [--sources "crdb yb"] [--port 30040]
         [--sweep] [--allow-dirty] [--no-record] [--results <dir>] [<vm.py flags for every run>]
 
 1. Pre-flight: the skill folders it uses have no uncommitted changes (--allow-dirty runs anyway, marked in the
@@ -71,7 +71,7 @@ def preflight(a: argparse.Namespace, results: str) -> tuple[str, str]:
         if sh([py, f"{pod}/ensure-lima-podman.py", a.lima], f"{results}/lima.txt"):
             raise SystemExit(f"the Lima VM isn't ready: {results}/lima.txt")
         return f"limactl shell {a.lima} --", f"Laptop, Lima `{a.lima}`, no cloud storage"
-    go = source.vm_run(settings.Settings(catalog=a.catalog, vm_ip=a.vm_ip, vm_user=a.vm_user, ssh_key=a.ssh_key))
+    go = source.vm_run(settings.Settings(catalog=a.catalog or "", vm_ip=a.vm_ip, vm_user=a.vm_user, ssh_key=a.ssh_key))
     try:
         go("true")
     except (RuntimeError, OSError):
@@ -95,7 +95,7 @@ def summary(a, rest, commit, dirty, check_rc, check_txt, done, links) -> str:
     out = [f"# Zerobus CDC test, {time.strftime('%Y-%m-%d', time.gmtime())}", "",
            f"- Settings for every run: `{' '.join(rest) or '(the defaults)'}`",
            f"- Commit: `{commit}`{' (with uncommitted changes)' if dirty else ''} of the tests repo; profile "
-           f"`{a.profile}`, catalog `{a.catalog}`, {f'Lima `{a.lima}`' if a.lima else f'VM `{a.vm_ip}`'}",
+           f"`{a.profile}`, catalog `{a.catalog or 'the workspace default'}`, {f'Lima `{a.lima}`' if a.lima else f'VM `{a.vm_ip}`'}",
            f"- Workspace check: {'PASS' if check_rc == 0 else 'FAIL'} ({check_txt.count(chr(10) + 'PASS')} passed, "
            f"{check_txt.count(chr(10) + 'FAIL')} failed)", "",
            "| Source | Claims passed | Claims failed | Run | Exit |", "|---|---|---|---|---|"]
@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LINK {w}: {u}")
     host = runs.host_argv(a)
     if a.sweep:
-        sweep.main(["--profile", a.profile, "--catalog", a.catalog, *host, "--apply"])
+        sweep.main([*runs.workspace_argv(a), *host, "--apply"])
     print(f"commit {commit}{' with uncommitted changes' if dirty else ''}; results in {results}")
     check_rc = sh([sys.executable, os.path.join(runs.REPO, "skills/zerobus-workspace-setup/scripts/check.py"),
                    "--profile", a.profile, "--interfaces", "grpc", "--from", frm], f"{results}/check.txt")
@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for e in engines:
             k = names.SHORT[e]
-            rs.start(k, ["--profile", a.profile, "--catalog", a.catalog, *host, "--engine", e, *rest,
+            rs.start(k, [*runs.workspace_argv(a), *host, "--engine", e, *rest,
                          *runs.route(e, rest)], next(port))
             time.sleep(5)
         rs.wait()

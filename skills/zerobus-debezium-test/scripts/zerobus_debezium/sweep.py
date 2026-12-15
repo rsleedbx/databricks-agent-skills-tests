@@ -1,6 +1,6 @@
 """sweep: remove what the test's runs left behind, found by name (names.patterns: each name holds its run's epoch).
 
-    python -m zerobus_debezium.sweep --profile <p> --catalog <c> [--vm-ip <vm> | --lima <instance>] [--apply]
+    python -m zerobus_debezium.sweep --profile <p> [--catalog <c>] [--vm-ip <vm> | --lima <instance>] [--apply]
         [--min-age 7200] [--keep-runs "<epoch> ..."] [--only-runs "<epoch> ..."]
 
 A run cleans up when it exits; a run that's killed, or kept with --keep, leaves its objects:
@@ -30,7 +30,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing
 
 from lfc_change_source import jobs, pipeline  # noqa: E402
 from lfc_log_silver import dashboard  # noqa: E402
-from lfc_rest import Rest, uc  # noqa: E402
+from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 
 from zerobus_debezium import destination, names, runs, settings, source  # noqa: E402
@@ -67,7 +67,7 @@ def host(a: argparse.Namespace):
     """go(cmd) on the runs' host, or None without --vm-ip or --lima."""
     if not (a.vm_ip or a.lima):
         return None
-    return source.vm_run(settings.Settings(catalog=a.catalog, vm_ip=a.vm_ip, lima=a.lima, vm_user=a.vm_user,
+    return source.vm_run(settings.Settings(catalog=a.catalog or "", vm_ip=a.vm_ip, lima=a.lima, vm_user=a.vm_user,
                                            ssh_key=a.ssh_key))
 
 
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None, api=None) -> int:
     go = host(a)
     if go:
         sweep_host(sw, go, pat, a.podman)
-    sweep_workspace(sw, api, pat, prefix, me, a.catalog)
+    sweep_workspace(sw, api, pat, prefix, me, target_catalog(api, a.catalog))
     if sw.n == 0:
         print(f"nothing to sweep (runs younger than {a.min_age}s and --keep-runs are left)")
     elif not a.apply:
