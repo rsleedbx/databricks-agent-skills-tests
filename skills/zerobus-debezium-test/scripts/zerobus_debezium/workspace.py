@@ -195,10 +195,14 @@ def cleanup(api, catalog: str, me: str, schemas: list, pipelines: list = (), fol
                for s, k in secrets),
              *((f"connection {c}", lambda c=c: uc.delete_connection(api, c)) for c in connections),
              *((f"schema {catalog}.{s}", lambda s=s: uc.delete_schema(api, f"{catalog}.{s}")) for s in schemas)]
+    from lfc_rest import not_found
     for what, fn in steps:
         try:
             fn()
             print(f"cleanup: {what} removed", file=sys.stderr)
         except Exception as x:  # noqa: BLE001 -- the rest are still removed
-            failed.append(f"{what}: {str(x)[:200]}")
+            if not_found(x):   # gone already (a rerun, a run that stopped early)
+                print(f"cleanup: {what} not there", file=sys.stderr)
+            else:
+                failed.append(f"{what}: {str(x)[:200]}")
     return failed

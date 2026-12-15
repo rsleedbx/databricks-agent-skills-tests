@@ -105,6 +105,14 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(len(failed), 1)
         self.assertIn("pipeline x-snapshot", failed[0])
 
+    def test_what_is_gone_already_is_not_a_failure(self):   # a cleanup run twice, or after a run that stopped early
+        api = types.SimpleNamespace(rm_tree=lambda f: None, post=lambda path, body: (_ for _ in ()).throw(
+            RuntimeError("Secret x does not exist in scope s!")))
+        with mock.patch.object(workspace.dashboard, "deployed", lambda api, cat, me: {}), \
+                mock.patch.object(workspace.uc, "delete_schema", lambda api, n: (_ for _ in ()).throw(
+                    RuntimeError("Schema 'c.s' does not exist."))):
+            self.assertEqual(workspace.cleanup(api, "c", "me", ["s"], secrets=[("s", "x")]), [])
+
     def test_route_cleanup_finds_the_producer_by_its_names(self):
         got = {}
         api = types.SimpleNamespace(me=lambda: {"userName": "me@x"})

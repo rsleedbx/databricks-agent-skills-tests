@@ -43,6 +43,8 @@ def add_args(ap) -> None:
         ap.add_argument(f"--{k}")
     ap.add_argument("--catalog", help="default: the workspace's (lfc_rest.target_catalog)")
     ap.add_argument("--cleanup", action="store_true", help="remove what this producer made, and stop")
+    ap.add_argument("--with-schema", action="store_true", help="with --cleanup: the route's schema too (its change "
+                                                                "log, Volume and control tables): a schema of the run's own")
     ap.add_argument("--database", default="", help="SQL Server, MySQL, PostgreSQL, CockroachDB, Db2: the tables' database")
     ap.add_argument("--service", default="", help="Oracle: the PDB (the connector's pdb.name, QBC's catalog)")
     ap.add_argument("--keys", default="", help="table=col1+col2,...: each table's key; default: its primary key "
@@ -387,11 +389,12 @@ class Route:
     def cleanup(self, folders: list = (), secrets: list = ()) -> int:
         """--cleanup: the workspace's side of what this producer made (workspace.cleanup); the change log, where other
         producers write too, and --connection, which was there already, stay."""
-        n = self.names
-        failed = workspace.cleanup(self.api, self.catalog, self.api.me()["userName"], [n["silver"], n["snap"]],
+        n, whole = self.names, getattr(self.a, "with_schema", False)
+        failed = workspace.cleanup(self.api, self.catalog, self.api.me()["userName"],
+                                   [n["silver"], n["snap"], *([self.a.schema] if whole else [])],
                                    pipelines=[n["pipeline"]], folders=list(folders), secrets=list(secrets))
         for f in failed:
             print(f"cleanup: {f}", file=sys.stderr)
-        print(f"cleanup: {n['name']}: {'done' if not failed else f'{len(failed)} left'} (the change log and the "
-              "connection stay)")
+        kept = "the connection stays" if whole else "the change log and the connection stay"
+        print(f"cleanup: {n['name']}: {'done' if not failed else f'{len(failed)} left'} ({kept})")
         return 1 if failed else 0

@@ -28,7 +28,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 |---|---|---|---|---|---|---|---|---|
 | `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ✅ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
 | `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
-| `qbc` | ◐ | — | ✅ | ✅ | ✅ | ✅ | — | — |
+| `qbc` | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | — |
 | `jdbc` | ○ | ○ | ✅ | ✅ | ✅ | ✅ | ✅ | ◐ |
 | `remote_query` | ✅ (exact —) | ✅ | ✅ | ✅ | ✅ | ✅ (exact ○) | — | — |
 | `transport` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
@@ -45,6 +45,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `qbc` mysql: zerobus_debezium.run, zerobus_debezium.vm
 - `qbc` sqlserver: zerobus_debezium.run, zerobus_debezium.vm
 - `qbc` oracle: zerobus_debezium.run, zerobus_debezium.vm
+- `qbc` cockroachdb: zerobus_debezium.run_in_vm, run_in_ws (2026-12-15, TPC-C on CockroachDB v25.4)
 - `jdbc` db2: zerobus_debezium.run
 - `jdbc` postgres: zerobus_debezium.run
 - `jdbc` mysql: zerobus_debezium.run

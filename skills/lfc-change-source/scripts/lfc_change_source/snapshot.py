@@ -60,6 +60,7 @@ class Method:
 _NO_QBC = "no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc"
 _NO_FED = "no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc"
 _VM, _RUN = "zerobus_debezium.vm", "zerobus_debezium.run"
+_ROUTES = "zerobus_debezium.run_in_vm, run_in_ws (2026-12-15, TPC-C on CockroachDB v25.4)"
 _SHELL = "debezium-zerobus.sh (the shell route, since removed)"   # what only it ran, kept as history
 _AOST = "AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends"
 _YB = "yb_read_time T: every version since T kept until the read ends"
@@ -103,8 +104,9 @@ METHODS = {m.name: m for m in (
                e: Cell("tested", "a pipeline through the engine's own connection type",
                        f"{_RUN}, {_VM}")
                for e in ("postgres", "mysql", "sqlserver", "oracle")} | {
-               "cockroachdb": Cell("built", "Lakeflow Connect's PostgreSQL query-based connector through a POSTGRESQL "
-                                   "connection (CockroachDB speaks PostgreSQL's protocol)")}, _NO_QBC),
+               "cockroachdb": Cell("tested", "Lakeflow Connect's PostgreSQL query-based connector through a POSTGRESQL "
+                                   "connection (CockroachDB speaks PostgreSQL's protocol): order_line and stock, the "
+                                   "big tables, its flows COMPLETED; silver equal to the source", _ROUTES)}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {
                "db2": Cell("tested", "the JCC driver", _RUN),
