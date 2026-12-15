@@ -131,16 +131,34 @@ class Cleanup(unittest.TestCase):
 
 class CatchUp(unittest.TestCase):
     def test_a_round_waits_until_the_producer_is_near_its_source(self):
-        lags = iter([None, 635.0, 120.0, 12.5])
+        lags = iter([(None, None), (635.0, 1.0), (120.0, 2.0), (12.5, 1.0)])
         with mock.patch.object(route, "lag_s", lambda wh, log, p: next(lags)):
-            ok, lag, _ = route.caught_up(None, "log", "p", 60, 900, sleep=lambda s: None)
-        self.assertEqual((ok, lag), (True, 12.5))
+            ok, why, _ = route.caught_up(None, "log", "p", 60, 900, sleep=lambda s: None)
+        self.assertTrue(ok)
+        self.assertIn("12.5 s behind", why)
 
-    def test_a_producer_that_stays_behind_fails_the_claim(self):
-        with mock.patch.object(route, "lag_s", lambda wh, log, p: 635.0), \
-                mock.patch.object(route.time, "time", side_effect=[0, 0, 1000]):
-            ok, lag, waited = route.caught_up(None, "log", "p", 60, 900, sleep=lambda s: None)
-        self.assertEqual((ok, lag, waited), (False, 635.0, 1000))
+    def test_a_quiet_source_is_caught_up_once_the_producer_has_sent_everything(self):   # its last lag stays at the drain
+        with mock.patch.object(route, "lag_s", lambda wh, log, p: (306.0, 45.0)):
+            ok, why, _ = route.caught_up(None, "log", "p", 60, 900, alive=lambda: True, sleep=lambda s: None)
+        self.assertTrue(ok)
+        self.assertIn("the source is quiet", why)
+
+    def test_a_stopped_or_busy_producer_fails_the_claim(self):
+        for idle, alive in ((45.0, False), (2.0, True)):   # stopped, or still sending its backlog
+            with mock.patch.object(route, "lag_s", lambda wh, log, p, i=idle: (306.0, i)), \
+                    mock.patch.object(route.time, "time", side_effect=[0, 0, 1000]):
+                ok, why, waited = route.caught_up(None, "log", "p", 60, 900, alive=lambda a=alive: a, sleep=lambda s: None)
+            self.assertEqual((ok, waited), (False, 1000), (idle, alive))
+
+
+class PipelineEvents(unittest.TestCase):
+    def test_each_flow_s_last_status_and_the_warnings(self):
+        rows = [(1, "INFO", "flow_progress", "c.s.orders", "", "RUNNING"),
+                (2, "WARN", "flow_progress", "c.s.lines", "slow", None),
+                (3, "INFO", "flow_progress", "c.s.orders", "", "COMPLETED")]
+        wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(workspace.pipeline_events(wh, "p1"), {"flows": {"orders": "COMPLETED"},
+                                                                "errors": ["WARN c.s.lines: slow"]})
 
 
 class RemoteSnapshot(unittest.TestCase):

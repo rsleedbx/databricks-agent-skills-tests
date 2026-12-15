@@ -96,7 +96,8 @@ def main(argv=None) -> int:
         r.started("start", True)
         r.claim("streaming", True, f"Debezium Server streaming {int(time.time() - t0)} s after its start on {a.vm_ip} "
                                    f"({a.dbz_image})")
-        r.rounds(d)
+        r.rounds(d, alive=lambda: go(f"{P} inspect -f '{{{{.State.Running}}}}' {shlex.quote(box)} 2>/dev/null || true")
+                 .strip() == "true")
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the producer is stopped below
         r.claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
         if not started:   # its own log: why it didn't start

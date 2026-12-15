@@ -122,26 +122,32 @@ def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict
     return out
 
 
-def lag_s(wh, log: str, prefix: str) -> float | None:
-    """How far this producer is behind its source, in seconds: its newest event's send time (the envelope's ts_ms)
-    less the newest commit time it has sent (source.ts_ms, every Debezium connector's). Near 0 when it keeps up or the
-    source is quiet; large while it sends a backlog. None before any event."""
-    r = wh.sql(f"SELECT max(CAST(value:ts_ms AS BIGINT)), max(CAST(value:source.ts_ms AS BIGINT)) FROM {log} "
-               f"WHERE startswith(destination, '{prefix}.')").collect()[0]
-    return None if r[0] is None or r[1] is None else (int(r[0]) - int(r[1])) / 1000
+def lag_s(wh, log: str, prefix: str) -> tuple[float | None, float | None]:
+    """(lag, idle) in seconds for this producer: lag, its newest event's send time (the envelope's ts_ms) less the
+    newest commit time it has sent (source.ts_ms, every Debezium connector's): near 0 while it keeps up, large while
+    it sends a backlog; idle, how long since it last sent an event (the warehouse's clock). None before any event."""
+    r = wh.sql(f"SELECT max(CAST(value:ts_ms AS BIGINT)), max(CAST(value:source.ts_ms AS BIGINT)), "
+               f"unix_millis(current_timestamp()) FROM {log} WHERE startswith(destination, '{prefix}.')").collect()[0]
+    if r[0] is None or r[1] is None:
+        return None, None
+    return (int(r[0]) - int(r[1])) / 1000, (int(r[2]) - int(r[0])) / 1000
 
 
-def caught_up(wh, log: str, prefix: str, max_lag_s: int, timeout_s: int, sleep=time.sleep) -> tuple[bool, float | None, int]:
-    """Wait until the producer is at most max_lag_s behind its source (lag_s), up to timeout_s: (caught up, the last
-    lag, seconds waited)."""
+def caught_up(wh, log: str, prefix: str, max_lag_s: int, timeout_s: int, alive=None, quiet_s: int = 30,
+              sleep=time.sleep) -> tuple[bool, str, int]:
+    """Wait until the producer has caught up with its source, up to timeout_s: its lag at most max_lag_s (it keeps
+    up), or nothing sent for quiet_s while it still runs (alive(): it has sent everything there was; the source went
+    quiet). A producer sending a backlog is never idle, and a stopped one fails alive(). (caught up, why, waited)."""
     t0 = time.time()
     while True:
-        lag = lag_s(wh, log, prefix)
+        lag, idle = lag_s(wh, log, prefix)
         waited = int(time.time() - t0)
         if lag is not None and lag <= max_lag_s:
-            return True, lag, waited
+            return True, f"{lag} s behind its source (at most {max_lag_s} s)", waited
+        if idle is not None and idle >= quiet_s and (alive is None or alive()):
+            return True, f"nothing to send for {idle:.0f} s, still running (its last {lag} s behind: the source is quiet)", waited
         if waited >= timeout_s:
-            return False, lag, waited
+            return False, f"{lag} s behind its source (at most {max_lag_s} s), idle {idle} s", waited
         sleep(15)
 
 
@@ -302,7 +308,7 @@ class Route:
         table is kept by its whole row (CockroachDB's changefeed: include.diff)."""
         return self.how in settings.REPLAY_SNAPS
 
-    def rounds(self, producer, notebook: str = "") -> None:
+    def rounds(self, producer, notebook: str = "", alive=None) -> None:
         """Once the producer streams: each table's first change in the log, the snapshot at its position, the CDC
         layer, the silver rounds (--verify, --dashboard). Each failure is a failed claim."""
         a, e, n, wh, log = self.a, self.e, self.names, self.wh, self.log
@@ -323,11 +329,16 @@ class Route:
                                        {t: (a.database or a.service, a.source_schema, t) for t in group}, self.keys,
                                        a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
                                        a.change_source_package)
+            ev = workspace.pipeline_events(wh, got_s["pipeline_id"]) if got_s.get("pipeline_id") else None
             if got_s["state"] != "COMPLETED":
-                raise RuntimeError(f"{how} snapshot {got_s['state']}: {got_s['link']} {got_s.get('error') or ''}")
+                why = "; ".join((ev or {}).get("errors", [])[:3]) or got_s.get("error") or ""
+                raise RuntimeError(f"{how} snapshot {got_s['state']}: {got_s['link']} {why}")
             snaps.update(got_s["tables"])
             rows.update(got_s.get("rows") or {t: None for t in group})
             took[how] = f"{len(group)} table(s) in {got_s.get('seconds')} s" + (f" ({got_s['link']})" if got_s.get("link") else "")
+            if ev:   # the pipeline's own event log: each flow's last status, and any warning
+                took[how] += f", flows {ev['flows']}" + (f", {len(ev['errors'])} warning(s): {ev['errors'][0]}"
+                                                         if ev["errors"] else "")
             try:   # the Runs page: each table's snapshot
                 control.snapshot_runs(wh, self.control, a.connection, how, got_s, at)
             except Exception as x:  # noqa: BLE001
@@ -342,9 +353,9 @@ class Route:
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
-            ok, lag, waited = caught_up(wh, log, n["prefix"], a.max_lag_s, a.catch_up_s)
-            self.claim(f"caught-up-{i + 1}", ok, f"the producer {lag} s behind its source (at most {a.max_lag_s} s) "
-                                                 f"after {waited} s")
+            ok, why, waited = caught_up(wh, log, n["prefix"], a.max_lag_s, a.catch_up_s,
+                                        alive=alive)
+            self.claim(f"caught-up-{i + 1}", ok, f"the producer {why}, after {waited} s")
             # the newest of the tables' positions: numbers by length then digits (text would put 9 after 10); the TEXT
             # kinds are fixed-width, so the same key orders them too
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))

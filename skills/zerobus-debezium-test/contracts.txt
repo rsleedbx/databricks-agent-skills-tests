@@ -56,3 +56,4 @@ zerobus_debezium.route.Route.configure: before the producer starts, the source i
 zerobus_debezium.route.Route.deploy_dashboard: the dashboard on the silver schema with the route's control tables | route [x] -> dashboard URL
 zerobus_debezium.route.Route.started: the producer's start recorded for the Runs page | route, action, ok [x] -> -
 zerobus_debezium.route.Route.methods: each table's snapshot method from the plan (remote_query small, qbc big), else the run's | route [x] -> {snapshot method: tables}
+zerobus_debezium.workspace.pipeline_events: a Lakeflow Connect pipeline's event log, each flow's last status and its errors and warnings | warehouse, pipeline id [x] -> flows, errors

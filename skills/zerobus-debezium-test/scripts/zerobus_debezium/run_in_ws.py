@@ -73,7 +73,7 @@ def main(argv=None) -> int:
         p.start()
         r.started("start", True)
         r.claim("streaming", True, f"Debezium Server streaming {int(time.time() - t0)} s after submit ({p.run()['url']})")
-        r.rounds(p, a.notebook)
+        r.rounds(p, a.notebook, alive=p.active)
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the producer is stopped below
         r.claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
     finally:

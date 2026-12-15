@@ -83,6 +83,21 @@ def snapshot(api, wh, engine: str, how: str, conn: str, catalog: str, snap_schem
     raise ValueError(f"{engine}: snapshot method {how}: not one the workspace takes")
 
 
+def pipeline_events(wh, pipeline_id: str, since_hours: int = 6) -> dict:
+    """What a Lakeflow Connect pipeline's event log says (event_log(), as the Lakeflow Connect skill's monitoring
+    reads it): {"flows": {flow: its last status}, "errors": [the ERROR and WARN messages, newest first]}."""
+    rows = wh.sql(f"SELECT timestamp, level, event_type, origin.flow_name, message, details:flow_progress.status "
+                  f"FROM event_log('{pipeline_id}') WHERE timestamp > current_timestamp() - INTERVAL {int(since_hours)} "
+                  f"HOURS AND (level IN ('ERROR', 'WARN') OR event_type = 'flow_progress') ORDER BY timestamp").collect()
+    flows, errors = {}, []
+    for r in rows:
+        if r[1] in ("ERROR", "WARN"):
+            errors.insert(0, f"{r[1]} {r[3] or ''}: {str(r[4])[:300]}")
+        elif r[3] and r[5]:
+            flows[r[3].rsplit(".", 1)[-1]] = r[5]
+    return {"flows": flows, "errors": errors}
+
+
 def source_name(engine: str, schema: str, table: str) -> str:
     """A source table as its own SQL names it, quoted (MySQL's backticks, the others' double quotes)."""
     if engine == "mysql":
