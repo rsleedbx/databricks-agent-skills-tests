@@ -106,16 +106,18 @@ What silver gives up, and where, so a result can be read for what it is: [refere
 
 1. **A VM with Podman** from **lfc-source-cloud-vm**, reachable over SSH, with outbound 443.
 2. **A Databricks CLI profile** for a workspace in a Zerobus region (see the **databricks-zerobus-ingest** skill), where you can create service principals.
-3. **A catalog with its own storage**, which you can create schemas in.
+3. **A catalog with its own storage**, which you can create schemas in: the workspace's default catalog unless you pass `--catalog`.
 4. **Phase 2:** `--src-port` (default 30026) free on the VM and open to the workspace's serverless egress. The shared NSG from **lfc-source-cloud-vm** opens 30000-30063. Only one run at a time can publish a port, so a `--keep` run holds it until you remove its containers. You also need permission to create connections and pipelines.
 
 ## Run
 
 ```bash
 cd skills/zerobus-debezium-test/scripts   # PYTHONPATH: every skills/*/scripts folder the package imports
-~/.venvs/lfc/bin/python -m zerobus_debezium.vm --profile <cli-profile> --catalog <catalog> --vm-ip <vm-ip> \
+~/.venvs/lfc/bin/python -m zerobus_debezium.vm --profile <cli-profile> --vm-ip <vm-ip> \
   --engine cockroachdb --out /tmp/dbz-result.md   # any engine runs on its defaults; flags as above
 ```
+
+A worked example, CockroachDB into a new Azure classic workspace (shop and TPC-C, with the commands): [references/cockroachdb-azure-workspace.md](references/cockroachdb-azure-workspace.md).
 
 It exits 0 when every claim passed, 1 when one failed and 2 when a prerequisite is missing; `--cleanup <epoch>` removes what a stopped run left. The images are pinned by default: `--src-image` (CockroachDB v25.4.13) and `--dbz-image` (Debezium Server 3.7.0.Final). With `--perf-dir <perf/runs folder>` (or `LFC_PERF_DIR`), the run's configuration and numbers also go to the `record.sh` one level up.
 

@@ -2,7 +2,7 @@
 engines, models, and how many source databases merge into one silver), at most --parallel at once, and one table of
 results.
 
-    python -m zerobus_debezium.matrix --profile <p> --catalog <c> --vm-ip <vm> \\
+    python -m zerobus_debezium.matrix --profile <p> [--catalog <c>] --vm-ip <vm> \\
         --sources "pg mssql oracle" --models "tpch tpcb" --nsrcs "1 2" --parallel 4 [--port 30040] [<vm.py flags>]
 
 Every flag it doesn't know (--rounds, --sf, --keep, --trace, ...) goes to every run; each engine gets its route's
@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     if not (a.vm_ip or a.lima):
         print("matrix: --vm-ip (a cloud VM) or --lima (a local Lima instance)", file=sys.stderr)
         return 2
-    base = ["--profile", a.profile, "--catalog", a.catalog, *runs.host_argv(a), *rest]
+    base = [*runs.workspace_argv(a), *runs.host_argv(a), *rest]
     print(f"matrix: sources [{a.sources}] x models [{a.models}] x nsrc [{a.nsrcs}], {a.parallel} at a time, "
           f"into {results}")
     rs, port, plan = runs.Runs(results), runs.ports(a.port), {}

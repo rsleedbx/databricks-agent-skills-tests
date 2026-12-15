@@ -1,7 +1,7 @@
 """settings: one end-to-end run's settings (source on a VM -> Debezium -> Zerobus -> bronze, silver, gold, rounds), as
 command-line flags, and the combinations a run refuses before it creates anything.
 
-    s = settings.parse(["--profile", "p", "--catalog", "c", "--vm-ip", "10.0.0.4", "--engine", "postgres"])
+    s = settings.parse(["--profile", "p", "--vm-ip", "10.0.0.4", "--engine", "postgres"])
     why = settings.check(s)   # "" or the reason (the caller prints it and exits 2)
 
 Every mode here has a recorded run. The modes without one are refused by name: BRONZE=per-table, BRONZE=fanout
@@ -44,7 +44,7 @@ DROPPED = {"bronze": ("per-table", "fanout"), "on_drift": ("fail",), "fks": ("0"
 
 @dataclass(frozen=True)
 class Settings:
-    catalog: str
+    catalog: str = ""   # "": the workspace's default (vm.main resolves it: lfc_rest.target_catalog)
     profile: str | None = None
     engine: str = "cockroachdb"
     model: str = "shop"
@@ -121,9 +121,7 @@ def _flag(f: dataclasses.Field) -> str:
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="zerobus-debezium-vm", description=__doc__.split("\n\n")[0], allow_abbrev=False)
     for f in dataclasses.fields(Settings):
-        if f.name == "catalog":
-            ap.add_argument(_flag(f), required=True)
-        elif f.type == "bool":
+        if f.type == "bool":
             ap.add_argument(_flag(f), action=argparse.BooleanOptionalAction, default=None)
         elif f.name == "engine":
             ap.add_argument(_flag(f), choices=ENGINES, default=None)
