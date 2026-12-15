@@ -129,6 +129,20 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(run_in_vm.host_of(types.SimpleNamespace(**{**vars(a), "vm_ip": "198.51.100.1"})), "203.0.113.10")
 
 
+class CatchUp(unittest.TestCase):
+    def test_a_round_waits_until_the_producer_is_near_its_source(self):
+        lags = iter([None, 635.0, 120.0, 12.5])
+        with mock.patch.object(route, "lag_s", lambda wh, log, p: next(lags)):
+            ok, lag, _ = route.caught_up(None, "log", "p", 60, 900, sleep=lambda s: None)
+        self.assertEqual((ok, lag), (True, 12.5))
+
+    def test_a_producer_that_stays_behind_fails_the_claim(self):
+        with mock.patch.object(route, "lag_s", lambda wh, log, p: 635.0), \
+                mock.patch.object(route.time, "time", side_effect=[0, 0, 1000]):
+            ok, lag, waited = route.caught_up(None, "log", "p", 60, 900, sleep=lambda s: None)
+        self.assertEqual((ok, lag, waited), (False, 635.0, 1000))
+
+
 class RemoteSnapshot(unittest.TestCase):
     def test_each_table_typed_by_its_columns_char_as_string(self):
         calls = []

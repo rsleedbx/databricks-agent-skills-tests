@@ -76,6 +76,9 @@ def add_args(ap) -> None:
     ap.add_argument("--observe", type=int, default=0, help=snap_rules.OBSERVE)
     ap.add_argument("--verify", action="store_true", help="each round: every silver table against the snapshot and "
                                                           "the log up to the round's position (combine.current_sql)")
+    ap.add_argument("--max-lag-s", type=int, default=60, help="before each round: the producer's newest events at most "
+                                                                "this far behind their commit at the source (caught up)")
+    ap.add_argument("--catch-up-s", type=int, default=900, help="how long a round waits for that, then claims it failed")
     ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
                                                              "the first round (lfc_log_silver.dashboard)")
 
@@ -114,6 +117,29 @@ def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict
         out[t] = tuple(int(wh.sql(f"SELECT count(*) FROM ((SELECT {cols} FROM {x}) EXCEPT ALL (SELECT {cols} FROM {y}))")
                            .collect()[0][0]) for x, y in ((have, f"({want})"), (f"({want})", have)))
     return out
+
+
+def lag_s(wh, log: str, prefix: str) -> float | None:
+    """How far this producer is behind its source, in seconds: its newest event's send time (the envelope's ts_ms)
+    less the newest commit time it has sent (source.ts_ms, every Debezium connector's). Near 0 when it keeps up or the
+    source is quiet; large while it sends a backlog. None before any event."""
+    r = wh.sql(f"SELECT max(CAST(value:ts_ms AS BIGINT)), max(CAST(value:source.ts_ms AS BIGINT)) FROM {log} "
+               f"WHERE startswith(destination, '{prefix}.')").collect()[0]
+    return None if r[0] is None or r[1] is None else (int(r[0]) - int(r[1])) / 1000
+
+
+def caught_up(wh, log: str, prefix: str, max_lag_s: int, timeout_s: int, sleep=time.sleep) -> tuple[bool, float | None, int]:
+    """Wait until the producer is at most max_lag_s behind its source (lag_s), up to timeout_s: (caught up, the last
+    lag, seconds waited)."""
+    t0 = time.time()
+    while True:
+        lag = lag_s(wh, log, prefix)
+        waited = int(time.time() - t0)
+        if lag is not None and lag <= max_lag_s:
+            return True, lag, waited
+        if waited >= timeout_s:
+            return False, lag, waited
+        sleep(15)
 
 
 class Route:
@@ -231,6 +257,9 @@ class Route:
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
+            ok, lag, waited = caught_up(wh, log, n["prefix"], a.max_lag_s, a.catch_up_s)
+            self.claim(f"caught-up-{i + 1}", ok, f"the producer {lag} s behind its source (at most {a.max_lag_s} s) "
+                                                 f"after {waited} s")
             # the newest of the tables' positions: numbers by length then digits (text would put 9 after 10); the TEXT
             # kinds are fixed-width, so the same key orders them too
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
