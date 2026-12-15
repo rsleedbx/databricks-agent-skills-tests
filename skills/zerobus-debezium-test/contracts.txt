@@ -46,3 +46,12 @@ zerobus_debezium.run_in_vm.main: Debezium Server in a container on a host over s
 zerobus_debezium.route.lag_s: how far a producer is behind its source, its newest send time less the newest commit time it sent | warehouse, log, prefix [x] -> seconds
 zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind its source, up to a timeout | warehouse, log, prefix, lag, timeout [x] -> caught up, lag, seconds waited
 zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard | warehouse, silver schema, log, prefix [x] -> -
+zerobus_debezium.control.ddl: every control table the dashboard's config pages read, in the route's schema | schema -> SQL
+zerobus_debezium.control.introspect: an introspection of the source asked for and run on the warehouse through its UC connection | warehouse, schema, source, engine, database, source schema [x] -> introspection runs
+zerobus_debezium.control.plan: the next routing round asked for and run, the plan from the latest introspection and the change log | warehouse, schema, source, log, prefix [x] -> plan
+zerobus_debezium.control.capture_run: the producer's start recorded in cdc_runs | warehouse, schema, source, log, tables, action, status [x] -> -
+zerobus_debezium.control.snapshot_runs: each table's snapshot recorded with the position the log applies after | warehouse, schema, source, snapshot method, snapshot, positions [x] -> -
+zerobus_debezium.control.ingestion_run: the start of the silver rounds recorded with the plan round, the log and the snapshots | warehouse, schema, source, plan round, log, snapshots [x] -> -
+zerobus_debezium.route.Route.configure: before the producer starts, the source introspected, routing round 1 planned, the silver schema and the dashboard with its config pages | route [x] -> claim
+zerobus_debezium.route.Route.deploy_dashboard: the dashboard on the silver schema with the route's control tables | route [x] -> dashboard URL
+zerobus_debezium.route.Route.started: the producer's start recorded for the Runs page | route, action, ok [x] -> -

@@ -60,6 +60,7 @@ def main(argv=None) -> int:
     conn, login = r.prepare()
     destination.put_secret(r.api, a.scope, n["pw_key"], login["password"])
     log = r.change_log(a.zb_client_id)
+    r.configure()
     params = workspace.producer_params(
         a.engine, a.package, r.catalog, a.schema, a.volume, login, a.service or a.database, a.scope, n["pw_key"],
         a.zb_client_id, n["tag"], a.publication or "dbz_publication", 7200,
@@ -70,6 +71,7 @@ def main(argv=None) -> int:
     try:
         t0 = time.time()
         p.start()
+        r.started("start", True)
         r.claim("streaming", True, f"Debezium Server streaming {int(time.time() - t0)} s after submit ({p.run()['url']})")
         r.rounds(p, a.notebook)
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the producer is stopped below

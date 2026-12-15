@@ -29,7 +29,7 @@ from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
-from zerobus_debezium import destination, engines, remote_schema, settings, workspace  # noqa: E402
+from zerobus_debezium import control, destination, engines, remote_schema, settings, workspace  # noqa: E402
 from zerobus_debezium import snaps as snap_rules  # noqa: E402
 
 RUN_ONLY = ("slot-host", "source-schema", "tables", "connection")   # a run's; --cleanup needs only the names
@@ -223,6 +223,56 @@ class Route:
         return self.log
 
     @property
+    def control(self) -> str:
+        """The route's schema (quoted): its change log and the control tables the config pages read."""
+        return destination.q(self.catalog, self.a.schema)
+
+    def configure(self) -> None:
+        """Before the producer starts: the source introspected and routing round 1 planned (control), the silver
+        schema with its own cdc_log view, and the dashboard deployed with its config pages (Plan, Decisions,
+        Introspection, Runs); its monitoring pages are added after the first silver round. Each failure is a claim."""
+        a, n, wh = self.a, self.names, self.wh
+        silver = destination.q(self.catalog, n["silver"])
+        try:
+            for q in control.ddl(self.control):
+                wh.sql(q)
+            runs = control.introspect(wh, self.control, a.connection, self.e.name, a.database or a.service,
+                                      a.source_schema, a.service, by=self.api.me()["userName"])
+            bad = [r for r in runs if r.get("status") != "ok"]
+            if bad:
+                raise RuntimeError(f"introspection: {bad[0].get('error')}")
+            self.plan = control.plan(wh, self.control, a.connection, self.log, f"{n['prefix']}.{a.source_schema}.")
+            rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
+            self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
+                                       f"{self.plan.get('round')}: {len(rows)} plan rows")
+        except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages
+            self.plan = None
+            self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]}")
+        workspace.fresh_schema(wh, silver)
+        workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
+        if a.dashboard:
+            self.deploy_dashboard()
+
+    def deploy_dashboard(self) -> None:
+        """The dashboard on the silver schema, over its own cdc_log, with the route's control tables (deployed again
+        once silver has its state: a page whose tables aren't there yet is left out)."""
+        try:
+            url = dashboard.deploy(self.api, self.wh.id, self.catalog, self.names["silver"],
+                                   routing=f"{self.catalog}.{self.a.schema}" if self.plan else None)
+            self.dash = {self.names["silver"]: url}
+            print(f"dashboard {self.catalog}.{self.names['silver']}: {url}", file=sys.stderr, flush=True)
+        except Exception as x:  # noqa: BLE001 -- a dashboard never fails a run
+            print(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
+
+    def started(self, action: str, ok: bool, error: str = "") -> None:
+        """The producer's start in cdc_runs (the Runs page)."""
+        try:
+            control.capture_run(self.wh, self.control, self.a.connection, self.log, len(self.tables), action,
+                                "ok" if ok else "failed", error)
+        except Exception as x:  # noqa: BLE001
+            print(f"cdc_runs: {x}", file=sys.stderr)
+
+    @property
     def before(self) -> bool:
         """Before images in the events: the snapshot is a replay read (its rows' changes replay over it), so a keyless
         table is kept by its whole row (CockroachDB's changefeed: include.diff)."""
@@ -250,11 +300,14 @@ class Route:
         if got_s["state"] != "COMPLETED":
             raise RuntimeError(f"{self.how} snapshot {got_s['state']}: {got_s['link']} {got_s.get('error') or ''}")
         snaps = got_s["tables"]
+        try:   # the Runs page: each table's snapshot, then the silver rounds' start
+            control.snapshot_runs(wh, self.control, a.connection, self.how, got_s, at)
+            control.ingestion_run(wh, self.control, a.connection, (self.plan or {}).get("round") or 0, log, snaps)
+        except Exception as x:  # noqa: BLE001
+            print(f"snapshot_runs: {x}", file=sys.stderr)
         self.claim("snapshot", True, f"{self.how} in {got_s.get('seconds')} s: {got_s.get('rows') or snaps}")
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]), self.precision) for t, d in dests.items()}
-        workspace.fresh_schema(wh, silver_schema)
-        workspace.own_log(wh, silver_schema, log, n["prefix"])   # the dashboard's cdc_log: this producer's events
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
@@ -267,8 +320,8 @@ class Route:
             got = workspace.silver_step(wh, silver_schema, srcs, to, a.engine, self.how, log,
                                         {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
                                         a.observe)
-            if a.dashboard:   # after the round made silver's state; one that failed is tried again next round
-                self.dash = dashboard.each(self.api, wh.id, self.catalog, [n["silver"]], have=self.dash)   # own_log
+            if a.dashboard and i == 0:   # silver has its state now: the monitoring pages too
+                self.deploy_dashboard()
             built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait
             rows = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
             wait = f"; no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""

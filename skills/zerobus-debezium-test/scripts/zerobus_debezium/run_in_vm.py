@@ -72,6 +72,7 @@ def main(argv=None) -> int:
         return r.cleanup()
     conn, login = r.prepare()
     log = r.change_log(a.zb_client_id)
+    r.configure()
     with open(os.path.expanduser(a.zb_secret_file)) as f:
         go(f"umask 077; mkdir -p {rd} && cat > {rd}/zb.secret", f.read().strip())   # on stdin: no command line has it
     go(f"umask 077; cat > {rd}/src.pw", login["password"])
@@ -92,6 +93,7 @@ def main(argv=None) -> int:
         t0 = time.time()
         d.start()
         started = True
+        r.started("start", True)
         r.claim("streaming", True, f"Debezium Server streaming {int(time.time() - t0)} s after its start on {a.vm_ip} "
                                    f"({a.dbz_image})")
         r.rounds(d)

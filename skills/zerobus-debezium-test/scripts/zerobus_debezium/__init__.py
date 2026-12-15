@@ -7,6 +7,6 @@ Its modules are of two kinds, and a route module never imports a test module (te
 - TEST: the test harness: it makes a source, runs a workload, stops and restarts the producer, and checks claims
   against the source. vm also holds the route with Debezium outside the workspace, until that moves out.
 """
-ROUTE = ("destination", "engines", "kafka_connect", "layout", "names", "settings", "silver_pipeline", "snaps", "run_in_ws", "run_in_vm",
+ROUTE = ("destination", "engines", "kafka_connect", "layout", "names", "settings", "silver_pipeline", "snaps", "run_in_ws", "run_in_vm", "control",
          "remote_schema", "route", "workspace")
 TEST = ("app", "audit", "host_reads", "matrix", "modes", "outputs", "run", "run_all", "runs", "source", "sweep", "vm")
