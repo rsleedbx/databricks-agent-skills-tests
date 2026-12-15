@@ -1,0 +1,145 @@
+"""workspace: the workspace's side of the route, whichever host runs Debezium: the snapshot through a UC connection,
+FlowThrough's CDC layer over the change log, a silver round, the producer's settings for Debezium in the workspace,
+and the cleanup of what one producer made. run_in_ws (Debezium in the workspace) and the test entry points call it.
+
+    snap = workspace.snapshot(api, wh, "postgres", "qbc", "my-conn", catalog, snap_schema, "dbz-pg-x-snapshot",
+                              {"orders": ("db", "public", "orders")}, {"orders": ["id"]})
+    srcs = {t: workspace.cdc_source(e, log, prefix, t, dests[t], keys.get(t, []), workspace.columns_of(wh, snap["tables"][t]))
+            for t in dests}
+    got = workspace.silver_step(wh, silver_schema, srcs, to, "postgres", "qbc", log, extra)
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILLS = os.path.join(HERE, "..", "..", "..")
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages, when not installed
+    sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
+
+from lfc_change_source import SNAPSHOTS, debezium, pipeline  # noqa: E402
+from lfc_change_source.cdc_log import CdcLog  # noqa: E402
+from lfc_log_silver import dashboard, flowthrough  # noqa: E402
+from lfc_rest import uc  # noqa: E402
+from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
+from lfc_source_contract import federation, jdbc  # noqa: E402
+
+from zerobus_debezium import destination, snaps  # noqa: E402
+
+
+def destinations(wh, log: str, prefix: str, tables: list) -> dict:
+    """{table: its destination in the log}, matched on the destination's last part (case folded)."""
+    rows = [r[0] for r in wh.sql(f"SELECT DISTINCT destination FROM {log} WHERE startswith(destination, '{prefix}.')")
+            .collect()]
+    return {t: d for t in tables for d in rows if d.rsplit(".", 1)[-1].lower() == t.lower()}
+
+
+def columns_of(wh, table: str) -> dict:
+    """{column: Databricks type} of a snapshot table, in its order."""
+    return {r[0]: r[1].upper() for r in wh.sql(f"DESCRIBE TABLE {table}").collect()
+            if r[0] and not r[0].startswith("#") and not r[0].startswith("_")}
+
+
+def connection(api, engine: str, how: str, name: str, host: str, port, login: str, password: str,
+               database: str = "", service: str | None = None, tls: bool = True, comment: str = "") -> str:
+    """The UC connection the snapshot method `how` reads through, made or replaced: qbc, the engine's own type
+    (federation); jdbc, TYPE JDBC. Its name."""
+    if how == "qbc":
+        uc.upsert_connection(api, federation.body(name, engine, host, port, login, password, service=service,
+                                                  comment=comment))
+    elif how == "jdbc":
+        uc.upsert_connection(api, jdbc.connection_body(name, engine, jdbc.url(engine, host, port, database, tls=tls),
+                                                       login, password, comment=comment))
+    else:
+        raise ValueError(f"{engine}: snapshot method {how}: no UC connection for it here")
+    return name
+
+
+def snapshot(api, wh, engine: str, how: str, conn: str, catalog: str, snap_schema: str, pipeline_name: str,
+             tables: dict, keys: dict, jdbc_notebook: str = "", change_source_package: str | None = None) -> dict:
+    """Each table's snapshot by the method `how` (engines.snapshot_method) through the UC connection conn, into
+    catalog.snap_schema. tables: {table: (database, schema, source table)}; keys: {table: [columns]}. qbc: one
+    query-based pipeline (pipeline_name) for all of them, from scratch; jdbc: one job (jdbc_notebook). The method's
+    result ("state", "seconds", "error", ...) with "how", "tables" ({table: snapshot table}) and "link"."""
+    wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(catalog, snap_schema)}")
+    if how == "qbc":
+        q = SNAPSHOTS["qbc"]
+        names = {t: q.source_names(engine, *src) for t, src in tables.items()}
+        n0 = next(iter(names.values()))
+        got = q.snapshot(api, pipeline_name, conn, catalog, snap_schema, n0["catalog"], n0["schema"],
+                         {names[t]["table"]: keys.get(t, []) for t in tables}, full_refresh=True)
+        return {"how": how, **got, "link": f"{api.host}/pipelines/{got['pipeline_id']}",
+                "tables": {t: q.snapshot_table(catalog, snap_schema, names[t]["table"]) for t in tables}}
+    if how == "jdbc":
+        j = SNAPSHOTS["jdbc"]
+        src = {t: jdbc.table_name(engine, s[1], s[2]) for t, s in tables.items()}
+        got = j.snapshot(api, conn, list(src.values()), catalog, snap_schema, jdbc_notebook, change_source_package)
+        return {"how": how, **got, "link": got.get("url"),
+                "tables": {t: j.snapshot_table(catalog, snap_schema, s) for t, s in src.items()}}
+    raise ValueError(f"{engine}: snapshot method {how}: not one the workspace takes")
+
+
+def cdc_source(e, log: str, prefix: str, table: str, dest: str, keys: list, columns: dict,
+               precision: dict | None = None) -> CdcLog:
+    """FlowThrough's CDC layer for one table: a CdcLog over its destination in the log, typed by columns (names as
+    the events carry them); a temporal column decoded by its kind, in Debezium's unit for its digits of fraction
+    (precision {column, lower case: digits}, default 6: Debezium sends milliseconds for 0-3, nanoseconds for 7-9)."""
+    kinds = {c: debezium.kind_of(ty) for c, ty in columns.items() if debezium.kind_of(ty)}
+    return CdcLog(prefix, log, table, dest, keys=keys, columns=columns, seq=e.seq, kinds=kinds,
+                  precision={c: (precision or {}).get(c.lower(), 6) for c in kinds})
+
+
+def fresh_schema(wh, schema: str) -> None:
+    """A silver schema made again, empty: a new snapshot needs a new silver (a rerun would otherwise continue the last
+    run's FlowThrough state and tables, built on the old snapshot). schema: quoted."""
+    wh.sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+    wh.sql(f"CREATE SCHEMA {schema}")
+
+
+def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str, extra: dict,
+                observe: int = 0) -> dict:
+    """One FlowThrough round over srcs ({table: CdcLog}) up to `to`, with routing's policy for the engine and the
+    snapshot method; extra: {table: {"snapshot_table", "position"}}; observe: --observe (snaps.OBSERVE)."""
+    return flowthrough.step(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra, observe_rounds=observe)
+
+
+def producer_params(engine: str, package: str, catalog: str, schema: str, volume: str, login: dict, db_name: str,
+                    scope: str, pw_key: str, zb_client_id: str, slot_name: str, publication: str,
+                    max_runtime_sec: int, db_schema: str | None = None, tables: str | None = None) -> dict:
+    """The widgets of notebooks/debezium-server-zerobus.py for one producer (no secret: scope/key names). login:
+    {"host", "port", "user"}; db_schema and tables only when given (the notebook's defaults otherwise)."""
+    out = {"engine": engine, "package": package, "catalog": catalog, "schema": schema, "volume": volume,
+           "db_host": login["host"], "db_port": str(login["port"]), "db_user": login["user"], "db_name": db_name,
+           "secret_scope": scope, "secret_key": pw_key, "zb_client_id": zb_client_id,
+           "zb_secret_key": "zb-client-secret", "slot_name": slot_name, "publication_name": publication,
+           "idle_timeout_sec": "", "max_runtime_sec": str(max_runtime_sec)}
+    out.update({k: v for k, v in (("db_schema", db_schema), ("tables", tables)) if v is not None})
+    return out
+
+
+def cleanup(api, catalog: str, me: str, schemas: list, pipelines: list = (), folders: list = (),
+            secrets: list = (), connections: list = ()) -> list:
+    """Remove what one producer made, each on its own (one missing or failing, the rest still go): the dashboards
+    on its schemas (unquoted names), its query-based snapshot pipelines (by name), its Volume folders, its secrets
+    ((scope, key)), the UC connections it made, then the schemas. What failed, as text."""
+    failed = []
+    mine = set(schemas)
+    try:
+        boards = [d for s, d in dashboard.deployed(api, catalog, me).items() if s in mine]
+    except Exception as x:  # noqa: BLE001 -- the rest is still removed
+        boards, failed = [], [f"dashboards not looked up: {str(x)[:200]}"]
+    steps = [*((f"dashboard {d}", lambda d=d: trash_dashboard(api, d)) for d in boards),
+             *((f"pipeline {p}", lambda p=p: [pipeline.delete(api, i) for i in pipeline.find(api, p)]) for p in pipelines),
+             *((f"folder {f}", lambda f=f: api.rm_tree(f)) for f in folders),
+             *((f"secret {s}/{k}", lambda s=s, k=k: api.post("/api/2.0/secrets/delete", {"scope": s, "key": k}))
+               for s, k in secrets),
+             *((f"connection {c}", lambda c=c: uc.delete_connection(api, c)) for c in connections),
+             *((f"schema {catalog}.{s}", lambda s=s: uc.delete_schema(api, f"{catalog}.{s}")) for s in schemas)]
+    for what, fn in steps:
+        try:
+            fn()
+            print(f"cleanup: {what} removed", file=sys.stderr)
+        except Exception as x:  # noqa: BLE001 -- the rest are still removed
+            failed.append(f"{what}: {str(x)[:200]}")
+    return failed

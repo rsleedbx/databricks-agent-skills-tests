@@ -18,3 +18,14 @@ zerobus_debezium.source.start: the run's own source on the VM: its network and c
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
 zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
+zerobus_debezium.workspace.destinations: each table's destination in the change log, by the destination's last part | warehouse, log, prefix, tables [x] -> {table: destination}
+zerobus_debezium.workspace.columns_of: a snapshot table's columns and their Databricks types, in order | warehouse, table [x] -> {column: type}
+zerobus_debezium.workspace.connection: the UC connection a snapshot method reads through, made or replaced (qbc: the engine's type; jdbc: TYPE JDBC) | engine, snapshot method, name, host, port, login [x] -> connection name
+zerobus_debezium.workspace.snapshot: each table's snapshot by the snapshot method through a UC connection (qbc: one pipeline; jdbc: one job) | engine, snapshot method, connection, catalog, schema, tables, keys [x] -> state, snapshot tables, link
+zerobus_debezium.workspace.cdc_source: FlowThrough's CDC layer for one table over the change log, temporal columns decoded by kind and precision | engine, log, prefix, table, destination, key, columns -> CdcLog
+zerobus_debezium.workspace.fresh_schema: a silver schema made again, empty, for a new snapshot | warehouse, schema [x] -> -
+zerobus_debezium.workspace.silver_step: one FlowThrough round with routing's policy for the engine and snapshot method | warehouse, schema, CDC layers, position, engine, snapshot method, log [x] -> round result
+zerobus_debezium.workspace.producer_params: the in-workspace Debezium Server notebook's settings for one producer, secrets by scope and key only | engine, package, catalog, schema, login, scope, principal -> settings
+zerobus_debezium.workspace.cleanup: what one producer made removed, each step on its own (dashboards, snapshot pipelines, Volume folders, secrets, connections, then schemas) | catalog, user, schemas, names [x] -> what failed
+zerobus_debezium.run_in_ws.names_of: what an in-workspace producer's objects are called, from its engine and slot name, so a cleanup finds them | settings, catalog, snapshot method -> names
+zerobus_debezium.run_in_ws.cleanup: removes what an in-workspace producer made; the change log and its connection stay | settings, catalog, snapshot method [x] -> exit code

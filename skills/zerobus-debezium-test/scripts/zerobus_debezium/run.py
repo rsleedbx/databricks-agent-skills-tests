@@ -22,16 +22,14 @@ SKILLS = os.path.join(HERE, "..", "..", "..")
 for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages, when not installed
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
-from lfc_change_source import SNAPSHOTS
 from lfc_change_source.cdc_log import SEQUENCES, CdcLog
 from lfc_change_source.engine import Warehouse
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer
-from lfc_log_silver import dashboard, flowthrough
-from lfc_rest import Rest, uc
-from lfc_source_contract import federation, jdbc
+from lfc_log_silver import dashboard
+from lfc_rest import Rest
 from lfc_source_contract.slot import Slot
 
-from zerobus_debezium import destination, engines, snaps
+from zerobus_debezium import destination, engines, snaps, workspace
 
 
 def landed(wh, log: str, prefix: str, key: str, seq: str, ids: range | None = None) -> list:
@@ -59,45 +57,34 @@ def _ls(api, folder: str) -> list:
         return []
 
 
-def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str, log: str) -> dict:
+def take_snapshot(api, wh, e, conn: dict, a, snap_schema: str, pipeline: str) -> dict:
     """The test table's snapshot by the method routing picks for the engine (lfc_change_source.SNAPSHOTS: qbc, else
-    jdbc), through a UC connection of the kind it reads (federation's type, or TYPE JDBC), into snap_schema."""
+    jdbc), through a UC connection of the kind it reads (workspace.connection), into snap_schema: workspace.snapshot's
+    result with "table", the test table's snapshot table."""
     src = e.source(conn)
     how = engines.snapshot_method(e.name, a.change_source_package, a.snap)
     name = snaps.apart(f"{a.connection_prefix}-{a.engine}-{a.slot_name}", how, "-")   # TYPE JDBC: its own
-    if how == "qbc":
-        uc.upsert_connection(api, federation.body(name, e.name, conn["host"], conn["port"], src["login"], conn["password"],
-                                               service=src.get("service"), comment="zerobus-debezium-test snapshot"))
-        n = SNAPSHOTS["qbc"].source_names(e.name, src["database"], src["schema"], src["table"])
-        wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(a.catalog, snap_schema)}")
-        got = SNAPSHOTS["qbc"].snapshot(api, pipeline, name, a.catalog, snap_schema, n["catalog"], n["schema"],
-                                        {n["table"]: [e.key]}, full_refresh=True)   # each round's snapshot from scratch
-        return {"how": how, **got, "table": SNAPSHOTS["qbc"].snapshot_table(a.catalog, snap_schema, n["table"]),
-                "link": f"{api.host}/pipelines/{got['pipeline_id']}"}
-    if how == "jdbc":
-        url = jdbc.url(e.name, conn["host"], conn["port"], src["database"], tls=src.get("tls", True))
-        uc.upsert_connection(api, jdbc.connection_body(name, e.name, url, src["login"], conn["password"],
-                                                    comment="zerobus-debezium-test snapshot"))
-        t = jdbc.table_name(e.name, src["schema"], src["table"])
-        got = SNAPSHOTS["jdbc"].snapshot(api, name, [t], a.catalog, snap_schema,
-                                         f"{os.path.dirname(a.notebook)}/jdbc_snapshot", a.change_source_package)
-        return {"how": how, **got, "table": SNAPSHOTS["jdbc"].snapshot_table(a.catalog, snap_schema, t),
-                "link": got["url"]}
-    raise ValueError(f"{e.name}: snapshot method {how}: not one this test takes")
+    workspace.connection(api, e.name, how, name, conn["host"], conn["port"], src["login"], conn["password"],
+                         database=src["database"], service=src.get("service"), tls=src.get("tls", True),
+                         comment="zerobus-debezium-test snapshot")
+    got = workspace.snapshot(api, wh, e.name, how, name, a.catalog, snap_schema, pipeline,
+                             {"customers": (src["database"], src["schema"], src["table"])}, {"customers": [e.key]},
+                             f"{os.path.dirname(a.notebook)}/jdbc_snapshot", a.change_source_package)
+    return {**got, "table": got["tables"]["customers"]}
 
 
 TABLE_COLUMNS = {"id": "INT", "name": "STRING", "balance": "DECIMAL(12,2)"}   # engines' test table, as silver types it
 
 
 def silver_source(wh, e, log: str, prefix: str) -> CdcLog:
-    """The test table as FlowThrough's CDC layer gives it: a CdcLog over this producer's events (its destination read
-    from the log; Oracle's and Db2's names in upper case, as their events carry them; the engine's order kind)."""
+    """The test table as FlowThrough's CDC layer gives it (workspace.cdc_source): its destination read from the log
+    (Oracle's and Db2's names in upper case, as their events carry them), typed by TABLE_COLUMNS."""
     d = wh.sql(f"SELECT DISTINCT destination FROM {log} WHERE startswith(destination, '{prefix}.')").collect()
     if len(d) != 1:
         raise ValueError(f"{prefix}: {len(d)} destinations in the log, want the test table's one")
     up = e.key.isupper()
     cols = {(c.upper() if up else c): t for c, t in TABLE_COLUMNS.items()}
-    return CdcLog(prefix, log, "customers", d[0][0], keys=[e.key], columns=cols, seq=e.seq)
+    return workspace.cdc_source(e, log, prefix, "customers", d[0][0], [e.key], cols)
 
 
 def silver_round(wh, schema: str, src: CdcLog, snapshot_table: str, log: str, engine: str, snap: str,
@@ -106,9 +93,8 @@ def silver_round(wh, schema: str, src: CdcLog, snapshot_table: str, log: str, en
     None (before every change in the log: each key's later changes win), up to the log's watermark; observe: --observe
     (snaps.OBSERVE)."""
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-    return flowthrough.step(wh, schema, {"customers": src}, src.watermark(wh), snaps.policy(engine, snap, log),
-                            extra={"customers": {"snapshot_table": snapshot_table, "position": None}},
-                            observe_rounds=observe)
+    return workspace.silver_step(wh, schema, {"customers": src}, src.watermark(wh), engine, snap, log,
+                                 {"customers": {"snapshot_table": snapshot_table, "position": None}}, observe)
 
 
 def differ(wh, a: str, b: str) -> int:
@@ -131,7 +117,7 @@ def main(argv=None) -> int:
     ap.add_argument("--catalog", required=True)
     ap.add_argument("--schema", required=True)
     ap.add_argument("--volume", default="debezium")
-    # Informix has no test table of its own (its setup is capture only): it runs through stream.py on existing tables
+    # Informix has no test table of its own (its setup is capture only): it runs through run_in_ws.py on existing tables
     # (CockroachDB and YugabyteDB: run on the VM route only so far)
     ap.add_argument("--engine", required=True,
                     choices=sorted(set(engines.ENGINES) - {"informix", "cockroachdb", "yugabytedb"}))
@@ -194,12 +180,9 @@ def main(argv=None) -> int:
     if not a.skip_setup:
         slot.setup(e.setup(conn), admin_key=a.admin_key, owner=a.owner)
     slot.sql(e.changes(0, a.base))
-    params = {"engine": a.engine, "package": a.package, "catalog": a.catalog, "schema": a.schema, "volume": a.volume,
-              "db_host": login["host"], "db_port": str(login["port"]), "db_user": login["user"],
-              "db_name": conn.get("service") or conn.get("database") or "",
-              "secret_scope": a.scope, "secret_key": pw_key, "zb_client_id": a.zb_client_id,
-              "zb_secret_key": "zb-client-secret", "slot_name": conn["slot"], "publication_name": conn["publication"],
-              "idle_timeout_sec": "", "max_runtime_sec": "2400"}
+    params = workspace.producer_params(a.engine, a.package, a.catalog, a.schema, a.volume, login,
+                                       conn.get("service") or conn.get("database") or "", a.scope, pw_key,
+                                       a.zb_client_id, conn["slot"], conn["publication"], 2400)
     folder = f"/Volumes/{a.catalog}/{a.schema}/{a.volume}/{name}"
     p = WorkspaceDebeziumServer(Spec(name, log), api, a.notebook, folder, params)
     # a producer that ran before resumes from its offsets: the round-0 row, inserted after them, is a change it must
@@ -231,7 +214,7 @@ def main(argv=None) -> int:
         if a.snapshot == "auto":   # Debezium streams and round 1 has landed: the snapshot's turn
             try:   # a failed snapshot is a failed claim: the rounds after it still run
                 snap = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_snap_{tag}", how),
-                                     f"{name}-snapshot", log)
+                                     f"{name}-snapshot")
                 have = rows(wh, snap["table"], ids) if snap["state"] == "COMPLETED" else {}
                 claim("snapshot", snap["state"] == "COMPLETED" and have == e.state_after(1, a.base),
                       f"{snap['how']} {snap['state']} in {snap['seconds']} s into {snap['table']}: {have} "
@@ -271,7 +254,7 @@ def main(argv=None) -> int:
                 have = rows(wh, f"{silver_schema}.`customers`", ids)
                 claim("silver-3", have == e.state_after(3, a.base), f"after the restart's changes: {have}")
                 ver = take_snapshot(api, wh, e, conn, a, snaps.apart(f"{a.schema}_verify_{tag}", how),
-                                    f"{name}-verify", log)
+                                    f"{name}-verify")
                 total = wh.sql(f"SELECT count(*) FROM {silver_schema}.`customers`").collect()[0][0]
                 if ver["state"] == "COMPLETED":
                     n = differ(wh, f"{silver_schema}.`customers`", ver["table"])

@@ -75,7 +75,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   then moves each view to its route, from its snapshot and the log. A run takes it with `step(..., observe_rounds=n)`:
   its first n rounds are `observe`'s (each table's snapshot from `extra`; the result has step's keys, with `observing`
   and `left_out`), counted in `_flowthrough`, and the next pins the plan (none is observed once a table is pinned).
-  zerobus-debezium-test's `vm`, `run` and `stream` pass `--observe n`, lfc-fanin `observe_rounds`. A keyless table
+  zerobus-debezium-test's `vm`, `run` and `run_in_ws` pass `--observe n`, lfc-fanin `observe_rounds`. A keyless table
   whose log carries before images is keyed by its whole row (`silver.keyed`, lfc-change-source `by_row`): an update
   is its row before deleted and its row after upserted, so it takes its route like any table (MERGE where a group or
   AUTO CDC can't take it), is checkpointed, and keeps no history; it is a set, so rows the source holds twice are one. Without before images a
@@ -97,7 +97,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   tables, in the schema `--routing` names): the latest plan, the decisions, every round, introspection runs and the
   change capture, snapshot and ingestion runs. A page whose tables aren't there is left out, so a run without routing
   tables gets the FlowThrough pages. Every run can deploy it after its first silver round (`dashboard.each`):
-  zerobus-debezium-test's `vm`, `run` and `stream` with `--dashboard`, a fan-in with `dashboard_warehouse`; a schema
+  zerobus-debezium-test's `vm`, `run` and `run_in_ws` with `--dashboard`, a fan-in with `dashboard_warehouse`; a schema
   whose deploy failed is tried again the next round. A page whose tables come after its schema's deploy shows on the
   next deploy (this script, or a new vm, run or stream run), not by itself; one with no page that has its tables isn't deployed
   (tried again). Over a shared log (n:1: vm's sources, a fan-in's; run and stream runs on one `--schema`), each
