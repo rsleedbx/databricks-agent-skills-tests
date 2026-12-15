@@ -187,7 +187,7 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
                    *([(f"{rundir}/offsets.dat", f"{folder}/offsets.dat")] if local_offsets else [])])
     with open("/proc/meminfo") as f:
         mem_gb = int(f.readline().split()[1]) / 1024 / 1024
-    print(f"compute: {os.cpu_count()} cores, {mem_gb:.0f} GB; offsets on "
+    print(f"compute: {os.cpu_count()} cores, {mem_gb:.0f} GB, {platform.machine()}; offsets on "
           f"{'local disk (copied to the Volume)' if local_offsets else 'the Volume'}")
     conn = {"host": w["db_host"], "port": w["db_port"], "user": w["db_user"],
             "password": dbutils.secrets.get(w["secret_scope"], w["secret_key"]),
