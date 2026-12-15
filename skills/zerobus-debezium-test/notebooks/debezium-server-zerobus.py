@@ -129,6 +129,7 @@ print(f"Engine:  {W['engine']}\nZerobus: {W['zb_endpoint']}\nTable:   {LOG_TABLE
 # COMMAND ----------
 
 # Java 21 and Debezium Server: downloaded once into the Volume, unpacked on local disk
+import platform
 import shutil
 import tarfile
 import tempfile
@@ -136,13 +137,15 @@ import urllib.request
 import zipfile
 
 V, J = W["debezium_version"], W["java_major"]
+# the JRE for this machine's CPU: serverless runs a job's attempts on x64 or ARM (an x64 JRE on ARM: Exec format error)
+ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}[platform.machine().lower()]
 CACHE = f"{VOL}/cache"
 os.makedirs(CACHE, exist_ok=True)
 SOURCES = {
     f"debezium-server-dist-{V}.tar.gz":
         f"https://repo1.maven.org/maven2/io/debezium/debezium-server-dist/{V}/debezium-server-dist-{V}.tar.gz",
-    f"temurin-jre-{J}-linux-x64.tar.gz":
-        f"https://api.adoptium.net/v3/binary/latest/{J}/ga/linux/x64/jre/hotspot/normal/eclipse",
+    f"temurin-jre-{J}-linux-{ARCH}.tar.gz":
+        f"https://api.adoptium.net/v3/binary/latest/{J}/ga/linux/{ARCH}/jre/hotspot/normal/eclipse",
 }
 for fname, url in SOURCES.items():
     if not os.path.exists(f"{CACHE}/{fname}"):
