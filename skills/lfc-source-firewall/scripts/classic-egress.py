@@ -82,16 +82,6 @@ def from_audit(api: Rest, warehouse: str, days: int) -> int:
     return finish([row[0] for row in rows if row])
 
 
-def spark_version(api: Rest) -> str:
-    """The newest LTS runtime of the workspace's list."""
-    versions = api.get("/api/2.1/clusters/spark-versions").get("versions") or []
-    lts = [v for v in versions if "LTS" in (v.get("name") or "")
-           and re.search(r"^[0-9]+\.[0-9]+\.x-scala", v.get("key") or "")]
-    if not lts:
-        raise Fail(1, "the workspace lists no LTS runtime to run the job on")
-    return max(lts, key=lambda v: int(v["key"].split(".")[0]))["key"]
-
-
 def node_type(host: str) -> str:
     if "azuredatabricks.net" in host:
         return os.environ.get("NODE_TYPE") or "Standard_D4ds_v5"
@@ -104,10 +94,7 @@ def from_job(api: Rest, runs: int) -> int:
     user = api.me()["userName"]
     nb = f"/Users/{user}/lfc-classic-egress-ip"
     body = {"run_name": "lfc-classic-egress-ip", "tasks": [{"task_key": "ip", "notebook_task": {"notebook_path": nb},
-            "new_cluster": {"spark_version": spark_version(api), "node_type_id": node_type(api.host), "num_workers": 0,
-                            "data_security_mode": "SINGLE_USER",
-                            "spark_conf": {"spark.databricks.cluster.profile": "singleNode", "spark.master": "local[*]"},
-                            "custom_tags": {"ResourceClass": "SingleNode"}}}]}
+            "new_cluster": jobs.single_node(api, node_type(api.host))}]}
     jobs.upload_notebook(api, nb, NOTEBOOK_SOURCE)
     texts = []
     try:

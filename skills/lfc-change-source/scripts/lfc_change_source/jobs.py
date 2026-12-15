@@ -12,11 +12,34 @@ import time
 ENDED = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
 
 
-def submit(api, name: str, notebook: str, params: dict) -> int:
-    """One run of the notebook with these widgets (strings), serverless (no cluster given). Its run id."""
-    body = {"run_name": name, "tasks": [{"task_key": "notebook", "notebook_task": {
-        "notebook_path": notebook, "base_parameters": {k: str(v) for k, v in params.items()}}}]}
-    return api.post("/api/2.1/jobs/runs/submit", body)["run_id"]
+def submit(api, name: str, notebook: str, params: dict, cluster: dict | None = None) -> int:
+    """One run of the notebook with these widgets (strings): serverless, or on cluster (a new_cluster spec,
+    single_node's). Its run id."""
+    task = {"task_key": "notebook", "notebook_task": {
+        "notebook_path": notebook, "base_parameters": {k: str(v) for k, v in params.items()}}}
+    if cluster:
+        task["new_cluster"] = cluster
+    return api.post("/api/2.1/jobs/runs/submit", {"run_name": name, "tasks": [task]})["run_id"]
+
+
+def spark_version(api) -> str:
+    """The newest LTS runtime of the workspace's list (a classic cluster's spark_version)."""
+    import re
+    versions = api.get("/api/2.1/clusters/spark-versions").get("versions") or []
+    lts = [v for v in versions if "LTS" in (v.get("name") or "")
+           and re.search(r"^[0-9]+\.[0-9]+\.x-scala", v.get("key") or "")]
+    if not lts:
+        raise RuntimeError("the workspace lists no LTS runtime to run the job on")
+    return max(lts, key=lambda v: int(v["key"].split(".")[0]))["key"]
+
+
+def single_node(api, node_type: str) -> dict:
+    """A classic single-node cluster for a one-time run: the newest LTS runtime, node_type, one user's (Unity
+    Catalog: Volumes and secrets)."""
+    return {"spark_version": spark_version(api), "node_type_id": node_type, "num_workers": 0,
+            "data_security_mode": "SINGLE_USER",
+            "spark_conf": {"spark.databricks.cluster.profile": "singleNode", "spark.master": "local[*]"},
+            "custom_tags": {"ResourceClass": "SingleNode"}}
 
 
 def submit_run(api, body: dict) -> int:

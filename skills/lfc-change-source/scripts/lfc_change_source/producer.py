@@ -216,12 +216,13 @@ class WorkspaceDebeziumServer:
     offsets. api: an lfc_rest.Rest; params: the notebook's widgets (no secrets: those are scope/key names)."""
 
     def __init__(self, spec: Spec, api, notebook: str, folder: str, params: dict, position_fn: Callable | None = None,
-                 wait_s: int = 900, sleep: Callable | None = None):
+                 wait_s: int = 900, sleep: Callable | None = None, cluster: dict | None = None):
         import time
         self.name, self.log, self.tables = spec.name, spec.log, tuple(spec.tables)
         self.api, self.notebook, self.folder, self.params = api, notebook, folder.rstrip("/"), dict(params)
         self.position_fn, self.wait_s, self.sleep = position_fn, wait_s, sleep or time.sleep
         self.run_id = None
+        self.cluster = cluster   # a new_cluster spec (jobs.single_node): classic compute; None: serverless
 
     def status(self) -> dict:
         """The notebook's status.json ({"state": starting|streaming|stopped|failed, "why", "rows"}), {} before one."""
@@ -244,7 +245,8 @@ class WorkspaceDebeziumServer:
             pass
         from . import jobs
         self.run_id = jobs.submit(self.api, f"debezium-{self.name}-{int(time.time())}", self.notebook,
-                                  {**self.params, "name": self.name, "log_table": self.log.replace("`", "").split(".")[-1]})
+                                  {**self.params, "name": self.name, "log_table": self.log.replace("`", "").split(".")[-1]},
+                                  cluster=self.cluster)
         end = time.time() + self.wait_s
         while time.time() < end:
             st, run = self.status(), self.run()

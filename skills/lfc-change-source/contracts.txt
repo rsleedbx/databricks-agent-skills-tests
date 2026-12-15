@@ -1,0 +1,2 @@
+lfc_change_source.jobs.spark_version: the newest LTS runtime the workspace lists, for a classic cluster | workspace [x] -> runtime
+lfc_change_source.jobs.single_node: a classic single-node cluster for a one-time run on a node type, one user's | workspace, node type [x] -> cluster spec

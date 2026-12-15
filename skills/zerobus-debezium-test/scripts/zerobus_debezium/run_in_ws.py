@@ -37,6 +37,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing
 
 import json  # noqa: E402
 
+from lfc_change_source import jobs  # noqa: E402
 from lfc_change_source.producer import Spec, WorkspaceDebeziumServer  # noqa: E402
 
 from zerobus_debezium import destination, route, workspace  # noqa: E402
@@ -50,6 +51,8 @@ def main(argv=None) -> int:
     ap.add_argument("--scope", required=True, help="the secret scope with zb-client-secret; the db password goes there")
     for k in ("notebook", "package", "zb-client-id"):
         ap.add_argument(f"--{k}")
+    ap.add_argument("--node-type", help="run Debezium Server on a classic single-node cluster of this node type "
+                                        "(e.g. Standard_D4ds_v5); default: serverless")
     a = ap.parse_args(argv)
     if not a.cleanup and None in (a.notebook, a.package, a.zb_client_id):
         raise SystemExit("run_in_ws: --notebook --package --zb-client-id (or --cleanup)")
@@ -68,7 +71,9 @@ def main(argv=None) -> int:
         db_schema=a.source_schema if a.engine == "oracle" else "",
         tables=r.e.include(a.source_schema, r.tables, a.database),
         conn_options=json.dumps({"diff": True}) if a.engine == "cockroachdb" and r.before else None)
-    p = WorkspaceDebeziumServer(Spec(n["name"], log), r.api, a.notebook, n["folder"], params)
+    cluster = jobs.single_node(r.api, a.node_type) if a.node_type else None
+    p = WorkspaceDebeziumServer(Spec(n["name"], log), r.api, a.notebook, n["folder"], params,
+                                wait_s=1800 if cluster else 900, cluster=cluster)   # a classic cluster starts first
     try:
         t0 = time.time()
         p.start()
