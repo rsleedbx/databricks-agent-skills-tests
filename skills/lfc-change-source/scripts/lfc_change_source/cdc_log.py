@@ -184,11 +184,28 @@ class CdcLog:
         """Its inserts (operation create) after `after` up to `to`: a keyless table's rows (append-only), whose updates
         and deletes can't name a row. _seq as changes_sql's; _event: a hash of what names the event (its row and its
         source or cursor block, not the processing times a replay may change), so a replayed event counts once and
-        another event with the same row at the same position counts too."""
-        return (f"SELECT {self._cols()}, named_struct('v', {SEQUENCES[self.seq]}, 'o', 1) AS {SEQ}, "
-                f"xxhash64(to_json(value:after), to_json(value:source), to_json(value:cursor), to_json(value:data)) "
-                f"AS _event FROM {self.fq} "
-                f"WHERE {self._where(after, to)} AND operation = 'create'")
+        another event with the same row at the same position counts too. A source whose positions are when its producer
+        sent each event (replays_ns > 0: CockroachDB's ts_ns, no source block) gets a restart's replays under new
+        positions within that many: an insert whose event came earlier within that window (in these events or the
+        log's just before `after`) is a replay and is left out, as lfc_log_silver history.unreplayed does for a keyed
+        table; a real insert of the same row within the window is taken for a replay too."""
+        seq = SEQUENCES[self.seq]
+        event = ("xxhash64(to_json(value:after), to_json(value:source), to_json(value:cursor), to_json(value:data)) "
+                 "AS _event")
+        w = int(self.replays_ns or 0)
+        if not w:
+            return (f"SELECT {self._cols()}, named_struct('v', {seq}, 'o', 1) AS {SEQ}, {event} FROM {self.fq} "
+                    f"WHERE {self._where(after, to)} AND operation = 'create'")
+        lo, hi = self._kind(after), self._kind(to)
+        ctx = " AND ".join([f"destination = '{self.destination}'", EVENT, "operation = 'create'"]
+                           + ([f"{seq} > {lo} - {w}"] if lo is not None else [])
+                           + ([f"{seq} <= {hi}"] if hi is not None else []))
+        prior = ("max(_v) OVER (PARTITION BY _event ORDER BY _v ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) "
+                 "AS _pv")
+        keep = ([f"_v > {lo}"] if lo is not None else []) + [f"NOT (_pv IS NOT NULL AND _pv < _v AND _pv >= _v - {w})"]
+        cols = ", ".join(quote(c) for c in self.columns)
+        return (f"SELECT {cols}, named_struct('v', _v, 'o', 1) AS {SEQ}, _event FROM (SELECT *, {prior} FROM "
+                f"(SELECT {self._cols()}, {seq} AS _v, {event} FROM {self.fq} WHERE {ctx})) WHERE {' AND '.join(keep)}")
 
     def _before_cols(self) -> str:
         """Each column from the event's row before the change (value:before), typed as column_exprs types value:after;
