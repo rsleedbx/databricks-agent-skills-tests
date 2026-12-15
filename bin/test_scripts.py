@@ -618,6 +618,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_roles.py"])
     s.check("zerobus-debezium-test workspace: snapshot dispatch, CDC layer kinds, producer settings, cleanup that keeps going; run_in_ws --cleanup by name (fakes)",
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_workspace.py"])
+    s.check("zerobus-debezium-test workspace_server: why the loop stops, no count without an idle timeout, local files copied when changed, the notebook sets the library's widgets",
+            [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_workspace_server.py"])
     s.check("zerobus-debezium-test vm.short: an empty log is short and an unreadable manifest never passes, a full log "
             "is not short (faked counts)",
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_short.py"])

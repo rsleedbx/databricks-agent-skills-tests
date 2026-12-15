@@ -116,7 +116,7 @@ class Cleanup(unittest.TestCase):
             r = route.Route(a, "dbz", "run_in_ws")
             self.assertEqual(r.cleanup(folders=[r.names["folder"]], secrets=[("sc", r.names["pw_key"])]), 0)
         self.assertEqual(got["args"][1:], ("c", "me@x", ["s_silver_dbz_pg_a", "s_snap_dbz_pg_a"]))
-        self.assertEqual(got["kw"], {"pipelines": ["dbz-postgres-pg-a-snapshot"],
+        self.assertEqual(got["kw"], {"pipelines": ["dbz-postgres-pg-a-s-snapshot"],
                                      "folders": ["/Volumes/c/s/debezium/dbz-postgres-pg-a"],
                                      "secrets": [("sc", "pg-a-dbz-password")]})
         with mock.patch.object(route.Rest, "connect", lambda p: api), mock.patch.object(route, "target_catalog", lambda api, c: c):

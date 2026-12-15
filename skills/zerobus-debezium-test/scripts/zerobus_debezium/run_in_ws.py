@@ -60,6 +60,7 @@ def main(argv=None) -> int:
     conn, login = r.prepare()
     destination.put_secret(r.api, a.scope, n["pw_key"], login["password"])
     log = r.change_log(a.zb_client_id)
+    r.wh.sql(f"CREATE VOLUME IF NOT EXISTS {destination.q(r.catalog, a.schema, a.volume)}")   # once, before the producer
     r.configure()
     params = workspace.producer_params(
         a.engine, a.package, r.catalog, a.schema, a.volume, login, a.service or a.database, a.scope, n["pw_key"],

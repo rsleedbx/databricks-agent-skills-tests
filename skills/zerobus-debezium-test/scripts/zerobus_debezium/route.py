@@ -176,7 +176,7 @@ class Route:
         tag = f"{kind}_{a.slot_name.replace('-', '_')}"
         self.names = {"name": name, "prefix": name.replace("-", "_"), "tag": tag, "pw_key": f"{a.slot_name}-{kind}-password",
                       "snap": snap_rules.apart(f"{a.schema}_snap_{tag}", self.how),   # jdbc's beside qbc's tables
-                      "silver": f"{a.schema}_silver_{tag}", "pipeline": f"{name}-snapshot",
+                      "silver": f"{a.schema}_silver_{tag}", "pipeline": f"{name}-{a.schema.replace('_', '-')}-snapshot",   # a run's own
                       "folder": f"/Volumes/{self.catalog}/{a.schema}/{a.volume}/{name}"}
         self.results: list = []
         self.dash: dict = {}

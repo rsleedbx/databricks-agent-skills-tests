@@ -9,6 +9,7 @@ dependencies = [
   "lfc-rest>=0.2.0",   # Rest.rm_tree, Rest.files
   "lfc-routing",
   "lfc-source-cloud-vm",
+  "lfc-source-catalog",   # control: the introspection the config pages read
   "lfc-source-contract",
   "lfc-statschema",
   "pyyaml",
