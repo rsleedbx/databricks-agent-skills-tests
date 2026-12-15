@@ -290,9 +290,10 @@ class Run:
                 f"&& {pw} {self.rd}/datagen.pw", base64.b64encode(buf.getvalue()).decode())
 
     def _cache(self) -> str:
-        """The datagen container's run: pip's cache on the host; the caller's PIP_INDEX_URL, when set, its index (a
-        host that reaches packages only through a mirror, as a laptop's Lima VM may)."""
-        idx = os.environ.get("PIP_INDEX_URL", "")
+        """The datagen container's run: pip's cache on the host. On Lima, the caller's PIP_INDEX_URL, when set, is its
+        index (a laptop's Lima VM reaches packages through the laptop's mirror); a cloud VM (--vm-ip) uses its own
+        default index, as a laptop's mirror (a corporate proxy) is out of its reach."""
+        idx = os.environ.get("PIP_INDEX_URL", "") if self.s.lima else ""
         env = f"-e PIP_INDEX_URL={shlex.quote(idx)} " if idx else ""
         return (f"C=$HOME/.cache/dbz-zerobus; mkdir -p $C/pip; {self.P} run {{how}} --network {self.n.network} {env}"
                 f"-v {self.rd}/datagen:/dg:ro,Z -v {self.rd}/datagen.pw:/pw:ro,Z -v $C/pip:/root/.cache/pip:Z")

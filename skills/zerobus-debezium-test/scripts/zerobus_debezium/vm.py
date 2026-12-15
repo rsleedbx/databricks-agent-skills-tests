@@ -19,7 +19,7 @@ table's) and silver (pipeline: AUTO CDC, merge: MERGE) by placement.py's rule (l
 the MERGEd tables only.
 
 Hosts and identities: --vm-ip (a VM over ssh) or --lima <instance> (Podman in a local Lima VM: no UC connection
-reaches it, so --snap files and --schema-via volume only; a caller's PIP_INDEX_URL goes to the datagen container,
+reaches it, so --snap files and --schema-via volume only; a caller's PIP_INDEX_URL goes to its datagen container, not a --vm-ip VM's,
 for a laptop that reaches packages through a mirror). --schema-via volume on CockroachDB: each source's
 information_schema read on the host (host_reads), mapped as the connection's query maps it, its schema.yaml put in
 the volume's _schema/. --sp-client-id with --sp-secret-file: someone else's service principal (its secret from the
