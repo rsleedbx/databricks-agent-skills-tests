@@ -28,7 +28,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 |---|---|---|---|---|---|---|---|---|
 | `volume` | ○ (exact ✅) | ○ (exact ✅) | ✅ | ✅ (exact ✅) | ✅ | ✅ (exact ○) | ✅ | ✅ |
 | `object_store` | ○ (exact ◐) | — | — | — | ○ | ○ | — | — |
-| `qbc` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |
+| `qbc` | ◐ | — | ✅ | ✅ | ✅ | ✅ | — | — |
 | `jdbc` | ○ | ○ | ✅ | ✅ | ✅ | ✅ | ✅ | ◐ |
 | `remote_query` | ✅ (exact —) | ✅ | ✅ | ✅ | ✅ | ✅ (exact ○) | — | — |
 | `transport` | — | — | ✅ | ✅ | ✅ | ✅ | — | — |

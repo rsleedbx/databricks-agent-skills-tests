@@ -52,12 +52,12 @@ def introspect(wh, schema: str, source: str, engine: str, database: str, src_sch
     return history.run_pending(wh, schema, via="remote_query")
 
 
-def plan(wh, schema: str, source: str, log: str, prefix: str, by: str = "route") -> dict:
+def plan(wh, schema: str, source: str, log: str, prefix: str, by: str = "route", policy: dict | None = None) -> dict:
     """The next routing round asked for and run: the plan from the source's latest introspection and what its
     destinations (prefix: schema-qualified, "dbz_x.public.") showed in log (routing_plan, routing_decisions)."""
     n = _next(wh, f"{schema}.routing_iteration")
     wh.sql(f"INSERT INTO {schema}.routing_iteration VALUES ({n}, {_lit(by)}, current_timestamp(), 'the route''s start')")
-    return rounds.run_round(wh, schema, {source: {"log": log, "prefix": prefix}}, n=n)
+    return rounds.run_round(wh, schema, {source: {"log": log, "prefix": prefix}}, n=n, policy=policy)
 
 
 def capture_run(wh, schema: str, source: str, log: str, tables_n: int, action: str, status: str,

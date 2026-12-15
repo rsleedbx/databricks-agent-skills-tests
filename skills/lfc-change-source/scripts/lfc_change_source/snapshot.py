@@ -102,7 +102,9 @@ METHODS = {m.name: m for m in (
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
                e: Cell("tested", "a pipeline through the engine's own connection type",
                        f"{_RUN}, {_VM}")
-               for e in ("postgres", "mysql", "sqlserver", "oracle")}, _NO_QBC),
+               for e in ("postgres", "mysql", "sqlserver", "oracle")} | {
+               "cockroachdb": Cell("built", "Lakeflow Connect's PostgreSQL query-based connector through a POSTGRESQL "
+                                   "connection (CockroachDB speaks PostgreSQL's protocol)")}, _NO_QBC),
     Method("jdbc", "Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job "
            "(intake.jdbc)", "lfc_change_source.jdbc_job", {
                "db2": Cell("tested", "the JCC driver", _RUN),

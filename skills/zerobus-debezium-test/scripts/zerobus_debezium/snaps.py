@@ -90,4 +90,6 @@ def observe_refused(observe: int, rounds: int) -> str:
 def policy(engine: str, snap: str, shared_log: str, **choices) -> Policy:
     """The run's routing.Policy, whatever its entry point: its engine, its snapshot method (--snap, in the registry's
     name) and the caller's choices (history, silver_chosen, own_table, ...)."""
-    return Policy(shared_log=shared_log, engine=engine, snapshot_method=SNAP_METHOD.get(snap, snap), **choices)
+    # the run's method for every table (snapshot_small off): the entry point takes one snapshot method a run
+    return Policy(shared_log=shared_log, engine=engine, snapshot_method=SNAP_METHOD.get(snap, snap),
+                  **{"snapshot_small": "", **choices})

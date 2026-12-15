@@ -76,6 +76,9 @@ def add_args(ap) -> None:
     ap.add_argument("--observe", type=int, default=0, help=snap_rules.OBSERVE)
     ap.add_argument("--verify", action="store_true", help="each round: every silver table against the snapshot and "
                                                           "the log up to the round's position (combine.current_sql)")
+    ap.add_argument("--small-max-bytes", type=int, help="a table's snapshot this size or less is taken by "
+                    "remote_query on the warehouse, a bigger one by qbc's pipeline (routing's snapshot_small_bytes, "
+                    "default 1 GiB)")
     ap.add_argument("--max-lag-s", type=int, default=60, help="before each round: the producer's newest events at most "
                                                                 "this far behind their commit at the source (caught up)")
     ap.add_argument("--catch-up-s", type=int, default=900, help="how long a round waits for that, then claims it failed")
@@ -241,7 +244,8 @@ class Route:
             bad = [r for r in runs if r.get("status") != "ok"]
             if bad:
                 raise RuntimeError(f"introspection: {bad[0].get('error')}")
-            self.plan = control.plan(wh, self.control, a.connection, self.log, f"{n['prefix']}.{a.source_schema}.")
+            self.plan = control.plan(wh, self.control, a.connection, self.log, f"{n['prefix']}.{a.source_schema}.",
+                                     policy={"snapshot_small_bytes": a.small_max_bytes} if a.small_max_bytes else None)
             rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
             self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
                                        f"{self.plan.get('round')}: {len(rows)} plan rows")
@@ -252,6 +256,26 @@ class Route:
         workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
         if a.dashboard:
             self.deploy_dashboard()
+
+    def methods(self) -> dict:
+        """{snapshot method: [tables]}: each table's from the plan (routing's snapshot_by: remote_query for a small
+        table, qbc for a big one), else the run's; a method the workspace doesn't take for the engine falls back to
+        the run's (said)."""
+        a, out = self.a, {}
+        planned = {}
+        if self.plan and not a.snap:   # --snap: the run's method for every table
+            planned = {r[0]: r[1] for r in self.wh.sql(
+                f"SELECT tbl, snapshot_by FROM {self.control}.routing_plan WHERE round = "
+                f"(SELECT max(round) FROM {self.control}.routing_plan)").collect()}
+        for t in self.tables:
+            m = planned.get(t) or self.how
+            try:
+                m = engines.snapshot_method(self.e.name, a.change_source_package, m)
+            except ValueError as x:
+                print(f"{t}: the plan's {m} not taken here ({x}): {self.how}", file=sys.stderr)
+                m = self.how
+            out.setdefault(m, []).append(t)
+        return out
 
     def deploy_dashboard(self) -> None:
         """The dashboard on the silver schema, over its own cdc_log, with the route's control tables (deployed again
@@ -293,19 +317,26 @@ class Route:
         if len(dests) != len(self.tables):
             return
         at = positions(wh, log, e, dests)   # the snapshot's position: each table's newest event, just before it
-        got_s = workspace.snapshot(self.api, wh, e.name, self.how, a.connection, self.catalog, n["snap"], n["pipeline"],
-                                   {t: (a.database or a.service, a.source_schema, t) for t in self.tables}, self.keys,
-                                   a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
-                                   a.change_source_package)
-        if got_s["state"] != "COMPLETED":
-            raise RuntimeError(f"{self.how} snapshot {got_s['state']}: {got_s['link']} {got_s.get('error') or ''}")
-        snaps = got_s["tables"]
-        try:   # the Runs page: each table's snapshot, then the silver rounds' start
-            control.snapshot_runs(wh, self.control, a.connection, self.how, got_s, at)
+        snaps, rows, took = {}, {}, {}
+        for how, group in self.methods().items():   # qbc's pipeline for the big tables only, remote_query the small
+            got_s = workspace.snapshot(self.api, wh, e.name, how, a.connection, self.catalog, n["snap"], n["pipeline"],
+                                       {t: (a.database or a.service, a.source_schema, t) for t in group}, self.keys,
+                                       a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
+                                       a.change_source_package)
+            if got_s["state"] != "COMPLETED":
+                raise RuntimeError(f"{how} snapshot {got_s['state']}: {got_s['link']} {got_s.get('error') or ''}")
+            snaps.update(got_s["tables"])
+            rows.update(got_s.get("rows") or {t: None for t in group})
+            took[how] = f"{len(group)} table(s) in {got_s.get('seconds')} s" + (f" ({got_s['link']})" if got_s.get("link") else "")
+            try:   # the Runs page: each table's snapshot
+                control.snapshot_runs(wh, self.control, a.connection, how, got_s, at)
+            except Exception as x:  # noqa: BLE001
+                print(f"snapshot_runs: {x}", file=sys.stderr)
+        try:   # the Runs page: the silver rounds' start
             control.ingestion_run(wh, self.control, a.connection, (self.plan or {}).get("round") or 0, log, snaps)
         except Exception as x:  # noqa: BLE001
-            print(f"snapshot_runs: {x}", file=sys.stderr)
-        self.claim("snapshot", True, f"{self.how} in {got_s.get('seconds')} s: {got_s.get('rows') or snaps}")
+            print(f"ingestion_runs: {x}", file=sys.stderr)
+        self.claim("snapshot", True, f"{took}: {rows}")
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]), self.precision) for t, d in dests.items()}
         for i in range(a.rounds):

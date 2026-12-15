@@ -55,3 +55,4 @@ zerobus_debezium.control.ingestion_run: the start of the silver rounds recorded 
 zerobus_debezium.route.Route.configure: before the producer starts, the source introspected, routing round 1 planned, the silver schema and the dashboard with its config pages | route [x] -> claim
 zerobus_debezium.route.Route.deploy_dashboard: the dashboard on the silver schema with the route's control tables | route [x] -> dashboard URL
 zerobus_debezium.route.Route.started: the producer's start recorded for the Runs page | route, action, ok [x] -> -
+zerobus_debezium.route.Route.methods: each table's snapshot method from the plan (remote_query small, qbc big), else the run's | route [x] -> {snapshot method: tables}

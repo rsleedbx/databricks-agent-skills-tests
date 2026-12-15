@@ -64,7 +64,7 @@ class Refusals(unittest.TestCase):
         self.assertIn("PHASE", settings.check(parse("--phase", "4")))
 
     def test_qbc_is_every_query_based_engine_and_a_replay_read(self):   # zerobus_debezium.vm's: after round 1
-        self.assertIn("SNAP=qbc: cockroachdb: no query-based connector", settings.check(parse("--snap", "qbc")))
+        self.assertEqual(settings.check(parse("--snap", "qbc")), "")   # CockroachDB as PostgreSQL
         self.assertIn("SNAP=qbc: db2: no query-based connector", settings.check(parse("--engine", "db2", "--snap", "qbc")))
         for e in ("postgres", "mysql", "sqlserver", "oracle"):
             s = parse("--engine", e, "--snap", "qbc")
@@ -106,7 +106,7 @@ class Refusals(unittest.TestCase):
 
     def test_main_exits_2_on_a_refusal(self):
         with unittest.mock.patch("sys.stderr"):
-            self.assertEqual(settings.main([*BASE, "--snap", "qbc"]), 2)   # (CockroachDB: no query-based read)
+            self.assertEqual(settings.main([*BASE, "--engine", "db2", "--snap", "qbc"]), 2)   # (no query-based read)
 
 
 class OneRuleSet(unittest.TestCase):
@@ -125,7 +125,7 @@ class OneRuleSet(unittest.TestCase):
         self.assertEqual({e: snaps.default_snap("vm", e) for e in ("cockroachdb", "mysql", "db2", "informix")},
                          {"cockroachdb": "files", "mysql": "remote_query", "db2": "files", "informix": "files"})
         self.assertEqual([snaps.default_snap("workspace", e) for e in ("postgres", "db2", "cockroachdb")],
-                         ["qbc", "jdbc", "remote_query"])   # the registry's default, else remote_query where wired
+                         ["qbc", "jdbc", "qbc"])   # the registry's default (CockroachDB's qbc: as PostgreSQL)
         self.assertIn("workspace takes qbc, jdbc, remote_query", snaps.refused("workspace", "files", "cockroachdb"))
 
     def test_one_policy_builder_names_the_registry_method(self):

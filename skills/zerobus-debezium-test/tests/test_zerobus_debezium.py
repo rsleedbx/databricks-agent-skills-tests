@@ -68,9 +68,10 @@ class SnapshotRouteTest(unittest.TestCase):
     def test_routing_picks_qbc_else_jdbc_else_volume(self):
         from lfc_change_source.qbc import ENGINES as QBC
         from lfc_routing.routing import Policy, snapshot_method
-        for name in engines.ENGINES:   # QBC where the query-based connector reads the engine, else Spark's jdbc
-            got = snapshot_method("t", 0, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
-            self.assertEqual(got, "qbc" if name in QBC else "volume" if name in ("cockroachdb", "yugabytedb")
+        from lfc_routing.routing import SMALL_MAX_BYTES
+        for name in engines.ENGINES:   # a big table: QBC where the query-based connector reads the engine, else jdbc
+            got = snapshot_method("t", SMALL_MAX_BYTES + 1, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
+            self.assertEqual(got, "qbc" if name in QBC else "volume" if name == "yugabytedb"
                              else "jdbc", name)
 
     def test_rounds_refuse_what_they_dont_take_before_starting(self):
@@ -78,8 +79,7 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl"), "jdbc")
         with self.assertRaisesRegex(ValueError, "change-source-package"):
             engines.snapshot_method("db2")
-        # CockroachDB's default (the export, vm's) isn't one the workspace takes: remote_query instead
-        self.assertEqual(engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl"), "remote_query")
+        self.assertEqual(engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl"), "qbc")   # as PostgreSQL
         with self.assertRaisesRegex(ValueError, "volume"):
             engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl", "files")
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
