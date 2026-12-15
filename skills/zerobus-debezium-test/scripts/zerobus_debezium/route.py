@@ -254,6 +254,7 @@ class Route:
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]), self.precision) for t, d in dests.items()}
         workspace.fresh_schema(wh, silver_schema)
+        workspace.own_log(wh, silver_schema, log, n["prefix"])   # the dashboard's cdc_log: this producer's events
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
@@ -267,7 +268,7 @@ class Route:
                                         {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
                                         a.observe)
             if a.dashboard:   # after the round made silver's state; one that failed is tried again next round
-                self.dash = dashboard.each(self.api, wh.id, self.catalog, [n["silver"]], log, have=self.dash)
+                self.dash = dashboard.each(self.api, wh.id, self.catalog, [n["silver"]], have=self.dash)   # own_log
             built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait
             rows = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
             wait = f"; no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""

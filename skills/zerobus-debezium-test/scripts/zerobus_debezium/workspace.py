@@ -131,6 +131,13 @@ def fresh_schema(wh, schema: str) -> None:
     wh.sql(f"CREATE SCHEMA {schema}")
 
 
+def own_log(wh, silver_schema: str, log: str, prefix: str) -> None:
+    """A view `cdc_log` in a producer's silver schema (quoted) over its own events in the shared change log: what the
+    FlowThrough dashboard reads there, so it shows this producer's data only."""
+    wh.sql(f"CREATE OR REPLACE VIEW {silver_schema}.`cdc_log` COMMENT 'The change log''s events of {prefix} only' AS "
+           f"SELECT * FROM {log} WHERE startswith(destination, '{prefix}.')")
+
+
 def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str, extra: dict,
                 observe: int = 0) -> dict:
     """One FlowThrough round over srcs ({table: CdcLog}) up to `to`, with routing's policy for the engine and the

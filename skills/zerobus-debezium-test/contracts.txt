@@ -45,3 +45,4 @@ zerobus_debezium.run_in_vm.host_of: the source's address as a container on the h
 zerobus_debezium.run_in_vm.main: Debezium Server in a container on a host over ssh into the change log, then the route's rounds | argv [x] -> exit code
 zerobus_debezium.route.lag_s: how far a producer is behind its source, its newest send time less the newest commit time it sent | warehouse, log, prefix [x] -> seconds
 zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind its source, up to a timeout | warehouse, log, prefix, lag, timeout [x] -> caught up, lag, seconds waited
+zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard | warehouse, silver schema, log, prefix [x] -> -
