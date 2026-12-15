@@ -1,0 +1,10 @@
+"""zerobus_debezium: a source's changes through Debezium into Zerobus, a bronze cdc_log, and FlowThrough silver.
+
+Its modules are of two kinds, and a route module never imports a test module (tests/test_roles.py checks it):
+- ROUTE: what a deployment runs against its own database: the workspace's objects, the producer's settings, the
+  snapshot rules, silver. Debezium inside the workspace: stream. (settings still holds the test's flags too.)
+- TEST: the test harness: it makes a source, runs a workload, stops and restarts the producer, and checks claims
+  against the source. vm also holds the route with Debezium outside the workspace, until that moves out.
+"""
+ROUTE = ("destination", "engines", "kafka_connect", "layout", "names", "settings", "silver_pipeline", "snaps", "stream")
+TEST = ("app", "audit", "host_reads", "matrix", "modes", "outputs", "run", "run_all", "runs", "source", "sweep", "vm")

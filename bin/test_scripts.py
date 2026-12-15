@@ -614,6 +614,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "zerobus-sdk-freshness-test/tests/test_scripts.py"])
     s.check("zerobus-debezium-test canonical_sql: the column SQL the scripts share, against the copies it replaced",
             ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_canonical_sql.py"])
+    s.check("zerobus-debezium-test roles: every module is ROUTE or TEST, and no route module imports a test one",
+            ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_roles.py"])
     s.check("zerobus-debezium-test vm.short: an empty log is short and an unreadable manifest never passes, a full log "
             "is not short (faked counts)",
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_short.py"])
