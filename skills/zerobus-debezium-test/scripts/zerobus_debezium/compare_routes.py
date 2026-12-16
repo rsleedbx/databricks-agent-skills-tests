@@ -89,12 +89,20 @@ def digests(wh, connection: str, database: str, source_schema: str, catalog: str
     out = []
     for t in tables:
         first = destination.q(catalog, next(iter(silvers.values())), t)
-        cols = [c for c in checksum.describe(sql, first) if not c["name"].startswith("_")]
         rel = source_relation(engine, source_schema, t)
 
+        def remote(q: str) -> list:
+            q = q.replace("\\", "\\\\").replace("'", "\\'")
+            return wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()
+        # a source TIME column is checksummed as a time of day (silver keeps it as a timestamp: its type alone doesn't say)
+        times = {r[0] for r in remote(f"SELECT column_name FROM information_schema.columns WHERE table_schema = "
+                                      f"'{source_schema}' AND table_name = '{t}' AND data_type IN "
+                                      "('time', 'time without time zone')")}
+        cols = [{**c, "type": "time"} if c["name"] in times else c for c in checksum.describe(sql, first)
+                if not c["name"].startswith("_")]
+
         def src(relation: str) -> tuple:
-            q = checksum.query(cols, RENDER.get(engine, "postgres"), relation).replace("\\", "\\\\").replace("'", "\\'")
-            r = wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()[0]
+            r = remote(checksum.query(cols, RENDER.get(engine, "postgres"), relation))[0]
             return int(r[0]), int(r[1])
         got = {"source": src(f"(SELECT DISTINCT * FROM {rel}) d" if t in sets else rel)}
         if t in sets:
