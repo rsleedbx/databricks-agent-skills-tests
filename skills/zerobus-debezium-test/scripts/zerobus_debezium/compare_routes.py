@@ -1,14 +1,15 @@
-"""compare_routes: the two routes side by side on one source (the test harness): run_in_vm (Debezium on a host) and
-run_in_ws (Debezium in the workspace), each in a schema of its own (<base>_vm, <base>_ws: its own change log), the
+"""compare_routes: the routes side by side on one source (the test harness): run_in_vm (Debezium on a host),
+run_in_ws (Debezium in the workspace) and, on CockroachDB, run_cdf (its own changefeed, its files copied into a
+Volume), each in a schema of its own (<base>_vm, <base>_ws, <base>_cdf: its own change log), the
 source's workload started once both stream, then per table its rows and digest in the source and in each route's
 silver (lfc_medallion.checksum), and each route's events a second. Everything is kept for a look; --cleanup removes
-both runs afterwards (each route's --cleanup --with-schema).
+every run afterwards (each route's --cleanup --with-schema).
 
     python -m zerobus_debezium.compare_routes --profile <p> --base lfc_cmp --engine cockroachdb --vm-ip <host> \\
         --slot-host <vm> --slot-name ft-tpcc-crdb --database tpcc --source-schema public --tables <t1,t2,...> \\
         --connection <uc connection> --zb-client-id <application id> --zb-secret-file <0600 file> --scope <scope> \\
         --notebook /Users/<me>/debezium-server-zerobus --package <archive or wheel> [--duration 2m] [--rate 20] \\
-        [--routes vm,ws] [--node-type <classic node>] [--cleanup] [-- <more route flags>]
+        [--routes vm,ws,cdf] [--node-type <classic node>] [--cleanup] [-- <more route flags>]
 
 The workload (--workload): cockroach-tpcc, CockroachDB's own TPC-C (cockroach workload run tpcc in the slot's
 container, the database made by cockroach workload init tpcc), which never writes item, so one item row is touched
@@ -37,7 +38,8 @@ from lfc_source_contract.slot import Slot  # noqa: E402
 from zerobus_debezium import destination, remote_schema, route  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402  (model-sql.py's dialect for each engine)
 
-KIND = {"vm": "dbzvm", "ws": "dbz"}   # each route's producer kind (route.Route)
+KIND = {"vm": "dbzvm", "ws": "dbz", "cdf": "cdf"}   # each route's producer kind (route.Route)
+MODULE = {"vm": "run_in_vm", "ws": "run_in_ws", "cdf": "run_cdf"}
 RENDER = {"sqlserver": "sqlserver"}   # lfc_medallion.checksum's form a source reads with (else postgres: CockroachDB...)
 MODEL_SQL = os.path.join(HERE, "..", "model-sql.py")
 MODELS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -115,7 +117,14 @@ def digests(wh, connection: str, database: str, source_schema: str, catalog: str
 
 def rate(wh, log: str) -> dict:
     """A change log's events: how many, how fast they were sent, and how long after the source's last commit the last
-    one went."""
+    one went. A changefeed's (no envelope): how many, and how fast the source committed them (its HLC)."""
+    if not wh.sql(f"SELECT count(*) FROM {log} WHERE value:source IS NOT NULL").collect()[0][0]:
+        n, s0, s1 = (int(x or 0) for x in wh.sql(
+            f"SELECT count(*), min(CAST(split_part(value:updated::STRING, '.', 1) AS BIGINT)), "
+            f"max(CAST(split_part(value:updated::STRING, '.', 1) AS BIGINT)) FROM {log} "
+            "WHERE operation <> 'resolved'").collect()[0])
+        secs = max(1.0, (s1 - s0) / 1e9)
+        return {"events": n, "per_s": round(n / secs), "over_s": round(secs)}
     n, s0, s1, c1 = (int(x or 0) for x in wh.sql(
         f"SELECT count(*), min(CAST(value:ts_ms AS BIGINT)), max(CAST(value:ts_ms AS BIGINT)), "
         f"max(CAST(value:source.ts_ms AS BIGINT)) FROM {log} WHERE value:source IS NOT NULL").collect()[0])
@@ -171,12 +180,13 @@ def main(argv=None) -> int:
     own = {"vm": ["--vm-ip", a.vm_ip or a.slot_host, "--zb-client-id", a.zb_client_id, "--zb-secret-file",
                   a.zb_secret_file],
            "ws": ["--scope", a.scope, "--notebook", a.notebook, "--package", a.package, "--zb-client-id",
-                  a.zb_client_id, *(["--node-type", a.node_type] if a.node_type else [])]}
+                  a.zb_client_id, *(["--node-type", a.node_type] if a.node_type else [])],
+           "cdf": []}
     procs, logs = {}, {}
     try:   # a failure here (the workload): the routes are stopped, each stopping its producer (route.stop_on_term)
         for r in routes:   # at once: each engine's capture setup is safe to run twice together (engines.CAPTURE_LOCK)
             logs[r] = os.path.join(a.out, f"{a.base}_{r}.log")
-            procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.run_in_{r}", *common,
+            procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.{MODULE[r]}", *common,
                                          "--schema", f"{a.base}_{r}", *own[r]], cwd=os.path.join(HERE, ".."),
                                         stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
             print(f"{r}: started, its log {logs[r]}", flush=True)
@@ -232,10 +242,11 @@ def main(argv=None) -> int:
     same = all(got[r] == got["source"] for _, got in rows for r in routes)
     if a.cleanup:
         for r in routes:
-            subprocess.run([sys.executable, "-m", f"zerobus_debezium.run_in_{r}", "--cleanup", "--with-schema",
+            subprocess.run([sys.executable, "-m", f"zerobus_debezium.{MODULE[r]}", "--cleanup", "--with-schema",
                             "--profile", a.profile, "--schema", f"{a.base}_{r}", "--engine", a.engine,
                             "--slot-name", a.slot_name, *(["--catalog", a.catalog] if a.catalog else []),
-                            *(["--vm-ip", a.vm_ip or a.slot_host] if r == "vm" else ["--scope", a.scope])],
+                            *{"vm": ["--vm-ip", a.vm_ip or a.slot_host], "ws": ["--scope", a.scope],
+                              "cdf": ["--slot-host", a.slot_host]}[r]],
                            cwd=os.path.join(HERE, ".."), check=False)
     return 0 if same else 1
 

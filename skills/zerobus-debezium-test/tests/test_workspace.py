@@ -227,3 +227,45 @@ class Landed(unittest.TestCase):
         with mock.patch.object(route.workspace, "destinations", lambda *a: {}), mock.patch.object(route.time, "time",
                                                                                                   side_effect=[0, 0, 700]):
             self.assertEqual(route.landed(None, "log", "ms", ["a"], 60, 180, sleep=lambda s: None), ({}, ["a"]))
+
+
+class Changefeed(unittest.TestCase):
+    """run_cdf: a changefeed a table from the cursor with before images, each table's key in its key's order, the
+    log caught up by its RESOLVED marks, and a round read up to the oldest table's mark."""
+
+    def test_changefeed_sql(self):
+        from zerobus_debezium import run_cdf
+        q = run_cdf.changefeed_sql("lfc", "tpcc", "order", "nodelocal://self/f/order", "17.0000000001", 10)
+        self.assertTrue(q.startswith('CREATE CHANGEFEED FOR TABLE "lfc"."tpcc"."order" INTO \'nodelocal://self/f/order\''))
+        for w in ("format = 'json'", "updated", "diff", "resolved = '10s'", "initial_scan = 'no'",
+                  "cursor = '17.0000000001'"):
+            self.assertIn(w, q)
+
+    def test_key_order_and_a_keyless_table_s_rowid(self):
+        from zerobus_debezium import run_cdf
+        slot = mock.Mock(sql=lambda q, db=None: "table_name\tcolumn_name\ndistrict\td_w_id\ndistrict\td_id\n")
+        self.assertEqual(run_cdf.key_order(slot, "lfc", "tpcc", ["district", "history"]),
+                         {"district": ["d_w_id", "d_id"], "history": ["rowid"]})
+
+    def test_resolved_lag_and_the_oldest_mark(self):
+        from lfc_change_source.contract import Position
+        rows = [(1_000_000_000_000_000_000 - 30_000_000_000, 3, 1_000_000_000_000)]   # the oldest mark 30 s ago
+        wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(route.resolved_lag_s(wh, "log", "cdf"), (30.0, None))
+        marks = [Position("hlc", "0000000000000000200.0000000000"), Position("hlc", "0000000000000000100.0000000000")]
+        self.assertEqual(route.round_to(marks, "hlc").value, "0000000000000000100.0000000000")
+        self.assertEqual(route.round_to([Position("lsn", "9"), Position("lsn", "10")], "lsn").value, "10")
+
+
+class CrdbExport(unittest.TestCase):
+    """The snapshot's EXPORT INTO PARQUET: numeric and time as text, a folder a table, as of the given time."""
+
+    def test_statements(self):
+        from zerobus_debezium import crdb_export
+        rows = ("table_name\tcolumn_name\tdata_type\nitem\ti_id\tbigint\nitem\ti_price\tnumeric\n"
+                "item\ti_at\ttime without time zone\n")
+        q = crdb_export.statements(rows, "lfc", "tpcc", lambda t: f"nodelocal://self/x/_snapshot/{t}", "17.0000000001")
+        self.assertEqual(q["item"], 'EXPORT INTO PARQUET \'nodelocal://self/x/_snapshot/item\' FROM SELECT "i_id", '
+                                    '"i_price"::STRING AS "i_price", "i_at"::STRING AS "i_at" FROM "lfc"."tpcc"."item" '
+                                    "AS OF SYSTEM TIME '17.0000000001';\n")
+        self.assertIn("table_name <> 'audit'", crdb_export.columns_sql("d", "public", leave_out=("audit",)))

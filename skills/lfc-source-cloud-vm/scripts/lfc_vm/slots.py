@@ -28,6 +28,14 @@ the data on JuiceFS (object storage) so a stopped database costs no disk or CPU.
                                             prints long values whole. Oracle and Db2 take no database
   info <name>                               the host OS, Podman, the image and digest, and the VM
   facts <name>                              one JSON line for a pipeline diagram: the VM, the container, JuiceFS
+  files <name> path <folder>                the folder <folder> the database writes files into (an export, a backup,
+                                            a changefeed's), made and owned as its data: its path in the container
+                                            (CockroachDB's export folder is nodelocal://self/)
+  files <name> ls <folder>                  its files, oldest first: path (under the folder), bytes, mtime in ns,
+                                            tab-separated
+  files <name> get <folder>                 the files named on stdin (one path a line, as ls gives them) as a tar on
+                                            stdout, for a copy off the VM (lfc-source-contract's relay)
+  files <name> rm <folder>                  the folder and its files removed
 --owner: who the database belongs to. A forced SSH command sets it per key (slot-ssh.sh), so a user can't pick another
 owner; as root without --owner the owner is "admin".
 Settings, from /etc/lfc-slot.env (over the environment): HOST, ROOT (/mnt/jfs), STATE (/var/lib/lfc/slots),
@@ -47,6 +55,7 @@ import re
 import secrets
 import shutil
 import sys
+import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
@@ -57,6 +66,7 @@ from .engines import Engine
 from .host import Fail, Host, Lock
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+FOLDER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")   # one level under the export folder: no . or ..
 ENV_FILE = os.environ.get("LFC_SLOT_ENV", "/etc/lfc-slot.env")
 
 
@@ -718,6 +728,56 @@ class Slots:
             db["data_on"] = "juicefs"
         return {"source_host": "VM + Podman", "vm": vm, "db": db, "juicefs": jfs}
 
+    # ---- the files a database writes for a copy elsewhere: a folder a use, under the engine's export folder
+    def export_dir(self, name: str, folder: str) -> tuple[Path, Engine]:
+        self.check_name(name)
+        e = engines.get(self.record(name)["engine"])
+        if not FOLDER.match(folder or ""):
+            raise Fail(f"bad folder: {folder} (letters, digits, _ . -, one level)")
+        return Path(self.data(name)) / e.export / folder, e
+
+    def files_path(self, name: str, folder: str) -> str:
+        """The folder made (and the export folder above it), owned as the data folder is, so the database's own user
+        writes there: its path in the container."""
+        d, e = self.export_dir(name, folder)
+        st = os.stat(self.data(name))
+        for p in (d.parent, d):
+            p.mkdir(exist_ok=True)
+            os.chown(p, st.st_uid, st.st_gid)
+        return f"{e.mnt}/{e.export}/{folder}"
+
+    def files_ls(self, name: str, folder: str) -> list:
+        """(path under the folder, bytes, mtime ns) of each regular file, oldest first, then by path: the order the
+        database wrote them, so a copy in this order never shows a later file before an earlier one."""
+        d, _ = self.export_dir(name, folder)
+        out = []
+        if d.is_dir():
+            for p in d.rglob("*"):
+                if p.is_file() and not p.is_symlink():
+                    st = p.stat()
+                    out.append((st.st_mtime_ns, p.relative_to(d).as_posix(), st.st_size))
+        return [(r, n, m) for m, r, n in sorted(out)]
+
+    def files_get(self, name: str, folder: str, paths: list, out) -> int:
+        """The files at paths (under the folder) as one tar stream into out (binary): how many."""
+        d, _ = self.export_dir(name, folder)
+        root, files = d.resolve(), []
+        for rel in paths:
+            p = (d / rel).resolve()
+            if not rel or rel.startswith("/") or ".." in Path(rel).parts or root not in p.parents or not p.is_file():
+                raise Fail(f"not a file in {folder}: {rel}")
+            files.append((p, rel))
+        with tarfile.open(fileobj=out, mode="w|") as tf:
+            for p, rel in files:
+                tf.add(str(p), arcname=rel, recursive=False)
+        return len(files)
+
+    def files_rm(self, name: str, folder: str) -> str:
+        d, _ = self.export_dir(name, folder)
+        if d.is_dir():
+            shutil.rmtree(d)
+        return f"removed {folder}"
+
 
 def jline(x) -> str:
     return json.dumps(x, separators=(",", ":"))
@@ -794,6 +854,18 @@ def main(argv: list[str], host: Host | None = None, env=None) -> int:
             print(sl.info(a[0]))
         elif cmd == "facts" and a:
             print(jline(sl.facts(a[0])))
+        elif cmd == "files" and len(a) == 3 and a[1] in ("path", "ls", "get", "rm"):
+            name, what, folder = a
+            if what == "path":
+                print(sl.files_path(name, folder))
+            elif what == "ls":
+                for r, n, m in sl.files_ls(name, folder):
+                    print(f"{r}\t{n}\t{m}")
+            elif what == "get":
+                sl.files_get(name, folder, [x for x in sys.stdin.read().splitlines() if x], sys.stdout.buffer)
+                sys.stdout.buffer.flush()
+            else:
+                print(sl.files_rm(name, folder))
         else:
             usage_exit()
         return 0

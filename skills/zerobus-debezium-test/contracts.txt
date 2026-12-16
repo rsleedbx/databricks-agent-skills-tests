@@ -79,3 +79,18 @@ zerobus_debezium.route.Route.source_columns: each table's columns now, read thro
 zerobus_debezium.vm.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
 zerobus_debezium.compare_routes.source_relation: a source table as its engine quotes it | engine, schema, table -> name
 zerobus_debezium.compare_routes.model_sql_workload: model-sql.py's rounds 1 to 3 on a source database's tables, from a statschema model | slot, engine, model, database, schema, tables [x] -> rounds done
+zerobus_debezium.route.resolved_lag_s: how far a producer is behind its source by its transport's resolved marks, the clock less its tables' oldest newest mark | warehouse, log, prefix [x] -> seconds
+zerobus_debezium.route.round_to: a round's position from its tables' watermarks, the newest for one stream's and the oldest for each table's resolved marks | watermarks, position kind -> position
+zerobus_debezium.run_cdf.changefeed_sql: one table's CockroachDB changefeed into a folder from a cursor, with before images and resolved marks | database, schema, table, folder, cursor -> SQL
+zerobus_debezium.run_cdf.key_order: each table's primary key in its key's order, a changefeed's key array order | slot database, database, schema, tables [x] -> keys
+zerobus_debezium.run_cdf.main: one CockroachDB changefeed a table into the slot's folder, its files copied into a Volume and landed into the change log, then the route's rounds | argv [x] -> exit code
+zerobus_debezium.run_cdf.jobs_of: the changefeed jobs still running that write under a folder | slot database, folder [x] -> job ids
+zerobus_debezium.run_cdf.cancel: the changefeed jobs that write under a folder canceled | slot database, folder [x] -> how many
+zerobus_debezium.run_cdf.running: whether every one of the given changefeed jobs is running | slot database, job ids [x] -> yes or no
+zerobus_debezium.run_cdf.export: each table's rows as of the cursor exported into the folder's snapshot folder | slot database, database, schema, tables, folder, cursor [x] -> how many
+zerobus_debezium.run_cdf.file_snapshot: the route's snapshot from the copied export, each table typed by the source's columns, its position the cursor | route, relay, slot database, folder, cursor [x] -> snapshot
+zerobus_debezium.crdb_export.columns_sql: each visible column of a schema's tables in order, as SQL | database, schema -> SQL
+zerobus_debezium.crdb_export.select_list: an export's select list, numeric and time as text | columns -> SQL
+zerobus_debezium.crdb_export.statements: each table's EXPORT INTO PARQUET as of a time into its folder | columns, database, schema, folder, time -> SQL
+zerobus_debezium.crdb_export.ident: a name quoted for CockroachDB | name -> SQL
+zerobus_debezium.crdb_export.lit: a text literal for CockroachDB | text -> SQL

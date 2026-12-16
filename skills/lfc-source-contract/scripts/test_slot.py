@@ -113,5 +113,46 @@ class Contract(unittest.TestCase):
         self.assertEqual(c["database"], "postgres")
 
 
+class Relay(unittest.TestCase):
+    """relay: new files copied once, in the host's order (a RESOLVED mark after the files before it), in batches."""
+
+    def setUp(self):
+        import io
+        import tarfile
+        self.host = {}   # path -> bytes, insertion order = written order
+
+        def get(paths):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                for p in reversed(paths):   # the tar's own order mustn't matter
+                    ti = tarfile.TarInfo(p)
+                    ti.size = len(self.host[p])
+                    tf.addfile(ti, io.BytesIO(self.host[p]))
+            return buf.getvalue()
+        from lfc_source_contract import relay
+        self.put = []
+        self.r = relay.Relay(lambda: [(p, len(b), i) for i, (p, b) in enumerate(self.host.items())], get,
+                             lambda p, b: self.put.append((p, b)), batch_bytes=10)
+
+    def test_in_order_once_in_batches(self):
+        self.host.update({"d/1.ndjson": b"aaaaaaaa", "d/2.ndjson": b"bbbbbbbb", "d/1.RESOLVED": b"r"})
+        self.assertEqual(len(self.r.once()), 3)
+        self.assertEqual([p for p, _ in self.put], ["d/1.ndjson", "d/2.ndjson", "d/1.RESOLVED"])
+        self.assertEqual(self.r.once(), [])
+        self.host["d/2.RESOLVED"] = b"r2"
+        self.assertEqual(self.r.once(), ["d/2.RESOLVED"])
+        self.assertEqual(self.put[-1], ("d/2.RESOLVED", b"r2"))
+        self.assertEqual(self.r.batches([("a", 8, 0), ("b", 8, 1), ("c", 1, 2)]), [["a"], ["b", "c"]])
+
+    def test_follow_says_a_failure_and_goes_on(self):
+        import threading
+        stop, said = threading.Event(), []
+        self.r.ls = mock.Mock(side_effect=[RuntimeError("ssh"), []])
+        stop.set()   # one pass then the last: the failure said, the second pass clean
+        self.r.follow(stop, every_s=0, log=said.append)
+        self.assertEqual(len(said), 1)
+        self.assertIn("ssh", said[0])
+
+
 if __name__ == "__main__":
     unittest.main()

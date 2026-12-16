@@ -145,7 +145,7 @@ from lfc_source_contract import federation  # noqa: E402
 from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
     CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
-    app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
+    app, audit, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
     remote_schema, run_in_vm, snaps, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
@@ -489,20 +489,11 @@ def export_snapshot(v: Vm) -> None:
         make_store(v)
     for db in v.dbs:
         v.use(db.i)
-        # numeric and time as text: Parquet's DECIMAL can't take an unbounded NUMERIC, and a TIME comes as Parquet's
-        # INT64 TIME(MICROS), which read_files refuses (PARQUET_TYPE_ILLEGAL; TPC-DI, 2026-12-15); the snapshot reader
-        # decodes HH:MM:SS text (debezium.decode)
-        cols = v.src(f"""SELECT table_name, string_agg(CASE WHEN data_type IN ('numeric', 'time without time zone',
-            'time with time zone') THEN quote_ident(column_name)
-            || '::STRING AS ' || quote_ident(column_name) ELSE quote_ident(column_name) END, ', '
-            ORDER BY ordinal_position) FROM {db.database}.information_schema.columns
-            WHERE table_schema = 'public' AND table_name <> 'audit' AND is_hidden = 'NO' GROUP BY table_name;""")
-        stmts = []
-        for x in cols.splitlines()[1:]:
-            t, c = (unq(p) for p in x.split("\t", 1))
-            to = f"{store}/{t}/{v.destp[db.i]}" if store else f"nodelocal://self/snap/{db.i}/{t}"
-            stmts.append(f"EXPORT INTO PARQUET '{to}' FROM SELECT {c} FROM "
-                         f"{db.database}.\"{t}\" AS OF SYSTEM TIME '{db.t_hlc}';\n")
+        # numeric and time as text (crdb_export: the DECIMAL bug, TIME(MICROS)); the snapshot reader casts them back
+        cols = v.src(crdb_export.columns_sql(db.database, "public", leave_out=("audit",)))
+        stmts = list(crdb_export.statements(
+            cols, db.database, "public", lambda t, i=db.i: f"{store}/{t}/{v.destp[i]}" if store else
+            f"nodelocal://self/snap/{i}/{t}", db.t_hlc).values())
         if len(stmts) != len(v.tables):
             raise Stop(f"column lists for EXPORT in {db.database}: {len(stmts)} of {len(v.tables)}")
         v.exported |= bool(store)   # from here, the bucket may hold this run's files

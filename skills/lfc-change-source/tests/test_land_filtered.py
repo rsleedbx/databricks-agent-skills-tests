@@ -89,3 +89,19 @@ class Filtered(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Changefeeds(unittest.TestCase):
+    """Several tables' changefeed files in one COPY INTO: each file's table from its folder, only the folders given."""
+
+    def test_one_copy_for_every_table(self):
+        seen = []
+        s = type("S", (), {"sql": lambda self, q: seen.append(q) or R([{"num_inserted_rows": 3}])})()
+        land.changefeeds(s, "/Volumes/c/s/v/cf", LOG, {"district": ("p.tpcc.district", ["d_w_id", "d_id"]),
+                                                       "item": ("p.tpcc.item", ["i_id"])}, "p")
+        self.assertEqual(len(seen), 1)
+        q = seen[0]
+        self.assertIn("PATTERN = '{district,item}/*/*{.ndjson,.RESOLVED}'", q)   # not _snapshot/
+        self.assertIn("WHEN element_at(split(_metadata.file_path, '/'), -3) = 'district' THEN 'p.tpcc.district'", q)
+        self.assertIn("named_struct('d_w_id', event:key[0], 'd_id', event:key[1])", q)
+        self.assertEqual(land.changefeeds(s, "/r", LOG, {}, "p"), 0)

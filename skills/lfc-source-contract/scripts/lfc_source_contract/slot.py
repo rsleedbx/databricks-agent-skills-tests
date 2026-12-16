@@ -44,7 +44,10 @@ def run_retrying(run, argv: list[str], input: str | None = None, waits=WAITS, sl
     (exit 255) for a reason other than a refused key; the last result."""
     for wait in (*waits, None):
         p = run(argv, input=input, **kw)
-        if p.returncode != 255 or "Permission denied" in (p.stderr or "") or wait is None:
+        err = p.stderr or ""
+        if isinstance(err, bytes):   # a binary run (files_get)
+            err = err.decode(errors="replace")
+        if p.returncode != 255 or "Permission denied" in err or wait is None:
             return p
         print(f"ssh failed ({argv[-1] if argv else ''}); retrying in {wait}s", file=sys.stderr)
         (sleep or time.sleep)(wait)
@@ -131,6 +134,30 @@ class Slot:
 
     def info(self) -> str:
         return self._out(["info", self.name])
+
+    # the files the database writes into a folder of its own (lfc-slot files): an export, a backup, a changefeed's
+    def files_path(self, folder: str) -> str:
+        """The folder made, owned so the database writes there: its path in the database's container."""
+        return self._out(["files", self.name, "path", folder]).strip()
+
+    def files_ls(self, folder: str) -> list:
+        """[(path under the folder, bytes, mtime ns)], oldest first: the order the database wrote them."""
+        out = []
+        for ln in self._out(["files", self.name, "ls", folder]).splitlines():
+            r, n, m = ln.rsplit("\t", 2)
+            out.append((r, int(n), int(m)))
+        return out
+
+    def files_get(self, folder: str, paths: list) -> bytes:
+        """The files at paths (as files_ls gives them) as one tar."""
+        p = run_retrying(subprocess.run, self.words() + ["files", self.name, "get", folder],
+                         "".join(f"{x}\n" for x in paths).encode(), WAITS, check=False, capture_output=True)
+        if p.returncode:
+            raise RuntimeError(f"slot files get {self.name}: {p.stderr.decode(errors='replace').strip()[-400:]}")
+        return p.stdout
+
+    def files_rm(self, folder: str) -> str:
+        return self._out(["files", self.name, "rm", folder]).strip()
 
     def container_name(self, owner: str) -> str:
         return f"lfc-slot-{owner}-{self.name}"

@@ -22,7 +22,7 @@ SKILLS = os.path.join(HERE, "..", "..", "..")
 for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages, when not installed
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
-from lfc_change_source.cdc_log import SEQUENCES  # noqa: E402
+from lfc_change_source.cdc_log import RESOLVED, SEQUENCES  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_log_silver import combine, dashboard  # noqa: E402
@@ -100,15 +100,15 @@ def connection_refused(conn: dict, how: str, engine: str) -> str:
                                    f"through a {want or 'supported'} one")
 
 
-def positions(wh, log: str, e, dests: dict) -> dict:
+def positions(wh, log: str, seq: str, dests: dict) -> dict:
     """{table: its newest event's position in the log}, read just before the snapshot: the snapshot's position. Changes
     after it are applied on the snapshot; those before it are in it already. A keyed table's later changes carry whole
     rows, so one landing during the snapshot's read reapplies harmlessly; a keyless table's insert in that window counts
     twice (a short window: the snapshot runs right after)."""
     out = {}
     for t, d in dests.items():
-        v = wh.sql(f"SELECT max({SEQUENCES[e.seq]}) FROM {log} WHERE destination = '{d}'").collect()[0][0]
-        out[t] = Position(e.seq, str(v)) if v is not None else None
+        v = wh.sql(f"SELECT max({SEQUENCES[seq]}) FROM {log} WHERE destination = '{d}'").collect()[0][0]
+        out[t] = Position(seq, str(v)) if v is not None else None
     return out
 
 
@@ -126,7 +126,7 @@ def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict
 
 
 def landed(wh, log: str, prefix: str, tables: list, max_lag_s: int, catch_up_s: int, alive=None,
-           first_s: int = 600, sleep=time.sleep) -> tuple[dict, list]:
+           first_s: int = 600, sleep=time.sleep, lag=None) -> tuple[dict, list]:
     """({table: its destination in the log}, the tables with no event yet): the source's first event (up to first_s),
     then everything it had sent once the producer caught up (caught_up). A table with no change yet gets its
     destination by name, beside a landed one (one source schema, one path), and no event: its snapshot's position is
@@ -138,7 +138,7 @@ def landed(wh, log: str, prefix: str, tables: list, max_lag_s: int, catch_up_s: 
         if not dests:
             sleep(20)
     if dests and len(dests) < len(tables):
-        caught_up(wh, log, prefix, max_lag_s, catch_up_s, alive=alive, sleep=sleep)
+        caught_up(wh, log, prefix, max_lag_s, catch_up_s, alive=alive, sleep=sleep, lag=lag)
         dests = workspace.destinations(wh, log, prefix, tables)
     quiet = [t for t in tables if t not in dests]
     if dests and quiet:
@@ -164,14 +164,26 @@ def lag_s(wh, log: str, prefix: str) -> tuple[float | None, float | None]:
     return (int(r[0]) - int(r[1])) / 1000, (int(r[2]) - int(r[0])) / 1000
 
 
+def resolved_lag_s(wh, log: str, prefix: str) -> tuple[float | None, None]:
+    """(lag, None) for a producer whose transport marks how far every change has arrived (a CockroachDB changefeed's
+    RESOLVED, landed as rows): lag, the warehouse's clock less the oldest of its tables' newest marks (every table's
+    changes up to it are in the log), near the mark's interval while it keeps up; never idle (the marks go on while
+    the source is quiet). None before every table has a mark."""
+    r = wh.sql(f"SELECT min(m), count(*), unix_millis(current_timestamp()) FROM (SELECT destination, "
+               f"max(CAST(split_part({RESOLVED['hlc']}, '.', 1) AS BIGINT)) AS m FROM {log} WHERE "
+               f"startswith(destination, '{prefix}.') AND operation = 'resolved' GROUP BY destination)").collect()[0]
+    return (None, None) if r[0] is None else ((int(r[2]) - int(r[0]) // 1_000_000) / 1000, None)
+
+
 def caught_up(wh, log: str, prefix: str, max_lag_s: int, timeout_s: int, alive=None, quiet_s: int = 30,
-              sleep=time.sleep) -> tuple[bool, str, int]:
+              sleep=time.sleep, lag=None) -> tuple[bool, str, int]:
     """Wait until the producer has caught up with its source, up to timeout_s: its lag at most max_lag_s (it keeps
     up), or nothing sent for quiet_s while it still runs (alive(): it has sent everything there was; the source went
-    quiet). A producer sending a backlog is never idle, and a stopped one fails alive(). (caught up, why, waited)."""
-    t0 = time.time()
+    quiet). A producer sending a backlog is never idle, and a stopped one fails alive(). lag: the producer's
+    (lag, idle) reader, lag_s (Debezium's envelope) by default. (caught up, why, waited)."""
+    t0, read = time.time(), lag
     while True:
-        lag, idle = lag_s(wh, log, prefix)
+        lag, idle = (read or lag_s)(wh, log, prefix)
         waited = int(time.time() - t0)
         if lag is not None and lag <= max_lag_s:
             return True, f"{lag} s behind its source (at most {max_lag_s} s)", waited
@@ -180,6 +192,15 @@ def caught_up(wh, log: str, prefix: str, max_lag_s: int, timeout_s: int, alive=N
         if waited >= timeout_s:
             return False, f"{lag} s behind its source (at most {max_lag_s} s), idle {idle} s", waited
         sleep(15)
+
+
+def round_to(marks: list, seq: str):
+    """A round's position from its tables' watermarks: the newest, for one stream's (every table's events up to it are
+    in); the oldest, for marks each table's transport gives on its own (a changefeed a table: RESOLVED), so no table is
+    read past what has arrived of it. Numbers by length then digits (text would put 9 after 10); the TEXT kinds are
+    fixed-width, so the same key orders them too."""
+    pick = min if seq in RESOLVED else max
+    return pick(marks, key=lambda x: (len(x.value), x.value))
 
 
 class Route:
@@ -212,6 +233,8 @@ class Route:
         self.results: list = []
         self.dash: dict = {}
         self.log = self.wh = None
+        self.seq, self.lag = self.e.seq, None   # the log's order and lag reader (Debezium's; a changefeed's: hlc)
+        self.before_images: bool | None = None   # the transport's own say (run_cdf: diff), else the snapshot's
 
     def claim(self, cid: str, ok, detail: str) -> None:
         self.results.append({"claim": cid, "ok": bool(ok), "detail": detail})
@@ -357,22 +380,30 @@ class Route:
     @property
     def before(self) -> bool:
         """Before images in the events: the snapshot is a replay read (its rows' changes replay over it), so a keyless
-        table is kept by its whole row (CockroachDB's changefeed: include.diff)."""
-        return self.how in settings.REPLAY_SNAPS
+        table is kept by its whole row (CockroachDB's changefeed: include.diff). A route whose transport always
+        carries them says so (before_images)."""
+        return self.how in settings.REPLAY_SNAPS if self.before_images is None else self.before_images
 
-    def rounds(self, producer, notebook: str = "", alive=None) -> None:
+    def rounds(self, producer, notebook: str = "", alive=None, snapshot=None) -> None:
         """Once the producer streams: each table's first change in the log, the snapshot at its position, the CDC
-        layer, the silver rounds (--verify, --dashboard). Each failure is a failed claim."""
+        layer, the silver rounds (--verify, --dashboard). snapshot: the route's own, instead of one through the
+        connection (run_cdf: the source's export at the changefeeds' cursor), a callable of the destinations giving
+        {"tables": {table: snapshot table}, "rows", "took", "at": {table: its position}}. Each failure is a failed
+        claim."""
         a, e, n, wh, log = self.a, self.e, self.names, self.wh, self.log
         silver_schema = destination.q(self.catalog, n["silver"])
-        dests, quiet = landed(wh, log, n["prefix"], self.tables, a.max_lag_s, a.catch_up_s, alive)
+        dests, quiet = landed(wh, log, n["prefix"], self.tables, a.max_lag_s, a.catch_up_s, alive, lag=self.lag)
         self.claim("changes-landed", bool(dests), f"destinations {dests}" + (
             f"; no change yet, so their snapshot is at the start of their log: {quiet}" if quiet else ""))
         if not dests:
             return
-        at = positions(wh, log, e, dests)   # the snapshot's position: each table's newest event, just before it
-        snaps, rows, took = {}, {}, {}
-        for how, group in self.methods().items():   # qbc's pipeline for the big tables only, remote_query the small
+        if snapshot:
+            got_s = snapshot(dests)
+            snaps, rows, took, at = got_s["tables"], got_s["rows"], got_s["took"], got_s["at"]
+        else:
+            at = positions(wh, log, self.seq, dests)   # the snapshot's position: each table's newest event, before it
+            snaps, rows, took = {}, {}, {}
+        for how, group in ({} if snapshot else self.methods()).items():   # qbc's pipeline for the big tables only, remote_query the small
             got_s = workspace.snapshot(self.api, wh, e.name, how, a.connection, self.catalog, n["snap"], n["pipeline"],
                                        {t: (a.database or a.service, a.source_schema, t) for t in group}, self.keys,
                                        a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
@@ -398,18 +429,17 @@ class Route:
         self.claim("snapshot", True, f"{took}: {rows}")
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]),
-                                        {**self.table_precision.get(t, {}), **self.precision}, self.before)
+                                        {**self.table_precision.get(t, {}), **self.precision}, self.before,
+                                        seq=self.seq)
                 for t, d in dests.items()}
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
             ok, why, waited = caught_up(wh, log, n["prefix"], a.max_lag_s, a.catch_up_s,
-                                        alive=alive)
+                                        alive=alive, lag=self.lag)
             self.claim(f"caught-up-{i + 1}", ok, f"the producer {why}, after {waited} s")
-            # the newest of the tables' positions: numbers by length then digits (text would put 9 after 10); the TEXT
-            # kinds are fixed-width, so the same key orders them too
             marks = [m for m in (s.watermark(wh) for s in srcs.values()) if m is not None]   # None: no event yet
-            to = max(marks, key=lambda x: (len(x.value), x.value))
+            to = round_to(marks, self.seq)
             got = workspace.silver_step(wh, silver_schema, srcs, to, a.engine, self.how, log,
                                         {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
                                         a.observe, self.source_columns())
