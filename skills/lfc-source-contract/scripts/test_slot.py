@@ -136,13 +136,23 @@ class Relay(unittest.TestCase):
 
     def test_in_order_once_in_batches(self):
         self.host.update({"d/1.ndjson": b"aaaaaaaa", "d/2.ndjson": b"bbbbbbbb", "d/1.RESOLVED": b"r"})
-        self.assertEqual(len(self.r.once()), 3)
+        self.assertEqual(self.r.once(), ["d/1.ndjson"])   # a batch a lane a pass (batch_bytes 10)
+        self.assertEqual(self.r.backlog, 2)
+        self.assertEqual(self.r.once(), ["d/2.ndjson", "d/1.RESOLVED"])
         self.assertEqual([p for p, _ in self.put], ["d/1.ndjson", "d/2.ndjson", "d/1.RESOLVED"])
         self.assertEqual(self.r.once(), [])
         self.host["d/2.RESOLVED"] = b"r2"
         self.assertEqual(self.r.once(), ["d/2.RESOLVED"])
         self.assertEqual(self.put[-1], ("d/2.RESOLVED", b"r2"))
         self.assertEqual(self.r.batches([("a", 8, 0), ("b", 8, 1), ("c", 1, 2)]), [["a"], ["b", "c"]])
+
+    def test_a_big_lane_doesn_t_hold_back_another(self):   # the export's files, then a table's changes
+        self.host.update({f"_snapshot/t/{i}.parquet": b"x" * 9 for i in range(5)})
+        self.host.update({"orders/d/1.ndjson": b"c", "orders/d/1.RESOLVED": b"r"})
+        landed = []
+        first = self.r.once(then=landed.append)
+        self.assertIn("orders/d/1.RESOLVED", first)   # in the first pass, beside one export batch
+        self.assertEqual(landed, [["_snapshot/t/0.parquet"], ["orders/d/1.ndjson", "orders/d/1.RESOLVED"]])
 
     def test_follow_says_a_failure_and_goes_on(self):
         import threading

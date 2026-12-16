@@ -3,6 +3,6 @@ lfc_source_contract.slot.ssh_run: a shell command on a VM over ssh, retried whil
 lfc_source_contract.slot.run_steps: an engine's setup steps in order, each on the database's client, in its container, or a wait | steps, sql, shell -> log
 lfc_source_contract.slot.Slot.files_ls: the files a slot database wrote into a folder of its own, oldest first | folder [x] -> paths, bytes, times
 lfc_source_contract.slot.Slot.files_get: the named files of a slot database's folder as one tar | folder, paths [x] -> tar
-lfc_source_contract.relay.Relay.once: the files a source wrote and not copied yet, copied in the order it wrote them | lister, getter, writer [x] -> paths
+lfc_source_contract.relay.Relay.once: the files a source wrote and not copied yet, a batch from each top-level folder in turn, each folder's in the order written, each batch handed on | lister, getter, writer [x] -> paths
 lfc_source_contract.relay.Relay.follow: copies a source's new files every few seconds until stopped, each pass's files handed on | stop, interval [x] -> -
 lfc_source_contract.relay.from_slot: a relay of a slot database's folder | slot database, folder, writer -> relay
