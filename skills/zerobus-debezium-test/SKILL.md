@@ -20,7 +20,9 @@ zerobus_debezium.run_cdf` (a changefeed a table into the VM's folder, each new f
 machine and landed by COPY INTO: no object storage, no Debezium, no Zerobus). Each keeps what it made until `--cleanup`. The workspace's side, with
 throughput measured on both: [references/workspace.md](references/workspace.md). A source's side:
 [references/source-cockroachdb.md](references/source-cockroachdb.md),
-[references/source-sqlserver.md](references/source-sqlserver.md). `zerobus_debezium.vm` stays the test harness
+[references/source-sqlserver.md](references/source-sqlserver.md). Every result names its workload as `<workload> on
+<origin>:<schema>`: statschema's models (`model-rounds`, low load), CockroachDB's own TPC-C (`cockroach-tpcc`) or
+pgbench's (`pgbench`): [references/workloads.md](references/workloads.md). `zerobus_debezium.vm` stays the test harness
 (it makes its own source and workload).
 
 ## What it creates, and removes at the end

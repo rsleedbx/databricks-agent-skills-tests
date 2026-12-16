@@ -75,22 +75,17 @@ log, each later round applies only the log's new events, and gold reads silver
 
 CockroachDB 25.4.13 on a shared VM, an Azure serverless workspace; the routes at once on one source
 (`compare_routes`), two silver rounds with `--verify`, then every table's rows and digest in the source and in each
-route's silver (`run_cdf`'s against the source as of its own position, its changefeed's HLC). Two workloads, never to
-be read as each other:
-
-| Workload | Schema and data | What it changes | Load |
-|---|---|---|---|
-| **model rounds** | lfc-source-statschema's model (its spec's names, `a_id`, `c_w_id`, ...), filled by lfc-source-datagen at SF 1, in the master `crdb25-tpc-sf1` (`lfc.<model>`) | `model-sql.py`'s rounds 1 to 3: a few inserts, updates and deletes on every table | low: a correctness test (TPC-C: 93 changes over 44 s) |
-| **CockroachDB's TPC-C** | CockroachDB's own TPC-C (`cockroach workload init tpcc`): warehouse 0, `history` keyed by a UUID `rowid` | `cockroach workload run tpcc` | 20 transactions a second, and full rate (about 3,200 events a second) |
-
-The master's own `lfc.tpcb` is pgbench's shape (`aid`, `bid`, `abalance`), older than the model's names; TPC-B ran on
-`lfc.tpcb_spec`, built from statschema's TPC-B the way a master is.
+route's silver (`run_cdf`'s against the source as of its own position, its changefeed's HLC). Each row says its
+workload as `<workload> on <origin>:<schema>` ([workloads.md](../../../skills/zerobus-debezium-test/references/workloads.md)):
+`model-rounds` is a low-load correctness test on statschema's models; `cockroach-tpcc` is load, on CockroachDB's own
+TPC-C. The master's `lfc.tpcb` is pgbench's shape (`pgbench:tpcb`); `model-rounds` on TPC-B ran on `lfc.tpcb_spec`,
+built from statschema's TPC-B.
 
 | Date | Workload | Model | Tables | run_in_vm | run_in_ws | run_cdf |
 |---|---|---|---|---|---|---|
-| 2026-12-15 | CockroachDB's TPC-C, 20/s | TPC-C | 9 | equal | equal | not built yet |
-| 2026-12-15 | CockroachDB's TPC-C, full rate | TPC-C | 9 | equal | equal once drained (690 vs 3,200 events/s) | not built yet |
-| 2026-12-16 | model rounds | TPC-C | 9 | equal | equal | equal |
-| 2026-12-16 | model rounds | TPC-H | 8 | equal | equal | equal |
-| 2026-12-16 | model rounds | TPC-DS | 24 | equal | equal | equal |
-| 2026-12-16 | model rounds | TPC-DI | 18 | equal | equal | equal |
+| 2026-12-15 | `cockroach-tpcc on cockroach:tpcc`, 20/s | TPC-C | 9 | equal | equal | not built yet |
+| 2026-12-15 | `cockroach-tpcc on cockroach:tpcc`, full rate | TPC-C | 9 | equal | equal once drained (690 vs 3,200 events/s) | not built yet |
+| 2026-12-16 | `model-rounds on statschema:tpcc` | TPC-C | 9 | equal | equal | equal |
+| 2026-12-16 | `model-rounds on statschema:tpch` | TPC-H | 8 | equal | equal | equal |
+| 2026-12-16 | `model-rounds on statschema:tpcds` | TPC-DS | 24 | equal | equal | equal |
+| 2026-12-16 | `model-rounds on statschema:tpcdi` | TPC-DI | 18 | equal | equal | equal |
