@@ -795,7 +795,7 @@ class StateColumns(unittest.TestCase):
         silver.ensure_state(types.SimpleNamespace(sql=sql), "`c`.`s`")
         create = seen[0]
         self.assertIn("`last_write_rows` BIGINT COMMENT 'Rows the warehouse reported", create)
-        self.assertIn("`last_write_seconds` DOUBLE COMMENT 'Wall-clock seconds", create)
+        self.assertIn("`last_write_seconds` DOUBLE COMMENT 'How long it took to materialize", create)
         self.assertEqual(len(seen), 2)   # the CREATE and one DESCRIBE: nothing else to do
 
     def test_an_older_state_table_is_renamed_in_place_and_commented(self):
