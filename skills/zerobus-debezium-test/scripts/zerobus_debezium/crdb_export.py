@@ -1,7 +1,8 @@
 """crdb_export: a CockroachDB snapshot as of a time, its own EXPORT INTO PARQUET ... AS OF SYSTEM TIME, one folder a
 table (the harness's --snap files, run_cdf's default). Numeric and time go out as text: v25.4.13 writes a DECIMAL as a
-BYTE_ARRAY filled with the number's text (docs/findings.md, crdb-export-parquet-decimal), and a TIME as Parquet's
-INT64 TIME(MICROS), which read_files refuses; the snapshot's reader casts them back by the source's types.
+BYTE_ARRAY filled with the number's text (docs/findings.md, crdb-export-parquet-decimal), a TIME as Parquet's
+INT64 TIME(MICROS) and a UUID as FIXED_LEN_BYTE_ARRAY (UUID), both of which read_files refuses
+(PARQUET_TYPE_ILLEGAL); the snapshot's reader casts them back by the source's types (a uuid is a STRING there).
 
     rows = src(crdb_export.columns_sql("lfc", "tpcc"))                  # tsv with its header, on the source
     for t, q in crdb_export.statements(rows, "lfc", "tpcc", lambda t: f"nodelocal://self/x/{t}", "1797...0").items():
@@ -9,7 +10,7 @@ INT64 TIME(MICROS), which read_files refuses; the snapshot's reader casts them b
 """
 from __future__ import annotations
 
-AS_TEXT = ("numeric", "time without time zone", "time with time zone")
+AS_TEXT = ("numeric", "time without time zone", "time with time zone", "uuid")
 
 
 def ident(name: str) -> str:
