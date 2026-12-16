@@ -52,6 +52,46 @@ def position_of(kind: str, n) -> str:
 RESOLVED = {"hlc": "value:resolved::STRING"}
 EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark
 
+# the change log's table and column comments, for both its shapes (land.ensure_log's: a gateway's files landed, a
+# changefeed's; producer.zerobus_log_sql's: Debezium through Zerobus): what a person or Genie reads about a column
+LOG_COMMENT = ("Append-only change log: one row per change event of a source table, for every source table it carries "
+               "(Debezium through Zerobus, or a Lakeflow Connect gateway's or a CockroachDB changefeed's files landed). "
+               "Rows are only added, never updated; a table's snapshot is a table of its own, not in this log. Read one "
+               "table's events by destination (the log is clustered by it).")
+LOG_COMMENTS = {
+    "destination": "The source table the event is for: <source>.<schema>.<table> (Debezium's topic, or a "
+                   "changefeed's database.schema.table) or <catalog>.<schema>.<table> (a gateway's table id).",
+    "operation": "What the event is: create (an insert), update, delete; read (a row of a snapshot Debezium took "
+                 "itself); resolved (a CockroachDB changefeed's mark that every change up to its time in "
+                 "value:resolved has arrived: not a change of a row).",
+    "key": "The changed row's key as JSON: an object by key column name (Debezium, a changefeed) or an array of the "
+           "key values as text in key order (a gateway). NULL for a resolved mark or an event landed without keys.",
+    "value": "The whole event as JSON. Debezium: after (the row after the change), before, op, source (the source's "
+             "position: lsn, binlog file and pos, scn, ...), ts_ms and ts_ns (when Debezium read it, epoch ms and "
+             "ns). A gateway: table_id, cursor.sequence (its position, text in commit order), operation, data "
+             "(columns by id). A changefeed: after, before, updated (the change's HLC time) or resolved.",
+    "gateway": "The landing name of the Lakeflow Connect gateway (or changefeed) whose file the event was copied "
+               "from; NULL for Debezium through Zerobus.",
+    "file": "The path of the change file the event was copied from; NULL for Debezium through Zerobus.",
+    "target_table": "The table Debezium's Zerobus sink wrote the record to: always this log.",
+    "partition": "The record's partition number as Debezium's Zerobus sink sent it; not an order of the events.",
+    "idempotency_key": "A key Debezium's sink gives each record. Not unique per change (two quick updates of one row "
+                       "can share it): never deduplicate by it.",
+    "source_position": "The record's source offset as JSON, as Debezium's sink sent it (the position is also in "
+                       "value:source).",
+    "headers": "The record's headers as JSON, as Debezium's sink sent them (empty when extended headers are off).",
+}
+
+
+def ensure_comments(session, log: str) -> list:
+    """The change log (quoted catalog.schema.table, a table or a view over one) given LOG_COMMENTS on the columns it
+    has and, a table, LOG_COMMENT: the statements run (comments.ensure)."""
+    from . import comments
+    have = comments.describe(session, log)
+    if have is None:   # no log yet: its CREATE carries them
+        return []
+    return comments.ensure(session, log, LOG_COMMENTS, None if have["type"] == "VIEW" else LOG_COMMENT, have=have)
+
 
 def column_sql(name: str, sql_type: str, keys: list[str], precision=None, binhex: bool = False, kind=None,
                cast: str = "CAST", default: str | None = None) -> str:

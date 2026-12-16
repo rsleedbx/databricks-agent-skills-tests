@@ -1,2 +1,10 @@
 lfc_change_source.jobs.spark_version: the newest LTS runtime the workspace lists, for a classic cluster | workspace [x] -> runtime
 lfc_change_source.jobs.single_node: a classic single-node cluster for a one-time run on a node type, one user's | workspace, node type [x] -> cluster spec
+lfc_change_source.comments.sq: text made safe inside a SQL string literal | - -> -
+lfc_change_source.comments.column_sql: one column of a CREATE TABLE's list with its comment | - -> sql text
+lfc_change_source.comments.columns_sql: a CREATE TABLE's column list, each column with its comment | - -> sql text
+lfc_change_source.comments.described: a table's type, comment and column comments from DESCRIBE TABLE EXTENDED's rows | - -> comment
+lfc_change_source.comments.statements: the statements that give a table the comments it lacks | comment -> sql text
+lfc_change_source.comments.describe: a table's type, comment and column comments, read once | session [x] -> comment
+lfc_change_source.comments.ensure: a table made before its comments given them, a statement only for what differs | session, comment [x] -> sql text
+lfc_change_source.cdc_log.ensure_comments: the change log's column comments (and a table's own) given when it lacks them | session, change log [x] -> sql text

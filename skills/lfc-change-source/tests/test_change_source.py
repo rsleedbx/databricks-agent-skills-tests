@@ -192,6 +192,47 @@ class Land(unittest.TestCase):
         self.assertEqual((got["rows"], got["how"]), (4, "gateway snapshot copied"))
         self.assertIn("position", got)
 
+
+class Comments(unittest.TestCase):
+    """comments: a table made before its comments gets them once, in as few statements as Databricks SQL takes."""
+
+    ROWS = [("a", "int", None), ("b", "string", "old"), ("c", "string", "kept"), ("# Clustering Information", "", ""),
+            ("# col_name", "data_type", "comment"), ("a", "int", None), ("", "", ""),
+            ("# Detailed Table Information", "", ""), ("Type", "MANAGED", ""), ("Comment", "the table", "")]
+
+    def test_described_reads_the_columns_and_the_table(self):
+        from lfc_change_source import comments
+        got = comments.described(self.ROWS)
+        self.assertEqual(got, {"type": "MANAGED", "comment": "the table", "columns": {"a": None, "b": "old", "c": "kept"}})
+
+    def test_one_alter_for_the_columns_a_comment_on_for_a_view(self):
+        from lfc_change_source import comments
+        have = comments.described(self.ROWS)
+        want = {"a": "it's a", "b": "new", "c": "kept", "z": "not in this table"}
+        self.assertEqual(comments.statements("`c`.`s`.`t`", have, want, "the table"),
+                         ["ALTER TABLE `c`.`s`.`t` ALTER COLUMN `a` COMMENT 'it''s a', `b` COMMENT 'new'"])
+        view = {**have, "type": "VIEW"}
+        self.assertEqual(comments.statements("`c`.`s`.`v`", view, want, "a view"),
+                         ["COMMENT ON COLUMN `c`.`s`.`v`.`a` IS 'it''s a'", "COMMENT ON COLUMN `c`.`s`.`v`.`b` IS 'new'",
+                          "COMMENT ON TABLE `c`.`s`.`v` IS 'a view'"])
+        self.assertEqual(comments.statements("`c`.`s`.`t`", have, {"c": "kept"}, "the table"), [])   # nothing to do
+
+    def test_ensure_skips_a_missing_table_and_the_logs_carry_their_comments(self):
+        from lfc_change_source import cdc_log, comments, land, producer
+
+        def missing(q):
+            raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] t")
+        self.assertEqual(comments.ensure(types.SimpleNamespace(sql=missing), "`c`.`s`.`t`", {"a": "x"}), [])
+        seen = []
+        land.ensure_log(types.SimpleNamespace(sql=seen.append), "`c`.`x`.`cdc_log`")
+        for ddl in (seen[0], producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app")[0]):
+            self.assertIn("`operation` STRING", ddl)
+            self.assertIn("COMMENT 'What the event is: create (an insert), update, delete;", ddl)
+            self.assertIn("CLUSTER BY (destination) COMMENT 'Append-only change log", ddl)
+        self.assertLessEqual({"destination", "operation", "key", "value", "gateway", "file", "target_table",
+                              "partition", "idempotency_key", "source_position", "headers"}, set(cdc_log.LOG_COMMENTS))
+
+
 class Conformance(unittest.TestCase):
     def test_scenario_truth(self):
         from lfc_change_source import conformance

@@ -33,3 +33,5 @@ bronze: the tables Lakeflow Connect writes, one schema per source
 hints: roles someone who knows the data gives, which win over the evidence
 history: a Delta table's write history (DESCRIBE HISTORY)
 files: files written on the machine that runs it (generic)
+comment: a table's or a column's COMMENT in Unity Catalog: what it holds, its unit, its values, what NULL means; what a person or Genie reads
+change log: the append-only Delta table of change events every producer writes (cdc_log), or a view over one producer's

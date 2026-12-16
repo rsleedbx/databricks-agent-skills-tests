@@ -15,15 +15,36 @@ from lfc_change_source import producer
 from lfc_source_catalog import history
 
 REQUEST, RUNS = "cdc_request", "cdc_runs"
+# cdc_runs' columns and comments, true for both writers: run_cdc_requests and a route's start (zerobus_debezium.control)
+RUNS_COLUMNS = (("run", "INT"), ("source", "STRING"), ("at", "TIMESTAMP"), ("action", "STRING"), ("status", "STRING"),
+                ("error", "STRING"), ("log", "STRING"), ("tables", "INT"), ("added", "STRING"), ("dropped", "STRING"),
+                ("introspection_run", "INT"))
+RUNS_COMMENT = ("lfc_routing: one row per start or restart of a source's change capture (the producer that writes its "
+                "changes into a change log), appended, a failure too.")
+RUNS_COMMENTS = {
+    "run": "The run's number: the cdc_request.n it carries out, or the next number (max + 1) for a route's start.",
+    "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",
+    "at": "When the run was recorded (after the start or restart).",
+    "action": "What the producer did: start (none was running), restart (the tables it carries changed), none (it "
+              "carried them already); NULL when the run failed before deciding.",
+    "status": "ok, or failed (error says why).",
+    "error": "Why it failed: the error's type and message (its first 500 characters); NULL when ok.",
+    "log": "The change log the capture writes to (catalog.schema.table).",
+    "tables": "How many source tables the capture carries; NULL when the run failed.",
+    "added": "JSON array of the tables (schema.table) this start or restart added; NULL from a route's start.",
+    "dropped": "JSON array of the tables (schema.table) this restart stopped carrying; NULL from a route's start.",
+    "introspection_run": "The introspection run (introspection_runs.run, same source) whose tables were carried; NULL "
+                         "from a route's start or a failed run.",
+}
 
 
 def ddl(schema: str) -> list:
+    from lfc_change_source.comments import columns_sql, sq
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{REQUEST} (n INT, source STRING, log STRING, producer STRING, "
             "`by` STRING, at TIMESTAMP, note STRING) TBLPROPERTIES (delta.enableChangeDataFeed = true) "
             "COMMENT 'lfc_routing: add a row (n + 1, the source) to start or restart its provisional change capture'",
-            f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} (run INT, source STRING, at TIMESTAMP, action STRING, "
-            "status STRING, error STRING, log STRING, tables INT, added STRING, dropped STRING, introspection_run INT) "
-            "COMMENT 'lfc_routing: each start or restart of a source''s provisional change capture'"]
+            f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} ({columns_sql(RUNS_COLUMNS, RUNS_COMMENTS)}) "
+            f"COMMENT '{sq(RUNS_COMMENT)}'"]
 
 
 def tables_of(schema_doc: dict, src_schema: str) -> list:

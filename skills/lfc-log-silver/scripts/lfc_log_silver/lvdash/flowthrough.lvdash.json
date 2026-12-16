@@ -27,7 +27,7 @@
    "name": "silver",
    "displayName": "Stored silver tables",
    "queryLines": [
-    "SELECT target AS table_name, kind, position, rows, seconds, updated_at FROM __TABLE__log_silver__ ORDER BY updated_at DESC"
+    "SELECT target AS table_name, kind, position, last_write_rows, last_write_seconds, updated_at FROM __TABLE__log_silver__ ORDER BY updated_at DESC"
    ]
   },
   {
@@ -481,12 +481,12 @@
            "expression": "`position`"
           },
           {
-           "name": "rows",
-           "expression": "`rows`"
+           "name": "last_write_rows",
+           "expression": "`last_write_rows`"
           },
           {
-           "name": "seconds",
-           "expression": "`seconds`"
+           "name": "last_write_seconds",
+           "expression": "`last_write_seconds`"
           },
           {
            "name": "updated_at",
@@ -515,12 +515,12 @@
           "displayName": "Position"
          },
          {
-          "fieldName": "rows",
-          "displayName": "Rows merged"
+          "fieldName": "last_write_rows",
+          "displayName": "Last write: rows"
          },
          {
-          "fieldName": "seconds",
-          "displayName": "Seconds"
+          "fieldName": "last_write_seconds",
+          "displayName": "Last write: seconds"
          },
          {
           "fieldName": "updated_at",
@@ -530,7 +530,7 @@
        },
        "frame": {
         "showTitle": true,
-        "title": "Stored silver tables (after pinning): position kept and last round"
+        "title": "Stored silver tables (after pinning): position kept and the last statement that wrote each"
        }
       }
      },

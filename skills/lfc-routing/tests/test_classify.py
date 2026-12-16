@@ -104,6 +104,30 @@ class Tables(unittest.TestCase):
                                                      "`c`.`s`.routing_iteration"])
         self.assertIn("enableChangeDataFeed", d[2])
         self.assertEqual((tables.latest_round([]), tables.latest_round([{"n": 1}, {"n": 4}])), (0, 4))
+        self.assertIn("n INT COMMENT 'The round number asked for", d[2])
+
+    def test_the_dashboards_routing_tables_made_before_their_comments_get_them(self):
+        sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-catalog", "scripts"))
+        from lfc_routing import ingest, provisional, snapshots, tables
+        seen = []
+
+        def sql(q):   # every table there, without comments; snapshot_runs not made yet
+            seen.append(q)
+            if q.startswith("DESCRIBE TABLE EXTENDED `c`.`s`.`snapshot_runs`"):
+                raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] snapshot_runs")
+            rows = [("run", "int", None), ("n", "int", None), ("at", "timestamp", None), ("", "", ""),
+                    ("# Detailed Table Information", "", ""), ("Type", "MANAGED", "")]
+            return type("R", (), {"collect": lambda self: rows})()
+        done = tables.ensure_comments(type("S", (), {"sql": staticmethod(sql)})(), "`c`.`s`")
+        self.assertEqual(sum(q.startswith("DESCRIBE") for q in seen), 7)   # one a table, no more
+        self.assertTrue(any(q.startswith("ALTER TABLE `c`.`s`.`cdc_runs` ALTER COLUMN `run` COMMENT 'The run''s number: "
+                                         "the cdc_request.n it carries out, or the next number (max + 1) for a route''s "
+                                         "start.', `at` COMMENT") for q in done))   # both columns, one statement
+        self.assertFalse([q for q in done if "snapshot_runs" in q])
+        self.assertFalse([q for q in done if q.startswith("COMMENT ON TABLE `c`.`s`.`routing_decisions`")])
+        for m in (provisional, snapshots, ingest):   # a comment for every column each CREATE makes
+            self.assertEqual([c for c, _ in m.RUNS_COLUMNS], list(m.RUNS_COMMENTS))
+            self.assertIn("COMMENT '", m.ddl("`c`.`s`")[-1])
 
 
 if __name__ == "__main__":

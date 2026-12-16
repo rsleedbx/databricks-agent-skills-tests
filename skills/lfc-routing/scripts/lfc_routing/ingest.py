@@ -20,15 +20,34 @@ import json
 from . import snapshots
 
 REQUEST, RUNS = "ingestion_start", "ingestion_runs"
+# ingestion_runs' columns and comments, true for both writers: run_ingestion and a route's start of its silver rounds
+# (zerobus_debezium.control)
+RUNS_COLUMNS = (("run", "INT"), ("source", "STRING"), ("at", "TIMESTAMP"), ("status", "STRING"), ("error", "STRING"),
+                ("plan_round", "INT"), ("logs", "STRING"), ("snapshots", "STRING"))
+RUNS_COMMENT = ("lfc_routing: one row per real ingestion carried out for a source (its change logs, and each table's "
+                "snapshot kept or taken), appended, a failure too.")
+RUNS_COMMENTS = {
+    "run": "The run's number: the ingestion_start.n it carries out, or the next number (max + 1) for a route's start.",
+    "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",
+    "at": "When the run was recorded (after it was carried out).",
+    "status": "ok, or failed (error says why).",
+    "error": "Why it failed: the error's type and message (its first 500 characters); NULL when ok.",
+    "plan_round": "The routing round whose plan it carried out (routing_plan.round); 0 from a route with no plan; "
+                  "NULL when it failed first.",
+    "logs": "JSON: the change logs it used. {log: {tables: [...], landed: ...}} for each log the plan names, or a "
+            "route's array of its one log's name.",
+    "snapshots": "JSON: each table's snapshot. {table: {keep, why, asked}}: kept, or a new one asked for (asked), "
+                 "with why; or a route's {table: its snapshot table}.",
+}
 
 
 def ddl(schema: str) -> list:
+    from lfc_change_source.comments import columns_sql, sq
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{REQUEST} (n INT, source STRING, `by` STRING, at TIMESTAMP, note STRING) "
             "TBLPROPERTIES (delta.enableChangeDataFeed = true) "
             "COMMENT 'lfc_routing: add a row (n + 1, the source) when the plan is confirmed: the real ingestion runs'",
-            f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} (run INT, source STRING, at TIMESTAMP, status STRING, "
-            "error STRING, plan_round INT, logs STRING, snapshots STRING) "
-            "COMMENT 'lfc_routing: each real ingestion carried out: its logs and each table''s snapshot kept or taken'"]
+            f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} ({columns_sql(RUNS_COLUMNS, RUNS_COMMENTS)}) "
+            f"COMMENT '{sq(RUNS_COMMENT)}'"]
 
 
 def _lit(v) -> str:

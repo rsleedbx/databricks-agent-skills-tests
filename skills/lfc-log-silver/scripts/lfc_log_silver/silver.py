@@ -147,17 +147,62 @@ def _target(schema: str, name: str) -> str:
     return f"{schema}.{_q(name)}"
 
 
-def ensure_state(session, schema: str) -> None:
-    session.sql(f"CREATE TABLE IF NOT EXISTS {schema}.{STATE} (target STRING, kind STRING, position STRING, "
-                "rows BIGINT, seconds DOUBLE, updated_at TIMESTAMP, snapshot_table STRING) COMMENT 'lfc_log_silver: "
-                "each silver table''s position in its change log, and the snapshot table it was built from'")
-    try:   # a state table from before the snapshot_table column
-        cols = [r[0] for r in session.sql(f"DESCRIBE {schema}.{STATE}").collect()]
-        if cols and "snapshot_table" not in cols:
-            session.sql(f"ALTER TABLE {schema}.{STATE} ADD COLUMNS (snapshot_table STRING)").collect()
-    except Exception:  # noqa: BLE001  a session that can't describe it: the CREATE above has the column
-        pass
+# _log_silver's columns and comments, what the dashboard's "Stored silver tables" shows and Genie reads
+STATE_COLUMNS = (("target", "STRING"), ("kind", "STRING"), ("position", "STRING"), ("last_write_rows", "BIGINT"),
+                 ("last_write_seconds", "DOUBLE"), ("updated_at", "TIMESTAMP"), ("snapshot_table", "STRING"))
+STATE_RENAMED = {"rows": "last_write_rows", "seconds": "last_write_seconds"}   # a state table from before: renamed
+STATE_COMMENT = ("lfc_log_silver: one row per silver table in this schema (or shared group table _shared_<group>), "
+                 "upserted by target each time a statement writes the table: the change-log position it was brought up "
+                 "to, the snapshot table it was built from, and the rows and seconds of that last write.")
+STATE_COMMENTS = {
+    "target": "The silver table (a table or a view in this schema), or a shared group's table _shared_<group> that "
+              "holds the changes of several small tables.",
+    "kind": "The kind of position in position, the source's own order of its changes: lsn (PostgreSQL), binlog "
+            "(MySQL), scn or scn_rs (Oracle), change_lsn (SQL Server), db2_lsn, ifx_lsn, hlc (CockroachDB), ts_ns, "
+            "gateway_cursor (a Lakeflow Connect gateway). observe: a view made while the plan is observed (position "
+            "empty).",
+    "position": "The change-log position the table was brought up to: every change event at or before it is in the "
+                "table, and the next round applies only the events after it. A number as text (hlc, gateway_cursor "
+                "and scn_rs compare as text). Empty for kind observe.",
+    "last_write_rows": "Rows the warehouse reported (num_affected_rows) for the one statement that last wrote this "
+                       "table: a MERGE's rows inserted, updated or deleted; an append's rows inserted. 0 for a view, a "
+                       "build (CREATE OR REPLACE TABLE), a checkpoint copy, or when the statement returned no count. "
+                       "A shared group's build: its number of member tables.",
+    "last_write_seconds": "Wall-clock seconds of the one statement that last wrote this table, timed by the caller "
+                          "from submit to result (includes the warehouse's queue and start time); not the whole round's "
+                          "time. 0.0 for a checkpoint copy.",
+    "updated_at": "When this row was last written (the save after that statement).",
+    "snapshot_table": "The snapshot table (catalog.schema.table) the silver table was built from or reads, with the "
+                      "change log's events after its position applied over it. NULL: none (its rows come from the "
+                      "change log alone), and for a shared group's row.",
+}
 
+
+def ensure_state(session, schema: str) -> None:
+    """The state table made, or one from before brought up to date (positions kept): the snapshot_table column added,
+    rows and seconds renamed (STATE_RENAMED, after column mapping by name, which a rename needs), and the comments
+    (STATE_COMMENTS) given; one DESCRIBE, and a statement only for what is missing."""
+    from lfc_change_source import comments
+    t = f"{schema}.{STATE}"
+    session.sql(f"CREATE TABLE IF NOT EXISTS {t} ({comments.columns_sql(STATE_COLUMNS, STATE_COMMENTS)}) "
+                f"COMMENT '{comments.sq(STATE_COMMENT)}'")
+    try:
+        have = comments.describe(session, t)
+    except Exception:  # noqa: BLE001  a session that can't describe it: the CREATE above has the columns
+        return
+    if not have or not have["columns"]:
+        return
+    cols = {c.lower() for c in have["columns"]}
+    if "snapshot_table" not in cols:   # a state table from before the snapshot_table column
+        session.sql(f"ALTER TABLE {t} ADD COLUMNS (snapshot_table STRING)").collect()
+    old = {o: n for o, n in STATE_RENAMED.items() if o in cols and n not in cols}
+    if old:
+        session.sql(f"ALTER TABLE {t} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')").collect()
+        for o, n in old.items():
+            session.sql(f"ALTER TABLE {t} RENAME COLUMN `{o}` TO `{n}`").collect()
+    if "snapshot_table" not in cols or old:
+        have = comments.describe(session, t) or have
+    comments.ensure(session, t, STATE_COMMENTS, STATE_COMMENT, have=have)
 
 
 def state(session, schema: str) -> dict:
@@ -187,18 +232,26 @@ def snapshots(session, schema: str, st: dict | None = None) -> dict:
 
 
 def _save(session, schema: str, rows: list) -> None:
-    """[(target, kind, position, rows, seconds, snapshot table or None)] into the state, one MERGE for the run."""
+    """[(target, kind, position, rows, seconds, snapshot table or None)] into the state, one MERGE for the run (a state
+    table with the columns' old names: brought up to date by ensure_state, then the MERGE again)."""
     if not rows:
         return
     snap = lambda r: _lit(r[5]) if len(r) > 5 and r[5] else "CAST(NULL AS STRING)"
     vals = ", ".join(f"({_lit(r[0])}, {_lit(r[1])}, {_lit(r[2])}, {int(r[3] or 0)}, {r[4]:.3f}, {snap(r)})" for r in rows)
-    session.sql(f"MERGE INTO {schema}.{STATE} s USING (SELECT * FROM VALUES {vals} AS n(target, kind, position, rows, "
-                "seconds, snapshot_table)) n ON s.target = n.target WHEN MATCHED THEN UPDATE SET s.kind = n.kind, "
-                "s.position = n.position, s.rows = n.rows, s.seconds = n.seconds, s.updated_at = current_timestamp(), "
-                "s.snapshot_table = n.snapshot_table WHEN NOT MATCHED THEN INSERT (target, kind, position, rows, "
-                "seconds, updated_at, snapshot_table) VALUES (n.target, n.kind, n.position, n.rows, n.seconds, "
-                "current_timestamp(), n.snapshot_table)")
-
+    q = (f"MERGE INTO {schema}.{STATE} s USING (SELECT * FROM VALUES {vals} AS n(target, kind, position, "
+         "last_write_rows, last_write_seconds, snapshot_table)) n ON s.target = n.target WHEN MATCHED THEN UPDATE SET "
+         "s.kind = n.kind, s.position = n.position, s.last_write_rows = n.last_write_rows, s.last_write_seconds = "
+         "n.last_write_seconds, s.updated_at = current_timestamp(), s.snapshot_table = n.snapshot_table WHEN NOT "
+         "MATCHED THEN INSERT (target, kind, position, last_write_rows, last_write_seconds, updated_at, snapshot_table) "
+         "VALUES (n.target, n.kind, n.position, n.last_write_rows, n.last_write_seconds, current_timestamp(), "
+         "n.snapshot_table)")
+    try:
+        session.sql(q)
+    except Exception as e:   # Spark's AnalysisException or the warehouse's RuntimeError
+        if "last_write_" not in str(e) and "snapshot_table" not in str(e):
+            raise
+        ensure_state(session, schema)
+        session.sql(q)
 
 
 def view_sql(t: Table, target: str) -> str:

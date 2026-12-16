@@ -32,9 +32,35 @@ from . import silver
 STATE = "_flowthrough"
 
 
+STATE_COLUMNS = (("name", "STRING"), ("route", "STRING"), ("events", "BIGINT"), ("at", "DOUBLE"))
+STATE_COMMENT = ("lfc_log_silver flowthrough: one row per source table FlowThrough routes, rewritten each round: its "
+                 "route (how silver keeps it, and while observing the route proposed) and its event count when last "
+                 "measured.")
+STATE_COMMENTS = {
+    "name": "The silver table's name in this schema (one row per source table).",
+    "route": "The table's route as JSON. silver: how silver keeps it (view, shared, merge_round, merge_changed, "
+             "auto_cdc, append) and method (view, shared, merge, auto_cdc, append); class: its size and change rate "
+             "(small_slow, small_fast, big_slow, big_fast); group: its shared group; log, shards; snapshot_by and snapshot_table: how its snapshot was taken and where it "
+             "is; destination: its source table in the change log; why: why this route ('observing': not pinned yet, "
+             "a view until the plan is); proposed: while observing, the route the plan would give it; observed: "
+             "rounds observed; checkpoint: the last checkpoint's snapshot table and position.",
+    "events": "The table's change events in its change log when last measured (resolved marks not counted): every "
+              "event the log holds for it, not those since the previous round (the rate is the difference over the "
+              "time between rounds).",
+    "at": "When it was last measured, as Unix epoch seconds (DOUBLE; timestamp_seconds(at) gives the time).",
+}
+
+
 def ensure_state(session, schema: str) -> None:
-    session.sql(f"CREATE TABLE IF NOT EXISTS {schema}.{STATE} (name STRING, route STRING, events BIGINT, at DOUBLE) "
-                "COMMENT 'lfc_log_silver flowthrough: each table''s route and event count at the last round'")
+    from lfc_change_source import comments
+    session.sql(f"CREATE TABLE IF NOT EXISTS {schema}.{STATE} ({comments.columns_sql(STATE_COLUMNS, STATE_COMMENTS)}) "
+                f"COMMENT '{comments.sq(STATE_COMMENT)}'")
+
+
+def ensure_comments(session, schema: str) -> list:
+    """The state table's comments given once, a table made before them (comments.ensure): the statements run."""
+    from lfc_change_source import comments
+    return comments.ensure(session, f"{schema}.{STATE}", STATE_COMMENTS, STATE_COMMENT)
 
 
 def load(session, schema: str) -> dict:
