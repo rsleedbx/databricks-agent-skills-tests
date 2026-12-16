@@ -49,21 +49,15 @@ flowchart LR
     lw --> log
     lo --> log
   end
-  s1["Silver round 1: build<br/>each table from its<br/>snapshot + the log<br/>up to the round"]
-  s2["Silver rounds 2, 3, ...:<br/>incremental, only the<br/>log's changes since<br/>the last round"]
-  n1["n:1<br/>many sources'<br/>tables into one"]
-  gold["Gold<br/>marts"]
+  rounds["FlowThrough rounds<br/>silver, n:1, gold<br/>(Rounds, below)"]
   src --> intro
   src --> sw
   src --> so
   src --> lw
   src --> lo
-  plan --> s1
-  snap --> s1
-  log --> s1
-  s1 --> s2
-  log --> s2
-  s2 --> n1 --> gold
+  plan --> rounds
+  snap --> rounds
+  log --> rounds
 ```
 
 ## Rounds
@@ -71,7 +65,7 @@ flowchart LR
 Every source, by any route, hands FlowThrough the same two things: a snapshot table for each source table, each as of
 its position, and a change log of the changes after it. Silver is then kept in rounds:
 
-![FlowThrough's rounds: build, incremental, checkpoint, gold](diagrams/flowthrough-rounds.png)
+![FlowThrough's rounds: build, incremental, checkpoint, n:1, gold](diagrams/flowthrough-rounds.png)
 
 Source: [flowthrough-rounds.mmd](diagrams/flowthrough-rounds.mmd).
 
@@ -82,7 +76,8 @@ Source: [flowthrough-rounds.mmd](diagrams/flowthrough-rounds.mmd).
    a table that moved route is built again. When a table's changed keys reach half its rows, upkeep checkpoints it:
    silver itself is copied as its new snapshot and the log up to that position is trimmed (no source read). A new
    source snapshot is taken only when the old one can't be used (lfc-routing `snapshots.keep_or_take`).
-4. **Gold.** Materialized views over silver.
+4. **n:1 (optional).** Many sources' copies of a table into one ([n:1 consolidation](#n1-consolidation)).
+5. **Gold.** Materialized views over silver.
 
 Each round is a row in the silver schema's `_rounds` (its kind, seconds, new change events and each silver method's
 time), on the FlowThrough dashboard's Silver rounds page; it measures the time from what had landed to silver, not
