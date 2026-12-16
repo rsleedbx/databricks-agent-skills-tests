@@ -39,6 +39,23 @@ METHODS = ("shared", "view", "merge", "auto_cdc", "append")
 FROM_ROUTE = {"shared": ("shared", False), "view": ("view", False), "merge_round": ("merge", False),
               "merge_changed": ("merge", True), "auto_cdc": ("auto_cdc", False), "append": ("append", False)}
 SHARED = "_shared_{group}"   # a group's table in the silver schema
+# a group's table's comments, what Genie reads (the Stored silver page lists it with the tables)
+SHARED_COMMENT = ("lfc_log_silver: the storage of a shared group of small silver tables (group 0, 1, ...): one table "
+                  "for many, so a round is one MERGE for the whole group instead of one a table. It holds only the "
+                  "rows changed since each table's snapshot: each changed key's latest row, or a delete marker. Not "
+                  "for queries: each member table is a view of the same name in this schema, which reads its rows "
+                  "here and takes the unchanged ones from its snapshot table. _log_silver's row for it says the "
+                  "change-log position the group was brought up to.")
+SHARED_COMMENTS = {
+    "destination": "The member table these rows belong to, as the change log names it (<prefix>.<schema>.<table>); "
+                   "each member's view reads only its own destination.",
+    "k": "The row's key as the change log carries it (its primary-key columns, or every column for a table without "
+         "a key): with destination, one row per changed key.",
+    "data": "The key's latest row as the change event carried it (a VARIANT with the source's columns); the member's "
+            "view casts each column to the source's type.",
+    "deleted": "true: the key was deleted at the source; the view hides it and its snapshot row. false or NULL: data "
+               "is its current row.",
+}
 
 
 @dataclass
@@ -536,6 +553,19 @@ def _groups(tables: dict) -> dict:
 
 
 
+def ensure_shared_comments(session, schema: str) -> list:
+    """Every shared group's table in `schema` (_shared_<group>) given the comments it lacks (one made before them):
+    the statements run."""
+    from lfc_change_source import comments
+    cat, sch = [x.strip("`").replace("``", "`") for x in schema.split("`.`")]
+    rows = session.sql(f"SELECT table_name FROM {_q(cat)}.information_schema.tables WHERE table_schema = {_lit(sch)} "
+                       "AND table_name LIKE '\\_shared\\_%'").collect()
+    out = []
+    for r in rows:
+        out += comments.ensure(session, _target(schema, r[0]), SHARED_COMMENTS, SHARED_COMMENT)
+    return out
+
+
 def kinds(session, schema: str, names: list) -> dict:
     """{name (lower-case): "VIEW" | "TABLE"} for those of `names` that exist in `schema`."""
     if not names:
@@ -640,6 +670,8 @@ def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
     cur = last_change_sql(shared_changes_sql([m.src for m in members.values()], None, to, floors), ["destination", "k"])
     session.sql(f"CREATE OR REPLACE TABLE {_target(schema, SHARED.format(group=g))} CLUSTER BY (destination) AS "
                 f"SELECT destination, k, data, {OP} = '{DELETE}' AS deleted FROM ({cur})").collect()
+    from lfc_change_source import comments
+    comments.ensure(session, _target(schema, SHARED.format(group=g)), SHARED_COMMENTS, SHARED_COMMENT)   # REPLACE drops them
     return len(members), time.time() - t0
 
 

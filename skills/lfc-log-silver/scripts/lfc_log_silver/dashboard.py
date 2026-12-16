@@ -72,7 +72,7 @@ def commented(session, catalog: str, schema: str, log: str | None = None, routin
     s = f"{d.quoted(catalog)}.{d.quoted(schema)}"
     out = cdc_log.ensure_comments(session, d.quoted(log) if log else f"{s}.`{LOG}`")
     silver.ensure_state(session, s)
-    out += flowthrough.ensure_comments(session, s)
+    out += flowthrough.ensure_comments(session, s) + silver.ensure_shared_comments(session, s)
     return out + tables.ensure_comments(session, d.quoted(routing) if routing else s)
 
 

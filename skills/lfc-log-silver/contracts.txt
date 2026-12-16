@@ -11,6 +11,7 @@ lfc_log_silver.silver.method_of: the silver method and only_changed for a silver
 lfc_log_silver.silver.from_route: a silver spec from a table route and a change source (keyed first), its silver cell made a silver method | change source, table route, snapshot table, position -> silver spec
 lfc_log_silver.silver.has_history: whether a change source's table can keep a versions table: a key that isn't its whole row | change source -> -
 lfc_log_silver.silver.ensure_state: the silver state table made, or one from before brought up to date (snapshot_table added, columns renamed, comments given) | session, silver schema, [silver state] -> [silver state]
+lfc_log_silver.silver.ensure_shared_comments: every shared group's table in the silver schema given the comments it lacks | session, silver schema, [silver table] -> [silver table]
 lfc_log_silver.silver.state: each silver table's kept position kind, position and snapshot table, in one read, the table made when missing | session, silver schema, [silver state] -> silver state
 lfc_log_silver.silver.positions: each silver table's kept position from the silver state (read now when not given) | session, silver schema, silver state, [silver state] -> position
 lfc_log_silver.silver.snapshots: each silver table's snapshot table from the silver state (read now when not given) | session, silver schema, silver state, [silver state] -> snapshot table
