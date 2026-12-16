@@ -17,7 +17,8 @@ the dashboard with its config pages) and differ only in where Debezium Server ru
 zerobus_debezium.run_in_vm` (a container on a host of yours) or `python -m zerobus_debezium.run_in_ws` (a notebook in
 the workspace, serverless or `--node-type`). Each keeps what it made until `--cleanup`. The workspace's side, with
 throughput measured on both: [references/workspace.md](references/workspace.md). A source's side:
-[references/source-cockroachdb.md](references/source-cockroachdb.md). `zerobus_debezium.vm` stays the test harness
+[references/source-cockroachdb.md](references/source-cockroachdb.md),
+[references/source-sqlserver.md](references/source-sqlserver.md). `zerobus_debezium.vm` stays the test harness
 (it makes its own source and workload).
 
 ## What it creates, and removes at the end
