@@ -156,13 +156,15 @@ def observing(prev: dict, sources: dict, rounds: int) -> bool:
 
 
 def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = None, reads_per_day: dict | None = None,
-          extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0) -> dict:
+          extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0,
+          source_columns: dict | None = None) -> dict:
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
     method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them).
     observe_rounds: the first rounds (that many) are observe()'s: every keyed table a view over its snapshot (extra's)
     and the log, its proposed route recorded, a keyless one left out ("left_out"); the same keys, with "observing"
-    (observe()'s result). The round after them pins the plan (observing())."""
+    (observe()'s result). The round after them pins the plan (observing()). source_columns: {table: the source's
+    columns now}, for the drift a source's schema shows (silver.drift_statements)."""
     from lfc_change_source import tracing
     from lfc_routing import routing
     sources = _keyed(sources)
@@ -205,7 +207,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 moves.append((n, old, new))
         _move(session, schema, tables, moves, prev, to, threads)
         _to_append(session, schema, {n: tables[n] for n in fresh}, prev, to, threads)
-    ran = silver.run(session, tables, schema, to, threads, first=first)
+    ran = silver.run(session, tables, schema, to, threads, first=first, source_columns=source_columns)
     save(session, schema, {n: {**route_dict(r), "method": tables[n].method, "snapshot_table": tables[n].snapshot_table,
                                "destination": sources[n].destination,
                                **({"checkpoint": prev[n][0]["checkpoint"]} if prev.get(n, ({},))[0].get("checkpoint") else {})}

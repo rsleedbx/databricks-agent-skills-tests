@@ -154,10 +154,12 @@ def own_log(wh, silver_schema: str, log: str, prefix: str) -> None:
 
 
 def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str, extra: dict,
-                observe: int = 0) -> dict:
+                observe: int = 0, source_columns: dict | None = None) -> dict:
     """One FlowThrough round over srcs ({table: CdcLog}) up to `to`, with routing's policy for the engine and the
-    snapshot method; extra: {table: {"snapshot_table", "position"}}; observe: --observe (snaps.OBSERVE)."""
-    return flowthrough.step(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra, observe_rounds=observe)
+    snapshot method; extra: {table: {"snapshot_table", "position"}}; observe: --observe (snaps.OBSERVE);
+    source_columns: {table: the source's columns now}, for a drop its schema shows (silver.drift_statements)."""
+    return flowthrough.step(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra, observe_rounds=observe,
+                            source_columns=source_columns)
 
 
 def producer_params(engine: str, package: str, catalog: str, schema: str, volume: str, login: dict, db_name: str,

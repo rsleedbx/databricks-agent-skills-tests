@@ -146,7 +146,7 @@ from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through 
     CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MSSQL_PRECISION, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
     app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
-    run_in_vm, snaps, source)
+    remote_schema, run_in_vm, snaps, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -1414,6 +1414,21 @@ def union_views(v: Vm) -> None:
 
 
 @tracing.traced("silver")
+def source_columns(v: Vm, db) -> dict | None:
+    """{table: source db's columns now}, through the run's UC connection (remote_schema), for the drift its schema
+    shows (a dropped column the connector still sends as null); None without a connection (--schema-via volume) or
+    when it can't be read (observed)."""
+    if not getattr(v, "conn", None):
+        return None
+    try:
+        got = remote_schema.columns(v.wh, v.s.engine, v.conn, PDB if v.s.engine == "oracle" else db.database,
+                                    db.schema, pdb=PDB if v.s.engine == "oracle" else "")
+        return {t: [c["name"] for c in cs] for t, cs in got.items()}
+    except (RuntimeError, OSError) as x:
+        v.observe("source-columns", f"source {db.i}'s columns not read through {v.conn}: {str(x)[:200]}")
+        return None
+
+
 def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tuple[str, str]:
     """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
     event); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
@@ -1429,15 +1444,16 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         feed_moved(v, tos)
         for db in v.dbs:
             every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
+            cols = source_columns(v, db)   # once a source a round: a drop its schema shows
 
-            def part(k, names, db=db, every=every, to=to, first=first):   # a shard's step (one, without SPLIT)
+            def part(k, names, db=db, every=every, to=to, first=first, cols=cols):   # a shard's step (one, without SPLIT)
                 sch, srcs = silver_of(v, db.i, names[0]), {t: every[t] for t in names}
                 if first:
                     v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i}"
                              f"{'' if len(silver_parts(v)) == 1 else f', shard {k}'} (lfc_log_silver; "
                              f"zerobus_debezium.vm run {v.n.epoch})'")
                 ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
-                                       observe_rounds=v.s.observe)
+                                       observe_rounds=v.s.observe, source_columns=cols)
                 if "observing" in ran:   # decided a schema: another (pinned, or keyless only) takes its route
                     v.observed |= set(srcs)
                     v.left_out |= set(ran["left_out"])

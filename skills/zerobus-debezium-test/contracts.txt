@@ -72,3 +72,5 @@ zerobus_debezium.compare_routes.main: both routes side by side on one source, th
 zerobus_debezium.run_in_vm.zerobus_sink: Debezium Server's Zerobus sink settings into the change log, its secret a placeholder the host fills | workspace, principal, log [x] -> settings
 zerobus_debezium.run_in_vm.host_producer: a Debezium Server in a container on the host, its settings template written there, not started | host runner, settings, names, image, network, secrets [x] -> producer
 zerobus_debezium.vm.schema_jobs_done: on CockroachDB, waits for a round's ALTERs' schema-change jobs before its changes and checks | run, round [x] -> -
+zerobus_debezium.route.Route.source_columns: each table's columns now, read through the source's UC connection, for the drift its schema shows | route [x] -> {table: columns}
+zerobus_debezium.vm.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}

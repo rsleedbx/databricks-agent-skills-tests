@@ -285,6 +285,20 @@ class Route:
             out.setdefault(m, []).append(t)
         return out
 
+    def source_columns(self) -> dict | None:
+        """{table: the source's columns now}, through the connection (remote_schema; not a TYPE JDBC one): a column the
+        source dropped is drift then, whatever its events still carry. None when it can't be read (said)."""
+        a = self.a
+        if self.how == "jdbc":
+            return None
+        try:
+            got = remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, a.source_schema,
+                                        tables=set(self.tables), pdb=a.service)
+            return {t: [c["name"] for c in cs] for t, cs in got.items()}
+        except Exception as x:  # noqa: BLE001 -- the round goes on with the events' drift only
+            print(f"source columns not read: {str(x)[:200]}", file=sys.stderr)
+            return None
+
     def deploy_dashboard(self) -> None:
         """The dashboard on the silver schema, over its own cdc_log, with the route's control tables (deployed again
         once silver has its state: a page whose tables aren't there yet is left out)."""
@@ -363,7 +377,7 @@ class Route:
             to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
             got = workspace.silver_step(wh, silver_schema, srcs, to, a.engine, self.how, log,
                                         {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
-                                        a.observe)
+                                        a.observe, self.source_columns())
             if a.dashboard and i == 0:   # silver has its state now: the monitoring pages too
                 self.deploy_dashboard()
             built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait

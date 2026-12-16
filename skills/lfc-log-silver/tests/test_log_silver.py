@@ -601,6 +601,30 @@ class Round(unittest.TestCase):
         self.assertIn("FROM (SELECT `id`, CAST(NULL AS STRING) AS `v` FROM `c`.`snap`.`t`)", made)
 
 
+class SourceSchemaDrift(unittest.TestCase):
+    """A column the source dropped, from its schema (source_columns): a connector can keep sending it as null."""
+
+    def table(self):
+        src = types.SimpleNamespace(cast="TRY_CAST", name="crdb1.public", columns={"b_id": "INT", "b_filler": "STRING",
+                                    "b_balance": "DECIMAL(12,2)"}, keys=["b_id"],
+                                    drift_sql=lambda after, to: "SELECT 'events' AS kind")
+        return {"branch": types.SimpleNamespace(src=src, method="merge")}
+
+    def test_a_column_the_source_no_longer_has_is_missing(self):
+        from lfc_log_silver import silver
+        to = Position("ts_ns", "99")
+        q = silver.drift_statements(None, self.table(), "`c`.`s`", to, kept={},
+                                    source_columns={"branch": ["b_id", "B_BALANCE"]})["branch"]   # case folds
+        self.assertIn("UNION ALL SELECT 'branch', 'crdb1.public', 'missing', 'b_filler', '99', "
+                      "'not in the source schema'", q)
+        self.assertIn("WHERE NOT (kind = 'missing' AND col IN ('b_filler'))", q)   # the events' own, once
+        self.assertNotIn("'b_balance', '99'", q)
+
+    def test_without_the_source_s_columns_only_the_events_say(self):
+        from lfc_log_silver import silver
+        q = silver.drift_statements(None, self.table(), "`c`.`s`", Position("ts_ns", "99"), kept={})["branch"]
+        self.assertNotIn("UNION ALL", q)
+
 if __name__ == "__main__":
     unittest.main()
 
