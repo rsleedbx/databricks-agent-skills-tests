@@ -1370,7 +1370,8 @@ class Yugabyte(unittest.TestCase):
             {"host": "postgres", "port": 5432, "user": "postgres", "password": "x"}, "/d", "pg1"))
         self.assertFalse(any(engines.YB_SHIM in st[1] for st in engines.get("postgres").capture({}, "s", ["a"])))
         self.assertTrue(engines.get("yugabytedb").capture({"full": False}, "s", ["a"])[1][1].startswith(
-            "DO $$BEGIN ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
+            "DO $$BEGIN PERFORM pg_advisory_xact_lock(hashtext('lfc_capture:dbz_publication')); "
+            "ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
 
     def test_names_and_order(self):
         self.assertEqual((vm.SQLD["yugabytedb"], vm.LABEL["yugabytedb"], vm.LOGIN["yugabytedb"]),

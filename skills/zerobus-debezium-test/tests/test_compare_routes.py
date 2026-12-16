@@ -55,14 +55,3 @@ class StopOnTerm(unittest.TestCase):
             self.assertEqual(p.wait(timeout=30), 143)
             self.assertTrue(os.path.exists(mark))
 
-
-class WaitForClaim(unittest.TestCase):
-    def test_a_later_claim_or_an_exit_ends_the_wait(self):
-        import tempfile
-        import types
-        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
-            f.write("keys through c\nPASS sqlserver config: introspection [1]\n")
-        alive = types.SimpleNamespace(poll=lambda: None)
-        compare_routes.wait_for_claim(f.name, alive, ("capture", "config"), timeout_s=5)   # returns at once
-        compare_routes.wait_for_claim(f.name, types.SimpleNamespace(poll=lambda: 1), ("streaming",), timeout_s=5)
-        os.unlink(f.name)

@@ -69,7 +69,6 @@ zerobus_debezium.workspace_server.run: Debezium Server for one producer inside t
 zerobus_debezium.compare_routes.tpcc_workload: CockroachDB's TPC-C transactions on a slot's tpcc database for a while, item touched first | slot, admin login, duration, rate [x] -> -
 zerobus_debezium.compare_routes.digests: each table's rows and digest in the source through a UC connection and in each route's silver | warehouse, connection, database, schema, catalog, tables, silver schemas [x] -> rows
 zerobus_debezium.compare_routes.rate: a change log's events, how fast they were sent, and how long after the source's last commit the last went | warehouse, log [x] -> events, rate, drain
-zerobus_debezium.compare_routes.wait_for_claim: waits until a route's log has one of the claims, the route exits, or a timeout | log, process, claims, timeout [x] -> -
 zerobus_debezium.compare_routes.table: the comparison as markdown, each table's source and routes, and whether they match | rows, routes -> markdown
 zerobus_debezium.compare_routes.main: both routes side by side on one source, the workload once they stream, then the comparison | argv [x] -> exit code
 zerobus_debezium.run_in_vm.zerobus_sink: Debezium Server's Zerobus sink settings into the change log, its secret a placeholder the host fills | workspace, principal, log [x] -> settings
