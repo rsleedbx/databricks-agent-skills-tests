@@ -29,6 +29,7 @@ for merge, whether to skip a round with no change); no class name appears here.
 """
 from __future__ import annotations
 
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -48,6 +49,26 @@ SHARED_COMMENT = ("lfc_log_silver: the latest merged rows of a shared group of s
                   "for queries: each member table is a view of the same name in this schema, which reads its rows "
                   "here and takes the unchanged ones from its snapshot table. _log_silver's row for it says the "
                   "change-log position the group was brought up to.")
+# each silver table's (or view's) comment, by its method, what Genie reads: given in the CREATE (a REPLACE drops one)
+# and to one made before them at dashboard deploy (ensure_table_comments)
+ABOUT = ("lfc_log_silver: one source table's current rows in silver, typed as the source's columns, named as the "
+         "source table. Every cell gives the same rows; they differ in what is stored and what a round or a read "
+         "costs. Its cell, and why, are its row in _flowthrough (route) and in routing_plan (cell, why). ")
+TABLE_COMMENTS = {
+    "shared": ABOUT + "Cell shared: a view over its group's table _latest_merged_<group> (each key changed since its "
+                      "snapshot, latest row, deletes hidden) and its snapshot table (every other key); nothing of its "
+                      "own stored, one MERGE a round for the whole group.",
+    "view": ABOUT + "Cell view: a view over its snapshot table and the change log, nothing stored; each read finds "
+                    "each key's last change itself (for a table rarely read).",
+    "merge": ABOUT + "Cell merge_round or merge_changed: a Delta table of its own, built from its snapshot and the log, "
+                     "then MERGEd with each round's changes (merge_changed: only in rounds that changed it). "
+                     "_log_silver says the change-log position it is up to.",
+    "append": ABOUT + "Cell append: a table without a key, kept without before images: its snapshot's rows and every "
+                      "insert after it, appended each round (an update or a delete can't name its row: not applied).",
+    "checkpoint": ("lfc_log_silver checkpoint: one silver table's rows as of a change-log position, copied from silver "
+                   "(not the source), so a rebuild or a view starts here instead of from the first snapshot, and the "
+                   "log up to that position can be trimmed. _log_silver.snapshot_table names the copy in use."),
+}
 SHARED_COMMENTS = {
     "destination": "The member table these rows belong to, as the change log names it (<prefix>.<schema>.<table>); "
                    "each member's view reads only its own destination.",
@@ -280,14 +301,15 @@ def _save(session, schema: str, rows: list) -> None:
 
 def view_sql(t: Table, target: str) -> str:
     cols = ", ".join(_q(c) for c in t.src.columns)
-    return f"CREATE OR REPLACE VIEW {target} AS SELECT {cols} FROM ({t.current_sql()})"
+    return f"CREATE OR REPLACE VIEW {target} COMMENT {_lit(TABLE_COMMENTS['view'])} AS SELECT {cols} FROM ({t.current_sql()})"
 
 
 def build_sql(t: Table, target: str, to=None) -> str:
     """A merge table built from its current rows up to `to` (the position it is then kept at: a change after it is
     the next round's)."""
     cols = ", ".join(_q(c) for c in t.src.columns)
-    return f"CREATE OR REPLACE TABLE {target} AS SELECT {cols} FROM ({t.current_sql(to)})"
+    return (f"CREATE OR REPLACE TABLE {target} COMMENT {_lit(TABLE_COMMENTS['merge'])} AS SELECT {cols} FROM "
+            f"({t.current_sql(to)})")
 
 
 def _typed_snapshot(t: Table) -> str:
@@ -300,7 +322,7 @@ def append_build_sql(t: Table, target: str, to) -> str:
     cols = ", ".join(_q(c) for c in t.src.columns)
     ins = f"SELECT DISTINCT {cols}, _seq, _event FROM ({t.src.inserts_sql(t.position, to)})"
     snap = f"SELECT {_typed_snapshot(t)} FROM {t.snapshot_from} UNION ALL " if t.snapshot_table else ""
-    return f"CREATE OR REPLACE TABLE {target} AS {snap}SELECT {cols} FROM ({ins})"
+    return f"CREATE OR REPLACE TABLE {target} COMMENT {_lit(TABLE_COMMENTS['append'])} AS {snap}SELECT {cols} FROM ({ins})"
 
 
 def append_sql(t: Table, target: str, after, to) -> str:
@@ -537,13 +559,14 @@ def shared_view_sql(t: Table, schema: str, target: str) -> str:
     g, d = _target(schema, SHARED.format(group=t.group or "0")), _lit(t.src.destination)
     cols = ", ".join(f"{e} AS {_q(c)}" for c, e in t.src.stored_values("data").items())
     live = f"SELECT {cols} FROM {g} WHERE destination = {d} AND NOT coalesce(deleted, false)"
+    about = _lit(TABLE_COMMENTS["shared"])
     if not t.snapshot_table:
-        return f"CREATE OR REPLACE VIEW {target} AS {live}"
+        return f"CREATE OR REPLACE VIEW {target} COMMENT {about} AS {live}"
     same = " AND ".join(f"{e} <=> s.{_q(c)}" for c, e in t.src.stored_key_values("x.k").items())
     snap = (f"SELECT {', '.join(f'CAST(s.{_q(c)} AS {ty}) AS {_q(c)}' for c, ty in t.src.columns.items())} "
             f"FROM {t.snapshot_table} s WHERE NOT EXISTS "
             f"(SELECT 1 FROM {g} x WHERE x.destination = {d} AND {same})")
-    return f"CREATE OR REPLACE VIEW {target} AS {live} UNION ALL {snap}"
+    return f"CREATE OR REPLACE VIEW {target} COMMENT {about} AS {live} UNION ALL {snap}"
 
 
 
@@ -569,6 +592,29 @@ def ensure_shared_comments(session, schema: str) -> list:
         out += comments.ensure(session, _target(schema, r[0]), SHARED_COMMENTS, SHARED_COMMENT)
     return out
 
+
+def ensure_table_comments(session, schema: str) -> list:
+    """Every silver table and view in `schema` that _flowthrough routes, and its __history, given the table comment
+    its method says (TABLE_COMMENTS; history.COMMENT), when one made before them lacks it (a DESCRIBE each): the
+    statements run. A schema without _flowthrough: nothing."""
+    from lfc_change_source import comments
+
+    from . import history
+    try:
+        rows = session.sql(f"SELECT name, route FROM {schema}.`_flowthrough`").collect()
+    except Exception as e:  # noqa: BLE001  Spark's AnalysisException or the warehouse's RuntimeError
+        if "TABLE_OR_VIEW_NOT_FOUND" in str(e):
+            return []
+        raise
+    out = []
+    for name, route in rows:
+        r = json.loads(route or "{}")
+        method = FROM_ROUTE.get(r.get("silver"), (None,))[0]
+        if method in TABLE_COMMENTS:
+            out += comments.ensure(session, _target(schema, name), {}, TABLE_COMMENTS[method])
+        if r.get("history"):
+            out += comments.ensure(session, _target(schema, name + history.SUFFIX), {}, history.COMMENT)
+    return out
 
 def kinds(session, schema: str, names: list) -> dict:
     """{name (lower-case): "VIEW" | "TABLE"} for those of `names` that exist in `schema`."""
@@ -743,8 +789,11 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
     new = {n: f"{into}.{_q(f'{n}__ck' + ('' if t.method == 'merge' else stamp))}" for n, t in tables.items()}
     cols = lambda t: ", ".join(_q(c) for c in t.src.columns)
     stmts = {n: (f"CREATE OR REPLACE TABLE {new[n]} DEEP CLONE {_target(schema, n)}" if t.method == "merge" else
-                 f"CREATE TABLE {new[n]} AS SELECT {cols(t)} FROM ({t.current_sql()})") for n, t in tables.items()}
+                 f"CREATE TABLE {new[n]} COMMENT {_lit(TABLE_COMMENTS['checkpoint'])} AS SELECT {cols(t)} FROM "
+                 f"({t.current_sql()})") for n, t in tables.items()}
     _each(session, stmts, threads)
+    for n in merges:   # a clone keeps its table's comment: the copy's own
+        session.sql(f"COMMENT ON TABLE {new[n]} IS {_lit(TABLE_COMMENTS['checkpoint'])}").collect()
     moved = {n: replace(t, snapshot_table=new[n], position=to) for n, t in tables.items()}
     ensure_state(session, schema)
     _save(session, schema, [(n, to.kind, to.value, 0, 0.0, new[n]) for n, t in moved.items() if t.method == "merge"])

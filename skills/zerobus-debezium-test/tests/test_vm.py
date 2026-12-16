@@ -731,10 +731,10 @@ class Silver(unittest.TestCase):
             v, seen = fake_vm(w, nsrc=2)
             v.observed, v.left_out = {"customers", "notes"}, {"notes"}   # --observe: no history, no keyless notes
             vm.union_views(v)
-            self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
+            self.assertEqual([q.split(" COMMENT ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
             v.observed, v.left_out = {"notes"}, {"notes"}   # customers' schema pinned, notes' still observes
             vm.union_views(v)
-            self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen[1:]],
+            self.assertEqual([q.split(" COMMENT ")[0].rsplit(".", 1)[1] for q in seen[1:]],
                              ["`customers`", "`customers__history`"])
             v.observed, v.left_out = set(), set()      # pinned: every view, made again
             vm.union_views(v)

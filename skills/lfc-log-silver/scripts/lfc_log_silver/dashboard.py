@@ -62,8 +62,9 @@ def deploy(api, warehouse: str, catalog: str, schema: str, log: str | None = Non
 def commented(session, catalog: str, schema: str, log: str | None = None, routing: str | None = None) -> list:
     """Every table the dashboard reads given its table and column comments, each by its owner, when one made before
     them lacks them (a DESCRIBE each, a statement only for what differs; a table not there is skipped): the change
-    log (cdc_log), _log_silver (its columns' old names renamed first: silver.ensure_state), _flowthrough and the
-    routing tables (log, routing: as where() takes them). The statements run."""
+    log (cdc_log), _log_silver (its columns' old names renamed first: silver.ensure_state), _flowthrough, each
+    silver table and view and its history (silver.ensure_table_comments) and the routing tables (log, routing: as
+    where() takes them). The statements run."""
     from lfc_change_source import cdc_log
     from lfc_routing import tables
 
@@ -73,6 +74,7 @@ def commented(session, catalog: str, schema: str, log: str | None = None, routin
     out = cdc_log.ensure_comments(session, d.quoted(log) if log else f"{s}.`{LOG}`")
     silver.ensure_state(session, s)
     out += flowthrough.ensure_comments(session, s) + silver.ensure_shared_comments(session, s)
+    out += silver.ensure_table_comments(session, s)
     return out + tables.ensure_comments(session, d.quoted(routing) if routing else s)
 
 

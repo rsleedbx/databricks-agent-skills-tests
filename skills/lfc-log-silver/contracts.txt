@@ -89,3 +89,4 @@ pipelines.auto_cdc_from_log.snapshot: one table's snapshot table streamed, an up
 pipelines.auto_cdc_from_log.define: one table's views, streaming table and AUTO CDC flows (changes, snapshot), and its versions table when asked | auto cdc lists -> [silver table], [versions table]
 lfc_log_silver.flowthrough.ensure_rounds: the silver rounds table made with its comments when missing | session, silver schema [x] -> -
 lfc_log_silver.flowthrough.record_round: one row for a silver round that ends now, its kind, seconds, position, tables, new change events and each silver method's timing | session, silver schema, kind, start, position, tables, change events, timings [x] -> round row
+lfc_log_silver.silver.ensure_table_comments: every silver table and view _flowthrough routes (and its __history) given the table comment its cell says, when it lacks it | session, silver schema, [silver table] -> [silver table]
