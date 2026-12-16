@@ -183,7 +183,9 @@ class DebeziumServer:
         if self.prepare:
             self.prepare(self.tables)
         f = self.folder
-        self.run(f"umask 077; mkdir -p {f}/data && cat > {f}/application.properties <<'LFC_PROPS'\n{text}LFC_PROPS")
+        # rm first: the last start's :U mount gave the file to the container's user, and the folder is ours
+        self.run(f"umask 077; mkdir -p {f}/data && rm -f {f}/application.properties && "
+                 f"cat > {f}/application.properties <<'LFC_PROPS'\n{text}LFC_PROPS")
         put_secrets(self.run, f"{f}/application.properties", self.secrets, self.name)
         self.run(f"{self.podman} rm -f --ignore {shlex.quote(self.name)} >/dev/null")
         self.run(f"{self.podman} run -d --name {shlex.quote(self.name)} --network {self.network} "
