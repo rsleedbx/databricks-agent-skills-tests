@@ -97,3 +97,5 @@ zerobus_debezium.crdb_export.lit: a text literal for CockroachDB | text -> SQL
 zerobus_debezium.compare_routes.with_silver: the routes whose silver schema holds every table | warehouse, catalog, silver schemas, tables [x] -> routes
 zerobus_debezium.remote_schema.stored: a table's columns as the warehouse stores them for a snapshot's reader, a time of day with its kind | columns -> typed columns
 zerobus_debezium.remote_schema.column_kinds: each column of a table whose stored type does not say how to read it (a time of day, a CHAR) and its kind | columns -> column kinds
+zerobus_debezium.compare_routes.hlc_position: a silver schema's last round's position when it is a source time, a changefeed's HLC | warehouse, catalog, silver schema [x] -> position
+zerobus_debezium.compare_routes.against: what a route's silver is checked against, the source as of its position when read, else the source now | digests -> rows and digest
