@@ -53,6 +53,8 @@ def value_sql(c: dict, have: set, binhex: bool = False) -> str:
     x = _q(c["name"])
     if c["type"].upper() == "BINARY" and binhex:
         return f"CASE WHEN typeof({x}) = 'binary' THEN CAST({x} AS BINARY) ELSE unhex(CAST({x} AS STRING)) END"
+    if c.get("kind") == "char":   # a CHAR without its padding, as its changes are (debezium.typed)
+        return f"rtrim(CAST({x} AS STRING))"
     if c.get("kind") in debezium.TEMPORAL:
         return debezium.decode(c["kind"], c["type"], c.get("precision"), f"CAST({x} AS STRING)")
     return f"CAST({x} AS {c['type']})"

@@ -442,6 +442,8 @@ def main(argv: list[str]) -> int:
 
     s.check("links in every skill", ["python3", R / "bin/check_links.py", SK])
     s.check("links in the contributor skills", ["python3", R / "bin/check_links.py", R / ".claude/skills"])
+    s.check("render_diagrams.py --check: each named diagram's .mmd and .png match its page's Mermaid block",
+            ["python3", R / "bin/render_diagrams.py", "--check"])
     s.check("script rules: headers, SKILL.md size, rm guards, first-argument flags, jq for one value",
             ["python3", R / "bin/lint_scripts.py"])
     s.check("lint rule bash32 on fixed bad and good lines", ["python3", "-m", "unittest", "-q", R / "bin/test_lint_bash32.py"])

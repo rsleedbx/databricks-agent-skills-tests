@@ -98,6 +98,24 @@ ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
 # a schema type the warehouse stores as another: CHAR as STRING (compared without its padding), a time of day as its
 # HH:mm:ss.SSSSSS text (the SQL warehouse has no TIME type)
 STORED = {"CHAR": "STRING", "TIME": "STRING", "TIMETZ": "STRING"}
+# a column whose stored type doesn't say how to read it: a time of day (kept as STRING) and a CHAR (kept as STRING,
+# without its padding: Debezium's events pad it, a snapshot through remote_query doesn't); its kind for
+# lfc_change_source.debezium.typed and intake.value_sql
+KINDS = {"TIME": "time", "TIMETZ": "timetz", "CHAR": "char"}
+
+
+def stored(cols: list) -> list:
+    """A table's columns (columns()) as the warehouse stores them, for a snapshot's reader (intake): each with its
+    stored type, and its kind where the type doesn't say (column_kinds): a time of day becomes HH:mm:ss.SSSSSS (a
+    timestamp on 1970-01-01 through remote_query, text in an export), a CHAR loses its padding, as its changes do."""
+    return [{"name": c["name"], "type": STORED.get(c["type"], c["type"]),
+             **({"kind": KINDS[c["type"]]} if c["type"] in KINDS else {})} for c in cols]
+
+
+def column_kinds(cols: list) -> dict:
+    """{column: its kind} of a table's columns (columns()) whose stored STRING type doesn't say how to read them: a
+    time of day (Debezium sends microseconds of the day) and a CHAR (Debezium's events pad it)."""
+    return {c["name"]: KINDS[c["type"]] for c in cols if c["type"] in KINDS}
 
 
 def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") -> list:

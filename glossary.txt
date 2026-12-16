@@ -33,3 +33,50 @@ bronze: the tables Lakeflow Connect writes, one schema per source
 hints: roles someone who knows the data gives, which win over the evidence
 history: a Delta table's write history (DESCRIBE HISTORY)
 files: files written on the machine that runs it (generic)
+comment: a table's or a column's COMMENT in Unity Catalog: what it holds, its unit, its values, what NULL means; what a person or Genie reads
+change log: the append-only Delta table of change events every producer writes (cdc_log), or a view over one producer's
+change source: an lfc_change_source source: one source table's change events in a change log, with its columns, keys and position kind
+change events: a change source's rows in its change log: inserts, updates and deletes, each at a position (resolved marks aren't)
+position: a place in a change log's order: its kind (lsn, binlog, scn, change_lsn, hlc, ts_ns, gateway_cursor, ...) and its value
+cursor family: a gateway cursor's family, cdc or ct: positions order only against their own family's
+producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
+snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
+snapshot method: how a table's snapshot is taken: qbc, jdbc, remote_query, volume, object_store or transport
+snapshot bytes: a table's snapshot size in bytes
+silver schema: a quoted catalog.schema holding a source's silver tables, its silver state and its flowthrough state
+silver table: a source table's typed table or view in a silver schema: its current rows (SCD type 1)
+silver method: how lfc-log-silver keeps a silver table: shared, view, merge, auto_cdc or append
+silver cell: routing's name for how a silver table is kept (shared, view, merge_round, merge_changed, auto_cdc), made a silver method by method_of
+silver spec: an lfc_log_silver silver.Table: a change source with its silver method, snapshot table, position, shared group and versions flag
+silver state: _log_silver's rows: per silver table (or shared group) its kept position, its snapshot table and its last write
+round summary: what one silver round did: per silver method its tables, those done and the seconds
+shared group: small tables kept in one table, _shared_<group> (destination, k, data VARIANT), with a typed view each over it
+versions table: a keyed silver table's every version (SCD type 2), <table>__history with __START_AT and __END_AT
+drift: what a change log holds that a silver table's columns don't (schema_drift's rows): a column missing, extra or failing its cast
+source columns: per table the source's columns now, read through its connection
+auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination, target, keys, column SQL, logs and snapshot
+fk edges: per child table its foreign keys whose ON DELETE acts (CASCADE, SET NULL), from a schema document's fk_constraints
+flowthrough state: _flowthrough's rows: per table its saved table route, its change events when last counted, and when
+table route: lfc_routing's Route for one table: its table class, change log, shards, silver cell, shared group, why and snapshot method
+table class: small_slow, small_fast, big_slow or big_fast, from a table's snapshot bytes and change rate
+change rate: a table's change events a second
+reads per day: per table its reads a day, from query history
+routing policy: an lfc_routing Policy: the thresholds and per-table choices plan, snapshot_method and upkeep read
+upkeep: a table's work due at a position, a checkpoint or a compaction of its log, with why
+transition: what changing a table route takes (cutover, silver, reshard), with why
+decisions: a person's overrides from routing_decisions: per table role, class, cell, snapshot method and log; policy fields; problems
+observed rates: what the change logs showed a round: its round, at, seconds and per table its log, change events and change rate
+shape: a table's columns in order: lower-case name, type family, in the primary key or not
+shape group: tables repeating across a source's databases or schemas with one shape, classified once
+routing tables: routing_plan, routing_decisions and routing_iteration: a person in routing's loop
+plan rows: routing_plan's rows: per table a round's role, class, cell, snapshot method, log, keys and why
+cdc request: a row of cdc_request: a person's ask to start or restart a source's provisional change capture
+cdc run: a row of cdc_runs: one start or restart of a source's change capture
+ingestion request: a row of ingestion_start: a person's confirmation that a plan's real ingestion runs
+ingestion run: a row of ingestion_runs: one real ingestion carried out, its change logs and snapshot verdicts
+snapshot run: a row of snapshot_runs: one snapshot of a source table taken, its snapshot table and position
+snapshot verdict: whether a table's snapshot is kept or a new one taken, with why
+dashboard: the FlowThrough Lakeview dashboard on one silver schema, and its URL
+workspace: a Databricks workspace, reached through an lfc_rest Rest (generic)
+warehouse: a SQL warehouse's id (generic)
+argv: a script's command-line arguments (generic)

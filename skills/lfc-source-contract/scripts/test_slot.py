@@ -113,5 +113,72 @@ class Contract(unittest.TestCase):
         self.assertEqual(c["database"], "postgres")
 
 
+class Relay(unittest.TestCase):
+    """relay: new files copied once, in the host's order (a RESOLVED mark after the files before it), in batches."""
+
+    def setUp(self):
+        import io
+        import tarfile
+        self.host = {}   # path -> bytes, insertion order = written order
+
+        def get(paths):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                for p in reversed(paths):   # the tar's own order mustn't matter
+                    ti = tarfile.TarInfo(p)
+                    ti.size = len(self.host[p])
+                    tf.addfile(ti, io.BytesIO(self.host[p]))
+            return buf.getvalue()
+        from lfc_source_contract import relay
+        self.put = []
+        self.r = relay.Relay(lambda: [(p, len(b), i) for i, (p, b) in enumerate(self.host.items())], get,
+                             lambda p, b: self.put.append((p, b)), batch_bytes=10)
+
+    def test_in_order_once_in_batches(self):
+        self.host.update({"d/1.ndjson": b"aaaaaaaa", "d/2.ndjson": b"bbbbbbbb", "d/1.RESOLVED": b"r"})
+        self.assertEqual(self.r.once(), ["d/1.ndjson"])   # a batch a lane a pass (batch_bytes 10)
+        self.assertEqual(self.r.backlog, 2)
+        self.assertEqual(self.r.once(), ["d/2.ndjson", "d/1.RESOLVED"])
+        self.assertEqual([p for p, _ in self.put], ["d/1.ndjson", "d/2.ndjson", "d/1.RESOLVED"])
+        self.assertEqual(self.r.once(), [])
+        self.host["d/2.RESOLVED"] = b"r2"
+        self.assertEqual(self.r.once(), ["d/2.RESOLVED"])
+        self.assertEqual(self.put[-1], ("d/2.RESOLVED", b"r2"))
+        self.assertEqual(self.r.batches([("a", 8, 0), ("b", 8, 1), ("c", 1, 2)]), [["a"], ["b", "c"]])
+
+    def test_a_big_lane_doesn_t_hold_back_another(self):   # the export's files, then a table's changes
+        self.host.update({f"_snapshot/t/{i}.parquet": b"x" * 9 for i in range(5)})
+        self.host.update({"orders/d/1.ndjson": b"c", "orders/d/1.RESOLVED": b"r"})
+        landed = []
+        first = self.r.once(then=landed.append)
+        self.assertIn("orders/d/1.RESOLVED", first)   # in the first pass, beside one export batch
+        self.assertEqual(landed, [["_snapshot/t/0.parquet", "orders/d/1.ndjson", "orders/d/1.RESOLVED"]])   # landed once
+
+    def test_a_caller_s_lanes(self):   # each table's export its own lane: copied side by side, not one at a time
+        self.r.lane = lambda p: "/".join(p.split("/", 2)[:2]) if p.startswith("_snapshot/") else p.split("/", 1)[0]
+        self.host.update({"_snapshot/a/0.parquet": b"x" * 9, "_snapshot/a/1.parquet": b"x" * 9,
+                          "_snapshot/b/0.parquet": b"y" * 9})
+        self.assertEqual(sorted(self.r.once()), ["_snapshot/a/0.parquet", "_snapshot/b/0.parquet"])
+        self.assertEqual(sorted(self.r.lanes), ["_snapshot/a", "_snapshot/b"])
+
+    def test_stats_per_lane_group(self):   # the export's lane apart from the changes'
+        from lfc_source_contract import relay
+        self.host.update({"_snapshot/t/0.parquet": b"x" * 8, "orders/d/1.ndjson": b"c"})
+        self.r.once()
+        exp = relay.stats(self.r.lanes, lambda k: k == "_snapshot")
+        chg = relay.stats(self.r.lanes, lambda k: k != "_snapshot")
+        self.assertEqual((exp["files"], exp["bytes"], chg["files"], chg["bytes"]), (1, 8, 1, 1))
+        self.assertTrue(all(k in exp for k in ("get_s", "put_s", "get_mb_s", "put_mb_s")))
+
+    def test_follow_says_a_failure_and_goes_on(self):
+        import threading
+        stop, said = threading.Event(), []
+        self.r.ls = mock.Mock(side_effect=[RuntimeError("ssh"), []])
+        stop.set()   # one pass then the last: the failure said, the second pass clean
+        self.r.follow(stop, every_s=0, log=said.append)
+        self.assertEqual(len(said), 1)
+        self.assertIn("ssh", said[0])
+
+
 if __name__ == "__main__":
     unittest.main()

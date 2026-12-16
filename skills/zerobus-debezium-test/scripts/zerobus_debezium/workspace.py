@@ -121,7 +121,7 @@ def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, 
             if src not in got:
                 raise RuntimeError(f"{database}.{schema}.{src}: no columns through {conn}")
             target = destination.q(catalog, snap_schema, t)
-            typed = [{"name": c["name"], "type": remote_schema.STORED.get(c["type"], c["type"])} for c in got[src]]
+            typed = remote_schema.stored(got[src])
             r = intake.remote_query(wh, conn, database, source_name(engine, schema, src), target, typed,
                                     option="service_name" if engine == "oracle" else "database")
             out[t], cols[t], rows[t] = destination.q(catalog, snap_schema, t), got[src], r["rows"]
@@ -130,13 +130,19 @@ def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, 
 
 
 def cdc_source(e, log: str, prefix: str, table: str, dest: str, keys: list, columns: dict,
-               precision: dict | None = None, before: bool = False) -> CdcLog:
+               precision: dict | None = None, before: bool = False, seq: str | None = None,
+               kinds: dict | None = None) -> CdcLog:
     """FlowThrough's CDC layer for one table: a CdcLog over its destination in the log, typed by columns (names as
     the events carry them); a temporal column decoded by its kind, in Debezium's unit for its digits of fraction
     (precision {column, lower case: digits}, default 6: Debezium sends milliseconds for 0-3, nanoseconds for 7-9);
-    before: its events carry the row before each update and delete, so silver keys a keyless table by its whole row."""
+    before: its events carry the row before each update and delete, so silver keys a keyless table by its whole row;
+    seq: the log's order when not the engine's Debezium one (a changefeed's hlc: its events in the same shape);
+    kinds: {column: its kind} (remote_schema.column_kinds) where its STRING type doesn't say it: a time of day
+    (Debezium's microseconds of the day, a changefeed's text: both HH:mm:ss.SSSSSS), a CHAR (its padding dropped)."""
+    given = kinds
     kinds = {c: debezium.kind_of(ty) for c, ty in columns.items() if debezium.kind_of(ty)}
-    return CdcLog(prefix, log, table, dest, keys=keys, columns=columns, seq=e.seq, kinds=kinds,
+    kinds.update({c: k for c, k in (given or {}).items() if c in columns})
+    return CdcLog(prefix, log, table, dest, keys=keys, columns=columns, seq=seq or e.seq, kinds=kinds,
                   precision={c: (precision or {}).get(c.lower(), 6) for c in kinds}, before=before)
 
 
@@ -149,8 +155,15 @@ def fresh_schema(wh, schema: str) -> None:
 
 def own_log(wh, silver_schema: str, log: str, prefix: str) -> None:
     """A view `cdc_log` in a producer's silver schema (quoted) over its own events in the shared change log: what the
-    FlowThrough dashboard reads there, so it shows this producer's data only."""
-    wh.sql(f"CREATE OR REPLACE VIEW {silver_schema}.`cdc_log` COMMENT 'The change log''s events of {prefix} only' AS "
+    FlowThrough dashboard reads there, so it shows this producer's data only. The log's column comments first
+    (cdc_log.ensure_comments): the view takes them from the log when it is made."""
+    from lfc_change_source.cdc_log import ensure_comments
+    try:
+        ensure_comments(wh, log)
+    except Exception as x:  # noqa: BLE001  a log someone else owns: the view without them
+        print(f"cdc_log comments skipped: {type(x).__name__}: {str(x)[:200]}", file=sys.stderr)
+    wh.sql(f"CREATE OR REPLACE VIEW {silver_schema}.`cdc_log` COMMENT 'The change log''s events of source {prefix} "
+           f"only (destination starting {prefix}.), one row per change event; its columns are the change log''s' AS "
            f"SELECT * FROM {log} WHERE startswith(destination, '{prefix}.')")
 
 

@@ -21,8 +21,9 @@ the log (docs/design-no-full-refresh.md).
 
 A CockroachDB changefeed (format='json', updated, resolved) into object storage or a Volume, one folder a table
 (<date>/<files>.ndjson and <time>.RESOLVED), lands the same way (land.changefeed): the key as an object by the key
-columns' names (the event's key is an array in key order), operation delete when the event has no after image, else
-update; each RESOLVED file is one row, operation resolved, its position in value:resolved. Use format='json', not
+columns' names (the event's key is an array in key order), operation delete when the event has no after image,
+create when its before image is null (an insert, with diff), else update (without diff an insert is an update too:
+a keyless table then needs before images, or it misses its inserts); each RESOLVED file is one row, operation resolved, its position in value:resolved. Use format='json', not
 parquet: CockroachDB's parquet writer fills a DECIMAL column with the number's text, so readers get wrong numbers.
 Use initial_scan = 'no' on that changefeed: the table's snapshot comes from a snapshot method into a table (qbc, or an
 initial_scan = 'only' export through intake.files); an initial scan here would land every row as an update.
@@ -32,9 +33,11 @@ from __future__ import annotations
 
 def ensure_log(session, log: str) -> None:
     """The change log, clustered by destination so one table's read skips the others' files."""
-    session.sql(f"CREATE TABLE IF NOT EXISTS {log} (destination STRING, operation STRING, key VARIANT, value VARIANT, "
-                "gateway STRING, file STRING) CLUSTER BY (destination) COMMENT 'lfc_change_source: every source''s "
-                "change events, append only (a gateway''s change files landed, or Debezium through Zerobus)'")
+    from .cdc_log import LOG_COMMENT, LOG_COMMENTS
+    from .comments import columns_sql, sq
+    cols = columns_sql([("destination", "STRING"), ("operation", "STRING"), ("key", "VARIANT"), ("value", "VARIANT"),
+                        ("gateway", "STRING"), ("file", "STRING")], LOG_COMMENTS)
+    session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination) COMMENT '{sq(LOG_COMMENT)}'")
 
 
 def _lit(text: str) -> str:
@@ -106,14 +109,39 @@ def gateway_keyed(session, root: str, log: str, name: str, only: list | None = N
     return gateway(session, root, log, name, only, keys=keys)
 
 
+# a changefeed event's operation: a RESOLVED mark; a delete (no after image); with diff, an insert (its before image
+# null: create); else an update (without diff an insert too: the event doesn't say)
+CHANGEFEED_OPERATION = ("CASE WHEN event:resolved IS NOT NULL THEN 'resolved' "
+                        "WHEN event:after IS NULL OR is_variant_null(event:after) THEN 'delete' "
+                        "WHEN event:before IS NOT NULL AND is_variant_null(event:before) THEN 'create' ELSE 'update' END")
+
+
+def _changefeed_key(keys: list[str]) -> str:
+    key = ", ".join(f"{_lit(k)}, event:key[{i}]" for i, k in enumerate(keys))
+    return f"to_variant_object(named_struct({key}))"
+
+
 def changefeed(session, root: str, log: str, destination: str, keys: list[str], name: str) -> int | None:
     """A CockroachDB changefeed's files (format='json') for one table, not landed before, into the log; the rows
     added. destination: <database>.<schema>.<table>; keys: the primary key's columns in order."""
-    key = ", ".join(f"{_lit(k)}, event:key[{i}]" for i, k in enumerate(keys))
-    return _copy(session, log, _lit(destination), "CASE WHEN event:resolved IS NOT NULL THEN 'resolved' "
-                 "WHEN event:after IS NULL OR is_variant_null(event:after) THEN 'delete' ELSE 'update' END",
-                 f"CASE WHEN event:key IS NOT NULL THEN to_variant_object(named_struct({key})) END", name,
-                 f"{root}/", "*/*{.ndjson,.RESOLVED}")
+    return _copy(session, log, _lit(destination), CHANGEFEED_OPERATION,
+                 f"CASE WHEN event:key IS NOT NULL THEN {_changefeed_key(keys)} END", name, f"{root}/",
+                 "*/*{.ndjson,.RESOLVED}")
+
+
+def changefeeds(session, root: str, log: str, tables: dict, name: str) -> int | None:
+    """Several tables' changefeed files under root, one folder a table (root/<folder>/<date>/<file>), not landed
+    before, into the log in one COPY INTO (a table's own: changefeed): each file's table from its folder. tables:
+    {folder: (destination, the primary key's columns in order)}; another folder under root is left alone. The rows
+    added."""
+    if not tables:
+        return 0
+    folder = "element_at(split(_metadata.file_path, '/'), -3)"
+    dest = "CASE " + " ".join(f"WHEN {folder} = {_lit(f)} THEN {_lit(d)}" for f, (d, _) in tables.items()) + " END"
+    key = ("CASE WHEN event:key IS NULL THEN NULL " +
+           " ".join(f"WHEN {folder} = {_lit(f)} THEN {_changefeed_key(k)}" for f, (_, k) in tables.items()) + " END")
+    return _copy(session, log, dest, CHANGEFEED_OPERATION, key, name, f"{root}/",
+                 "{" + ",".join(tables) + "}/*/*{.ndjson,.RESOLVED}")
 
 
 

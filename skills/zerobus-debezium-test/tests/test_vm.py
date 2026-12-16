@@ -1252,14 +1252,15 @@ class ObjectStore(unittest.TestCase):
 
         def src(sql):
             sent.append(sql)
-            return "table_name\tstring_agg\nitems\tid, amount::STRING AS amount\n"
+            return "table_name\tcolumn_name\tdata_type\nitems\tid\tbigint\nitems\tamount\tnumeric\n"
         v = SimpleNamespace(s=parse(*OBJ), n=n, dbs=[SimpleNamespace(i=1, database="db1", t_hlc="1764400000.0")],
                             tables=["items"], destp={1: "crdb1.public"}, use=lambda i: None, src=src,
                             go=lambda c, i=None: went.append(c) or "", r=SimpleNamespace(client=lambda: "sql"),
                             exported=False)
         vm.export_snapshot(v)
-        self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT id, amount"
-                      f"::STRING AS amount FROM db1.\"items\" AS OF SYSTEM TIME '1764400000.0';", sent[1])
+        self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT \"id\", "
+                      f"\"amount\"::STRING AS \"amount\" FROM \"db1\".\"public\".\"items\" AS OF SYSTEM TIME "
+                      "'1764400000.0';", sent[1])
         self.assertTrue(v.exported)
         self.assertEqual(len(went), 1)   # the connection made from the file on the VM; nothing copied off it
         self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; head -n1 /home/u/snap.uri | tr -d '\\r\\n'", went[0])

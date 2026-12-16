@@ -13,6 +13,8 @@ import subprocess
 import sys
 import time
 
+from zerobus_debezium import perf
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..")
 DIAGRAM = os.path.join(SCRIPTS, "..", "..", "lfc-pipeline-diagram", "scripts", "pipeline-diagram.py")
@@ -93,24 +95,20 @@ def record(v, cloud: str = "", region: str = "", today: str | None = None) -> di
 
 
 def perf_dir(s) -> str | None:
-    """The perf/runs folder: --perf-dir, else LFC_PERF_DIR; only with record.sh one level up."""
-    d = s.perf_dir or os.environ.get("LFC_PERF_DIR")
-    return d if d and os.access(os.path.join(d, "..", "record.sh"), os.X_OK) else None
+    """The perf/runs folder: --perf-dir, else LFC_PERF_DIR; only with record.sh one level up (perf.folder)."""
+    return perf.folder(s.perf_dir)
 
 
 def perf_record(v, run=subprocess.run) -> None:
-    """The run's record piped to <perf dir>/../record.sh, as lfc-schema-change-test's lib.sh does."""
-    d = perf_dir(v.s)
-    if not d:
+    """The run's record piped to <perf dir>/../record.sh (perf.write), as lfc-schema-change-test's lib.sh does."""
+    if not perf_dir(v.s):
         return
     try:
         from lfc_rest import uc
         ms = uc.metastore_summary(v.api)
         rec = record(v, ms.get("cloud", ""), ms.get("region", ""))
-        p = run([os.path.join(d, "..", "record.sh")], input=json.dumps(rec) + "\n", text=True, capture_output=True,
-                env={**os.environ, "LFC_PERF_DIR": d}, timeout=120)
-        if p.returncode:
-            raise RuntimeError((p.stderr or p.stdout).strip()[-300:])
-        v.log(f"performance record {rec['run_id']} written")
     except Exception as x:  # noqa: BLE001 -- never fails the run
         print(f"performance record not written: {x}", file=sys.stderr)
+        return
+    if perf.write(rec, v.s.perf_dir, run):
+        v.log(f"performance record {rec['run_id']} written")

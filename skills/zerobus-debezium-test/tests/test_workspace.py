@@ -180,7 +180,7 @@ class RemoteSnapshot(unittest.TestCase):
             got = workspace.snapshot(API, Wh(), "cockroachdb", "remote_query", "conn", "c", "s_snap", "unused",
                                      {"order": ("tpcc", "public", "order")}, {})
         self.assertEqual(calls, [("tpcc", '"public"."order"', "`c`.`s_snap`.`order`",
-                                  [{"name": "o_id", "type": "INT"}, {"name": "o_c", "type": "STRING"}], "database")])
+                                  [{"name": "o_id", "type": "INT"}, {"name": "o_c", "type": "STRING", "kind": "char"}], "database")])
         self.assertEqual((got["how"], got["tables"], got["rows"]), ("remote_query", {"order": "`c`.`s_snap`.`order`"}, {"order": 3}))
         self.assertEqual(workspace.remote_schema.keys(cols), {"order": ["o_id"]})
 
@@ -227,3 +227,101 @@ class Landed(unittest.TestCase):
         with mock.patch.object(route.workspace, "destinations", lambda *a: {}), mock.patch.object(route.time, "time",
                                                                                                   side_effect=[0, 0, 700]):
             self.assertEqual(route.landed(None, "log", "ms", ["a"], 60, 180, sleep=lambda s: None), ({}, ["a"]))
+
+
+class Changefeed(unittest.TestCase):
+    """run_cdf: a changefeed a table from the cursor with before images, each table's key in its key's order, the
+    log caught up by its RESOLVED marks, and a round read up to the oldest table's mark."""
+
+    def test_changefeed_sql(self):
+        from zerobus_debezium import run_cdf
+        q = run_cdf.changefeed_sql("lfc", "tpcc", "order", "nodelocal://self/f/order", "17.0000000001", 10)
+        self.assertTrue(q.startswith('CREATE CHANGEFEED FOR TABLE "lfc"."tpcc"."order" INTO \'nodelocal://self/f/order\''))
+        for w in ("format = 'json'", "updated", "diff", "resolved = '10s'", "initial_scan = 'no'",
+                  "cursor = '17.0000000001'"):
+            self.assertIn(w, q)
+
+    def test_key_order_and_a_keyless_table_s_rowid(self):
+        from zerobus_debezium import run_cdf
+        slot = mock.Mock(sql=lambda q, db=None: "table_name\tcolumn_name\ndistrict\td_w_id\ndistrict\td_id\n")
+        self.assertEqual(run_cdf.key_order(slot, "lfc", "tpcc", ["district", "history"]),
+                         {"district": ["d_w_id", "d_id"], "history": ["rowid"]})
+
+    def test_resolved_lag_and_the_oldest_mark(self):
+        from lfc_change_source.contract import Position
+        rows = [(1_000_000_000_000_000_000 - 30_000_000_000, 3, 1_000_000_000_000)]   # the oldest mark 30 s ago
+        wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(route.resolved_lag_s(wh, "log", "cdf"), (30.0, None))
+        marks = [Position("hlc", "0000000000000000200.0000000000"), Position("hlc", "0000000000000000100.0000000000")]
+        self.assertEqual(route.round_to(marks, "hlc").value, "0000000000000000100.0000000000")
+        self.assertEqual(route.round_to([Position("lsn", "9"), Position("lsn", "10")], "lsn").value, "10")
+
+
+class CrdbExport(unittest.TestCase):
+    """The snapshot's EXPORT INTO PARQUET: numeric and time as text, a folder a table, as of the given time."""
+
+    def test_statements(self):
+        from zerobus_debezium import crdb_export
+        rows = ("table_name\tcolumn_name\tdata_type\nitem\ti_id\tbigint\nitem\ti_price\tnumeric\n"
+                "item\ti_at\ttime without time zone\n")
+        q = crdb_export.statements(rows, "lfc", "tpcc", lambda t: f"nodelocal://self/x/_snapshot/{t}", "17.0000000001")
+        self.assertEqual(q["item"], 'EXPORT INTO PARQUET \'nodelocal://self/x/_snapshot/item\' FROM SELECT "i_id", '
+                                    '"i_price"::STRING AS "i_price", "i_at"::STRING AS "i_at" FROM "lfc"."tpcc"."item" '
+                                    "AS OF SYSTEM TIME '17.0000000001';\n")
+        self.assertIn("table_name <> 'audit'", crdb_export.columns_sql("d", "public", leave_out=("audit",)))
+
+
+class PlanPolicy(unittest.TestCase):
+    """The plan says the run's snapshot method when the run takes one for every table, else chooses by size."""
+
+    def test_one_method_or_by_size(self):
+        r = route.Route.__new__(route.Route)
+        r.a, r.how = types.SimpleNamespace(small_max_bytes=31457280, snap=None), "files"   # run_cdf's export
+        self.assertEqual(r.plan_policy(), {"snapshot_small_bytes": 31457280, "snapshot_method": "volume",
+                                           "snapshot_small": ""})
+        r.a, r.how = types.SimpleNamespace(small_max_bytes=None, snap=None), "remote_query"   # the routes' default
+        self.assertEqual(r.plan_policy(), {})
+        from lfc_change_source import snapshot
+        self.assertFalse(snapshot.check("volume", "cockroachdb"))   # the plan takes it for CockroachDB
+
+
+class PlannedMethods(unittest.TestCase):
+    def test_a_mixed_case_table_takes_the_plan_s_method(self):   # TPC-DI's DimAccount, planned as dimaccount
+        r = route.Route.__new__(route.Route)
+        r.a, r.how, r.plan = types.SimpleNamespace(snap=None, change_source_package=None, catalog="c", schema="s"), "qbc", {"round": 1}
+        r.catalog, r.e, r.tables = "c", engines.get("cockroachdb"), ["DimAccount", "DimMessage"]
+        rows = [("dimaccount", "remote_query"), ("dimmessage", "remote_query")]
+        r.wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(r.methods(), {"remote_query": ["DimAccount", "DimMessage"]})
+
+
+class TimeOfDay(unittest.TestCase):
+    """A source TIME column (kept as STRING) is decoded by its kind in the snapshot and in the log alike: Debezium's
+    microseconds of the day and a changefeed's or an export's text both become HH:mm:ss.SSSSSS (TPC-DI's DimTime)."""
+
+    def test_snapshot_and_log_both_take_the_time_kind(self):
+        from zerobus_debezium import remote_schema
+        cols = [{"name": "SK_TimeID", "type": "BIGINT"}, {"name": "TimeValue", "type": "TIME"}]
+        self.assertEqual(remote_schema.stored(cols)[1], {"name": "TimeValue", "type": "STRING", "kind": "time"})
+        src = workspace.cdc_source(engines.get("cockroachdb"), "`c`.`s`.`cdc_log`", "p", "DimTime", "p.tpcdi.DimTime",
+                                   ["SK_TimeID"], {"SK_TimeID": "BIGINT", "TimeValue": "STRING"},
+                                   kinds=remote_schema.column_kinds(cols))
+        sql = src.column_values()["TimeValue"]
+        self.assertIn("date_format(", sql)
+        self.assertIn("'HH:mm:ss.SSSSSS'", sql)
+
+
+class CharPadding(unittest.TestCase):
+    """A CHAR column loses its padding in the log and the snapshot alike (Debezium's events pad it, remote_query's
+    snapshot doesn't): a keyless table kept as a set would otherwise hold one row twice (TPC-B's history.h_filler)."""
+
+    def test_char_is_trimmed_in_both(self):
+        from lfc_change_source import intake
+        from zerobus_debezium import remote_schema
+        cols = [{"name": "h_t_id", "type": "INT"}, {"name": "h_filler", "type": "CHAR"}]
+        typed = remote_schema.stored(cols)
+        self.assertEqual(typed[1], {"name": "h_filler", "type": "STRING", "kind": "char"})
+        self.assertIn("rtrim(", intake.value_sql(typed[1], {"h_filler"}))
+        src = workspace.cdc_source(engines.get("cockroachdb"), "`c`.`s`.`cdc_log`", "p", "history", "p.tpcb.history",
+                                   [], {"h_t_id": "INT", "h_filler": "STRING"}, kinds=remote_schema.column_kinds(cols))
+        self.assertIn("rtrim(", src.column_values()["h_filler"])

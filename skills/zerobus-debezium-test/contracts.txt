@@ -48,7 +48,7 @@ zerobus_debezium.route.landed: each table's destination in the log once the sour
 zerobus_debezium.route.stop_on_term: makes SIGTERM end the process as an exit, so a route's finally still stops its producer | - -> -
 zerobus_debezium.route.lag_s: how far a producer is behind its source, its newest send time less the newest commit time it sent | warehouse, log, prefix [x] -> seconds
 zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind its source, up to a timeout | warehouse, log, prefix, lag, timeout [x] -> caught up, lag, seconds waited
-zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard | warehouse, silver schema, log, prefix [x] -> -
+zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard, the log's comments given first so the view takes them | warehouse, silver schema, log, prefix [x] -> -
 zerobus_debezium.control.ddl: every control table the dashboard's config pages read, in the route's schema | schema -> SQL
 zerobus_debezium.control.introspect: an introspection of the source asked for and run on the warehouse through its UC connection | warehouse, schema, source, engine, database, source schema [x] -> introspection runs
 zerobus_debezium.control.plan: the next routing round asked for and run, the plan from the latest introspection and the change log | warehouse, schema, source, log, prefix [x] -> plan
@@ -79,3 +79,28 @@ zerobus_debezium.route.Route.source_columns: each table's columns now, read thro
 zerobus_debezium.vm.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
 zerobus_debezium.compare_routes.source_relation: a source table as its engine quotes it | engine, schema, table -> name
 zerobus_debezium.compare_routes.model_sql_workload: model-sql.py's rounds 1 to 3 on a source database's tables, from a statschema model | slot, engine, model, database, schema, tables [x] -> rounds done
+zerobus_debezium.route.resolved_lag_s: how far a producer is behind its source by its transport's resolved marks, the clock less its tables' oldest newest mark | warehouse, log, prefix [x] -> seconds
+zerobus_debezium.route.round_to: a round's position from its tables' watermarks, the newest for one stream's and the oldest for each table's resolved marks | watermarks, position kind -> position
+zerobus_debezium.run_cdf.changefeed_sql: one table's CockroachDB changefeed into a folder from a cursor, with before images and resolved marks | database, schema, table, folder, cursor -> SQL
+zerobus_debezium.run_cdf.key_order: each table's primary key in its key's order, a changefeed's key array order | slot database, database, schema, tables [x] -> keys
+zerobus_debezium.run_cdf.main: one CockroachDB changefeed a table into the slot's folder, its files copied into a Volume and landed into the change log, then the route's rounds | argv [x] -> exit code
+zerobus_debezium.run_cdf.jobs_of: the changefeed jobs still running that write under a folder | slot database, folder [x] -> job ids
+zerobus_debezium.run_cdf.cancel: the changefeed jobs that write under a folder canceled | slot database, folder [x] -> how many
+zerobus_debezium.run_cdf.running: whether every one of the given changefeed jobs is running | slot database, job ids [x] -> yes or no
+zerobus_debezium.run_cdf.export: each table's rows as of the cursor exported into the folder's snapshot folder | slot database, database, schema, tables, folder, cursor [x] -> how many
+zerobus_debezium.run_cdf.file_snapshot: the route's snapshot from the copied export, each table typed by the source's columns, its position the cursor | route, relay, slot database, folder, cursor [x] -> snapshot
+zerobus_debezium.crdb_export.columns_sql: each visible column of a schema's tables in order, as SQL | database, schema -> SQL
+zerobus_debezium.crdb_export.select_list: an export's select list, numeric and time as text | columns -> SQL
+zerobus_debezium.crdb_export.statements: each table's EXPORT INTO PARQUET as of a time into its folder | columns, database, schema, folder, time -> SQL
+zerobus_debezium.crdb_export.ident: a name quoted for CockroachDB | name -> SQL
+zerobus_debezium.crdb_export.lit: a text literal for CockroachDB | text -> SQL
+zerobus_debezium.compare_routes.with_silver: the routes whose silver schema holds every table | warehouse, catalog, silver schemas, tables [x] -> routes
+zerobus_debezium.remote_schema.stored: a table's columns as the warehouse stores them for a snapshot's reader, a time of day with its kind | columns -> typed columns
+zerobus_debezium.remote_schema.column_kinds: each column of a table whose stored type does not say how to read it (a time of day, a CHAR) and its kind | columns -> column kinds
+zerobus_debezium.compare_routes.hlc_position: a silver schema's last round's position when it is a source time, a changefeed's HLC | warehouse, catalog, silver schema [x] -> position
+zerobus_debezium.compare_routes.against: what a route's silver is checked against, the source as of its position when read, else the source now | digests -> rows and digest
+zerobus_debezium.perf.folder: the perf runs folder given or in LFC_PERF_DIR, when its recorder is beside it | folder [x] -> folder
+zerobus_debezium.perf.write: a run's performance record piped to the perf store's recorder, never failing the run | performance record, folder [x] -> written
+zerobus_debezium.run_cdf.copy_text: a relay copy cost as text, files, MB, seconds and MB/s each way | copy cost -> text
+zerobus_debezium.run_cdf.record_copy: the relay's copy times and sizes, the export apart from the changes, as a performance record | route, settings, copy costs [x] -> -
+zerobus_debezium.compare_routes.workload_line: what a comparison ran on, the schema and where its model came from, the workload and its load | settings, workload -> text

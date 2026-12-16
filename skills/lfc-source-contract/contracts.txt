@@ -1,3 +1,9 @@
 # contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
 lfc_source_contract.slot.ssh_run: a shell command on a VM over ssh, retried while ssh itself fails | address, key, user -> run(command, input) -> output
 lfc_source_contract.slot.run_steps: an engine's setup steps in order, each on the database's client, in its container, or a wait | steps, sql, shell -> log
+lfc_source_contract.slot.Slot.files_ls: the files a slot database wrote into a folder of its own, oldest first | folder [x] -> paths, bytes, times
+lfc_source_contract.slot.Slot.files_get: the named files of a slot database's folder as one tar | folder, paths [x] -> tar
+lfc_source_contract.relay.Relay.once: the files a source wrote and not copied yet, the next batch of each top-level folder at once, each folder's in the order written, the pass's files handed on together | lister, getter, writer [x] -> paths
+lfc_source_contract.relay.Relay.follow: copies a source's new files every few seconds until stopped, each pass's files handed on | stop, interval [x] -> -
+lfc_source_contract.relay.from_slot: a relay of a slot database's folder | slot database, folder, writer -> relay
+lfc_source_contract.relay.stats: what a relay's copy cost for the lanes picked, files, bytes, seconds off the host and into the Volume, and their MB/s | lane costs, lane filter -> copy cost

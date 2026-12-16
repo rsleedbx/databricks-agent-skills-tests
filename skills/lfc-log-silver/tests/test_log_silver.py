@@ -216,7 +216,8 @@ class FlowThrough(unittest.TestCase):
         self.assertIn("value:before", build)                  # an update's or a delete's row before
         self.assertIn("PARTITION BY `id`, `v`", build)        # each row's last change
         self.assertFalse(any(q.startswith("INSERT INTO `c`.`s`.`h`") for q in seen))
-        self.assertFalse(any("_shared_" in q for q in seen))   # an appended table was never in its route's group
+        self.assertFalse(any("_shared_" in q for q in seen   # an appended table was never in its route's group
+                             if not q.startswith("CREATE TABLE IF NOT EXISTS `c`.`s`._log_silver")))   # its comment
         self.assertFalse(got["auto_cdc_changed"])
 
     def test_observe_keeps_views_and_recreates_one_when_its_snapshot_is_ready(self):
@@ -772,3 +773,72 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
                        Position("lsn", "9"), threads=1)
         self.assertFalse([q for q in seen if q.startswith("INSERT INTO `c`.`s`.`h`")])   # nothing appended
         self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")])   # nor saved
+
+
+class StateColumns(unittest.TestCase):
+    """_log_silver's last write columns: named for what they hold, commented, and an older table's renamed in place."""
+
+    @staticmethod
+    def described(cols, comments=None, table_comment=None):
+        rows = [(c, "string", (comments or {}).get(c)) for c in cols]
+        return rows + [("", "", ""), ("# Detailed Table Information", "", ""), ("Type", "MANAGED", "")] + (
+            [("Comment", table_comment, "")] if table_comment else [])
+
+    def test_a_new_state_table_carries_its_comments(self):
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            rows = (self.described([c for c, _ in silver.STATE_COLUMNS], silver.STATE_COMMENTS, silver.STATE_COMMENT)
+                    if q.startswith("DESCRIBE") else [])
+            return types.SimpleNamespace(collect=lambda: rows)
+        silver.ensure_state(types.SimpleNamespace(sql=sql), "`c`.`s`")
+        create = seen[0]
+        self.assertIn("`last_write_rows` BIGINT COMMENT 'Rows the warehouse reported", create)
+        self.assertIn("`last_write_seconds` DOUBLE COMMENT 'How long it took to materialize", create)
+        self.assertEqual(len(seen), 2)   # the CREATE and one DESCRIBE: nothing else to do
+
+    def test_an_older_state_table_is_renamed_in_place_and_commented(self):
+        seen, cols = [], ["target", "kind", "position", "rows", "seconds", "updated_at", "snapshot_table"]
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("ALTER TABLE `c`.`s`._log_silver RENAME COLUMN"):
+                old, new = q.split("RENAME COLUMN ")[1].replace("`", "").split(" TO ")
+                cols[cols.index(old)] = new
+            rows = self.described(cols) if q.startswith("DESCRIBE") else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        silver.ensure_state(types.SimpleNamespace(sql=sql), "`c`.`s`")
+        alters = [q for q in seen if q.startswith(("ALTER", "COMMENT"))]
+        self.assertEqual(alters[:3], [
+            "ALTER TABLE `c`.`s`._log_silver SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')",
+            "ALTER TABLE `c`.`s`._log_silver RENAME COLUMN `rows` TO `last_write_rows`",
+            "ALTER TABLE `c`.`s`._log_silver RENAME COLUMN `seconds` TO `last_write_seconds`"])
+        self.assertTrue(alters[3].startswith("ALTER TABLE `c`.`s`._log_silver ALTER COLUMN `target` COMMENT"))
+        self.assertIn("`last_write_seconds` COMMENT", alters[3])   # every column's comment in one statement
+        self.assertTrue(alters[4].startswith("COMMENT ON TABLE `c`.`s`._log_silver IS"))
+        self.assertFalse([q for q in seen if q.startswith(("DROP", "CREATE OR REPLACE"))])   # the positions stay
+
+    def test_a_save_into_an_older_state_table_renames_it_then_saves(self):
+        seen, cols = [], ["target", "kind", "position", "rows", "seconds", "updated_at", "snapshot_table"]
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("MERGE INTO `c`.`s`._log_silver") and "rows" in cols:
+                raise RuntimeError("[DELTA_MERGE_UNRESOLVED_EXPRESSION] Cannot resolve s.last_write_rows in UPDATE")
+            if "RENAME COLUMN" in q:
+                old, new = q.split("RENAME COLUMN ")[1].replace("`", "").split(" TO ")
+                cols[cols.index(old)] = new
+            rows = self.described(cols) if q.startswith("DESCRIBE") else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        silver._save(types.SimpleNamespace(sql=sql), "`c`.`s`", [("a", "lsn", "9", 3, 1.25, None)])
+        saves = [q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")]
+        self.assertEqual(len(saves), 2)
+        self.assertIn("('a', 'lsn', '9', 3, 1.250, CAST(NULL AS STRING))", saves[1])
+        self.assertIn("s.last_write_seconds = n.last_write_seconds", saves[1])
+
+    def test_the_dashboard_reads_the_new_names(self):
+        from lfc_log_silver import dashboard
+        with open(dashboard.FILES[0]) as f:
+            ds = {d["name"]: " ".join(d["queryLines"]) for d in json.load(f)["datasets"]}
+        self.assertIn("last_write_rows, last_write_seconds", ds["silver"])

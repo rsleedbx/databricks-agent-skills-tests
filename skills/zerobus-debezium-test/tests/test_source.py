@@ -215,3 +215,14 @@ class CaptureLock(unittest.TestCase):
         text = engines.get("postgres").capture({"database": "d", "publication": "p"}, "public", ["t"], False)[0][1]
         self.assertTrue(text.startswith("DO $$BEGIN PERFORM pg_advisory_xact_lock(hashtext('lfc_capture:p'));"))
         self.assertLess(text.index("pg_advisory_xact_lock"), text.index("CREATE PUBLICATION"))
+
+
+class CockroachCapture(unittest.TestCase):
+    def test_the_login_gets_select_and_changefeed_on_the_tables(self):   # a TPC master's model is a schema of its own
+        from zerobus_debezium import engines
+        steps = engines.get("cockroachdb").capture({"database": "lfc", "user": "lfc_user"}, "tpcc", ["orders", "item"],
+                                                   False)
+        self.assertEqual([s[1] for s in steps], [
+            "SET CLUSTER SETTING kv.rangefeed.enabled = true;\n",
+            'GRANT SELECT, CHANGEFEED ON TABLE "lfc"."tpcc"."orders", "lfc"."tpcc"."item" TO "lfc_user";\n'])
+        self.assertEqual(len(engines.get("cockroachdb").capture({"user": "root"}, "public", ["t"], False)), 1)

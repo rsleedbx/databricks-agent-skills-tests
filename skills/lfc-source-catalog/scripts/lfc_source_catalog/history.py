@@ -31,15 +31,36 @@ def _lit(v) -> str:
     return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+# introspection_runs' columns and comments (what the dashboard's Introspection page shows, and Genie reads)
+RUNS_COLUMNS = (("run", "INT"), ("source", "STRING"), ("at", "TIMESTAMP"), ("status", "STRING"), ("error", "STRING"),
+                ("tables", "INT"), ("changes", "STRING"), ("schema_json", "STRING"), ("stats_json", "STRING"))
+RUNS_COMMENT = ("lfc_source_catalog: one row per introspection of a source (a read of its catalog, never its rows), "
+                "appended, never updated: its documents and what changed since the source's previous run.")
+RUNS_COMMENTS = {
+    "run": "The run's number: the introspection_request.n it carries out (numbered per source).",
+    "source": "The source: its Unity Catalog connection's name.",
+    "at": "When the run was recorded (after the introspection).",
+    "status": "ok, or failed (error says why).",
+    "error": "Why it failed: the error's type and message (its first 500 characters); NULL when ok.",
+    "tables": "How many tables the introspection found; NULL when it failed.",
+    "changes": "JSON array of text: what differs from the source's previous ok run (a table or column added or "
+               "dropped, a column's type or key changed, a table's rows changed by more than half); [] for a first "
+               "run, a failed one, or no change.",
+    "schema_json": "The schema document as JSON: each table's columns with their types, its keys and row count; NULL "
+                   "when it failed.",
+    "stats_json": "The stats document as JSON: each table's and column's statistics (rows, bytes, null fraction, "
+                  "distinct values); NULL when it failed.",
+}
+
+
 def ddl(schema: str) -> list:
     """CREATE TABLE IF NOT EXISTS for the four tables in `schema` (a quoted catalog.schema)."""
+    runs = ", ".join(f"{c} {t} COMMENT '" + RUNS_COMMENTS[c].replace("'", "''") + "'" for c, t in RUNS_COLUMNS)
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{REQUEST} (n INT, source STRING, engine STRING, database STRING, "
             "src_schema STRING, `by` STRING, at TIMESTAMP, note STRING, service STRING) "
             "TBLPROPERTIES (delta.enableChangeDataFeed = true) "
             "COMMENT 'lfc_source_catalog: add a row (n + 1, the source) to run an introspection'",
-            f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} (run INT, source STRING, at TIMESTAMP, status STRING, "
-            "error STRING, tables INT, changes STRING, schema_json STRING, stats_json STRING) "
-            "COMMENT 'lfc_source_catalog: each run, its documents and what changed since the source''s previous run'",
+            f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} ({runs}) COMMENT '" + RUNS_COMMENT.replace("'", "''") + "'",
             f"CREATE TABLE IF NOT EXISTS {schema}.{SCHEMA} (run INT, source STRING, tbl STRING, ordinal INT, col STRING, "
             "type STRING, native_type STRING, not_null BOOLEAN, pk BOOLEAN) COMMENT 'lfc_source_catalog: columns, by run'",
             f"CREATE TABLE IF NOT EXISTS {schema}.{STATS} (run INT, source STRING, tbl STRING, row_count BIGINT, "

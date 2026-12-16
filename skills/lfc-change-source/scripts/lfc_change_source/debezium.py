@@ -56,6 +56,8 @@ def typed(v: str, sql_type: str, kind: str | None = None, precision=None, cast: 
     """A VARIANT field v as sql_type: a temporal one decoded (kind: from sql_type when not given), binary as hex text
     when binhex (Debezium's binary.handling.mode=hex), the rest cast."""
     k = kind or kind_of(sql_type)
+    if k == "char":   # a CHAR without its padding (Debezium's events pad it; the source compares without it)
+        return f"rtrim({cast}({v} AS STRING))"
     if sql_type.strip().upper() == "BINARY" and binhex:
         return f"unhex({v}::STRING)"
     return decode(k, sql_type, precision, f"{v}::STRING", cast) if k in TEMPORAL else f"{cast}({v} AS {sql_type})"

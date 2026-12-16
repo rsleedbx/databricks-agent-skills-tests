@@ -465,7 +465,17 @@ YUGABYTE_KAFKA = dataclasses.replace(
 # --- CockroachDB: its connector reads a sinkless changefeed from a cursor (T, the cluster time, an HLC), with no
 #     snapshot of its own; rangefeeds on. The insecure node takes any password; events ordered by ts_ns ----------------
 def _crdb_capture(conn, schema, tables, restart):
-    return [("sql", "SET CLUSTER SETTING kv.rangefeed.enabled = true;\n")]
+    """Rangefeeds on, and the login reads the tables and runs a changefeed on them (a model in a schema of its own,
+    as a TPC master keeps it, isn't in lfc_user's public grants: CockroachDB refuses the changefeed). One statement a
+    step: CockroachDB runs a batch as one transaction, and a cluster setting can't be in one."""
+    steps = [("sql", "SET CLUSTER SETTING kv.rangefeed.enabled = true;\n")]
+    user = conn.get("user")
+    if user and user != "root" and tables:
+        q = lambda x: '"' + x.replace('"', '""') + '"'   # noqa: E731
+        db = f"{q(conn['database'])}." if conn.get("database") else ""
+        steps.append(("sql", f"GRANT SELECT, CHANGEFEED ON TABLE {', '.join(f'{db}{q(schema)}.{q(t)}' for t in tables)} "
+                             f"TO {q(user)};\n"))
+    return steps
 
 
 def _crdb_setup(conn):

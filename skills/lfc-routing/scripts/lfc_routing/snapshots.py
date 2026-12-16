@@ -10,13 +10,39 @@ from __future__ import annotations
 from .routing import SMALL_MAX_BYTES
 
 RUNS = "snapshot_runs"
+# snapshot_runs' columns and comments, true for every writer: the provisional snapshot notebook, ingest's copy of a
+# producer's own (record_snapshots) and a route's snapshots (zerobus_debezium.control)
+RUNS_COLUMNS = (("source", "STRING"), ("tbl", "STRING"), ("at", "TIMESTAMP"), ("method", "STRING"), ("status", "STRING"),
+                ("error", "STRING"), ("snapshot_table", "STRING"), ("position_kind", "STRING"), ("position", "STRING"),
+                ("rows", "BIGINT"), ("seconds", "DOUBLE"), ("introspection_run", "INT"))
+RUNS_COMMENT = ("lfc_routing: one row per snapshot of a source table taken (provisional or real), appended, a failure "
+                "too: where it is and the change-log position the log's events apply after.")
+RUNS_COMMENTS = {
+    "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",
+    "tbl": "The source table (as routing_plan.tbl, or the route's table name).",
+    "at": "When the snapshot was recorded (after it finished).",
+    "method": "How it was taken: provisional_jdbc (routing's provisional snapshot through JDBC), transport (the "
+              "producer's own, a gateway's, copied), or a route's snapshot method (qbc, jdbc, remote_query, volume, "
+              "object_store).",
+    "status": "ok or failed (error says why); COMPLETED from a route, which records finished snapshots only.",
+    "error": "Why it failed: the error's type and message; NULL when it didn't.",
+    "snapshot_table": "The Delta table holding the snapshot (catalog.schema.table); NULL when it failed.",
+    "position_kind": "The kind of position in position (lsn, binlog, scn, change_lsn, hlc, gateway_cursor, ...), as "
+                     "_log_silver.kind.",
+    "position": "The change-log position the snapshot is at: the log's events after it are applied over it. NULL or "
+                "empty: a gateway's snapshot, which comes before every change its log holds.",
+    "rows": "Rows in the snapshot; NULL when not counted.",
+    "seconds": "Wall-clock seconds the snapshot took. From a route: the whole run of its method for all the tables "
+               "taken with it, the same on each of their rows. NULL when not timed.",
+    "introspection_run": "The introspection run (introspection_runs.run) whose statistics picked the table; NULL when "
+                         "none did.",
+}
 
 
 def ddl(schema: str) -> list:
-    return [f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} (source STRING, tbl STRING, at TIMESTAMP, method STRING, "
-            "status STRING, error STRING, snapshot_table STRING, position_kind STRING, position STRING, `rows` BIGINT, "
-            "seconds DOUBLE, introspection_run INT) "
-            "COMMENT 'lfc_routing: each snapshot taken (provisional or real), with the position the log applies after'"]
+    from lfc_change_source.comments import columns_sql, sq
+    return [f"CREATE TABLE IF NOT EXISTS {schema}.{RUNS} ({columns_sql(RUNS_COLUMNS, RUNS_COMMENTS)}) "
+            f"COMMENT '{sq(RUNS_COMMENT)}'"]
 
 
 def pick(stats_doc: dict, max_bytes: int = SMALL_MAX_BYTES) -> tuple:

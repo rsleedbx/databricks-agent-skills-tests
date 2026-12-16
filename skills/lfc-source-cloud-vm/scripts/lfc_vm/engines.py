@@ -26,6 +26,7 @@ class Engine:
     data_owner: str = ""                       # uid:gid of a new, empty data folder
     restart_after_rotate: bool = False         # its admin helpers read the container's env: start it again
     takes_database: bool = True                # sql <name> [database]
+    export: str = "export"                     # files <name>: the folder under mnt the database writes files into
 
 
 ENGINES: dict[str, Engine] = {e.name: e for e in (
@@ -65,7 +66,8 @@ ENGINES: dict[str, Engine] = {e.name: e for e in (
            env_new=("LICENSE=accept", "INFORMIX_PASSWORD={pw}")),
     # CockroachDB: one insecure node (no passwords: the stored one isn't checked); cache and SQL memory 2 GiB each
     Engine("cockroachdb", "docker.io/cockroachdb/cockroach:v25.4.13", "/cockroach/cockroach-data", 26257,
-           args=("start-single-node", "--insecure", "--cache=2GiB", "--max-sql-memory=2GiB"), dbname="lfc"),
+           args=("start-single-node", "--insecure", "--cache=2GiB", "--max-sql-memory=2GiB"), dbname="lfc",
+           export="extern"),                  # nodelocal://self/<folder>: <store>/extern/<folder>
     # YugabyteDB: insecure yugabyted in the foreground; its data folder belongs to uid 10001 (group users). The advertise
     # address is stored in the data (yb-master's current_masters), so every start of a copy uses the one the master was
     # built with: 127.0.0.1. YSQL follows it to loopback only, so the published port (and ysqlsh on the container's

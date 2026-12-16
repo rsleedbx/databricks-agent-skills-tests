@@ -24,6 +24,7 @@ all, there is never a full table refresh, by design.
 FlowThrough is a technique, not a package: six layers, each with many sources or ways in, and no layer depends on
 another's choices.
 
+<!-- diagram: flowthrough-overview -->
 ```mermaid
 flowchart LR
   src[("Source<br/>databases")]
@@ -49,19 +50,55 @@ flowchart LR
     lw --> log
     lo --> log
   end
-  silver["Silver<br/>snapshot + the<br/>log's later changes"]
-  n1["n:1<br/>many sources'<br/>tables into one"]
-  gold["Gold<br/>marts"]
+  rounds["FlowThrough rounds<br/>silver, n:1, gold<br/>(Rounds, below)"]
   src --> intro
   src --> sw
   src --> so
   src --> lw
   src --> lo
-  plan --> silver
-  snap --> silver
-  log --> silver
-  silver --> n1 --> gold
+  plan --> rounds
+  snap --> rounds
+  log --> rounds
 ```
+
+## Rounds
+
+Every source, by any route, hands FlowThrough the same two things: a snapshot table for each source table, each as of
+its position, and a change log of the changes after it. Silver is then kept in rounds:
+
+<!-- diagram: flowthrough-rounds -->
+```mermaid
+flowchart LR
+  snap[("1. Snapshot tables<br/>each as of its position P0")]
+  log[("1. Change log<br/>the changes after P0")]
+  s1["2. Silver round 1: build<br/>each table from its snapshot<br/>+ the log's events up to P1"]
+  s2["3. Silver rounds 2, 3, ...: incremental<br/>only the log's events after the<br/>last round's position, up to Pn"]
+  ck["Checkpoint (upkeep)<br/>keys changed ≥ 50% of rows:<br/>silver copied as the new snapshot,<br/>the log trimmed up to Pn"]
+  n1["4. n:1<br/>many sources' tables<br/>into one (optional)"]
+  gold["5. Gold<br/>materialized views<br/>over silver"]
+  snap --> s1
+  log --> s1
+  s1 --> s2
+  log --> s2
+  s2 --> n1 --> gold
+  s2 -. "when due" .-> ck
+  ck -. "the next round<br/>starts from it" .-> s2
+```
+
+1. **Snapshot and change log.** What the route landed; FlowThrough reads them where they are.
+2. **Silver round 1, build.** Each silver table made from its snapshot and the log's events up to the round's
+   position.
+3. **Silver rounds 2, 3, ..., incremental.** Only the log's events since the last round's position, up to the new one;
+   a table that moved route is built again. When a table's changed keys reach half its rows, upkeep checkpoints it:
+   silver itself is copied as its new snapshot and the log up to that position is trimmed (no source read). A new
+   source snapshot is taken only when the old one can't be used (lfc-routing `snapshots.keep_or_take`).
+4. **n:1 (optional).** Many sources' copies of a table into one ([n:1 consolidation](#n1-consolidation)).
+5. **Gold.** Materialized views over silver.
+
+Each round is a row in the silver schema's `_rounds` (its kind, seconds, new change events and each silver method's
+time), on the FlowThrough dashboard's Silver rounds page; it measures the time from what had landed to silver, not
+the time from the source to the log. Each source's own page shows its routes into step 1:
+[database-connect](database-connect/README.md).
 
 ## Three contracts
 

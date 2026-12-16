@@ -147,5 +147,48 @@ class Rotate(unittest.TestCase):
         self.assertEqual(env.read_text(), "POSTGRES_PASSWORD=old\n")
 
 
+class ExportFiles(unittest.TestCase):
+    """files <name> path|ls|get|rm: the folder a database writes into, its files oldest first, a tar of the named
+    ones, and nothing outside the folder."""
+
+    def setUp(self):
+        import io
+        self.io = io
+        d = Path(tempfile.mkdtemp())
+        st = mock.Mock(root=str(d / "root"), state=str(d / "state"))
+        self.sl = slots.Slots("alice", st, host=mock.Mock())
+        Path(st.state, "alice").mkdir(parents=True)
+        Path(st.state, "alice", "cr1.json").write_text('{"engine": "cockroachdb"}')
+        Path(self.sl.data("cr1")).mkdir(parents=True)
+
+    def test_path_ls_get_rm(self):
+        self.assertEqual(self.sl.files_path("cr1", "cf"), "/cockroach/cockroach-data/extern/cf")
+        d = Path(self.sl.data("cr1"), "extern", "cf")
+        (d / "2026-12-16").mkdir()
+        for i, n in enumerate(("b.ndjson", "a.RESOLVED")):   # b written first
+            p = d / "2026-12-16" / n
+            p.write_text(n)
+            os.utime(p, ns=(10 ** 18 + i, 10 ** 18 + i))
+        got = self.sl.files_ls("cr1", "cf")
+        self.assertEqual([r for r, _, _ in got], ["2026-12-16/b.ndjson", "2026-12-16/a.RESOLVED"])
+        buf = self.io.BytesIO()
+        self.assertEqual(self.sl.files_get("cr1", "cf", ["2026-12-16/a.RESOLVED"], buf), 1)
+        import tarfile
+        with tarfile.open(fileobj=self.io.BytesIO(buf.getvalue())) as tf:
+            self.assertEqual(tf.extractfile("2026-12-16/a.RESOLVED").read(), b"a.RESOLVED")
+        self.assertEqual(self.sl.files_rm("cr1", "cf"), "removed cf")
+        self.assertFalse(d.exists())
+
+    def test_nothing_outside_the_folder(self):
+        self.sl.files_path("cr1", "cf")
+        Path(self.sl.data("cr1"), "secret").write_text("x")
+        for bad in ("../../secret", "/etc/passwd", ""):
+            with self.assertRaises(Fail):
+                self.sl.files_get("cr1", "cf", [bad], self.io.BytesIO())
+        for bad in ("..", ".", "a/b", ""):
+            with self.assertRaises(Fail):
+                self.sl.files_ls("cr1", bad)
+
+
 if __name__ == "__main__":
     unittest.main()

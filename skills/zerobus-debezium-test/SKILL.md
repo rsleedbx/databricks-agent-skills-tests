@@ -10,15 +10,19 @@ parent: lfc-source-cloud-vm
 
 This isn't Lakeflow Connect. It's for sources Lakeflow Connect doesn't cover, or for teams that want the change log itself as an append-only bronze table.
 
-## The routes: Debezium outside or inside the workspace
+## The routes: Debezium outside or inside the workspace, or CockroachDB's changefeed
 
-For a database of yours, two routes run the same workspace steps (config, change log, snapshot by size, silver rounds,
-the dashboard with its config pages) and differ only in where Debezium Server runs: `python -m
-zerobus_debezium.run_in_vm` (a container on a host of yours) or `python -m zerobus_debezium.run_in_ws` (a notebook in
-the workspace, serverless or `--node-type`). Each keeps what it made until `--cleanup`. The workspace's side, with
+For a database of yours, the routes run the same workspace steps (config, change log, snapshot by size, silver rounds,
+the dashboard with its config pages) and differ only in what carries the changes: Debezium Server through Zerobus,
+`python -m zerobus_debezium.run_in_vm` (a container on a host of yours) or `python -m zerobus_debezium.run_in_ws` (a
+notebook in the workspace, serverless or `--node-type`); or, on CockroachDB, its own changefeed, `python -m
+zerobus_debezium.run_cdf` (a changefeed a table into the VM's folder, each new file copied into a Volume through this
+machine and landed by COPY INTO: no object storage, no Debezium, no Zerobus). Each keeps what it made until `--cleanup`. The workspace's side, with
 throughput measured on both: [references/workspace.md](references/workspace.md). A source's side:
 [references/source-cockroachdb.md](references/source-cockroachdb.md),
-[references/source-sqlserver.md](references/source-sqlserver.md). `zerobus_debezium.vm` stays the test harness
+[references/source-sqlserver.md](references/source-sqlserver.md). Every result names its workload as `<workload> on
+<origin>:<schema>`: statschema's models (`model-rounds`, low load), CockroachDB's own TPC-C (`cockroach-tpcc`) or
+pgbench's (`pgbench`): [references/workloads.md](references/workloads.md). `zerobus_debezium.vm` stays the test harness
 (it makes its own source and workload).
 
 ## What it creates, and removes at the end
