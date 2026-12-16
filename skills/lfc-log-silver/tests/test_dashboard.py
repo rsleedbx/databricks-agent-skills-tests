@@ -26,8 +26,8 @@ def one():
 
 def test_one_dashboard_has_every_page_and_each_widget_its_dataset():
     d = one()
-    assert [p["name"] for p in d["pages"]] == ["flowthrough", "raw_cdc", "snapshot", "silver", "plan", "decisions",
-                                               "history", "introspection", "runs"]
+    assert [p["name"] for p in d["pages"]] == ["flowthrough", "raw_cdc", "snapshot", "silver", "rounds", "plan",
+                                               "decisions", "history", "introspection", "runs"]
     names = {x["name"] for x in d["datasets"]}
     used = {q["query"]["datasetName"] for p in d["pages"] for x in p["layout"]
             for q in x["widget"].get("queries", []) if "datasetName" in q.get("query", {})}
@@ -40,7 +40,10 @@ def test_a_run_without_routing_tables_gets_the_flowthrough_pages_over_its_log():
     assert w["cdc_log"] == "`c-1`.`bronze`.`cdc_log`" and w["routing_plan"] == "`c-1`.`ctl`.`routing_plan`"
     out, gone = rest_dashboard.placed(one(), dashboard.where("`c-1`.`bronze`.`cdc_log`"),
                                       lambda t: t in ("`c-1`.`bronze`.`cdc_log`", "_flowthrough", "_log_silver"))
-    assert gone == ["plan", "decisions", "history", "introspection", "runs"]
+    assert gone == ["rounds", "plan", "decisions", "history", "introspection", "runs"]   # no _rounds: only its page
+    _, gone = rest_dashboard.placed(one(), dashboard.where("`c-1`.`bronze`.`cdc_log`"),
+                                    lambda t: t in ("`c-1`.`bronze`.`cdc_log`", "_flowthrough", "_log_silver", "_rounds"))
+    assert "rounds" not in gone
     q = {x["name"]: " ".join(x["queryLines"]) for x in out["datasets"]}
     assert "FROM `c-1`.`bronze`.`cdc_log`" in q["cdc"] and "__TABLE_" not in "".join(q.values())
     assert "FROM `_flowthrough`" in q["tables"]   # the silver schema's own: bare

@@ -85,3 +85,5 @@ lfc_log_silver.dashboard.main: deploys the dashboard on one silver schema and pr
 pipelines.auto_cdc_from_log.changes: one table's change events from each of its logs, typed, with _op and _seq (unreplayed: a producer's replays dropped) | auto cdc lists, [change log] -> change events
 pipelines.auto_cdc_from_log.snapshot: one table's snapshot table streamed, an upsert a row at its position | auto cdc lists, [snapshot table] -> change events
 pipelines.auto_cdc_from_log.define: one table's views, streaming table and AUTO CDC flows (changes, snapshot), and its versions table when asked | auto cdc lists -> [silver table], [versions table]
+lfc_log_silver.flowthrough.ensure_rounds: the silver rounds table made with its comments when missing | session, silver schema [x] -> -
+lfc_log_silver.flowthrough.record_round: one row for a silver round that ends now, its kind, seconds, position, tables, new change events and each silver method's timing | session, silver schema, kind, start, position, tables, change events, timings [x] -> round row
