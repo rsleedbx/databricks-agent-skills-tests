@@ -60,6 +60,16 @@ def value_sql(c: dict, have: set, binhex: bool = False) -> str:
     return f"CAST({x} AS {c['type']})"
 
 
+# a snapshot table's comment, what Genie reads ({how}: how it arrived, _done's how): given in its CREATE
+SNAPSHOT_COMMENT = ("lfc_change_source intake: one source table's snapshot ({how}), with the source's column names and "
+                    "types, taken once. Every silver cell starts from it and applies the change log after its position "
+                    "(_log_silver.snapshot_table names the one in use; snapshot_runs says how and when it was taken). "
+                    "Not for queries: the silver table of the same name is the table's current rows.")
+
+
+def _about(how: str) -> str:
+    return _lit(SNAPSHOT_COMMENT.format(how=how))
+
 def _rows(session, table: str) -> int:
     r = session.sql(f"SELECT count(*) FROM {table}").collect()
     return int(r[0][0]) if r else 0
@@ -95,10 +105,10 @@ def file_columns(session, path: str, fmt: str, options: dict | None = None) -> s
     return _columns_of(session, _reader(path, fmt, options))
 
 
-def _copy(session, reader: str, have: set, target: str, columns: list, binhex: bool = False) -> None:
+def _copy(session, reader: str, have: set, target: str, columns: list, binhex: bool = False, how: str = "") -> None:
     """A reader's rows copied once into `target`, each column typed as the source's (value_sql)."""
     sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
-    session.sql(f"CREATE OR REPLACE TABLE {target} AS SELECT {sel} FROM {reader}").collect()
+    session.sql(f"CREATE OR REPLACE TABLE {target} COMMENT {_about(how)} AS SELECT {sel} FROM {reader}").collect()
 
 
 def files(session, path: str, fmt: str, target: str, columns: list, options: dict | None = None,
@@ -111,9 +121,9 @@ def files(session, path: str, fmt: str, target: str, columns: list, options: dic
     except Exception as e:   # no files there: the table at T had no rows
         if "CANNOT_INFER_EMPTY_SCHEMA" not in str(e) and "PATH_NOT_FOUND" not in str(e) and "not exist" not in str(e):
             raise
-        session.sql(f"CREATE OR REPLACE TABLE {target} ({cols})").collect()
+        session.sql(f"CREATE OR REPLACE TABLE {target} ({cols}) COMMENT {_about(f'no {fmt} files: empty')}").collect()
         return _done(session, target, t0, f"no {fmt} files: empty")
-    _copy(session, _reader(path, fmt, options), have, target, columns, binhex)
+    _copy(session, _reader(path, fmt, options), have, target, columns, binhex, f"{fmt} files copied")
     return _done(session, target, t0, f"{fmt} files copied")
 
 
@@ -128,7 +138,7 @@ def remote_query(session, connection: str, database: str, source_table: str, tar
     t0, target = time.time(), quoted(target)
     reader = (f"remote_query({_lit(connection)}, {option} => {_lit(database)}, "
               f"query => {_lit(f'SELECT * FROM {source_table}')})")
-    _copy(session, reader, _columns_of(session, reader), target, columns)
+    _copy(session, reader, _columns_of(session, reader), target, columns, how=f"remote_query through {connection}")
     return _done(session, target, t0, f"remote_query through {connection}")
 
 
@@ -136,7 +146,8 @@ def parquet_in_place(session, path: str, target: str) -> dict:
     """Parquet with the source's names and types made a Delta table where it is (no copy), named `target`."""
     t0, target = time.time(), quoted(target)
     session.sql(f"CONVERT TO DELTA parquet.`{path}`").collect()
-    session.sql(f"CREATE TABLE IF NOT EXISTS {target} USING DELTA LOCATION {_lit(path)}").collect()
+    session.sql(f"CREATE TABLE IF NOT EXISTS {target} USING DELTA COMMENT {_about('parquet converted in place')} "
+                f"LOCATION {_lit(path)}").collect()
     return _done(session, target, t0, "parquet converted in place")
 
 
@@ -144,7 +155,8 @@ def gateway(session, staging, target: str) -> dict:
     """A gateway's snapshot in its staging (gateway_staging.Staging: columns by id) copied once into `target`, by name."""
     t0, target = time.time(), quoted(target)
     cols = ", ".join(_q(c) for c in staging.columns)
-    session.sql(f"CREATE OR REPLACE TABLE {target} AS SELECT {cols} FROM ({staging.snapshot_sql()})").collect()
+    session.sql(f"CREATE OR REPLACE TABLE {target} COMMENT {_about('gateway snapshot copied')} AS SELECT {cols} FROM "
+                f"({staging.snapshot_sql()})").collect()
     # its position: the gateway's cursor the snapshot was taken at; its changes are the log's after it
     return {**_done(session, target, t0, "gateway snapshot copied"), "position": staging.snapshot_position(session)}
 
@@ -170,5 +182,6 @@ def jdbc(spark, connection: str, source_table: str, target: str, kind: str | Non
     for k, v in (options or {}).items():
         df = df.option(k, v)
     df.load().write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(target)
+    spark.sql(f"COMMENT ON TABLE {target} IS {_about(f'jdbc read of {source_table}')}")   # a write keeps none
     got = _done(spark, target, t0, f"jdbc read of {source_table}")
     return {**got, "position": {"kind": kind, "value": str(pos)}} if kind else got

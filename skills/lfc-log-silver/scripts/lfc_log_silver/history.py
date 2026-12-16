@@ -17,6 +17,12 @@ snapshot's position is the row before its first change after it, and a key creat
 from __future__ import annotations
 
 SUFFIX = "__history"   # a double underscore (as __START_AT): a source table named <t>_history keeps its own name
+# a history table's comment, what Genie reads: given in its CREATE (a REPLACE drops one), and at dashboard deploy
+COMMENT = ("lfc_log_silver: the SCD type 2 history of one source table (the silver table of this name without "
+           "__history): one row per version of each key, __START_AT the change-log position the version began at, "
+           "__END_AT the one it ended at (NULL: the current version; a delete ends it). Built from the table's snapshot "
+           "and the log, then MERGEd each round with the changed keys; routing_plan.history says which tables keep "
+           "one (a key that isn't the whole row).")
 
 
 def _q(n: str) -> str:
@@ -92,6 +98,7 @@ def at_position(t, snapshot: str) -> str:
 def build_sql(t, target: str, to) -> str:
     """The history from the snapshot's rows and every change after its position up to `to`."""
     from lfc_change_source.cdc_log import TEXT
+    from lfc_change_source.comments import sq
     from lfc_change_source.contract import OP, SEQ, UPSERT
     cols = ", ".join(_q(c) for c in t.src.columns)
     changes = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(t.position, to)})"
@@ -101,7 +108,8 @@ def build_sql(t, target: str, to) -> str:
         typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
                   f"{at_position(t, t.snapshot_from)} UNION ALL {changes}")
-    return (f"CREATE OR REPLACE TABLE {target} AS SELECT {cols}, p AS __START_AT, e AS __END_AT "
+    return (f"CREATE OR REPLACE TABLE {target} COMMENT '{sq(COMMENT)}' AS SELECT {cols}, "
+            "p AS __START_AT, e AS __END_AT "
             f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
 
 

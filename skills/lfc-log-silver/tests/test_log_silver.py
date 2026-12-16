@@ -640,6 +640,47 @@ class SourceSchemaDrift(unittest.TestCase):
         q = silver.drift_statements(None, self.table(), "`c`.`s`", Position("ts_ns", "99"), kept={})["branch"]
         self.assertNotIn("UNION ALL", q)
 
+class TableComments(unittest.TestCase):
+    """Each silver table, view and history carries a comment saying its cell (comments are the docs: Genie reads them),
+    given in its CREATE, which drops any comment a REPLACE would otherwise lose."""
+
+    def test_each_build_says_its_cell(self):
+        from lfc_log_silver import history
+        at = Position("gateway_cursor", "04")
+        t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at)
+        for q, cell in ((silver.view_sql(t, "`c`.`s`.`t`"), "Cell view:"),
+                        (silver.build_sql(t, "`c`.`s`.`t`", at), "Cell merge_round or merge_changed:"),
+                        (silver.append_build_sql(t, "`c`.`s`.`t`", at), "Cell append:"),
+                        (silver.shared_view_sql(replace(t, method="shared", group="0"), "`c`.`s`", "`c`.`s`.`t`"),
+                         "Cell shared:")):
+            self.assertRegex(q, r"^CREATE OR REPLACE (VIEW|TABLE) `c`.`s`.`t` COMMENT 'lfc_log_silver: ")
+            self.assertIn(cell, q)
+            self.assertIn("table''s", q)   # a quote in the text doubled
+        h = history.build_sql(replace(t, history=True), "`c`.`s`.`t__history`", at)
+        self.assertTrue(h.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t__history` COMMENT 'lfc_log_silver: the SCD"))
+
+    def test_existing_tables_get_the_comment_of_their_route(self):
+        routes = [("a", json.dumps({"silver": "shared", "history": False})),
+                  ("b", json.dumps({"silver": "merge_changed", "history": True})), ("c", json.dumps({"silver": "?"}))]
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            rows = (routes if "_flowthrough" in q else
+                    [("col_name", "id", ""), ("Type", "MANAGED", ""), ("Comment", "old", "")] if q.startswith("DESCRIBE")
+                    else [])
+            return types.SimpleNamespace(collect=lambda: rows)
+        out = silver.ensure_table_comments(types.SimpleNamespace(sql=sql), "`c`.`s`")
+        self.assertEqual([q.split(" IS ")[0] for q in out], ["COMMENT ON TABLE `c`.`s`.`a`", "COMMENT ON TABLE `c`.`s`.`b`",
+                                                              "COMMENT ON TABLE `c`.`s`.`b__history`"])
+        self.assertIn("Cell shared:", out[0])
+
+    def test_a_schema_without_flowthrough_is_left_alone(self):
+        def sql(q):
+            raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] _flowthrough")
+        self.assertEqual(silver.ensure_table_comments(types.SimpleNamespace(sql=sql), "`c`.`s`"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

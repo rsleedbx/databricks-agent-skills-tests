@@ -131,7 +131,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
             "lfc-routing", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import debezium, pipeline, tracing  # noqa: E402
+from lfc_change_source import comments, debezium, pipeline, tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
@@ -1397,7 +1397,12 @@ def union_views(v: Vm) -> None:
         for name, frm, more in [(t, t, "")] + hist:
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]
-            v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
+            about = (f"zerobus_debezium: source table {t}" + (" history (SCD type 2: __START_AT, __END_AT)"
+                     if more else "") + f" across the run's {len(v.dbs)} source database(s): each one's silver "
+                     f"{frm} unioned, _source naming the database. Not stored; each silver schema's own comment says "
+                     "how silver keeps it.")
+            v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` COMMENT '{comments.sq(about)}' AS "
+                     f"{' UNION ALL '.join(parts)}")
     v.view_cols = None if observed else cols   # observed: made again, whole, once pinned
 
 

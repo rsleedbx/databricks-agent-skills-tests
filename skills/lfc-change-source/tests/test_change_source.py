@@ -187,7 +187,9 @@ class Land(unittest.TestCase):
             collect=lambda: [("00000042",)] if "max(__sequence)" in q else [(4,)]))
         entry = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1"), ("v", "STRING", "C2")]}
         got = intake.gateway(s, gs.Staging("gw_1", "/V/g", entry), "c.s_snap.t")
-        self.assertTrue(seen[0].startswith("CREATE OR REPLACE TABLE `c`.`s_snap`.`t` AS SELECT `id`, `v` FROM ("))
+        self.assertTrue(seen[0].startswith("CREATE OR REPLACE TABLE `c`.`s_snap`.`t` COMMENT 'lfc_change_source intake"))
+        self.assertIn("(gateway snapshot copied)", seen[0])   # its comment says how it arrived
+        self.assertIn("' AS SELECT `id`, `v` FROM (", seen[0])
         self.assertIn("read_files('/V/g/snapshot/T1/'", seen[0])                     # the newest snapshot folder
         self.assertEqual((got["rows"], got["how"]), (4, "gateway snapshot copied"))
         self.assertIn("position", got)
@@ -339,7 +341,8 @@ class Intake(unittest.TestCase):
         s, seen = self.session(have=["id", "d", "b"])
         got = intake.files(s, "/Volumes/c/s/v/t/p1", "csv", "c.s_snap1.t", self.COLS, {"header": "true"}, binhex=True)
         q = next(x for x in seen if x.startswith("CREATE OR REPLACE TABLE"))
-        self.assertIn("`c`.`s_snap1`.`t` AS SELECT CAST(`id` AS BIGINT) AS `id`", q)
+        self.assertIn("`c`.`s_snap1`.`t` COMMENT 'lfc_change_source intake", q)
+        self.assertIn("' AS SELECT CAST(`id` AS BIGINT) AS `id`", q)
         self.assertIn("date_add(DATE'1970-01-01'", q)                      # a date from days or text
         self.assertIn("unhex(CAST(`b` AS STRING))", q)                       # binary from hex text
         self.assertIn("CAST(7 AS INT) AS `added`", q)                        # a column the files lack: its default
@@ -353,7 +356,8 @@ class Intake(unittest.TestCase):
         rq = "remote_query('crdb_conn', database => 'shop1', query => 'SELECT * FROM \"public\".\"t\"')"
         self.assertIn(f"DESCRIBE QUERY SELECT * FROM {rq}", seen)
         q = next(x for x in seen if x.startswith("CREATE OR REPLACE TABLE"))
-        self.assertIn("`c`.`s_snap1`.`t` AS SELECT CAST(`id` AS BIGINT) AS `id`", q)
+        self.assertIn("`c`.`s_snap1`.`t` COMMENT 'lfc_change_source intake", q)
+        self.assertIn("' AS SELECT CAST(`id` AS BIGINT) AS `id`", q)
         self.assertIn("date_add(DATE'1970-01-01'", q)        # a date through its text, as files() does
         self.assertIn("CAST(`b` AS BINARY) AS `b`", q)       # binary arrives as binary: no hex
         self.assertIn("CAST(7 AS INT) AS `added`", q)        # a column the source lacks: its default
@@ -364,7 +368,8 @@ class Intake(unittest.TestCase):
         from lfc_change_source import intake
         s, seen = self.session(fail="[CANNOT_INFER_EMPTY_SCHEMA] no files")
         got = intake.files(s, "/V/t/p1", "parquet", "c.s.t", self.COLS)
-        self.assertIn("CREATE OR REPLACE TABLE `c`.`s`.`t` (`id` BIGINT, `d` DATE, `b` BINARY, `added` INT)", seen)
+        self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t` (`id` BIGINT, `d` DATE, `b` BINARY, "
+                                          "`added` INT) COMMENT 'lfc_change_source intake") for q in seen))
         self.assertEqual(got["how"], "no parquet files: empty")
         with self.assertRaises(RuntimeError):
             intake.files(self.session(fail="PERMISSION_DENIED")[0], "/V/t/p1", "parquet", "c.s.t", self.COLS)
@@ -375,7 +380,8 @@ class Intake(unittest.TestCase):
         self.assertEqual(intake.table(s, qbc.snapshot_table("c-1", "s", "t"))["table"], "`c-1`.`s`.`t`")
         intake.parquet_in_place(s, "s3://b/snap/t", "c.s.t")
         self.assertIn("CONVERT TO DELTA parquet.`s3://b/snap/t`", seen)
-        self.assertIn("CREATE TABLE IF NOT EXISTS `c`.`s`.`t` USING DELTA LOCATION 's3://b/snap/t'", seen)
+        self.assertTrue(any(q.startswith("CREATE TABLE IF NOT EXISTS `c`.`s`.`t` USING DELTA COMMENT ")
+                        and q.endswith(" LOCATION 's3://b/snap/t'") for q in seen))
 
 
 if __name__ == "__main__":
