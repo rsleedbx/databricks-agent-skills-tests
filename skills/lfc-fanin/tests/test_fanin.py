@@ -167,7 +167,7 @@ class Page(unittest.TestCase):
             folder, text = fanin_page.page(d, "pg")
             self.assertEqual(folder, "postgresql")
             self.assertIn("2026-11-25: PostgreSQL 16.15 (docker.io/library/postgres:16)", text)
-            self.assertIn("all 2 tables (1 tables and their `_history`) equal to the skill's, every round", text)
+            self.assertIn("all 2 tables (1 tables and their `__history`) equal to the skill's, every round", text)
             self.assertIn("| 2 | 190 (120) | 185 (118) | 300 |", text)
             self.assertIn("engine --source pg --source-type POSTGRESQL", text)
             self.assertIn("zerobus_debezium.vm", text)   # your side: vm runs PostgreSQL
