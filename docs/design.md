@@ -49,7 +49,8 @@ flowchart LR
     lw --> log
     lo --> log
   end
-  silver["Silver<br/>snapshot + the<br/>log's later changes"]
+  s1["Silver round 1: build<br/>each table from its<br/>snapshot + the log<br/>up to the round"]
+  s2["Silver rounds 2, 3, ...:<br/>incremental, only the<br/>log's changes since<br/>the last round"]
   n1["n:1<br/>many sources'<br/>tables into one"]
   gold["Gold<br/>marts"]
   src --> intro
@@ -57,10 +58,12 @@ flowchart LR
   src --> so
   src --> lw
   src --> lo
-  plan --> silver
-  snap --> silver
-  log --> silver
-  silver --> n1 --> gold
+  plan --> s1
+  snap --> s1
+  log --> s1
+  s1 --> s2
+  log --> s2
+  s2 --> n1 --> gold
 ```
 
 ## Rounds
