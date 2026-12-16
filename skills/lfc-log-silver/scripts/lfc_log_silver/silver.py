@@ -11,7 +11,7 @@ Every method reads the table's current rows the same way, the source's current_s
 each key's last change after it), so every cell gives the same table. routing.py's classes only pick a cell (and,
 for merge, whether to skip a round with no change); no class name appears here.
 
-  shared    a group of small tables in one table, <schema>._shared_<group> (destination, k: the key the landing
+  shared    a group of small tables in one table, <schema>._latest_merged_<group> (destination, k: the key the landing
             filled in, data VARIANT: the event's row), and a typed view a table over it: one MERGE a round for the
             whole group, from one kept position (a statement has a fixed floor of seconds; a warehouse runs a few a
             second). The tables share one log and one transport, and need keys in the log
@@ -38,7 +38,26 @@ METHODS = ("shared", "view", "merge", "auto_cdc", "append")
 # routing.py's silver names onto the methods here: merge_changed is merge with only_changed
 FROM_ROUTE = {"shared": ("shared", False), "view": ("view", False), "merge_round": ("merge", False),
               "merge_changed": ("merge", True), "auto_cdc": ("auto_cdc", False), "append": ("append", False)}
-SHARED = "_shared_{group}"   # a group's table in the silver schema
+SHARED = "_latest_merged_{group}"   # a group's table in the silver schema: its latest merged rows
+OLD_SHARED = "_shared_"   # its name before (a schema built then): still found
+# a group's table's comments, what Genie reads (the Stored silver page lists it with the tables)
+SHARED_COMMENT = ("lfc_log_silver: the latest merged rows of a shared group of small silver tables (group 0, 1, ...): "
+                  "one table for many, so a round is one MERGE for the whole group instead of one a table. It holds only "
+                  "the rows changed since each table's snapshot: each changed key's latest row merged from the change "
+                  "log (not the log itself, which keeps every change), or a delete marker. Not "
+                  "for queries: each member table is a view of the same name in this schema, which reads its rows "
+                  "here and takes the unchanged ones from its snapshot table. _log_silver's row for it says the "
+                  "change-log position the group was brought up to.")
+SHARED_COMMENTS = {
+    "destination": "The member table these rows belong to, as the change log names it (<prefix>.<schema>.<table>); "
+                   "each member's view reads only its own destination.",
+    "k": "The row's key as the change log carries it (its primary-key columns, or every column for a table without "
+         "a key): with destination, one row per changed key.",
+    "data": "The key's latest row as the change event carried it (a VARIANT with the source's columns); the member's "
+            "view casts each column to the source's type.",
+    "deleted": "true: the key was deleted at the source; the view hides it and its snapshot row. false or NULL: data "
+               "is its current row.",
+}
 
 
 @dataclass
@@ -151,11 +170,11 @@ def _target(schema: str, name: str) -> str:
 STATE_COLUMNS = (("target", "STRING"), ("kind", "STRING"), ("position", "STRING"), ("last_write_rows", "BIGINT"),
                  ("last_write_seconds", "DOUBLE"), ("updated_at", "TIMESTAMP"), ("snapshot_table", "STRING"))
 STATE_RENAMED = {"rows": "last_write_rows", "seconds": "last_write_seconds"}   # a state table from before: renamed
-STATE_COMMENT = ("lfc_log_silver: one row per silver table in this schema (or shared group table _shared_<group>), "
+STATE_COMMENT = ("lfc_log_silver: one row per silver table in this schema (or a shared group's table _latest_merged_<group>), "
                  "upserted by target each time a statement writes the table: the change-log position it was brought up "
                  "to, the snapshot table it was built from, and the rows and seconds of that last write.")
 STATE_COMMENTS = {
-    "target": "The silver table (a table or a view in this schema), or a shared group's table _shared_<group> that "
+    "target": "The silver table (a table or a view in this schema), or a shared group's table _latest_merged_<group> that "
               "holds the changes of several small tables.",
     "kind": "The kind of position in position, the source's own order of its changes: lsn (PostgreSQL), binlog "
             "(MySQL), scn or scn_rs (Oracle), change_lsn (SQL Server), db2_lsn, ifx_lsn, hlc (CockroachDB), ts_ns, "
@@ -536,6 +555,19 @@ def _groups(tables: dict) -> dict:
 
 
 
+def ensure_shared_comments(session, schema: str) -> list:
+    """Every shared group's table in `schema` (_latest_merged_<group>, or _shared_<group> from before) given the
+    comments it lacks (one made before them): the statements run."""
+    from lfc_change_source import comments
+    cat, sch = [x.strip("`").replace("``", "`") for x in schema.split("`.`")]
+    rows = session.sql(f"SELECT table_name FROM {_q(cat)}.information_schema.tables WHERE table_schema = {_lit(sch)} "
+                       "AND (table_name LIKE '\\_latest\\_merged\\_%' OR table_name LIKE '\\_shared\\_%')").collect()
+    out = []
+    for r in rows:
+        out += comments.ensure(session, _target(schema, r[0]), SHARED_COMMENTS, SHARED_COMMENT)
+    return out
+
+
 def kinds(session, schema: str, names: list) -> dict:
     """{name (lower-case): "VIEW" | "TABLE"} for those of `names` that exist in `schema`."""
     if not names:
@@ -547,14 +579,14 @@ def kinds(session, schema: str, names: list) -> dict:
 
 
 def _shared_views(session, schema: str, names: list) -> set:
-    """Those of `names` (lower-case) that are a shared member's view: its definition reads the group's _shared_
-    table (a plain view reads the log)."""
+    """Those of `names` (lower-case) that are a shared member's view: its definition reads the group's
+    _latest_merged_ table (or, built before, _shared_; a plain view reads the log)."""
     if not names:
         return set()
     cat, sch = [x.strip("`").replace("``", "`") for x in schema.split("`.`")]
     rows = session.sql(f"SELECT table_name, view_definition FROM {_q(cat)}.information_schema.views WHERE table_schema = "
                        f"{_lit(sch)} AND table_name IN ({', '.join(_lit(n.lower()) for n in names)})").collect()
-    return {r[0].lower() for r in rows if "_shared_" in str(r[1] or "")}
+    return {r[0].lower() for r in rows if any(x in str(r[1] or "") for x in ("_latest_merged_", OLD_SHARED))}
 
 
 def method_changed(session, tables: dict, schema: str, objs: dict | None = None) -> dict:
@@ -640,6 +672,8 @@ def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
     cur = last_change_sql(shared_changes_sql([m.src for m in members.values()], None, to, floors), ["destination", "k"])
     session.sql(f"CREATE OR REPLACE TABLE {_target(schema, SHARED.format(group=g))} CLUSTER BY (destination) AS "
                 f"SELECT destination, k, data, {OP} = '{DELETE}' AS deleted FROM ({cur})").collect()
+    from lfc_change_source import comments
+    comments.ensure(session, _target(schema, SHARED.format(group=g)), SHARED_COMMENTS, SHARED_COMMENT)   # REPLACE drops them
     return len(members), time.time() - t0
 
 
