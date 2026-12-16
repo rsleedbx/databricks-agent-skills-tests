@@ -154,6 +154,13 @@ class Relay(unittest.TestCase):
         self.assertIn("orders/d/1.RESOLVED", first)   # in the first pass, beside one export batch
         self.assertEqual(landed, [["_snapshot/t/0.parquet", "orders/d/1.ndjson", "orders/d/1.RESOLVED"]])   # landed once
 
+    def test_a_caller_s_lanes(self):   # each table's export its own lane: copied side by side, not one at a time
+        self.r.lane = lambda p: "/".join(p.split("/", 2)[:2]) if p.startswith("_snapshot/") else p.split("/", 1)[0]
+        self.host.update({"_snapshot/a/0.parquet": b"x" * 9, "_snapshot/a/1.parquet": b"x" * 9,
+                          "_snapshot/b/0.parquet": b"y" * 9})
+        self.assertEqual(sorted(self.r.once()), ["_snapshot/a/0.parquet", "_snapshot/b/0.parquet"])
+        self.assertEqual(sorted(self.r.lanes), ["_snapshot/a", "_snapshot/b"])
+
     def test_stats_per_lane_group(self):   # the export's lane apart from the changes'
         from lfc_source_contract import relay
         self.host.update({"_snapshot/t/0.parquet": b"x" * 8, "orders/d/1.ndjson": b"c"})

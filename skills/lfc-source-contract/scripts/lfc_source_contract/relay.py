@@ -27,8 +27,10 @@ LANES = 8                # lanes copied at once
 class Relay:
     """ls() -> [(path, bytes, mtime ns)] oldest first; get(paths) -> a tar of them; put(path, data) writes one."""
 
-    def __init__(self, ls, get, put, batch_bytes: int = BATCH_BYTES):
+    def __init__(self, ls, get, put, batch_bytes: int = BATCH_BYTES, lane=None):
         self.ls, self.get, self.put, self.batch_bytes = ls, get, put, batch_bytes
+        # lane(path): the lane a file is in, its order kept within it (default: its top-level folder)
+        self.lane = lane or (lambda p: p.split("/", 1)[0])
         self.sent: set = set()
         self.backlog = 0
         self._lock = threading.Lock()   # lanes copy at once
@@ -53,7 +55,7 @@ class Relay:
         new = [r for r in self.ls() if r[0] not in self.sent]
         lanes: dict = {}
         for r in new:
-            lanes.setdefault(r[0].split("/", 1)[0], []).append(r)
+            lanes.setdefault(self.lane(r[0]), []).append(r)
         firsts = [self.batches(rs)[0] for rs in lanes.values()]
         self.backlog = len(new) - sum(len(b) for b in firsts)
         from concurrent.futures import ThreadPoolExecutor
@@ -70,7 +72,7 @@ class Relay:
             with tarfile.open(fileobj=io.BytesIO(self.get(paths))) as tf:
                 data = {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
             got_s = time.time() - t0
-            lane = paths[0].split("/", 1)[0]
+            lane = self.lane(paths[0])
             with self._lock:
                 st = self.lanes.setdefault(lane, {"files": 0, "bytes": 0, "get_s": 0.0, "put_s": 0.0})
                 st["get_s"] += got_s
@@ -120,7 +122,7 @@ def stats(lanes: dict, which) -> dict:
     return out
 
 
-def from_slot(slot, folder: str, put, batch_bytes: int = BATCH_BYTES) -> Relay:
-    """A Relay of a slot database's folder (lfc-slot files <name> ls|get <folder>)."""
-    return Relay(lambda: slot.files_ls(folder), lambda paths: slot.files_get(folder, paths), put, batch_bytes)
+def from_slot(slot, folder: str, put, batch_bytes: int = BATCH_BYTES, lane=None) -> Relay:
+    """A Relay of a slot database's folder (lfc-slot files <name> ls|get <folder>); lane: as Relay takes it."""
+    return Relay(lambda: slot.files_ls(folder), lambda paths: slot.files_get(folder, paths), put, batch_bytes, lane)
 

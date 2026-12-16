@@ -215,14 +215,16 @@ def main(argv=None) -> int:
             t0 = time.time()
             r.claim("export", True, f"{export(slot, a.database, a.source_schema, r.tables, uri, cursor)} table(s) "
                                     f"exported as of {cursor} into {uri}/{SNAP} ({int(time.time() - t0)} s)")
-        cp = relay.from_slot(slot, box, lambda p, data: r.api.upload(f"{n['folder']}/{p}", data))
+        # a lane a table's changefeed (its order kept: RESOLVED after its files) and a lane a table's export (no order)
+        cp = relay.from_slot(slot, box, lambda p, data: r.api.upload(f"{n['folder']}/{p}", data),
+                             lane=lambda p: "/".join(p.split("/", 2)[:2]) if p.startswith(SNAP + "/") else p.split("/", 1)[0])
         lander = Lander(wh, n["folder"], r.log, dests, keys, n["prefix"])
         loop = threading.Thread(target=cp.follow, args=(stop, a.copy_every_s), kwargs={"then": lander}, daemon=True)
         cp.started = time.time()
         loop.start()
         r.rounds(None, alive=lambda: running(slot, ids) and loop.is_alive(),
                  snapshot=file_snapshot(r, cp, slot, box, cursor) if r.how == "files" else None)
-        exp, chg = (relay.stats(cp.lanes, lambda k: k == SNAP), relay.stats(cp.lanes, lambda k: k != SNAP))
+        exp, chg = (relay.stats(cp.lanes, lambda k: k.startswith(SNAP)), relay.stats(cp.lanes, lambda k: not k.startswith(SNAP)))
         r.claim("copied", not cp.last_error, f"through {platform.node() or 'this machine'} into {n['folder']}: "
                 f"the export {copy_text(exp)}" + (f", {r.export_copy_s} s from the relay's start to its last file"
                                                   if getattr(r, "export_copy_s", None) else "") +
