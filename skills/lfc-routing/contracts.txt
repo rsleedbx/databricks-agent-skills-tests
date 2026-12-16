@@ -1,0 +1,46 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+lfc_routing.routing.Route: a table route: the table, its table class, change log, shards, silver cell, shared group, why, snapshot method and versions flag | - -> table route
+lfc_routing.routing.Policy: a routing policy: the shared log and a table's own, the size, rate, group, snapshot and upkeep thresholds, and the per-table choices | change log -> routing policy
+lfc_routing.routing.Policy.log_name: a table's own change log's name from fast_log, the shared log's quoting kept | routing policy -> change log
+lfc_routing.routing.classify: a table's table class: chosen by name, else by its snapshot bytes and change rate | snapshot bytes, change rate, routing policy -> table class
+lfc_routing.routing.log_for: one table's table route without its shared group: its class, change log, shards, silver cell and snapshot method | snapshot bytes, change rate, routing policy -> table route
+lfc_routing.routing.snapshot_method: a table's snapshot method: chosen by name, else by its size (big, then small), else the run's, else the engine's default, refused when the engine can't take it | snapshot bytes, routing policy -> snapshot method
+lfc_routing.routing.plan: each table's table route, shared tables taken out of their group by the rules (own table, share of changes, reads per day), the rest grouped by log | snapshot bytes, change rate, routing policy, reads per day -> table route
+lfc_routing.routing.upkeep: a table's upkeep from its snapshot's rows and its change events and changed keys since: checkpoint, compact or nothing, with why | change events, routing policy, silver cell -> upkeep
+lfc_routing.routing.suggest: a table route to suggest per table from the source's statistics, an unknown size class auto and an unknown rate slow, with why | snapshot bytes, change rate, reads per day, routing policy -> table route
+lfc_routing.routing.rates: each table's change rate from two counts of its change events `seconds` apart | change events -> change rate
+lfc_routing.routing.history_fq: a table's change log across its route's history as a FROM clause: each log's change events after its segment's position up to the next's | change log, position -> sql text
+lfc_routing.routing.transitions: what changing a table route from one to another takes, each with why | table route -> transition
+lfc_routing.classify.table_bytes: each table's snapshot bytes from the stats document's data_size_bytes, else row count times the columns' widths | stats document, schema document -> snapshot bytes
+lfc_routing.classify.rates: each table's change rate: observed in the log if it was, else the activity's over its seconds | activity, observed rates -> change rate
+lfc_routing.classify.keys: the columns a change names a table's row by (the primary key, else every column) and which | schema document -> -
+lfc_routing.classify.policy: a routing policy with the decisions' per-table choices and policy fields in | decisions, change log -> routing policy
+lfc_routing.classify.review: roles a person or the docs gave applied to the plan (role, silver, cite), the problems returned | plan, hints -> plan
+lfc_routing.classify.classify: the plan from a schema document, its stats, activity, observed rates and decisions: each table's role, silver, keys and suggested table route | schema document, stats document, activity, observed rates, decisions -> plan
+lfc_routing.ingest.ddl: CREATE TABLE IF NOT EXISTS for ingestion_start and ingestion_runs | - -> sql text
+lfc_routing.ingest.plan_of: the latest round's number and each table's log, silver cell and snapshot method from routing_plan | session, [routing tables] -> plan rows
+lfc_routing.ingest.first_positions: each table's first position in each change log the plan names (None: none yet) | session, change log, [change log] -> position
+lfc_routing.ingest.record_snapshots: a producer's copied snapshots appended to snapshot_runs | session, snapshot table, position -> [snapshot run]
+lfc_routing.ingest.run_ingestion: each pending ingestion request of a source carried out: the plan's logs landed or split through its producer, snapshots copied, kept or taken | session, ingestion request, producer, change log, [routing tables], [change log], [snapshot run] -> [change log], [snapshot run], [ingestion run], ingestion run
+lfc_routing.provisional.ddl: CREATE TABLE IF NOT EXISTS for cdc_request and cdc_runs | - -> sql text
+lfc_routing.provisional.tables_of: the connector's names (schema.table) of a schema document's tables | schema document -> -
+lfc_routing.provisional.run_cdc_requests: each pending cdc request carried out: the source's latest introspection's tables reconciled with its producer's, then started or restarted | session, cdc request, producer, [history tables] -> [producer], [cdc run], cdc run
+lfc_routing.rounds.observed: what the change logs showed this round from the last round's counts and now's: per table its log, change events and change rate | flowthrough state, change events, change log -> observed rates
+lfc_routing.rounds.ddl: CREATE TABLE IF NOT EXISTS for routing_observed | - -> sql text
+lfc_routing.rounds.run_round: one classify round: each source's latest introspection, its log's change events since the last round and the decisions, classified by shape group and appended to routing_plan | session, change log, routing policy, [history tables], [change log], [routing tables] -> [routing tables], plan
+lfc_routing.shapes.family: a column's type family for a shape (whole numbers one, timestamps one, strings and chars one) | canonical type -> -
+lfc_routing.shapes.shape: a table's shape | schema document -> shape
+lfc_routing.shapes.group: each shape group of the sources' schema documents, a name's less common shapes its variants | schema document -> shape group
+lfc_routing.shapes.representative: a schema document and stats document with one table a shape group: its first member's columns and foreign keys, the members' rows and bytes summed | schema document, stats document, shape group -> schema document, stats document
+lfc_routing.shapes.classify_many: classify once a shape group, members' observed rates added to their group's, the groups beside the plan's tables | schema document, stats document, observed rates, decisions -> plan, shape group
+lfc_routing.snapshots.ddl: CREATE TABLE IF NOT EXISTS for snapshot_runs | - -> sql text
+lfc_routing.snapshots.pick: the tables a provisional snapshot is taken of (statistics say small) and those skipped, each with why | stats document -> -
+lfc_routing.snapshots.keep_or_take: whether a table's snapshot is kept, while a log it reads still holds its position, or a new one taken | snapshot run, position -> snapshot verdict
+lfc_routing.snapshots.logs_of: the tables each change log gets in the plan: the shared log, or a table's own | plan, change log -> change log
+lfc_routing.tables.decisions_comment: routing_decisions' table comment: what it is and how an assistant carries out a person's change | warehouse -> comment
+lfc_routing.tables.ddl: CREATE TABLE IF NOT EXISTS for routing_plan, routing_decisions and routing_iteration, each with its comments | warehouse -> sql text
+lfc_routing.tables.described_tables: each routing table's column comments and table comment, the runs tables' and introspection_runs' too | - -> comment
+lfc_routing.tables.ensure_comments: the routing tables made before their comments given them once, a statement only for what differs | session, [routing tables] -> sql text, [routing tables]
+lfc_routing.tables.decisions: the decisions from routing_decisions rows: each allowed non-null override, the last row a column wins, a bad value named in problems | routing tables -> decisions
+lfc_routing.tables.plan_rows: routing_plan rows from the plan | plan -> plan rows
+lfc_routing.tables.latest_round: the round a person asked for last (routing_iteration's largest n, 0 with none) | routing tables -> -
