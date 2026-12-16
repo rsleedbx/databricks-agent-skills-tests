@@ -152,7 +152,7 @@ class Relay(unittest.TestCase):
         landed = []
         first = self.r.once(then=landed.append)
         self.assertIn("orders/d/1.RESOLVED", first)   # in the first pass, beside one export batch
-        self.assertEqual(landed, [["_snapshot/t/0.parquet"], ["orders/d/1.ndjson", "orders/d/1.RESOLVED"]])
+        self.assertEqual(landed, [["_snapshot/t/0.parquet", "orders/d/1.ndjson", "orders/d/1.RESOLVED"]])   # landed once
 
     def test_follow_says_a_failure_and_goes_on(self):
         import threading
