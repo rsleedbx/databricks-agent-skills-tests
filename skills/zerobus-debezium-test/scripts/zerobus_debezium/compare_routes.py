@@ -114,6 +114,16 @@ def rate(wh, log: str) -> dict:
     return {"events": n, "per_s": round(n / secs), "over_s": round(secs), "drain_s": round((s1 - c1) / 1000)}
 
 
+def wait_for_claim(log: str, proc, claims: tuple, timeout_s: int = 900) -> None:
+    """Until a route's log has one of the claims (PASS or FAIL), it has exited, or timeout_s went by."""
+    end = time.time() + timeout_s
+    while time.time() < end and proc.poll() is None:
+        with open(log, errors="replace") as f:
+            if any(ln.startswith(("PASS ", "FAIL ")) and any(f" {c}:" in ln for c in claims) for ln in f):
+                return
+        time.sleep(2)
+
+
 def table(rows: list, labels: list) -> str:
     head = "| table | source | " + " | ".join(labels) + " | same |\n|---|---|" + "---|" * len(labels) + "---|"
     lines = [head]
@@ -164,13 +174,16 @@ def main(argv=None) -> int:
            "ws": ["--scope", a.scope, "--notebook", a.notebook, "--package", a.package, "--zb-client-id",
                   a.zb_client_id, *(["--node-type", a.node_type] if a.node_type else [])]}
     procs, logs = {}, {}
-    for r in routes:
-        logs[r] = os.path.join(a.out, f"{a.base}_{r}.log")
-        procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.run_in_{r}", *common,
-                                     "--schema", f"{a.base}_{r}", *own[r]],
-                                    cwd=os.path.join(HERE, ".."), stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
-        print(f"{r}: started, its log {logs[r]}", flush=True)
     try:   # a failure here (the workload): the routes are stopped, each stopping its producer (route.stop_on_term)
+        for r in routes:
+            if procs:   # one source's capture set up at a time: two at once race past its exists check
+                wait_for_claim(logs[prev], procs[prev], ("capture", "config", "streaming"))   # config: none to set up
+            logs[r] = os.path.join(a.out, f"{a.base}_{r}.log")
+            procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.run_in_{r}", *common,
+                                         "--schema", f"{a.base}_{r}", *own[r]], cwd=os.path.join(HERE, ".."),
+                                        stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
+            print(f"{r}: started, its log {logs[r]}", flush=True)
+            prev = r
         seen: dict = {r: 0 for r in routes}
 
         def claims() -> None:   # each route's new claim lines, as they come
