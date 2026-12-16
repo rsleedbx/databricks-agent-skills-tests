@@ -54,6 +54,15 @@ python -m zerobus_debezium.compare_routes --profile <p> --base <base> --engine c
 | Both routes, TPC-C at 20 transactions a second | every claim passed; all 9 tables equal to the source |
 | Both routes, TPC-C at full rate | run_in_vm equal to the source; run_in_ws equal once it had sent everything |
 | The snapshot by size | qbc for `order_line` and `stock` (over 30 MB in the test), remote_query for the 7 others; the pipelines' flows COMPLETED |
-| The harness (`zerobus_debezium.vm`), on the same code | shop 58 PASS / 0 FAIL, TPC-C 136 PASS / 0 FAIL |
+| The harness (`zerobus_debezium.vm`), on the same code | shop 58/0; TPC-B 71/0, TPC-C 136/0, TPC-H 128/0, TPC-DS 336/0, TPC-E 453/0, TPC-DI 266/0 (PASS/FAIL) |
+
+What the TPC models found on CockroachDB, each fixed where it applies to every source:
+
+| Found | Fix |
+|---|---|
+| A dropped column stays in every event as JSON `null` (Debezium's CockroachDB connector), so the events can't tell it from a column set to null | silver takes a drop from the source's schema, read through the connection each round (`silver.drift_statements`' `source_columns`) |
+| TPC-E has `holding` and `holding_history`: silver's history table of `holding` took the other's name | silver's SCD type 2 tables are `<table>__history` |
+| `EXPORT INTO PARQUET` writes a `TIME` column as `INT64 TIME(MICROS)`, which `read_files` refuses | the export casts `TIME` to text (as `numeric`) |
+| An `ALTER` runs as a background schema-change job | rounds 4 and 5 wait for it (`SHOW JOBS`) |
 
 The harness's own worked example, with its commands: [cockroachdb-azure-workspace.md](cockroachdb-azure-workspace.md).
