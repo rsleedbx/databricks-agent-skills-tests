@@ -4,7 +4,7 @@
    "name": "plan",
    "displayName": "plan",
    "queryLines": [
-    "SELECT tbl, members, variant, role, class, cell, proposed_cell, snapshot_by, snapshot_export, history, log, key_kind, why FROM __TABLE_routing_plan__ WHERE round = (SELECT max(round) FROM __TABLE_routing_plan__) ORDER BY members DESC, tbl"
+    "SELECT p.tbl, p.members, p.variant, p.role, p.class, p.cell, p.proposed_cell, o.changes AS changes_last_round, o.per_s AS changes_per_s, p.snapshot_by, p.snapshot_export, p.history, p.log, p.key_kind, p.why FROM __TABLE_routing_plan__ p LEFT JOIN (SELECT tbl, max_by(events, round) - min_by(events, round) AS changes, round((max_by(events, round) - min_by(events, round)) / nullif(max_by(at, round) - min_by(at, round), 0), 2) AS per_s FROM __TABLE_routing_observed__ WHERE round >= (SELECT max(round) FROM __TABLE_routing_observed__) - 1 GROUP BY tbl) o ON o.tbl = p.tbl WHERE p.round = (SELECT max(round) FROM __TABLE_routing_plan__) ORDER BY p.members DESC, p.tbl"
    ]
   },
   {
@@ -117,6 +117,14 @@
            "expression": "`proposed_cell`"
           },
           {
+           "name": "changes_last_round",
+           "expression": "`changes_last_round`"
+          },
+          {
+           "name": "changes_per_s",
+           "expression": "`changes_per_s`"
+          },
+          {
            "name": "snapshot_by",
            "expression": "`snapshot_by`"
           },
@@ -177,6 +185,14 @@
          {
           "fieldName": "proposed_cell",
           "displayName": "proposed_cell"
+         },
+         {
+          "fieldName": "changes_last_round",
+          "displayName": "changes since the last round"
+         },
+         {
+          "fieldName": "changes_per_s",
+          "displayName": "changes/s (what the class reads)"
          },
          {
           "fieldName": "snapshot_by",
