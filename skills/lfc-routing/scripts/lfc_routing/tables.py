@@ -27,20 +27,39 @@ OVERRIDES = {"override_role": "role", "override_class": "class", "override_cell"
 # can suggest a value as well as write it. NULL in every column: take the plan's (routing_plan) choice
 # what each value does, said once: in routing_decisions' override_* comments and routing_plan's column comments, so a
 # person or an assistant (Genie) reading either table can explain a value ("what is small_slow?") and suggest one
-ROLES = ("dimension: a described thing others point at (customer); current rows, and its history if asked. "
+ROLES = ("A guess from the table's shape (its keys and foreign keys, the why column says which), not from what its "
+         "data means, so a table can get a role its business meaning doesn't fit: TPC-C's stock (inventory) is keyed "
+         "by its two parents, item and warehouse, so it reads as a bridge. The roles: "
+         "dimension: a described thing others point at (customer); its current rows, and every version too if asked "
+         "(history). "
          "lookup: small reference data (country codes); current rows. "
-         "bridge: links two tables (a key of two foreign keys); current rows. "
+         "bridge: a table whose key is made of two or more foreign keys (it links its parents); current rows. "
          "fact: business events with several parents (orders); current rows. "
          "log: rows only added, never changed (audit, clicks); appended. "
-         "queue: rows added and removed, rarely changed (jobs to do); current rows.")
+         "queue: rows added and removed, rarely changed (jobs to do); current rows. "
+         "Silver keeps current rows for every role but log, so a wrong guess only matters for log (appended) and "
+         "dimension (history): fix it with routing_decisions.override_role.")
 CLASSES_TEXT = ("small_slow: small, few changes (most tables). small_fast: small, many changes. "
-                "big_slow: big (over 1 GB), few changes. big_fast: big and busy; gets a log of its own, sharded.")
-CELLS = ("view: a view over its snapshot and log; nothing stored, every read pays the work (rarely read tables). "
-         "shared: its changes in a group table with other small tables, one MERGE a round for the group "
-         "(cheapest for many small tables; reads cast from VARIANT). "
-         "merge_round: a table of its own, MERGEd every round (read often, or streaming reads, CDF, time travel). "
-         "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables). "
-         "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for).")
+                "big_slow: big, few changes. big_fast: big and busy; gets a log of its own, sharded. "
+                "small: a snapshot of at most 1 GiB (Policy.small_max_bytes); fast: at least 1 change event a second "
+                "(Policy.fast_events_per_s), measured in the change log between two routing rounds. A table's speed "
+                "moves only after 3 rounds in a row at the new one (Policy.steady_rounds), so a burst doesn't move it; "
+                "the why column says when it was held.")
+CELLS = ("Every cell gives the same rows; they differ in cost and in how fresh a read is. "
+         "view: a view over its snapshot and log; nothing stored, every read pays the work (rarely read tables). "
+         "shared: kept with the group's other small tables in one table, _latest_merged_<group>, one MERGE a round "
+         "for the whole group (a MERGE costs seconds however little it changes, so this is cheapest for many small "
+         "tables); the table itself is a view of its name over that table and its snapshot (reads cast from VARIANT). "
+         "merge_round: a Delta table of its own, MERGEd every round (busy, read often, or needing streaming reads, its "
+         "own change data feed or time travel). "
+         "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables; and a table "
+         "without a key, kept by its whole row). "
+         "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for). "
+         "How a table gets its cell: from its class, small_slow shared, small_fast merge_round, big_slow merge_changed, "
+         "big_fast auto_cdc; a small table leaves its group (merge_round, or view when slow) when it needs a table of "
+         "its own, carries over 10% of its group's changes (Policy.shared_max_share: its rows slow every member's "
+         "MERGE), or is read too often; a table without a key is merge_changed (appended instead when its changes carry no "
+         "before images). The why column names the rule.")
 SNAPSHOTS_TEXT = ("One of lfc_change_source.snapshot's methods: qbc (a Lakeflow Connect query-based pipeline), jdbc, "
                   "remote_query (on the warehouse), volume (the source's export copied into a Volume by a machine that "
                   "reaches both, no object storage needed), object_store (the source writes its export straight to cloud "
@@ -80,7 +99,11 @@ PLAN_COMMENTS = {
     "members": "How many tables this row stands for (a group of repeating tables: one decision applies to all).",
     "variant": "true: a member whose columns differ from its group's, kept as its own row.",
     "introspection_runs": "The introspection runs (introspection_runs.run, by source) this plan was made from.",
-    "why": "Why the plan chose this: the table's size, change rate, parents and children, and any decision applied.",
+    "why": ("Why the plan chose this, in parts separated by ';': its parents and children (the role's evidence: 'its "
+            "key is its foreign keys' is a bridge), rows and key, snapshot size, change rate; then any rule applied: "
+            "'out of its group: ...' (why it isn't shared), 'fast for k of the last 3 rounds: stays slow' (held, "
+            "Policy.steady_rounds), 'no key: kept by its whole row', 'chosen' (a routing_decisions override), "
+            "'own log planned, not split'."),
 }
 PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "snapshot_by", "snapshot_export", "history", "log", "keys",
                 "key_kind", "members", "variant", "introspection_runs", "why")
