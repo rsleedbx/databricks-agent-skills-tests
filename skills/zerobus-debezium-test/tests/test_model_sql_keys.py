@@ -39,5 +39,22 @@ class DatedKeys(unittest.TestCase):
         self.assertTrue(all(v > "2030-01-11 10:00:04" for v in dts), dts)
 
 
+class TextKeys(unittest.TestCase):
+    def test_the_state_reads_the_largest_made_key(self):   # 'zz..n': the rounds' own, by number (not by sorting)
+        out = model_sql("state", "--prefix", "dbo", "--dialect", "mssql", "--only", "security")
+        self.assertIn("MAX(CAST(REPLACE(RTRIM([s_symb]), 'z', '') AS BIGINT))", out)
+        self.assertIn("REPLACE(RTRIM([s_symb]), 'z', '') NOT LIKE '%[^0-9]%'", out)   # z's then digits only ('z1' too)
+
+    def test_a_rounds_new_key_counts_on_from_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "state.tsv")
+            with open(state, "w") as f:
+                f.write("security\ts_symb\t4\nsecurity\tfirst:s_symb\t000000000000001\n"   # and its parents' first rows
+                        "company\tfirst:co_id\t1\nstatus_type\tfirst:st_id\tACTV\nexchange\tfirst:ex_id\tAMEX\n")
+            out = model_sql("round", "1", "--state", state, "--prefix", "dbo", "--dialect", "mssql", "--only", "security")
+        made = sorted(set(re.findall(r"'(z{2,}\d+)'", out)))
+        self.assertTrue(made)
+        self.assertTrue(all(int(k.lstrip("z")) > 4 for k in made), made)
+
 if __name__ == "__main__":
     unittest.main()

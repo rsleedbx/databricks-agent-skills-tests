@@ -58,7 +58,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # canonical_sql
 from canonical_sql import ctype  # noqa: E402
 
 INTS = ("integer", "long")
-DATED = ("date", "timestamp", "timestamptz")   # a key the state reads the maximum of, as text (render_text)
+DATED = ("date", "timestamp", "timestamptz")
+TEXTS = ("string", "char")   # a key keylit writes as 'zz..n': the state reads the largest n already there
+BIGINT = {"oracle": "NUMBER", "mysql": "SIGNED", "informix": "INT8"}   # the cast for n, else BIGINT
+
+
+def made_max(k, t):
+    """The largest n of the keys keylit made in t, 0 with none: its form is z's then digits (('z' * length + n)[-length:],
+    'z1' in a 2-character key), its z's dropped a number. (the number's SQL, the WHERE that finds those keys)"""
+    x = f"RTRIM({qi(k)})"   # a CHAR key is padded
+    n = f"COALESCE(MAX(CAST(REPLACE({x}, 'z', '') AS {BIGINT.get(DIALECT, 'BIGINT')})), 0)"
+    where = {"mssql": f"{x} LIKE 'z%' AND REPLACE({x}, 'z', '') <> '' AND REPLACE({x}, 'z', '') NOT LIKE '%[^0-9]%'",
+             "mysql": f"{x} REGEXP '^z+[0-9]+$'", "oracle": f"REGEXP_LIKE({x}, '^z+[0-9]+$')",
+             "db2": f"REGEXP_LIKE({x}, '^z+[0-9]+$')",
+             "informix": f"{x} MATCHES 'z*[0-9]'"}.get(DIALECT, f"{x} ~ '^z+[0-9]+$'")   # Informix: no regex, z..digit
+    return n, f"WHERE {where}"   # a key the state reads the maximum of, as text (render_text)
 
 
 DIALECT = "pg"   # set from --dialect: MySQL quotes identifiers with backticks
@@ -221,8 +235,9 @@ class Rounds:
         c = self.m.col(t, k)
         if ctype(c) in INTS:
             return str(self.base.get((t, k), 0) + n)
-        if ctype(c) in ("string", "char"):   # 'zz..n': after the generated keys (lfc-source-datagen numbers from 0)
-            L = int(c.get("length") or 0)
+        if ctype(c) in TEXTS:   # 'zz..n': after the generated keys (lfc-source-datagen numbers from 0), n after the
+            # largest the rounds made already (the state's: made_max), so the rounds run again on one database
+            L, n = int(c.get("length") or 0), n + (self.base.get((t, k), 0) if isinstance(self.base.get((t, k)), int) else 0)
             return "'" + ("zyxw"[n - 1] if L == 1 else ("z" * L + str(n))[-L:] if L else f"zz{n}") + "'"
         mx = self.base.get((t, k))
         if ctype(c) in DATED and isinstance(mx, str):   # after the state's maximum, as an integer key is
@@ -546,11 +561,13 @@ def cmd_state(m, a):
         parts = [f"SELECT '{t}' AS tbl, '{k}' AS col, COALESCE(MAX({qi(k)}), 0)::TEXT AS mx FROM {r.tbl(t)}"
                  if ctype(m.col(t, k)) in INTS else
                  f"SELECT '{t}' AS tbl, '{k}' AS col, MAX({qi(k)})::TEXT AS mx FROM {r.tbl(t)}"   # YYYY-MM-DD[ HH:MM:SS...]
-                 for t in m.order for k in m.t[t]["free"] if ctype(m.col(t, k)) in INTS + DATED]
+                 if ctype(m.col(t, k)) in DATED else
+                 "SELECT '{}' AS tbl, '{}' AS col, {}::TEXT AS mx FROM {} {}".format(t, k, made_max(k, t)[0], r.tbl(t), made_max(k, t)[1])
+                 for t in m.order for k in m.t[t]["free"] if ctype(m.col(t, k)) in INTS + DATED + TEXTS]
         print(" UNION ALL ".join(parts) + ";" if parts else "SELECT '' AS tbl, '' AS col, '0' AS mx;")
         return
     # one statement per table (a single row needs TOP, FETCH FIRST or FIRST, which a UNION member can't always have):
-    # its free integer, date and time keys' maxima, then its first row's key and every column a child's foreign key reads
+    # its free integer, date, time and text keys' maxima, then its first row's key and every column a child's foreign key reads
     out = []
     txt = {"oracle": "VARCHAR2(400)", "mysql": "CHAR", "informix": "LVARCHAR(400)"}.get(DIALECT, "VARCHAR(400)")   # Informix: VARCHAR stops at 255
     referenced = {(p, pc) for t in m.t.values() for _, p, pcs in t["fks"] for pc in pcs}
@@ -562,6 +579,9 @@ def cmd_state(m, a):
             elif ctype(m.col(t, k)) in DATED:   # a date or time key: the new rows' come after it too (keylit)
                 out.append(f"SELECT '{t}' AS tbl, '{k}' AS col, {render_text(m.col(t, k), f'MAX({qi(k)})')} AS mx "
                            f"FROM {r.tbl(t)}")
+            elif ctype(m.col(t, k)) in TEXTS:   # a text key: the largest n of the ones the rounds made (keylit)
+                n, where = made_max(k, t)
+                out.append(f"SELECT '{t}' AS tbl, '{k}' AS col, CAST({n} AS {txt}) AS mx FROM {r.tbl(t)} {where}")
         if not d["keys"]:
             continue
         cols = list(d["keys"]) + [c for (p, c) in sorted(referenced) if p == t and c not in d["keys"]]
