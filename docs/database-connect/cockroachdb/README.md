@@ -4,6 +4,7 @@ CockroachDB's changes reach Databricks by three routes. Each lands the same two 
 table for each source table and one append-only change log, and FlowThrough keeps silver and gold from them. Back to
 [database connectors](../README.md).
 
+<!-- diagram: cockroachdb-routes -->
 ```mermaid
 flowchart LR
   src[("1. CockroachDB<br/>rangefeeds on")]

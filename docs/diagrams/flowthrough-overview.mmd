@@ -1,0 +1,33 @@
+flowchart LR
+  src[("Source<br/>databases")]
+  subgraph PL ["Plan"]
+    direction LR
+    intro["Workspace: introspection<br/>schema + statistics"]
+    plan[("Plan contract<br/>schema + stats tables,<br/>routing's decisions")]
+    intro --> plan
+  end
+  subgraph SN ["Snapshot"]
+    direction LR
+    sw["Workspace: gateway,<br/>QBC, spark.read.jdbc"]
+    so["Outside: the customer's<br/>own export (files)"]
+    snap[("Snapshot contract<br/>a Delta or streaming<br/>table per source table")]
+    sw --> snap
+    so --> snap
+  end
+  subgraph LG ["Append-only log"]
+    direction LR
+    lw["Workspace: Lakeflow Connect<br/>gateway, Debezium + Zerobus"]
+    lo["Outside: Debezium + Zerobus"]
+    log[("Log contract<br/>one or more logs,<br/>changes only")]
+    lw --> log
+    lo --> log
+  end
+  rounds["FlowThrough rounds<br/>silver, n:1, gold<br/>(Rounds, below)"]
+  src --> intro
+  src --> sw
+  src --> so
+  src --> lw
+  src --> lo
+  plan --> rounds
+  snap --> rounds
+  log --> rounds

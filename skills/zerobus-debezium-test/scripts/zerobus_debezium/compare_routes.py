@@ -82,11 +82,13 @@ def tpcc_workload(slot: Slot, admin_key: str, owner: str, duration: str, rate: i
 
 
 def digests(wh, connection: str, database: str, source_schema: str, catalog: str, tables: list, silvers: dict,
-            engine: str = "cockroachdb", sets=()) -> list:
+            engine: str = "cockroachdb", sets=(), as_of: dict | None = None, at=None) -> list:
     """Per table: (table, {"source" and each silver's label: (rows, digest)}), the source read through the UC
     connection (remote_query), each silver on the warehouse, over the silver table's columns. A table in sets is kept
     by its whole row (lfc_change_source.by_row: a set), so its source is read as one: its distinct rows, and "copies"
-    how many of its rows repeat another."""
+    how many of its rows repeat another. as_of: {label: a source time} for a silver whose position is one (a
+    changefeed's HLC): the source read as of it too ("source@<label>"), by at(query, time) -> (rows, digest), since
+    remote_query can't (CockroachDB takes AS OF SYSTEM TIME only on a top-level statement)."""
     sql = lambda q: wh.sql(q)   # noqa: E731
     out = []
     for t in tables:
@@ -106,9 +108,12 @@ def digests(wh, connection: str, database: str, source_schema: str, catalog: str
         def src(relation: str) -> tuple:
             r = remote(checksum.query(cols, RENDER.get(engine, "postgres"), relation))[0]
             return int(r[0]), int(r[1])
-        got = {"source": src(f"(SELECT DISTINCT * FROM {rel}) d" if t in sets else rel)}
+        whole = f"(SELECT DISTINCT * FROM {rel}) d" if t in sets else rel
+        got = {"source": src(whole)}
         if t in sets:
             got["copies"] = src(rel)[0] - got["source"][0]
+        for label, when in (as_of or {}).items():
+            got[f"source@{label}"] = at(checksum.query(cols, RENDER.get(engine, "postgres"), whole), when)
         for label, sch in silvers.items():
             got[label] = checksum.databricks(sql, destination.q(catalog, sch, t), cols)
         out.append((t, got))
@@ -128,6 +133,17 @@ def with_silver(wh, catalog: str, silvers: dict, tables: list) -> list:
     return out
 
 
+def hlc_position(wh, catalog: str, silver: str) -> str | None:
+    """A silver schema's position when it is a source time, a changefeed's HLC: the last round's (the newest in
+    _log_silver; a view's row keeps the round that made it), else None (Debezium's ts_ns is when an event was sent,
+    not a source time)."""
+    try:
+        r = wh.sql(f"SELECT max(position) FROM {destination.q(catalog, silver)}._log_silver WHERE kind = 'hlc'").collect()
+    except Exception:  # noqa: BLE001 -- no state table
+        return None
+    return r[0][0] if r and r[0][0] else None
+
+
 def rate(wh, log: str) -> dict:
     """A change log's events: how many, how fast they were sent, and how long after the source's last commit the last
     one went. A changefeed's (no envelope): how many, and how fast the source committed them (its HLC)."""
@@ -145,13 +161,23 @@ def rate(wh, log: str) -> dict:
     return {"events": n, "per_s": round(n / secs), "over_s": round(secs), "drain_s": round((s1 - c1) / 1000)}
 
 
+def against(got: dict, label: str) -> tuple:
+    """What a route's silver is checked against: the source as of its position when that was read (digests' as_of),
+    else the source now."""
+    return got.get(f"source@{label}", got["source"])
+
+
 def table(rows: list, labels: list) -> str:
+    """table | source now | each route (its own source as of its position after it, where it has one) | same."""
+    def cell(got, x):
+        own = got.get(f"source@{x}")
+        return f"{got[x][0]}/{got[x][1]}" + (f" (source as of its position: {own[0]}/{own[1]})" if own else "")
     head = "| table | source | " + " | ".join(labels) + " | same |\n|---|---|" + "---|" * len(labels) + "---|"
     lines = [head]
     for t, got in rows:
-        same = all(got[x] == got["source"] for x in labels)
+        same = all(got[x] == against(got, x) for x in labels)
         how = f" (a set: {got['copies']} source rows repeat another)" if "copies" in got else ""
-        lines.append(f"| {t} | " + " | ".join(f"{got[x][0]}/{got[x][1]}" for x in ["source", *labels]) +
+        lines.append(f"| {t} | {got['source'][0]}/{got['source'][1]} | " + " | ".join(cell(got, x) for x in labels) +
                      f" | {'yes' if same else 'NO'}{how} |")
     return "\n".join(lines)
 
@@ -253,10 +279,16 @@ def main(argv=None) -> int:
     for r in routes:
         if r not in built:
             print(f"{r}: no silver for every table (its run failed before it): left out of the comparison", flush=True)
+    as_of = {r: p for r in built if (p := hlc_position(wh, catalog, silvers[r]))} if a.engine == "cockroachdb" else {}
+    slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
+
+    def at(q: str, when: str) -> tuple:   # CockroachDB: the statement read as of a time
+        r = slot.sql(f"{q} AS OF SYSTEM TIME '{when}';\n", database=a.database).splitlines()[-1].split("\t")
+        return int(r[0]), int(r[1])
     rows = digests(wh, a.connection, a.database, a.source_schema, catalog, tables, {r: silvers[r] for r in built},
-                   a.engine, sets=keyless) if built else []   # a keyless table: its whole row (route.Route.before)
+                   a.engine, sets=keyless, as_of=as_of, at=at) if built else []   # a keyless table: its whole row
     print(table(rows, built), flush=True)
-    same = len(built) == len(routes) and all(got[r] == got["source"] for _, got in rows for r in built)
+    same = len(built) == len(routes) and all(got[r] == against(got, r) for _, got in rows for r in built)
     if a.cleanup:
         for r in routes:
             subprocess.run([sys.executable, "-m", f"zerobus_debezium.{MODULE[r]}", "--cleanup", "--with-schema",

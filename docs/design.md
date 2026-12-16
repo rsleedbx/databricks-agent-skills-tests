@@ -24,6 +24,7 @@ all, there is never a full table refresh, by design.
 FlowThrough is a technique, not a package: six layers, each with many sources or ways in, and no layer depends on
 another's choices.
 
+<!-- diagram: flowthrough-overview -->
 ```mermaid
 flowchart LR
   src[("Source<br/>databases")]
@@ -65,6 +66,7 @@ flowchart LR
 Every source, by any route, hands FlowThrough the same two things: a snapshot table for each source table, each as of
 its position, and a change log of the changes after it. Silver is then kept in rounds:
 
+<!-- diagram: flowthrough-rounds -->
 ```mermaid
 flowchart LR
   snap[("1. Snapshot tables<br/>each as of its position P0")]
