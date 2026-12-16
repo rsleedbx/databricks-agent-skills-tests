@@ -1,0 +1,175 @@
+"""compare_routes: the two routes side by side on one source (the test harness): run_in_vm (Debezium on a host) and
+run_in_ws (Debezium in the workspace), each in a schema of its own (<base>_vm, <base>_ws: its own change log), the
+source's workload started once both stream, then per table its rows and digest in the source and in each route's
+silver (lfc_medallion.checksum), and each route's events a second. Everything is kept for a look; --cleanup removes
+both runs afterwards (each route's --cleanup --with-schema).
+
+    python -m zerobus_debezium.compare_routes --profile <p> --base lfc_cmp --engine cockroachdb --vm-ip <host> \\
+        --slot-host <vm> --slot-name ft-tpcc-crdb --database tpcc --source-schema public --tables <t1,t2,...> \\
+        --connection <uc connection> --zb-client-id <application id> --zb-secret-file <0600 file> --scope <scope> \\
+        --notebook /Users/<me>/debezium-server-zerobus --package <archive or wheel> [--duration 2m] [--rate 20] \\
+        [--routes vm,ws] [--node-type <classic node>] [--cleanup] [-- <more route flags>]
+
+The workload is CockroachDB's own TPC-C (cockroach workload run tpcc in the slot's container, the database made by
+cockroach workload init tpcc), which never writes item: one item row is touched first, so every table has a change
+to land. Prints the routes' claims as they come, then a markdown table: table | source | each route | same.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILLS = os.path.join(HERE, "..", "..", "..")
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-medallion"):   # a checkout's siblings
+    sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
+
+from lfc_change_source.engine import Warehouse  # noqa: E402
+from lfc_medallion import checksum  # noqa: E402
+from lfc_rest import Rest, target_catalog  # noqa: E402
+from lfc_source_contract.slot import Slot  # noqa: E402
+
+from zerobus_debezium import destination  # noqa: E402
+
+KIND = {"vm": "dbzvm", "ws": "dbz"}   # each route's producer kind (route.Route)
+
+
+def tpcc_workload(slot: Slot, admin_key: str, owner: str, duration: str, rate: int | None = None) -> None:
+    """CockroachDB's TPC-C transactions on the slot's tpcc database for duration (cockroach workload run tpcc, in the
+    background in its container); item touched first (TPC-C never writes it)."""
+    slot.sql("UPDATE item SET i_price = i_price + 0.01 WHERE i_id = 1;", database="tpcc")
+    slot.container(f"nohup cockroach workload run tpcc --warehouses=1 --duration={duration}"
+                   f"{f' --max-rate={rate}' if rate else ''} --wait=false "
+                   "'postgresql://root@localhost:26257/tpcc?sslmode=disable' > /tmp/tpcc-run.log 2>&1 &",
+                   admin_key, owner, detached=True)
+
+
+def digests(wh, connection: str, database: str, source_schema: str, catalog: str, tables: list, silvers: dict) -> list:
+    """Per table: (table, {"source" and each silver's label: (rows, digest)}), the source read through the UC
+    connection (remote_query), each silver on the warehouse, over the silver table's columns."""
+    sql = lambda q: wh.sql(q)   # noqa: E731
+    out = []
+    for t in tables:
+        first = destination.q(catalog, next(iter(silvers.values())), t)
+        cols = [c for c in checksum.describe(sql, first) if not c["name"].startswith("_")]
+        q = checksum.query(cols, "postgres", f'{source_schema}."{t}"').replace("\\", "\\\\").replace("'", "\\'")
+        r = wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()[0]
+        got = {"source": (int(r[0]), int(r[1]))}
+        for label, sch in silvers.items():
+            got[label] = checksum.databricks(sql, destination.q(catalog, sch, t), cols)
+        out.append((t, got))
+    return out
+
+
+def rate(wh, log: str) -> dict:
+    """A change log's events: how many, how fast they were sent, and how long after the source's last commit the last
+    one went."""
+    n, s0, s1, c1 = (int(x or 0) for x in wh.sql(
+        f"SELECT count(*), min(CAST(value:ts_ms AS BIGINT)), max(CAST(value:ts_ms AS BIGINT)), "
+        f"max(CAST(value:source.ts_ms AS BIGINT)) FROM {log} WHERE value:source IS NOT NULL").collect()[0])
+    secs = max(1.0, (s1 - s0) / 1000)
+    return {"events": n, "per_s": round(n / secs), "over_s": round(secs), "drain_s": round((s1 - c1) / 1000)}
+
+
+def table(rows: list, labels: list) -> str:
+    head = "| table | source | " + " | ".join(labels) + " | same |\n|---|---|" + "---|" * len(labels) + "---|"
+    lines = [head]
+    for t, got in rows:
+        same = all(got[x] == got["source"] for x in labels)
+        lines.append(f"| {t} | " + " | ".join(f"{got[x][0]}/{got[x][1]}" for x in ["source", *labels]) +
+                     f" | {'yes' if same else 'NO'} |")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra = argv[argv.index("--") + 1:] if "--" in argv else []
+    argv = argv[:argv.index("--")] if "--" in argv else argv
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    for k in ("profile", "base", "engine", "slot-host", "slot-name", "database", "source-schema", "tables",
+              "connection"):
+        ap.add_argument(f"--{k}", required=True)
+    for k in ("vm-ip", "zb-client-id", "zb-secret-file", "scope", "notebook", "package", "catalog", "node-type",
+              "small-max-bytes"):
+        ap.add_argument(f"--{k}")
+    ap.add_argument("--routes", default="vm,ws")
+    ap.add_argument("--duration", default="2m", help="the workload's (cockroach workload run --duration)")
+    ap.add_argument("--rate", type=int, help="the workload's transactions a second at most (default: as fast as it goes)")
+    ap.add_argument("--rounds", default="2")
+    ap.add_argument("--round-wait", default="60")
+    ap.add_argument("--catch-up-s", default="180")
+    ap.add_argument("--admin-key", default="~/.ssh/lfc_test_rsa", help="the VM admin login, for the slot's container")
+    ap.add_argument("--owner", default=os.environ.get("SLOT_OWNER", ""), help="your owner name on the VM")
+    ap.add_argument("--out", default="/tmp/compare_routes", help="each route's log goes here")
+    ap.add_argument("--cleanup", action="store_true", help="after the comparison: remove both runs")
+    a = ap.parse_args(argv)
+    routes = [r for r in a.routes.split(",") if r]
+    os.makedirs(a.out, exist_ok=True)
+    common = ["--profile", a.profile, "--engine", a.engine, "--slot-host", a.slot_host, "--slot-name", a.slot_name,
+              "--database", a.database, "--source-schema", a.source_schema, "--tables", a.tables,
+              "--connection", a.connection, "--rounds", a.rounds, "--round-wait", a.round_wait,
+              "--catch-up-s", a.catch_up_s, "--capture", "--verify", "--dashboard",
+              *(["--catalog", a.catalog] if a.catalog else []),
+              *(["--small-max-bytes", a.small_max_bytes] if a.small_max_bytes else []), *extra]
+    own = {"vm": ["--vm-ip", a.vm_ip or a.slot_host, "--zb-client-id", a.zb_client_id, "--zb-secret-file",
+                  a.zb_secret_file],
+           "ws": ["--scope", a.scope, "--notebook", a.notebook, "--package", a.package, "--zb-client-id",
+                  a.zb_client_id, *(["--node-type", a.node_type] if a.node_type else [])]}
+    procs, logs = {}, {}
+    for r in routes:
+        logs[r] = os.path.join(a.out, f"{a.base}_{r}.log")
+        procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.run_in_{r}", *common,
+                                     "--schema", f"{a.base}_{r}", *own[r]],
+                                    cwd=os.path.join(HERE, ".."), stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
+        print(f"{r}: started, its log {logs[r]}", flush=True)
+    seen: dict = {r: 0 for r in routes}
+
+    def claims() -> None:   # each route's new claim lines, as they come
+        for r in routes:
+            with open(logs[r], errors="replace") as f:
+                lines = [ln.rstrip() for ln in f if ln.startswith(("PASS ", "FAIL "))]
+            for ln in lines[seen[r]:]:
+                print(f"{r}: {ln[:200]}", flush=True)
+            seen[r] = len(lines)
+
+    def streaming(r) -> bool:
+        with open(logs[r], errors="replace") as f:
+            return any(" streaming:" in ln or ln.startswith("FAIL") for ln in f) or procs[r].poll() is not None
+
+    while not all(streaming(r) for r in routes):
+        claims()
+        time.sleep(5)
+    slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
+    tpcc_workload(slot, os.path.expanduser(a.admin_key), a.owner, a.duration, a.rate)
+    print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
+          flush=True)
+    while any(p.poll() is None for p in procs.values()):
+        claims()
+        time.sleep(10)
+    claims()
+    api = Rest.connect(a.profile)
+    catalog = target_catalog(api, a.catalog)
+    wh = Warehouse.pick(api)
+    tag = a.slot_name.replace("-", "_")
+    silvers = {r: f"{a.base}_{r}_silver_{KIND[r]}_{tag}" for r in routes}
+    for r in routes:
+        print(f"{r}: {rate(wh, destination.q(catalog, f'{a.base}_{r}', 'cdc_log'))} (exit {procs[r].returncode})", flush=True)
+    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, [t for t in a.tables.split(",") if t],
+                   silvers)
+    print(table(rows, routes), flush=True)
+    same = all(got[r] == got["source"] for _, got in rows for r in routes)
+    if a.cleanup:
+        for r in routes:
+            subprocess.run([sys.executable, "-m", f"zerobus_debezium.run_in_{r}", "--cleanup", "--with-schema",
+                            "--profile", a.profile, "--schema", f"{a.base}_{r}", "--engine", a.engine,
+                            "--slot-name", a.slot_name, *(["--catalog", a.catalog] if a.catalog else []),
+                            *(["--vm-ip", a.vm_ip or a.slot_host] if r == "vm" else ["--scope", a.scope])],
+                           cwd=os.path.join(HERE, ".."), check=False)
+    return 0 if same else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

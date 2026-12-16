@@ -12,7 +12,8 @@ pipeline's source_catalog; the user in upper case.
 """
 from __future__ import annotations
 
-TYPES = {"postgres": "POSTGRESQL", "sqlserver": "SQLSERVER", "mysql": "MYSQL", "oracle": "ORACLE"}
+TYPES = {"postgres": "POSTGRESQL", "sqlserver": "SQLSERVER", "mysql": "MYSQL", "oracle": "ORACLE",
+         "cockroachdb": "POSTGRESQL"}   # CockroachDB speaks PostgreSQL's protocol: a POSTGRESQL connection reads it
 
 
 def body(name: str, engine: str, host: str, port: int, user: str, password: str, service: str | None = None,

@@ -21,7 +21,7 @@ Tested on the Azure VM with empty tables, 2026-10-22, on the shell route (its ow
 A pipeline declares every table, view and flow when each update starts, and resolving that graph is most of each update, even one with no changes. MERGE declares nothing per table, so a run with no changes doesn't grow with the table count. At large table counts, silver has to span more than one schema (`--pipes K --split`), or the account team raises the quota (it isn't fixed).
 
 Found on the way, and fixed:
-- TPC-E has both `holding` and `holding_history`, so the history tables' suffix is a setting (`cdc.history_suffix`); the run uses `__history` when `_history` would clash with a source table.
+- TPC-E has both `holding` and `holding_history`, so the history tables' suffix is a setting (`cdc.history_suffix`); the run uses `__history` when `__history` would clash with a source table.
 - On a VARIANT column a bracketed field follows a colon: `key:['SK_TimeID']`.
 - An append-only table with a `TIMESTAMP_NTZ` column needs the `timestampNtz` table feature turned on.
 - A `once` append flow takes a batch source only, so only the AUTO CDC snapshot flows are `once`.

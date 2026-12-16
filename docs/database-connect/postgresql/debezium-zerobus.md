@@ -13,7 +13,7 @@ workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001 (8 ta
 |---|---|
 | Your side: snapshot, Debezium, Zerobus, the change log | 23 checks passed, none failed (zerobus-debezium-test, its silver equal to the source after two rounds) |
 | The fan-in bundle: `bundle deploy`, `bundle run fanin_job` | the view `cdc_log` over your log and the silver pipeline; one update |
-| The fan-in's silver | all 16 tables (8 tables and their `_history`) equal to the skill's (row count and a hash of every row) |
+| The fan-in's silver | all 16 tables (8 tables and their `__history`) equal to the skill's (row count and a hash of every row) |
 
 Repeat the whole test, both sides and the check: [fanin_test.py](../../../skills/lfc-fanin/scripts/fanin_test.py)
 `engine --source pg --source-type POSTGRESQL`; this page is written from its results by `fanin_page.py`.
@@ -41,5 +41,5 @@ databricks bundle run fanin_job -p <cli-profile>      # each run brings silver u
 ```
 
 It creates, in `<catalog>.<fan-in schema>`: a view `cdc_log` over your log, the silver pipeline `<name>-silver` (a
-table per source table, SCD type 1, and `<table>_history`, SCD type 2; `schema_drift` records values that didn't
+table per source table, SCD type 1, and `<table>__history`, SCD type 2; `schema_drift` records values that didn't
 fit), and `_fanin`. Running it again changes nothing it made, and runs one silver update.

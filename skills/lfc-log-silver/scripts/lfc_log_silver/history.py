@@ -1,4 +1,4 @@
-"""history: a keyed table's every version (SCD type 2) in <table>_history: its columns, __START_AT (the version's
+"""history: a keyed table's every version (SCD type 2) in <table>__history: its columns, __START_AT (the version's
 position) and __END_AT (its key's next point: the next version or a delete; at one position a delete first; NULL while
 current), as AUTO CDC's SCD type 2 keeps them. Built from the snapshot's rows
 (starting at the snapshot's position) and every change after; then each round one MERGE: the new versions inserted,
@@ -11,12 +11,12 @@ since at its later value; with a source whose events carry before images (src.be
 snapshot's position is the row before its first change after it, and a key created after it has none (at_position).
 
     from lfc_log_silver import history
-    history.build_sql(table, "`<catalog>`.`silver`.`orders_history`", to)
-    history.merge_sql(table, "`<catalog>`.`silver`.`orders_history`", after, to)
+    history.build_sql(table, "`<catalog>`.`silver`.`orders__history`", to)
+    history.merge_sql(table, "`<catalog>`.`silver`.`orders__history`", after, to)
 """
 from __future__ import annotations
 
-SUFFIX = "_history"
+SUFFIX = "__history"   # a double underscore (as __START_AT): a source table named <t>_history keeps its own name
 
 
 def _q(n: str) -> str:

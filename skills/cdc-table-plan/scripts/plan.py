@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-routing", "scripts"))
 from lfc_routing import routing  # noqa: E402
 
-HIST = "_history"
+HIST = "__history"   # lfc_log_silver.history.SUFFIX: a source table named <t>_history keeps its name
 
 
 def load(p):

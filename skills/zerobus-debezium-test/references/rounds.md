@@ -18,7 +18,7 @@ After 4 changes reach bronze, Debezium gets SIGKILL (no offset flush) and is sta
 
 - **The stream resumes**, and silver and gold equal the source.
 - **The restart replays events.** After the restart, Debezium re-sent the changes made since its last offset (the resolved timestamp), with new `ts_ns`, so bronze holds extra rows (counts: internal notes). Zerobus doesn't deduplicate by `idempotency_key`; the replays landed as new rows. SCD type 1 silver is still right, because the replay comes in commit order and AUTO CDC keeps the latest `ts_ns`.
-- **SCD type 2 needs the replays removed.** Without deduplication, `customers_history_nodedup` recorded the replay as history that never happened: customer 4 went bronze, silver, gold, then silver and gold again, 17 versions where the source had 15. With `cdc_log_dedup`, `customers_history` matched the changefeed version for version (15 of 15), as did `orders_history` (11 of 11), and the current versions (`__END_AT IS NULL`) equal the source.
+- **SCD type 2 needs the replays removed.** Without deduplication, `customers__history_nodedup` recorded the replay as history that never happened: customer 4 went bronze, silver, gold, then silver and gold again, 17 versions where the source had 15. With `cdc_log_dedup`, `customers__history` matched the changefeed version for version (15 of 15), as did `orders__history` (11 of 11), and the current versions (`__END_AT IS NULL`) equal the source.
 - **`idempotency_key` isn't unique per change.** Two different updates of one row, made in quick succession, get the same key: customer 1 `platinum` then `diamond`, and customer 4 `silver` then `gold`, each pair one key. The key seems to come from the table, the operation and the connector's offset time, which is the missing commit time again ([Commit time](debezium.md#commit-time-not-in-the-event-cockroachdb-connector-370final)). **Don't deduplicate by `idempotency_key`:** it would drop real changes, and could keep `platinum` instead of `diamond`. To remove replays, deduplicate on `destination`, `key`, `value:after` and `operation` within a short window, or let AUTO CDC absorb them, as here.
 
 ## Round 4: a column added on the source
@@ -46,7 +46,7 @@ As for round 4, the steps below are the shell route's pipeline; `zerobus_debeziu
 | Step | What happened |
 |---|---|
 | Bronze | No DDL needed. Unlike an added column, neither change made the changefeed send the existing rows again: the only new event is the update, without `status` |
-| Silver, old flow | The update **fails**: `orders_from_changes` and `orders_history_from_changes` stop on `INVALID_VARIANT_CAST`. The dropped column's `value:after:status::STRING` can't be cast. The type change wasn't reached |
-| Silver, regenerated | The schema again through the connection: `status` gone, `amount DECIMAL(12,2)`. Full refresh of `orders` and `orders_history`, then a plain update: silver, the current history and gold equal the source |
+| Silver, old flow | The update **fails**: `orders_from_changes` and `orders__history_from_changes` stop on `INVALID_VARIANT_CAST`. The dropped column's `value:after:status::STRING` can't be cast. The type change wasn't reached |
+| Silver, regenerated | The schema again through the connection: `status` gone, `amount DECIMAL(12,2)`. Full refresh of `orders` and `orders__history`, then a plain update: silver, the current history and gold equal the source |
 
 A failed flow is the signal to regenerate, as the design expects. An added column doesn't fail anything, so it needs the column check.

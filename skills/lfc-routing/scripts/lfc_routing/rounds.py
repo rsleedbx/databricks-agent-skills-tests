@@ -43,9 +43,11 @@ def _dicts(rs) -> list:
     return [r.asDict() if hasattr(r, "asDict") else dict(r) for r in rs]
 
 
-def run_round(session, schema: str, sources: dict, n: int | None = None, now: float | None = None) -> dict:
+def run_round(session, schema: str, sources: dict, n: int | None = None, now: float | None = None,
+              policy: dict | None = None) -> dict:
     """Round n (routing_iteration's latest when None) for {source: {"log": quoted log, "prefix": its destinations'
-    prefix (pg1.tpch1.)}}: returns the plan (with "groups" and "introspection_runs")."""
+    prefix (pg1.tpch1.)}}: returns the plan (with "groups" and "introspection_runs"). policy: routing.Policy fields
+    for this round (snapshot_small_bytes, ...), under the decisions'."""
     from lfc_source_catalog import history
     now = now or time.time()
     if n is None:
@@ -78,6 +80,8 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
             got[k] = got.get(k, 0) + int(r["n"])
     obs = observed(prev, got, now, logs, round_=n)
     decisions = tables.decisions(_dicts(session.sql(f"SELECT * FROM {schema}.routing_decisions").collect()))
+    if policy:
+        decisions["policy"] = {**policy, **(decisions.get("policy") or {})}
     plan = shapes.classify_many(docs, observed=obs, decisions=decisions)
     plan["introspection_runs"] = runs
     session.sql(f"DELETE FROM {schema}.{OBSERVED} WHERE round = {int(n)}").collect()   # a round run again counts again

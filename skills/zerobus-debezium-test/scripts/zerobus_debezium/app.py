@@ -9,14 +9,14 @@
   audit table to compare with.
 - --plan auto | <plan.yaml> | none (auto: the default with --app): what each table gets in silver (cdc-table-plan).
   auto: classify.py on the model, corrected by truth/<model>.yaml (else the schema's role: lines). In silver: scd2
-  keeps the table's history (<t>_history), append keeps its inserts (its change source without a key: lfc_log_silver
+  keeps the table's history (<t>__history), append keeps its inserts (its change source without a key: lfc_log_silver
   appends), scd1 alone the current rows. With --plan-change (the default), after round 1 an edit of the plan as a
   customer would make it (a log made scd1, a dimension's history dropped, a fact given history), plan.py diff's
   actions checked, then applied by the next round (flowthrough rebuilds a table that leaves append; a history
   table without a position is built from the snapshot and the log), and checked again.
 
     from zerobus_debezium import app
-    app.targets({"t": {"silver": ["scd1", "scd2"]}}, ["t"], {"t"}, "_history")   # [("t", "t", "scd1"), ...]
+    app.targets({"t": {"silver": ["scd1", "scd2"]}}, ["t"], {"t"}, HIST_SUFFIX)   # [("t", "t", "scd1"), ...]
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ import tarfile
 import time
 
 import yaml
+from lfc_log_silver.history import SUFFIX as HIST_SUFFIX
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
@@ -143,7 +144,7 @@ def make_source(v) -> None:
                                 f"{v.dbs[0].database} (lfc-source-catalog's MySQL catalog queries): {'; '.join(filled)}")
     v.nodedup = ""
     low = {t.lower() for t in v.tables}
-    v.hs = "__history" if any(f"{t.lower()}_history" in low for t in v.tables) else "_history"
+    v.hs = HIST_SUFFIX
 
 
 # --- the plan --------------------------------------------------------------------------------------------------------
@@ -324,11 +325,11 @@ def plan_change(v, run_silver) -> None:
         v.claim("plan-diff", False, f"plan.py diff gave: {(p.stdout + p.stderr)[:400]}")
         return
     got = sorted(f"{x['action']} {x['target']}" for x in dj.get("actions") or [])
-    want = sorted([f"add {c}_history", f"drop {b}_history", f"rebuild {a}"])   # plan.py's names (its HIST)
+    want = sorted([f"add {c}{HIST_SUFFIX}", f"drop {b}{HIST_SUFFIX}", f"rebuild {a}"])   # plan.py's names (its HIST)
     v.observe("plan-diff", f"edit: {a} append -> scd1, {b} scd2 dropped, {c} scd2 added; plan.py diff (exit "
                            f"{p.returncode}): {'; '.join(got)}")
-    v.claim("plan-diff", got == want, f"plan.py diff: rebuild {a}, drop {b}_history (asks first: it goes with its "
-                                      f"history), add {c}_history; full refresh of {dj.get('refresh')}"
+    v.claim("plan-diff", got == want, f"plan.py diff: rebuild {a}, drop {b}{HIST_SUFFIX} (asks first: it goes with its "
+                                      f"history), add {c}{HIST_SUFFIX}; full refresh of {dj.get('refresh')}"
             if got == want else f"plan.py diff gave: {json.dumps(dj)[:400]}")
     use_plan(v, plan)
     v.wh.sql(f"DROP VIEW IF EXISTS {v.T}.`{b}{v.hs}`")   # the run's view of it: the plan no longer keeps it
@@ -336,12 +337,12 @@ def plan_change(v, run_silver) -> None:
     st, err = run_silver(v)
     have = ({r[1] for r in v.q(f"SHOW TABLES IN {silver_of(v, 1)}")}   # (database, tableName, isTemporary)
             if st == "COMPLETED" else set())
-    now = [x for x in (a, f"{b}_history", f"{c}_history") if x in have]
-    v.claim("plan-apply", st == "COMPLETED" and a in have and f"{c}_history" in have,
-            f"the edited plan applied by a silver round ({a} rebuilt keyed, {c}_history built from the snapshot and "
+    now = [x for x in (a, f"{b}{HIST_SUFFIX}", f"{c}{HIST_SUFFIX}") if x in have]
+    v.claim("plan-apply", st == "COMPLETED" and a in have and f"{c}{HIST_SUFFIX}" in have,
+            f"the edited plan applied by a silver round ({a} rebuilt keyed, {c}{HIST_SUFFIX} built from the snapshot and "
             f"the log): {st}; tables now: {', '.join(now)}" if st == "COMPLETED" else f"silver: {st} {err[:300]}")
-    v.observe("plan-dropped-table", f"{b}_history after the plan stopped keeping it: "
-                                    f"{'still in the catalog, no longer updated' if f'{b}_history' in have else 'gone'}")
+    v.observe("plan-dropped-table", f"{b}{HIST_SUFFIX} after the plan stopped keeping it: "
+                                    f"{'still in the catalog, no longer updated' if f'{b}{HIST_SUFFIX}' in have else 'gone'}")
 
 
 def activity(v) -> None:

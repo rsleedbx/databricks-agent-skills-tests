@@ -66,7 +66,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
 |---|---|---|---|---|---|---|---|---|
 | `volume` | replay, exact | replay, exact | replay | replay, exact | replay | replay, exact | replay | replay |
 | `object_store` | replay, exact | — | — | — | replay | replay | — | — |
-| `qbc` | — | — | replay | replay | replay | replay | — | — |
+| `qbc` | replay | — | replay | replay | replay | replay | — | — |
 | `jdbc` | replay | replay | replay | replay | replay | replay | replay | replay |
 | `remote_query` | replay | replay | replay | replay | replay | replay, exact | — | — |
 | `transport` | — | — | replay | replay | replay | replay | — | — |
@@ -95,7 +95,8 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - mysql: a pipeline through the engine's own connection type
   - sqlserver: a pipeline through the engine's own connection type
   - oracle: a pipeline through the engine's own connection type
-  - cockroachdb, yugabytedb, db2, informix: no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc
+  - cockroachdb: Lakeflow Connect's PostgreSQL query-based connector through a POSTGRESQL connection (CockroachDB speaks PostgreSQL's protocol): order_line and stock, the big tables, its flows COMPLETED; silver equal to the source
+  - yugabytedb, db2, informix: no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc
 - `jdbc`: Spark's jdbc read (SELECT *) through a UC connection of TYPE JDBC, in a serverless job (intake.jdbc).
   - db2: the JCC driver
   - informix: the Informix JDBC driver

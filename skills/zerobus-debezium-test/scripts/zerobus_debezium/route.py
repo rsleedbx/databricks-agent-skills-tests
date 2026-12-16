@@ -1,0 +1,414 @@
+"""route: what both routes do, wherever Debezium runs (run_in_ws: in the workspace; run_in_vm: on a host of yours):
+their flags, the source's login, the names of a producer's objects, each table's key, and the flow once the producer
+streams: each table's first change in the log, the snapshot, FlowThrough's CDC layer, the silver rounds (with
+--verify, against the snapshot and the log), the dashboard, and the cleanup of what the route made.
+
+    ap = argparse.ArgumentParser(); route.add_args(ap)
+    a = ap.parse_args(argv); r = route.Route(a, "dbz")   # r.api, r.wh, r.e, r.how, r.catalog, r.names
+    conn, login = r.login()
+    ... start a producer for r.names["name"] into r.log ...
+    ok = r.rounds(producer)   # then r.report(), and route.cleanup(...) when asked
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILLS = os.path.join(HERE, "..", "..", "..")
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages, when not installed
+    sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
+
+from lfc_change_source.cdc_log import SEQUENCES  # noqa: E402
+from lfc_change_source.contract import Position  # noqa: E402
+from lfc_change_source.engine import Warehouse  # noqa: E402
+from lfc_log_silver import combine, dashboard  # noqa: E402
+from lfc_rest import Rest, target_catalog, uc  # noqa: E402
+from lfc_source_contract import federation  # noqa: E402
+from lfc_source_contract.slot import Slot  # noqa: E402
+
+from zerobus_debezium import control, destination, engines, remote_schema, settings, workspace  # noqa: E402
+from zerobus_debezium import snaps as snap_rules  # noqa: E402
+
+RUN_ONLY = ("slot-host", "source-schema", "tables", "connection")   # a run's; --cleanup needs only the names
+
+
+def add_args(ap) -> None:
+    """The flags both routes take: the workspace, the source and its tables, the snapshot, the rounds."""
+    for k in ("profile", "schema", "engine", "slot-name"):
+        ap.add_argument(f"--{k}", required=True)
+    for k in RUN_ONLY:
+        ap.add_argument(f"--{k}")
+    ap.add_argument("--catalog", help="default: the workspace's (lfc_rest.target_catalog)")
+    ap.add_argument("--cleanup", action="store_true", help="remove what this producer made, and stop")
+    ap.add_argument("--with-schema", action="store_true", help="with --cleanup: the route's schema too (its change "
+                                                                "log, Volume and control tables): a schema of the run's own")
+    ap.add_argument("--database", default="", help="SQL Server, MySQL, PostgreSQL, CockroachDB, Db2: the tables' database")
+    ap.add_argument("--service", default="", help="Oracle: the PDB (the connector's pdb.name, QBC's catalog)")
+    ap.add_argument("--keys", default="", help="table=col1+col2,...: each table's key; default: its primary key "
+                                                "through --connection (remote_schema), none for a keyless table")
+    ap.add_argument("--precision", default="", help="col=digits,...: a temporal column's digits of fraction where "
+                                                     "they aren't 6 (Debezium's unit follows them)")
+    ap.add_argument("--volume", default="debezium")
+    ap.add_argument("--publication", default="", help="PostgreSQL: the publication with the tables")
+    ap.add_argument("--slot-key", default="~/.ssh/lfc_slot_ed25519")
+    ap.add_argument("--admin-key", help="the VM admin login, for an engine with shell setup steps (Db2)")
+    ap.add_argument("--admin-user", default="azureuser")
+    ap.add_argument("--owner", help="your owner name on the VM (the container's name), for shell steps")
+    ap.add_argument("--capture", action="store_true", help="set up change capture on the tables first")
+    ap.add_argument("--restart-ok", action="store_true", help="the capture may restart the database (Db2's ASN)")
+    ap.add_argument("--snap", choices=tuple(snap_rules.WIRED["workspace"]),
+                    help="the snapshot method (lfc_change_source.snapshot): qbc, a query-based pipeline through "
+                         "--connection (the engine's own type); jdbc, Spark's jdbc read in a job through --connection "
+                         "(TYPE JDBC); remote_query, each table read on the warehouse through --connection; default: "
+                         "the engine's (snaps.default_snap)")
+    ap.add_argument("--change-source-package", help="the jdbc snapshot's lfc_change_source wheel or archive")
+    ap.add_argument("--jdbc-notebook", default="", help="the jdbc snapshot's notebook (default: beside --notebook)")
+    ap.add_argument("--host", help="with --user: the database's address (else the slot's up gives the login)")
+    ap.add_argument("--port", type=int)
+    ap.add_argument("--user", help="Debezium's login, instead of the slot's lfc_user (Oracle: c##dbzuser)")
+    ap.add_argument("--password-file", help="--user's password: a file (0600)")
+    ap.add_argument("--password-container-env", help="--user's password: this variable in the database's container, "
+                                                      "read through the VM admin login (Informix's informix)")
+    ap.add_argument("--rounds", type=int, default=2)
+    ap.add_argument("--round-wait", type=int, default=90, help="seconds between silver rounds")
+    ap.add_argument("--keep-running", action="store_true", help="leave Debezium streaming at the end")
+    ap.add_argument("--observe", type=int, default=0, help=snap_rules.OBSERVE)
+    ap.add_argument("--verify", action="store_true", help="each round: every silver table against the snapshot and "
+                                                          "the log up to the round's position (combine.current_sql)")
+    ap.add_argument("--small-max-bytes", type=int, help="a table's snapshot this size or less is taken by "
+                    "remote_query on the warehouse, a bigger one by qbc's pipeline (routing's snapshot_small_bytes, "
+                    "default 1 GiB)")
+    ap.add_argument("--max-lag-s", type=int, default=60, help="before each round: the producer's newest events at most "
+                                                                "this far behind their commit at the source (caught up)")
+    ap.add_argument("--catch-up-s", type=int, default=900, help="how long a round waits for that, then claims it failed")
+    ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
+                                                             "the first round (lfc_log_silver.dashboard)")
+
+
+def connection_refused(conn: dict, how: str, engine: str) -> str:
+    """Why --connection (its UC record) can't take the snapshot method `how`: jdbc reads through a TYPE JDBC one, qbc
+    through the engine's own type (federation.TYPES), remote_query through the type it reads the engine with
+    (remote_schema.CONN_TYPE: CockroachDB's is POSTGRESQL), or ''."""
+    want = ("JDBC" if how == "jdbc" else remote_schema.CONN_TYPE.get(engine, "POSTGRESQL") if how == "remote_query"
+            else federation.TYPES.get(engine, ""))
+    got = conn.get("connection_type", "")
+    return "" if got == want else (f"--connection {conn.get('name')}: {got or 'no'} type, and --snap {how} reads "
+                                   f"through a {want or 'supported'} one")
+
+
+def positions(wh, log: str, e, dests: dict) -> dict:
+    """{table: its newest event's position in the log}, read just before the snapshot: the snapshot's position. Changes
+    after it are applied on the snapshot; those before it are in it already. A keyed table's later changes carry whole
+    rows, so one landing during the snapshot's read reapplies harmlessly; a keyless table's insert in that window counts
+    twice (a short window: the snapshot runs right after)."""
+    out = {}
+    for t, d in dests.items():
+        v = wh.sql(f"SELECT max({SEQUENCES[e.seq]}) FROM {log} WHERE destination = '{d}'").collect()[0][0]
+        out[t] = Position(e.seq, str(v)) if v is not None else None
+    return out
+
+
+def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict:
+    """{table: (extra, missing)}: silver against the snapshot at its position and the log up to `to`
+    (combine.current_sql)."""
+    out = {}
+    for t, s in srcs.items():
+        want = combine.current_sql(s, f"SELECT * FROM {snaps[t]}", at.get(t), to)
+        cols = ", ".join(f"`{c}`" for c in s.columns)
+        have = f"{silver_schema}.`{t}`"
+        out[t] = tuple(int(wh.sql(f"SELECT count(*) FROM ((SELECT {cols} FROM {x}) EXCEPT ALL (SELECT {cols} FROM {y}))")
+                           .collect()[0][0]) for x, y in ((have, f"({want})"), (f"({want})", have)))
+    return out
+
+
+def lag_s(wh, log: str, prefix: str) -> tuple[float | None, float | None]:
+    """(lag, idle) in seconds for this producer: lag, its newest event's send time (the envelope's ts_ms) less the
+    newest commit time it has sent (source.ts_ms, every Debezium connector's): near 0 while it keeps up, large while
+    it sends a backlog; idle, how long since it last sent an event (the warehouse's clock). None before any event."""
+    r = wh.sql(f"SELECT max(CAST(value:ts_ms AS BIGINT)), max(CAST(value:source.ts_ms AS BIGINT)), "
+               f"unix_millis(current_timestamp()) FROM {log} WHERE startswith(destination, '{prefix}.')").collect()[0]
+    if r[0] is None or r[1] is None:
+        return None, None
+    return (int(r[0]) - int(r[1])) / 1000, (int(r[2]) - int(r[0])) / 1000
+
+
+def caught_up(wh, log: str, prefix: str, max_lag_s: int, timeout_s: int, alive=None, quiet_s: int = 30,
+              sleep=time.sleep) -> tuple[bool, str, int]:
+    """Wait until the producer has caught up with its source, up to timeout_s: its lag at most max_lag_s (it keeps
+    up), or nothing sent for quiet_s while it still runs (alive(): it has sent everything there was; the source went
+    quiet). A producer sending a backlog is never idle, and a stopped one fails alive(). (caught up, why, waited)."""
+    t0 = time.time()
+    while True:
+        lag, idle = lag_s(wh, log, prefix)
+        waited = int(time.time() - t0)
+        if lag is not None and lag <= max_lag_s:
+            return True, f"{lag} s behind its source (at most {max_lag_s} s)", waited
+        if idle is not None and idle >= quiet_s and (alive is None or alive()):
+            return True, f"nothing to send for {idle:.0f} s, still running (its last {lag} s behind: the source is quiet)", waited
+        if waited >= timeout_s:
+            return False, f"{lag} s behind its source (at most {max_lag_s} s), idle {idle} s", waited
+        sleep(15)
+
+
+class Route:
+    """One producer's run, whichever host runs Debezium: the settings checked, the workspace signed in, and the names
+    of what it makes (kind: the producer's name's prefix, "dbz" in the workspace, "dbzvm" on a host)."""
+
+    def __init__(self, a, kind: str, entry: str):
+        missing = [f"--{k}" for k in RUN_ONLY if not a.cleanup and getattr(a, k.replace("-", "_")) is None]
+        if missing:
+            raise SystemExit(f"{entry}: {' '.join(missing)} (or --cleanup)")
+        if snap_rules.observe_refused(a.observe, a.rounds):
+            raise SystemExit(snap_rules.observe_refused(a.observe, a.rounds))
+        self.a, self.kind, self.entry = a, kind, entry
+        self.e = engines.get(a.engine)
+        try:   # checked before Debezium starts
+            self.how = engines.snapshot_method(self.e.name, a.change_source_package, a.snap)
+        except ValueError as x:
+            raise SystemExit(str(x)) from None
+        self.api = Rest.connect(a.profile)
+        try:
+            self.catalog = target_catalog(self.api, a.catalog)
+        except ValueError as x:
+            raise SystemExit(f"{entry}: {x}") from None
+        name = f"{kind}-{a.engine}-{a.slot_name}"
+        tag = f"{kind}_{a.slot_name.replace('-', '_')}"
+        self.names = {"name": name, "prefix": name.replace("-", "_"), "tag": tag, "pw_key": f"{a.slot_name}-{kind}-password",
+                      "snap": snap_rules.apart(f"{a.schema}_snap_{tag}", self.how),   # jdbc's beside qbc's tables
+                      "silver": f"{a.schema}_silver_{tag}", "pipeline": f"{name}-{a.schema.replace('_', '-')}-snapshot",   # a run's own
+                      "folder": f"/Volumes/{self.catalog}/{a.schema}/{a.volume}/{name}"}
+        self.results: list = []
+        self.dash: dict = {}
+        self.log = self.wh = None
+
+    def claim(self, cid: str, ok, detail: str) -> None:
+        self.results.append({"claim": cid, "ok": bool(ok), "detail": detail})
+        print(f"{'PASS' if ok else 'FAIL'} {self.a.engine} {cid}: {detail}", flush=True)
+
+    def prepare(self) -> tuple[dict, dict]:
+        """The connection checked, the warehouse, each table's key, the source's login (capture set up with
+        --capture), and the change log with its grants: (conn, login), Debezium's login (Oracle: LogMiner's user)."""
+        a, e = self.a, self.e
+        self.tables = [t.strip() for t in a.tables.split(",") if t.strip()]
+        self.keys = {k: [c for c in v.split("+") if c] for k, v in (x.split("=", 1) for x in a.keys.split(",") if x)}
+        self.precision = {k.lower(): int(v) for k, v in (x.split("=", 1) for x in a.precision.split(",") if x)}
+        why = connection_refused(uc.connection(self.api, a.connection), self.how, e.name)
+        if why:   # checked before Debezium starts too
+            raise SystemExit(why)
+        self.wh = Warehouse.pick(self.api)
+        if not self.keys and self.how != "jdbc":   # each table's primary key, through the connection (not a TYPE JDBC one)
+            self.keys = {t: k for t, k in remote_schema.keys(remote_schema.columns(
+                self.wh, e.name, a.connection, a.database or a.service, a.source_schema, tables=set(self.tables),
+                pdb=a.service)).items() if k}
+            print(f"keys through {a.connection}: {self.keys or 'none'}; keyless: "
+                  f"{', '.join(t for t in self.tables if t not in self.keys) or 'none'}", flush=True)
+        slot = Slot(a.slot_host, a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)
+        if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
+            if a.password_file:
+                with open(os.path.expanduser(a.password_file)) as f:
+                    pw = f.read().strip()
+            elif a.password_container_env:
+                pw = slot.container(f"printenv {a.password_container_env}", a.admin_key, a.owner).strip()
+            else:
+                raise SystemExit("--user needs --password-file or --password-container-env")
+            conn = {"host": a.host, "port": a.port, "user": a.user, "password": pw}
+        else:
+            info = slot.up(a.engine, over_limit=True)   # running already: up only gives its login
+            conn = {"host": info["host"], "port": info["port"], "user": info["user"], "password": info.pop("password")}
+        for k, v in (("database", a.database), ("service", a.service), ("owner", a.source_schema),
+                     ("publication", a.publication)):
+            if v:
+                conn[k] = v
+        if a.capture:
+            slot.setup(e.capture(conn, a.source_schema, self.tables, restart=a.restart_ok), admin_key=a.admin_key,
+                       owner=a.owner)
+            self.claim("capture", True, f"change capture on {a.source_schema}.{','.join(self.tables)}")
+        login = dict(conn, user="c##dbzuser") if a.engine == "oracle" and not a.user else conn   # LogMiner's user
+        return conn, login
+
+    def change_log(self, principal: str) -> str:
+        self.log = destination.change_log(self.wh, self.catalog, self.a.schema, principal=principal)
+        return self.log
+
+    @property
+    def control(self) -> str:
+        """The route's schema (quoted): its change log and the control tables the config pages read."""
+        return destination.q(self.catalog, self.a.schema)
+
+    def configure(self) -> None:
+        """Before the producer starts: the source introspected and routing round 1 planned (control), the silver
+        schema with its own cdc_log view, and the dashboard deployed with its config pages (Plan, Decisions,
+        Introspection, Runs); its monitoring pages are added after the first silver round. Each failure is a claim."""
+        a, n, wh = self.a, self.names, self.wh
+        silver = destination.q(self.catalog, n["silver"])
+        try:
+            for q in control.ddl(self.control):
+                wh.sql(q)
+            runs = control.introspect(wh, self.control, a.connection, self.e.name, a.database or a.service,
+                                      a.source_schema, a.service, by=self.api.me()["userName"])
+            bad = [r for r in runs if r.get("status") != "ok"]
+            if bad:
+                raise RuntimeError(f"introspection: {bad[0].get('error')}")
+            self.plan = control.plan(wh, self.control, a.connection, self.log, f"{n['prefix']}.{a.source_schema}.",
+                                     policy={"snapshot_small_bytes": a.small_max_bytes} if a.small_max_bytes else None)
+            rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
+            self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
+                                       f"{self.plan.get('round')}: {len(rows)} plan rows")
+        except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages
+            self.plan = None
+            self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]}")
+        workspace.fresh_schema(wh, silver)
+        workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
+        if a.dashboard:
+            self.deploy_dashboard()
+
+    def methods(self) -> dict:
+        """{snapshot method: [tables]}: each table's from the plan (routing's snapshot_by: remote_query for a small
+        table, qbc for a big one), else the run's; a method the workspace doesn't take for the engine falls back to
+        the run's (said)."""
+        a, out = self.a, {}
+        planned = {}
+        if self.plan and not a.snap:   # --snap: the run's method for every table
+            planned = {r[0]: r[1] for r in self.wh.sql(
+                f"SELECT tbl, snapshot_by FROM {self.control}.routing_plan WHERE round = "
+                f"(SELECT max(round) FROM {self.control}.routing_plan)").collect()}
+        for t in self.tables:
+            m = planned.get(t) or self.how
+            try:
+                m = engines.snapshot_method(self.e.name, a.change_source_package, m)
+            except ValueError as x:
+                print(f"{t}: the plan's {m} not taken here ({x}): {self.how}", file=sys.stderr)
+                m = self.how
+            out.setdefault(m, []).append(t)
+        return out
+
+    def source_columns(self) -> dict | None:
+        """{table: the source's columns now}, through the connection (remote_schema; not a TYPE JDBC one): a column the
+        source dropped is drift then, whatever its events still carry. None when it can't be read (said)."""
+        a = self.a
+        if self.how == "jdbc":
+            return None
+        try:
+            got = remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, a.source_schema,
+                                        tables=set(self.tables), pdb=a.service)
+            return {t: [c["name"] for c in cs] for t, cs in got.items()}
+        except Exception as x:  # noqa: BLE001 -- the round goes on with the events' drift only
+            print(f"source columns not read: {str(x)[:200]}", file=sys.stderr)
+            return None
+
+    def deploy_dashboard(self) -> None:
+        """The dashboard on the silver schema, over its own cdc_log, with the route's control tables (deployed again
+        once silver has its state: a page whose tables aren't there yet is left out)."""
+        try:
+            url = dashboard.deploy(self.api, self.wh.id, self.catalog, self.names["silver"],
+                                   routing=f"{self.catalog}.{self.a.schema}" if self.plan else None)
+            self.dash = {self.names["silver"]: url}
+            print(f"dashboard {self.catalog}.{self.names['silver']}: {url}", file=sys.stderr, flush=True)
+        except Exception as x:  # noqa: BLE001 -- a dashboard never fails a run
+            print(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
+
+    def started(self, action: str, ok: bool, error: str = "") -> None:
+        """The producer's start in cdc_runs (the Runs page)."""
+        try:
+            control.capture_run(self.wh, self.control, self.a.connection, self.log, len(self.tables), action,
+                                "ok" if ok else "failed", error)
+        except Exception as x:  # noqa: BLE001
+            print(f"cdc_runs: {x}", file=sys.stderr)
+
+    @property
+    def before(self) -> bool:
+        """Before images in the events: the snapshot is a replay read (its rows' changes replay over it), so a keyless
+        table is kept by its whole row (CockroachDB's changefeed: include.diff)."""
+        return self.how in settings.REPLAY_SNAPS
+
+    def rounds(self, producer, notebook: str = "", alive=None) -> None:
+        """Once the producer streams: each table's first change in the log, the snapshot at its position, the CDC
+        layer, the silver rounds (--verify, --dashboard). Each failure is a failed claim."""
+        a, e, n, wh, log = self.a, self.e, self.names, self.wh, self.log
+        silver_schema = destination.q(self.catalog, n["silver"])
+        end, dests = time.time() + 600, {}
+        while time.time() < end:   # the source's own changes: each table's first event in the log
+            dests = workspace.destinations(wh, log, n["prefix"], self.tables)
+            if len(dests) == len(self.tables):
+                break
+            time.sleep(20)
+        self.claim("changes-landed", len(dests) == len(self.tables), f"destinations {dests}")
+        if len(dests) != len(self.tables):
+            return
+        at = positions(wh, log, e, dests)   # the snapshot's position: each table's newest event, just before it
+        snaps, rows, took = {}, {}, {}
+        for how, group in self.methods().items():   # qbc's pipeline for the big tables only, remote_query the small
+            got_s = workspace.snapshot(self.api, wh, e.name, how, a.connection, self.catalog, n["snap"], n["pipeline"],
+                                       {t: (a.database or a.service, a.source_schema, t) for t in group}, self.keys,
+                                       a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
+                                       a.change_source_package)
+            ev = workspace.pipeline_events(wh, got_s["pipeline_id"]) if got_s.get("pipeline_id") else None
+            if got_s["state"] != "COMPLETED":
+                why = "; ".join((ev or {}).get("errors", [])[:3]) or got_s.get("error") or ""
+                raise RuntimeError(f"{how} snapshot {got_s['state']}: {got_s['link']} {why}")
+            snaps.update(got_s["tables"])
+            rows.update(got_s.get("rows") or {t: None for t in group})
+            took[how] = f"{len(group)} table(s) in {got_s.get('seconds')} s" + (f" ({got_s['link']})" if got_s.get("link") else "")
+            if ev:   # the pipeline's own event log: each flow's last status, and any warning
+                took[how] += f", flows {ev['flows']}" + (f", {len(ev['errors'])} warning(s): {ev['errors'][0]}"
+                                                         if ev["errors"] else "")
+            try:   # the Runs page: each table's snapshot
+                control.snapshot_runs(wh, self.control, a.connection, how, got_s, at)
+            except Exception as x:  # noqa: BLE001
+                print(f"snapshot_runs: {x}", file=sys.stderr)
+        try:   # the Runs page: the silver rounds' start
+            control.ingestion_run(wh, self.control, a.connection, (self.plan or {}).get("round") or 0, log, snaps)
+        except Exception as x:  # noqa: BLE001
+            print(f"ingestion_runs: {x}", file=sys.stderr)
+        self.claim("snapshot", True, f"{took}: {rows}")
+        srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
+                                        workspace.columns_of(wh, snaps[t]), self.precision) for t, d in dests.items()}
+        for i in range(a.rounds):
+            if i:
+                time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
+            ok, why, waited = caught_up(wh, log, n["prefix"], a.max_lag_s, a.catch_up_s,
+                                        alive=alive)
+            self.claim(f"caught-up-{i + 1}", ok, f"the producer {why}, after {waited} s")
+            # the newest of the tables' positions: numbers by length then digits (text would put 9 after 10); the TEXT
+            # kinds are fixed-width, so the same key orders them too
+            to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
+            got = workspace.silver_step(wh, silver_schema, srcs, to, a.engine, self.how, log,
+                                        {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
+                                        a.observe, self.source_columns())
+            if a.dashboard and i == 0:   # silver has its state now: the monitoring pages too
+                self.deploy_dashboard()
+            built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait
+            rows = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
+            wait = f"; no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""
+            at_ = f"observing (views), against the whole log{wait}" if "observing" in got else f"at {to}"
+            if a.verify:   # an observed table is a view: the whole log, read in the same statement as its check
+                bad = check(wh, silver_schema, built, snaps, None if "observing" in got else to, at)
+                self.claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),
+                           f"routes {got['routes']} {at_}: (extra, missing) vs snapshot + log {bad}; rows {rows} after")
+            else:
+                self.claim(f"silver-{i + 1}", True, f"routes {got['routes']} {at_}: rows {rows}")
+
+    def report(self) -> int:
+        ok = all(x["ok"] for x in self.results)
+        silver = destination.q(self.catalog, self.names["silver"])
+        print(json.dumps({"engine": self.a.engine, "ok": ok, "producer": self.names["name"], "log": self.log,
+                          "silver": silver, "dashboards": self.dash, "results": self.results}, indent=1))
+        print(f"kept: {silver}, {destination.q(self.catalog, self.names['snap'])}, the dashboard; remove them with "
+              f"--cleanup (the same --profile --catalog --schema --engine --slot-name --snap)", file=sys.stderr)
+        return 0 if ok else 1
+
+    def cleanup(self, folders: list = (), secrets: list = ()) -> int:
+        """--cleanup: the workspace's side of what this producer made (workspace.cleanup); the change log, where other
+        producers write too, and --connection, which was there already, stay."""
+        n, whole = self.names, getattr(self.a, "with_schema", False)
+        failed = workspace.cleanup(self.api, self.catalog, self.api.me()["userName"],
+                                   [n["silver"], n["snap"], *([self.a.schema] if whole else [])],
+                                   pipelines=[n["pipeline"]], folders=list(folders), secrets=list(secrets))
+        for f in failed:
+            print(f"cleanup: {f}", file=sys.stderr)
+        kept = "the connection stays" if whole else "the change log and the connection stay"
+        print(f"cleanup: {n['name']}: {'done' if not failed else f'{len(failed)} left'} ({kept})")
+        return 1 if failed else 0

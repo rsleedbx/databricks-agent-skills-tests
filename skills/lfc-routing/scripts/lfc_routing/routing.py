@@ -68,7 +68,7 @@ class Route:
     group: str = ""       # shared: its group (plan() sets it)
     why: str = ""         # out of its group: the rule that took it out
     snapshot_by: str = "qbc"   # one of SNAPSHOT_METHODS: how its snapshot is taken
-    history: bool = False      # every version kept too (SCD type 2, <table>_history)
+    history: bool = False      # every version kept too (SCD type 2, <table>__history)
 
 
 @dataclass
@@ -91,8 +91,10 @@ class Policy:
     snapshot_big_bytes: int = 10 << 40              # bigger: snapshot_big (a query-based read of 10 TB is slow)
     snapshot_big: str = ""                            # ... e.g. object_store, when the source exports them
     snapshot_small_bytes: int = SMALL_MAX_BYTES       # this size or less: snapshot_small, when it's set
-    snapshot_small: str = ""                          # ... e.g. remote_query (no job to start); "auto": the
-    #                                                   engine's (lfc_change_source.snapshot.small_default); "": off
+    snapshot_small: str = "auto"                      # ... e.g. remote_query (no job to start); "auto": the
+    #                                                   engine's (lfc_change_source.snapshot.small_default); "": off.
+    #                                                   auto by default: a pipeline a small table hits SDP's
+    #                                                   per-workspace pipeline limits once there are many tables
     snapshot_chosen: dict = field(default_factory=dict)   # {table: method}: chosen instead of by its size
     history: object = ()                              # the tables whose every version is kept: "all", or names
     engine: str = ""                                  # the source's engine: a method it can't take is refused

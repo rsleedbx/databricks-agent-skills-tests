@@ -68,9 +68,10 @@ class SnapshotRouteTest(unittest.TestCase):
     def test_routing_picks_qbc_else_jdbc_else_volume(self):
         from lfc_change_source.qbc import ENGINES as QBC
         from lfc_routing.routing import Policy, snapshot_method
-        for name in engines.ENGINES:   # QBC where the query-based connector reads the engine, else Spark's jdbc
-            got = snapshot_method("t", 0, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
-            self.assertEqual(got, "qbc" if name in QBC else "volume" if name in ("cockroachdb", "yugabytedb")
+        from lfc_routing.routing import SMALL_MAX_BYTES
+        for name in engines.ENGINES:   # a big table: QBC where the query-based connector reads the engine, else jdbc
+            got = snapshot_method("t", SMALL_MAX_BYTES + 1, Policy(shared_log="`c`.`s`.`cdc_log`", engine=name))
+            self.assertEqual(got, "qbc" if name in QBC else "volume" if name == "yugabytedb"
                              else "jdbc", name)
 
     def test_rounds_refuse_what_they_dont_take_before_starting(self):
@@ -78,8 +79,9 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl"), "jdbc")
         with self.assertRaisesRegex(ValueError, "change-source-package"):
             engines.snapshot_method("db2")
-        with self.assertRaisesRegex(ValueError, "volume"):   # CockroachDB's default: the export, vm's
-            engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl")
+        self.assertEqual(engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl"), "qbc")   # as PostgreSQL
+        with self.assertRaisesRegex(ValueError, "volume"):
+            engines.snapshot_method("cockroachdb", "/Volumes/c/s/v/pkg.whl", "files")
         self.assertEqual(engines.snapshot_method("db2", "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")   # --snap
         for name in ("postgres", "mysql", "sqlserver", "oracle"):   # jdbc beside their default, qbc
             self.assertEqual(engines.snapshot_method(name, "/Volumes/c/s/v/pkg.whl", "jdbc"), "jdbc")
@@ -112,13 +114,13 @@ class SnapshotRouteTest(unittest.TestCase):
         self.assertIn("0 to 1", snaps.observe_refused(2, 2))   # every round observed: the plan never checked
         self.assertTrue(snaps.observe_refused(-1, 2))
 
-    def test_stream_checks_its_connection_takes_the_method(self):
-        from zerobus_debezium import stream
+    def test_run_in_ws_checks_its_connection_takes_the_method(self):
+        from zerobus_debezium import run_in_ws
         jdbc_c, pg_c = {"name": "j", "connection_type": "JDBC"}, {"name": "p", "connection_type": "POSTGRESQL"}
-        self.assertEqual(stream.connection_refused(jdbc_c, "jdbc", "postgres"), "")
-        self.assertEqual(stream.connection_refused(pg_c, "qbc", "postgres"), "")
-        self.assertIn("POSTGRESQL type, and --snap jdbc reads through a JDBC one", stream.connection_refused(pg_c, "jdbc", "postgres"))
-        self.assertIn("a POSTGRESQL one", stream.connection_refused(jdbc_c, "qbc", "postgres"))
+        self.assertEqual(run_in_ws.connection_refused(jdbc_c, "jdbc", "postgres"), "")
+        self.assertEqual(run_in_ws.connection_refused(pg_c, "qbc", "postgres"), "")
+        self.assertIn("POSTGRESQL type, and --snap jdbc reads through a JDBC one", run_in_ws.connection_refused(pg_c, "jdbc", "postgres"))
+        self.assertIn("a POSTGRESQL one", run_in_ws.connection_refused(jdbc_c, "qbc", "postgres"))
 
     def test_names_per_method(self):
         from lfc_change_source import SNAPSHOTS

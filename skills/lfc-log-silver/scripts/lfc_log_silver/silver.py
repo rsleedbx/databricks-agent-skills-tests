@@ -52,7 +52,7 @@ class Table:
     snapshot_table: str | None = None
     position: object = None              # that snapshot's position (a Position; None: before every change)
     group: str = ""                      # shared: its group (routing.Route.group)
-    history: bool = False                # every version kept too, in <name>_history (history.py)
+    history: bool = False                # every version kept too, in <name>__history (history.SUFFIX)
     # the snapshot table's columns, lower case (aligned()): a column it lacks (added since) reads as the column's
     # default, else NULL. (): read as it is
     snapshot_columns: tuple = ()
@@ -741,11 +741,12 @@ def auto_cdc_refresh(old: list, new: list) -> list:
 DRIFT = "schema_drift"
 
 
-def record_drift(session, tables: dict, schema: str, to, threads: int = 16) -> dict:
+def record_drift(session, tables: dict, schema: str, to, threads: int = 16, source_columns: dict | None = None) -> dict:
     """Each table's drift (a change source with cast TRY_CAST: lfc_change_source CdcLog.drift_sql) after its kept
     position up to `to`, into <schema>.schema_drift: one row a table, source, kind and column, with the last position
-    and a sample. What an evolution resolves (a table's new schema, then its rebuild). {name: (rows, seconds)}."""
-    stmts = drift_statements(session, tables, schema, to)
+    and a sample. What an evolution resolves (a table's new schema, then its rebuild). source_columns: drift_statements'.
+    {name: (rows, seconds)}."""
+    stmts = drift_statements(session, tables, schema, to, source_columns=source_columns)
     if not stmts:
         return {}
     ensure_drift(session, schema)
@@ -758,8 +759,13 @@ def ensure_drift(session, schema: str) -> None:
                 "columns don''t, one row a table, source, kind and column'").collect()
 
 
-def drift_statements(session, tables: dict, schema: str, to, kept: dict | None = None) -> dict:
-    """record_drift()'s MERGEs, {name: SQL}, not run (kept: positions() read already); {} with no TRY_CAST table."""
+def drift_statements(session, tables: dict, schema: str, to, kept: dict | None = None,
+                     source_columns: dict | None = None) -> dict:
+    """record_drift()'s MERGEs, {name: SQL}, not run (kept: positions() read already); {} with no TRY_CAST table.
+    source_columns: {table: the source's columns now} (its schema read through the connection): a column the table
+    has and the source doesn't is recorded missing, as the source's schema says. Not from the events: a connector can
+    keep a dropped column in every event as null (Debezium's CockroachDB connector, 2026-12-15), which reads the same
+    as a column set to null."""
     from lfc_change_source.contract import Position
     mine = {n: t for n, t in tables.items() if getattr(t.src, "cast", "CAST") == "TRY_CAST"}
     if not mine:
@@ -771,13 +777,20 @@ def drift_statements(session, tables: dict, schema: str, to, kept: dict | None =
         after = Position(kind, pos) if pos is not None else None
         found = (f"SELECT {_lit(n)} AS tbl, {_lit(t.src.name)} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
                  f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY kind, col")
+        have = {c.lower() for c in (source_columns or {}).get(n, ())}
+        gone = [c for c in t.src.columns if have and c.lower() not in have and c not in t.src.keys]
+        if gone:   # the source's schema: dropped there (an event's null can't say so)
+            found = f"SELECT * FROM ({found}) WHERE NOT (kind = 'missing' AND col IN ({', '.join(_lit(c) for c in gone)}))" \
+                    + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name)}, 'missing', {_lit(c)}, {_lit(str(to.value))}, "
+                              f"{_lit('not in the source schema')} " for c in gone)
         return (f"MERGE INTO {schema}.{DRIFT} d USING ({found}) f ON d.tbl = f.tbl AND d._source = f._source AND "
                 "d.kind = f.kind AND d.col = f.col WHEN MATCHED THEN UPDATE SET d._seq = f._seq, d.sample = f.sample "
                 "WHEN NOT MATCHED THEN INSERT *")
     return {n: stmt(n, t) for n, t in mine.items()}
 
 
-def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False) -> dict:
+def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False,
+        source_columns: dict | None = None) -> dict:
     """One round for every table by its method: shared groups built (with their views) on the first round, one MERGE
     a group after it; views created on the first round (and again after a schema change); merged tables built on the
     first round, merged after it (only_changed: only those with events past their position; rebuilt from the log
@@ -791,7 +804,7 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     mine = {n: t for n, t in tables.items() if t.method != "auto_cdc"}
     # every table's drift, AUTO CDC's too (its pipeline applies it, this records it): an AUTO CDC table keeps no
     # position here, so its drift is read from the log's start each round (the MERGE leaves what it has as it was)
-    drift = drift_statements(session, tables, schema, to, kept)   # kept positions: before this round's
+    drift = drift_statements(session, tables, schema, to, kept, source_columns)   # kept positions: before this round's
     if drift and DRIFT not in objs:
         ensure_drift(session, schema)
     # drift reads from its table's kept position (none of its own), so it runs before that position is saved: a

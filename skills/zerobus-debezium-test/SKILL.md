@@ -10,6 +10,16 @@ parent: lfc-source-cloud-vm
 
 This isn't Lakeflow Connect. It's for sources Lakeflow Connect doesn't cover, or for teams that want the change log itself as an append-only bronze table.
 
+## The routes: Debezium outside or inside the workspace
+
+For a database of yours, two routes run the same workspace steps (config, change log, snapshot by size, silver rounds,
+the dashboard with its config pages) and differ only in where Debezium Server runs: `python -m
+zerobus_debezium.run_in_vm` (a container on a host of yours) or `python -m zerobus_debezium.run_in_ws` (a notebook in
+the workspace, serverless or `--node-type`). Each keeps what it made until `--cleanup`. The workspace's side, with
+throughput measured on both: [references/workspace.md](references/workspace.md). A source's side:
+[references/source-cockroachdb.md](references/source-cockroachdb.md). `zerobus_debezium.vm` stays the test harness
+(it makes its own source and workload).
+
 ## What it creates, and removes at the end
 
 The Databricks objects and VM containers a run creates, with their names, and what removes each one: [references/resources.md](references/resources.md).
@@ -127,7 +137,7 @@ The Debezium settings that matter, the event size each setting saved, and the co
 
 ## Links to inspect
 
-After silver, the run prints "Components created:" and a text diagram of the model, the source and its capture, the producer, Zerobus and bronze (**lfc-pipeline-diagram**), and saves it with the Mermaid as `diagram.md` in its work folder; `--no-diagram` skips it. With `--dashboard` (`vm`, and in a workspace `run` and `stream`), the first silver round deploys lfc-log-silver's FlowThrough dashboard on each silver schema, over the run's change log, and prints its link. With `--observe n` (`vm`: 1 or 2, with `--rounds 3` or `5` and no `--plan`, since round 3's history checks, the move and the app's digests need the pinned plan; `run`, `stream`: any), the first n silver rounds are lfc-log-silver's `flowthrough.observe`: each keyed table is a view over its snapshot and the log, its proposed route recorded, and round n+1 pins the plan. A keyless table has no silver while observed, so its checks (and `vm`'s gold, which may read it) say so instead of claiming.
+After silver, the run prints "Components created:" and a text diagram of the model, the source and its capture, the producer, Zerobus and bronze (**lfc-pipeline-diagram**), and saves it with the Mermaid as `diagram.md` in its work folder; `--no-diagram` skips it. With `--dashboard` (`vm`, and in a workspace `run` and `run_in_ws`), the first silver round deploys lfc-log-silver's FlowThrough dashboard on each silver schema, over the run's change log, and prints its link. With `--observe n` (`vm`: 1 or 2, with `--rounds 3` or `5` and no `--plan`, since round 3's history checks, the move and the app's digests need the pinned plan; `run`, `run_in_ws`: any), the first n silver rounds are lfc-log-silver's `flowthrough.observe`: each keyed table is a view over its snapshot and the log, its proposed route recorded, and round n+1 pins the plan. A keyless table has no silver while observed, so its checks (and `vm`'s gold, which may read it) say so instead of claiming.
 
 Every Databricks object a run creates gets a clickable link, printed as `LINK <what>: <url>` when it's created: the schema, the change log, the service principal, the snapshot volume, the UC connection, the pipeline and its source folder, and the silver and gold tables. The result file lists them under "Created in Databricks". The run removes them when it ends, so to inspect them, run with `--keep`; the links are printed again at the end, and `zerobus_debezium.sweep` removes the run later. On a VM, `zerobus_debezium.run_all` also writes **lfc-source-cloud-vm**'s `cloud-links.sh` links (the VM, its network rules, its disks) into `summary.md`.
 

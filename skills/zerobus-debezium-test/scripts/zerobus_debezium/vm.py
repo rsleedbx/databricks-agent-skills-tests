@@ -135,16 +135,18 @@ from lfc_change_source import debezium, pipeline, tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
 
+from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
+    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MSSQL_PRECISION, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
     app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
-    snaps, source)
+    remote_schema, run_in_vm, snaps, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -164,15 +166,6 @@ UPPER = ("oracle", "db2")   # the engines that keep a model's unquoted names in 
 LOGIN = {"postgres": ("postgres", 5432), "informix": ("informix", 9088), "sqlserver": ("sa", 1433),
          "oracle": ("c##dbzuser", 1521),   # Oracle's: LogMiner's common user, which reads every source
          "db2": ("db2inst1", 50000), "yugabytedb": ("yugabyte", 5433)}
-CONN_TYPE = {"mysql": "MYSQL", "sqlserver": "SQLSERVER", "oracle": "ORACLE"}   # the UC connection's type, else POSTGRESQL
-# the schema query's filter and data_type per engine: CockroachDB's hidden rowid; SQL Server's CDC table in dbo, and
-# its type names as PostgreSQL's (FETCH's CASE)
-HIDDEN = {"cockroachdb": " AND c.is_hidden = 'NO'", "sqlserver": " AND c.table_name <> 'systranschemas'"}
-DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal' THEN 'numeric' WHEN 'bit' THEN "
-                      "'boolean' WHEN 'float' THEN 'double precision' WHEN 'datetime2' THEN "
-                      "'timestamp without time zone' WHEN 'datetime' THEN 'timestamp without time zone' WHEN "
-                      "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
-                      "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
 # the engines whose snapshot is export.py's CSV files only (no UC connection reads them: no remote_query)
 EXPORT_CSV = ("informix", "db2")
 # --snap files by export.py's CSV once Debezium streams, before round 1 (Informix's T 0: every change replays over it)
@@ -189,84 +182,6 @@ TYPES = {"integer": "INT", "long": "BIGINT", "float": "FLOAT", "double": "DOUBLE
          "timestamp": "TIMESTAMP_NTZ", "timestamptz": "TIMESTAMP", "binary": "BINARY", "char": "STRING",
          "time": "STRING", "timetz": "STRING"}   # a time: HH:mm:ss.SSSSSS text (the SQL warehouse has no TIME type)
 TIMES = ("time", "timetz")   # decoded from Debezium's microseconds of the day (debezium.decode), kept as text
-# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale); anything else STRING), as the
-# schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
-PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boolean": "BOOLEAN", "double precision": "DOUBLE",
-            "real": "FLOAT", "date": "DATE", "timestamp without time zone": "TIMESTAMP_NTZ",
-            "timestamp with time zone": "TIMESTAMP", "time without time zone": "TIME", "time with time zone": "TIMETZ",
-            "character": "CHAR"}
-# a column default kept only when it's a literal (quoted, or a number), its cast cut off
-LITERAL_DEFAULT = (r"^-?[0-9.]+(:::?[A-Za-z ]+)?$", r":::?[A-Za-z ]+$")
-# a source's columns from its information_schema: table, ordinal, column, data_type, precision, scale, 1 in the key,
-# default (run through the UC connection, or on the host with SCHEMA_VIA=volume)
-FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, c.numeric_precision,
-              c.numeric_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, c.column_default
-       FROM information_schema.columns c
-       LEFT JOIN information_schema.table_constraints tc
-         ON tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
-       LEFT JOIN information_schema.key_column_usage k
-         ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
-        AND k.column_name = c.column_name
-       WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}"""
-# a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
-FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_type "
-         + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
-         + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END, in_pk,"
-         + f"\n       COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
-         + f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')"
-         + "\n     FROM remote_query('{conn}', database => '{db}', query => \"\n       " + FETCH_INNER
-         + "\")\n     ORDER BY 1, 2")
-# SQL Server's DATETIME, DATETIME2 and TIME digits of fraction (information_schema has them, the type names don't):
-# Debezium sends 0 to 3 as milliseconds, 4 to 6 as microseconds, 7 as nanoseconds
-FETCH_MSSQL_PRECISION = """SELECT table_name, column_name, datetime_precision FROM remote_query('{conn}', database => '{db}',
-       query => "SELECT table_name AS table_name, column_name AS column_name, datetime_precision AS datetime_precision
-       FROM information_schema.columns WHERE table_schema = '{schema}' AND data_type IN ('datetime', 'datetime2', 'time')")"""
-FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
-       CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'int' THEN 'INT' WHEN 'mediumint' THEN 'INT'
-         WHEN 'smallint' THEN 'SMALLINT' WHEN 'tinyint' THEN IF(column_type = 'tinyint(1)', 'BOOLEAN', 'SMALLINT')
-         WHEN 'decimal' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')')
-         WHEN 'double' THEN 'DOUBLE' WHEN 'float' THEN 'FLOAT' WHEN 'date' THEN 'DATE'
-         WHEN 'datetime' THEN 'TIMESTAMP_NTZ' WHEN 'timestamp' THEN 'TIMESTAMP' WHEN 'time' THEN 'TIME'
-         WHEN 'char' THEN 'CHAR' WHEN 'binary' THEN 'BINARY' WHEN 'varbinary' THEN 'BINARY' WHEN 'blob' THEN 'BINARY'
-         ELSE 'STRING' END, in_pk, COALESCE(dflt, ''), IF(data_type = 'datetime', datetime_precision, NULL)
-     FROM remote_query('{conn}', database => '{db}', query => "
-       SELECT table_name AS table_name, ordinal_position AS ordinal_position, column_name AS column_name,
-              data_type AS data_type, column_type AS column_type, numeric_precision AS numeric_precision,
-              numeric_scale AS numeric_scale, datetime_precision AS datetime_precision,
-              IF(column_key = 'PRI', 1, 0) AS in_pk,
-              CASE WHEN column_default IS NULL OR extra LIKE '%DEFAULT_GENERATED%' THEN NULL
-                   WHEN data_type IN ('bigint', 'int', 'mediumint', 'smallint', 'tinyint', 'decimal', 'double', 'float')
-                   THEN column_default ELSE CONCAT(CHAR(39), REPLACE(column_default, CHAR(39), CONCAT(CHAR(39),
-                   CHAR(39))), CHAR(39)) END AS dflt
-       FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name <> 'audit'")
-     ORDER BY 1, 2"""
-# Oracle's, through an ORACLE connection on the PDB: the same columns from all_tab_columns (an INT is NUMBER with no
-# precision; DATE, TIMESTAMP(0) and TIME aren't told apart from a timestamp here). Its numbers arrive as
-# DECIMAL(38,10), so each is cast to INT before it becomes text. Last, a DATE's or TIMESTAMP's digits of fraction as
-# Debezium sends it: a DATE as epoch milliseconds (3), a TIMESTAMP(p) by p (data_scale)
-ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
-       CASE WHEN data_type = 'NUMBER' AND data_precision IS NULL AND data_scale = 0 THEN 'BIGINT'
-         WHEN data_type = 'NUMBER' AND data_precision IS NULL THEN 'DECIMAL(38,10)'
-         WHEN data_type = 'NUMBER' AND data_scale = 0 AND data_precision <= 9 THEN 'INT'
-         WHEN data_type = 'NUMBER' AND data_scale = 0 AND data_precision <= 18 THEN 'BIGINT'
-         WHEN data_type = 'NUMBER'
-           THEN CONCAT('DECIMAL(', CAST(data_precision AS INT), ',', CAST(data_scale AS INT), ')')
-         WHEN data_type IN ('FLOAT', 'BINARY_DOUBLE') THEN 'DOUBLE' WHEN data_type = 'BINARY_FLOAT' THEN 'FLOAT'
-         WHEN data_type LIKE 'TIMESTAMP%WITH%' THEN 'TIMESTAMP'
-         WHEN data_type = 'DATE' OR data_type LIKE 'TIMESTAMP%' THEN 'TIMESTAMP_NTZ'
-         WHEN data_type IN ('RAW', 'BLOB') THEN 'BINARY' ELSE 'STRING' END, CAST(in_pk AS INT), '',
-       CASE WHEN data_type = 'DATE' THEN 3 WHEN data_type LIKE 'TIMESTAMP%' THEN CAST(data_scale AS INT) END
-     FROM remote_query('{conn}', service_name => '{pdb}', query => "
-       SELECT c.table_name, c.column_id AS ordinal_position, c.column_name, c.data_type, c.data_precision,
-              c.data_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk
-       FROM all_tab_columns c
-       LEFT JOIN (SELECT cc.table_name, cc.column_name FROM all_constraints p JOIN all_cons_columns cc
-                    ON cc.owner = p.owner AND cc.constraint_name = p.constraint_name
-                  WHERE p.owner = '{schema}' AND p.constraint_type = 'P') k
-         ON k.table_name = c.table_name AND k.column_name = c.column_name
-       WHERE c.owner = '{schema}' AND SUBSTR(c.table_name, 1, 4) <> 'LFC_'
-         AND c.table_name IN (SELECT table_name FROM all_tables WHERE owner = '{schema}')")
-     ORDER BY 1, 2"""
 REFRESH_SQL = """SELECT CONCAT(details:planning_information:incrementalization_status::STRING, ' ', CONCAT_WS(',',
     TRANSFORM(FILTER(FROM_JSON(details:planning_information:technique_information::STRING,
     'ARRAY<STRUCT<maintenance_type STRING, is_chosen BOOLEAN>>'), x -> x.is_chosen), x -> x.maintenance_type)))
@@ -548,7 +463,7 @@ def make_source(v: Vm) -> None:
     v.claim("model-fill", True, f"{s.model} at SF {s.sf} (shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}), "
                                 f"{s.nsrc} database(s): {'; '.join(filled)}")
     v.nodedup = next((t for t in v.tables if t.upper() == v.nodedup.upper()), v.nodedup)   # as the source names it
-    v.hs = "__history" if any(f"{t.lower()}_history" in {x.lower() for x in v.tables} for t in v.tables) else "_history"
+    v.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them
 
 
 # --- the snapshot as of T: EXPORT INTO PARQUET, AS OF SYSTEM TIME, copied off the VM ----------------------------------
@@ -576,7 +491,11 @@ def export_snapshot(v: Vm) -> None:
         make_store(v)
     for db in v.dbs:
         v.use(db.i)
-        cols = v.src(f"""SELECT table_name, string_agg(CASE WHEN data_type = 'numeric' THEN quote_ident(column_name)
+        # numeric and time as text: Parquet's DECIMAL can't take an unbounded NUMERIC, and a TIME comes as Parquet's
+        # INT64 TIME(MICROS), which read_files refuses (PARQUET_TYPE_ILLEGAL; TPC-DI, 2026-12-15); the snapshot reader
+        # decodes HH:MM:SS text (debezium.decode)
+        cols = v.src(f"""SELECT table_name, string_agg(CASE WHEN data_type IN ('numeric', 'time without time zone',
+            'time with time zone') THEN quote_ident(column_name)
             || '::STRING AS ' || quote_ident(column_name) ELSE quote_ident(column_name) END, ', '
             ORDER BY ordinal_position) FROM {db.database}.information_schema.columns
             WHERE table_schema = 'public' AND table_name <> 'audit' AND is_hidden = 'NO' GROUP BY table_name;""")
@@ -770,16 +689,12 @@ def start_producers(v: Vm, client_id: str) -> None:
         pk = "" if one else f"-s{k}"   # server k, its tables
         name = n.producer(db.i, None if one else k)
         tables, props = source_props(v, db, part, pk)
-        props.update(engines.sink_properties(destination.endpoint(v.api), v.api.host, client_id, "@ZB_SECRET@",
-                                             f"{s.catalog}.{n.schema}.cdc_log", max_record_bytes=10000000))
+        props.update(run_in_vm.zerobus_sink(v.api, client_id, f"{s.catalog}.{n.schema}.cdc_log"))
         text = engines.render(props) + "".join(x + "\n" for x in s.dbz_extra.splitlines() if x.strip())
-        tpl = f"{v.rd}/src{db.i}{pk}.template.properties"
-        v.go(f"umask 077; cat > {tpl}", text)
-        spec = Spec(name, f"{s.catalog}.{n.schema}.cdc_log", tuple(tables.split(",")))
-        d = DebeziumServer(spec,
-                           v.go, v.rd, tpl, s.dbz_image, n.network, podman=v.P, wait_s=s.dbz_start_wait,
-                           folder=f"{v.rd}/src{db.i}{pk}", seq=e.seq,
-                           ready="POLLING_TASKS" if s.engine == "cockroachdb" else None, secrets=secrets_of(v))
+        d = run_in_vm.host_producer(v.go, v.rd, f"{v.rd}/src{db.i}{pk}.template.properties", text, name,
+                                    f"{s.catalog}.{n.schema}.cdc_log", tables.split(","), s.dbz_image, n.network, v.P,
+                                    f"{v.rd}/src{db.i}{pk}", e.seq, run_in_vm.READY.get(s.engine), secrets_of(v),
+                                    wait_s=s.dbz_start_wait)
         v.producers.append(name)   # before its start: a start that fails leaves a container for cleanup
         try:
             d.start()
@@ -1490,12 +1405,27 @@ def union_views(v: Vm) -> None:
         names = ", ".join(f"`{c}`" for c, _ in cs)
         when = (", __START_AT.v AS __START_AT, __END_AT.v AS __END_AT" if piped(v, t)   # AUTO CDC's: (v, o)
                 else ", __START_AT, __END_AT")   # as MERGE's history has them: the position
-        hist = [(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed and t not in observed else []
+        hist = [(f"{t}{v.hs}", f"{t}{HIST_SUFFIX}", when)] if t in keyed and t not in observed else []
         for name, frm, more in [(t, t, "")] + hist:
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]
             v.wh.sql(f"CREATE OR REPLACE VIEW {v.T}.`{name}` AS {' UNION ALL '.join(parts)}")
     v.view_cols = None if observed else cols   # observed: made again, whole, once pinned
+
+
+def source_columns(v: Vm, db) -> dict | None:
+    """{table: source db's columns now}, through the run's UC connection (remote_schema), for the drift its schema
+    shows (a dropped column the connector still sends as null); None without a connection (--schema-via volume) or
+    when it can't be read (observed)."""
+    if not getattr(v, "conn", None):
+        return None
+    try:
+        got = remote_schema.columns(v.wh, v.s.engine, v.conn, PDB if v.s.engine == "oracle" else db.database,
+                                    db.schema, pdb=PDB if v.s.engine == "oracle" else "")
+        return {t: [c["name"] for c in cs] for t, cs in got.items()}
+    except (RuntimeError, OSError) as x:
+        v.observe("source-columns", f"source {db.i}'s columns not read through {v.conn}: {str(x)[:200]}")
+        return None
 
 
 @tracing.traced("silver")
@@ -1514,15 +1444,16 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         feed_moved(v, tos)
         for db in v.dbs:
             every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
+            cols = source_columns(v, db)   # once a source a round: a drop its schema shows
 
-            def part(k, names, db=db, every=every, to=to, first=first):   # a shard's step (one, without SPLIT)
+            def part(k, names, db=db, every=every, to=to, first=first, cols=cols):   # a shard's step (one, without SPLIT)
                 sch, srcs = silver_of(v, db.i, names[0]), {t: every[t] for t in names}
                 if first:
                     v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i}"
                              f"{'' if len(silver_parts(v)) == 1 else f', shard {k}'} (lfc_log_silver; "
                              f"zerobus_debezium.vm run {v.n.epoch})'")
                 ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
-                                       observe_rounds=v.s.observe)
+                                       observe_rounds=v.s.observe, source_columns=cols)
                 if "observing" in ran:   # decided a schema: another (pinned, or keyless only) takes its route
                     v.observed |= set(srcs)
                     v.left_out |= set(ran["left_out"])
@@ -2007,6 +1938,25 @@ def audit_redo(v: Vm, t: str) -> None:
         v.observe(f"audit-triggers-{t}", f"the audit triggers of {t} couldn't be made again: {str(x)[:200]}")
 
 
+def schema_jobs_done(v: Vm, n: int, timeout_s: int = 900) -> None:
+    """CockroachDB runs an ALTER as a schema-change job in the background: until it ends, the changefeed still sends a
+    dropped column (2026-12-15: TPC-B, TPC-DS and TPC-E's round 5, the drop not in schema_drift yet) and backfills the
+    rows late. Round n's DDL waits for its jobs before the round's changes and checks (observed: how long)."""
+    if v.s.engine != "cockroachdb":
+        return
+    t0 = time.time()
+    left = "?"
+    while time.time() - t0 < timeout_s:
+        out = v.src("SELECT count(*) FROM [SHOW JOBS] WHERE job_type IN ('SCHEMA CHANGE', 'NEW SCHEMA CHANGE') "
+                    "AND status NOT IN ('succeeded', 'failed', 'canceled', 'revert-failed');")
+        left = (out.strip().splitlines() or ["", "?"])[-1].strip()
+        if left == "0":
+            break
+        time.sleep(5)
+    v.observe(f"schema-change-jobs-{n}", f"CockroachDB's schema-change jobs for round {n}'s ALTERs: "
+                                       f"{'done' if left == '0' else f'{left} still running'} after {int(time.time() - t0)} s")
+
+
 def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
     args = ["alter", str(n), "--part", part, "--state", v.file(f"state-{v.i}.tsv")]
     args += ["--manifest", v.file(man)] if man else []
@@ -2020,6 +1970,7 @@ def round4(v: Vm) -> None:
     v.use(1)
     try:
         v.src(alter(v, 4, "ddl", "a4.json"))
+        schema_jobs_done(v, 4)
     except (RuntimeError, OSError) as x:
         v.observe("schema-add-ddl", f"the ALTER failed on CockroachDB: {str(x)[:200]}")
     with open(v.file("a4.json")) as f:
@@ -2063,6 +2014,7 @@ def round5(v: Vm) -> None:
         v.src(alter(v, 5, "ddl", "a5.json"))
     except (RuntimeError, OSError) as x:
         v.observe("schema-change-ddl", f"the ALTERs failed on CockroachDB: {str(x)[:200]}")
+    schema_jobs_done(v, 5)
     with open(v.file("a5.json")) as f:
         a5 = json.load(f)
     t, x5, p5 = a5["table"], a5.get("drop") or "", a5["probe"]

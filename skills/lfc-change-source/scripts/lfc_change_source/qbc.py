@@ -41,8 +41,9 @@ def spec(name: str, connection: str, catalog: str, schema: str, source_catalog: 
                                      "objects": [obj(t, k) for t, k in sorted(tables.items())]}}
 
 
-# the engines Lakeflow Connect's query-based ingestion reads (lfc_source_contract.federation's connection types)
-ENGINES = ("sqlserver", "mysql", "oracle", "postgres")
+# the engines Lakeflow Connect's query-based ingestion reads (lfc_source_contract.federation's connection types);
+# CockroachDB as PostgreSQL, through a POSTGRESQL connection
+ENGINES = ("sqlserver", "mysql", "oracle", "postgres", "cockroachdb")
 
 
 def source_names(engine: str, database: str | None, schema: str, table: str) -> dict:

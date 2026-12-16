@@ -13,7 +13,7 @@ workspace. The source holds [TPC-H](../../tpc-models.md#tpc-h) at SF 0.001 (8 ta
 |---|---|
 | Your side: snapshot, Debezium, Zerobus, the change log | 128 checks passed, none failed (zerobus-debezium-test, its silver equal to the source after each round) |
 | The fan-in bundle: `bundle deploy`, then `bundle run fanin_job` after each round | the view `cdc_log` over your log and the silver pipeline |
-| The fan-in's silver, after each round | all 16 tables (8 tables and their `_history`) equal to the skill's, every round (row count and a hash of every row) |
+| The fan-in's silver, after each round | all 16 tables (8 tables and their `__history`) equal to the skill's, every round (row count and a hash of every row) |
 
 The fan-in's job, all of it, each round (seconds): round 1 174, round 2 139.
 
@@ -43,5 +43,5 @@ databricks bundle run fanin_job -p <cli-profile>      # each run brings silver u
 ```
 
 It creates, in `<catalog>.<fan-in schema>`: a view `cdc_log` over your log, the silver pipeline `<name>-silver` (a
-table per source table, SCD type 1, and `<table>_history`, SCD type 2; `schema_drift` records values that didn't
+table per source table, SCD type 1, and `<table>__history`, SCD type 2; `schema_drift` records values that didn't
 fit), and `_fanin`. Running it again changes nothing it made, and runs one silver update.

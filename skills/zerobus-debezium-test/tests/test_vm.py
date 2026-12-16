@@ -621,7 +621,7 @@ def fake_vm(work, nsrc=1, engine="cockroachdb", args=()):
     v = SimpleNamespace(
         s=parse("--engine", engine, "--silver", "merge", *args), n=names.of("rlee", engine, "shop", 1764400000),
         e=e, seqx=seqx, replay=replay, destp=destp, tables=["customers", "notes"],
-        moved={}, view_cols=None, hs="_history",
+        moved={}, view_cols=None, hs=vm.HIST_SUFFIX,
         log_table="`c`.rlee_crdb_shop_dbz_1764400000.cdc_log", T="`c`.rlee_crdb_shop_dbz_1764400000", wh=wh,
         dbs=[SimpleNamespace(i=i, t_ns=1764400000123456789) for i in range(1, nsrc + 1)],
         file=lambda n: os.path.join(work, n), read=lambda n: open(os.path.join(work, n)).read())
@@ -734,7 +734,7 @@ class Silver(unittest.TestCase):
             v.observed, v.left_out = {"notes"}, {"notes"}   # customers' schema pinned, notes' still observes
             vm.union_views(v)
             self.assertEqual([q.split(" AS ")[0].rsplit(".", 1)[1] for q in seen[1:]],
-                             ["`customers`", "`customers_history`"])
+                             ["`customers`", "`customers__history`"])
             v.observed, v.left_out = set(), set()      # pinned: every view, made again
             vm.union_views(v)
             self.assertEqual(len(seen), 6)
@@ -743,9 +743,9 @@ class Silver(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
             vm.union_views(v)
-            hist = next(q for q in seen if "`customers_history`" in q.split(" AS ")[0])
+            hist = next(q for q in seen if "`customers__history`" in q.split(" AS ")[0])
             self.assertIn("__START_AT, __END_AT, 'crdb2.public' AS _source FROM "
-                          "`c`.`rlee_crdb_shop_dbz_1764400000_silver2`.`customers_history`", hist)
+                          "`c`.`rlee_crdb_shop_dbz_1764400000_silver2`.`customers__history`", hist)
             self.assertEqual(len(seen), 3)   # customers, its history, notes (keyless: no history)
             vm.union_views(v)
             self.assertEqual(len(seen), 3)
@@ -834,7 +834,7 @@ class Pipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, args=("--silver", "pipeline"))
             vm.union_views(v)
-            hist = next(q for q in seen if "`customers_history`" in q.split(" AS ")[0])
+            hist = next(q for q in seen if "`customers__history`" in q.split(" AS ")[0])
             self.assertIn("__START_AT.v AS __START_AT, __END_AT.v AS __END_AT", hist)
         bodies = []
         old = silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update
@@ -1219,19 +1219,19 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(engines.get("cockroachdb").props({"user": "root", "diff": True})[diff], "true")
         self.assertEqual(engines.get("cockroachdb").props({"user": "root"})[diff], "false")
         seen, old = [], vm.each
-        v = SimpleNamespace(s=rq, keyed={"customers"}, hs="_history")
+        v = SimpleNamespace(s=rq, keyed={"customers"}, hs=vm.HIST_SUFFIX)
         vm.each = lambda v, name, *a: seen.append(name)
         try:
             vm.history(v, "customers")
         finally:
             vm.each = old
-        self.assertEqual(seen, ["history-customers_history"])   # claimed, as with an exact snapshot
+        self.assertEqual(seen, ["history-customers__history"])   # claimed, as with an exact snapshot
 
     def test_replay_history_is_observed_with_its_limit_not_claimed(self):
         from types import SimpleNamespace
         seen, old = [], vm.cmp_hist
         v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query",
-                                    "--no-before"), keyed={"customers"}, hs="_history", dbs=[SimpleNamespace(i=1, database="shop1")],
+                                    "--no-before"), keyed={"customers"}, hs=vm.HIST_SUFFIX, dbs=[SimpleNamespace(i=1, database="shop1")],
                             use=lambda i: None, observe=lambda n, t: seen.append(("observe", n, t)),
                             claim=lambda n, ok, t: seen.append(("claim", n, ok)))
         vm.cmp_hist = lambda v, t, ht: (False, "17 16 1")
@@ -1240,7 +1240,7 @@ class ObjectStore(unittest.TestCase):
             vm.history(v, "audit")   # keyless here: no history
         finally:
             vm.cmp_hist = old
-        self.assertEqual([x[:2] for x in seen], [("observe", "history-customers_history")])
+        self.assertEqual([x[:2] for x in seen], [("observe", "history-customers__history")])
         self.assertIn("differs (a replay snapshot", seen[0][2])
         self.assertIn("known limit", seen[0][2])
 

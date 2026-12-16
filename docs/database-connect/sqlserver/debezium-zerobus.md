@@ -43,7 +43,7 @@ databricks bundle run fanin_job -p <cli-profile>      # each run brings silver u
 ```
 
 It creates, in `<catalog>.<fan-in schema>`: a view `cdc_log` over your log, the silver pipeline `<name>-silver`
-(one table per source table, SCD type 1, and `<table>_history`, SCD type 2; `schema_drift` records values that didn't fit), and `_fanin` (what it made). Running it
+(one table per source table, SCD type 1, and `<table>__history`, SCD type 2; `schema_drift` records values that didn't fit), and `_fanin` (what it made). Running it
 again changes nothing it made, and runs one silver update.
 
 From a notebook instead of a bundle: [the bundle's notebook](../../../skills/lfc-fanin/bundle/notebooks/fanin.py)

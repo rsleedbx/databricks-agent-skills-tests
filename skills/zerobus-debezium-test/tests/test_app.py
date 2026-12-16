@@ -176,7 +176,7 @@ class Collector(unittest.TestCase):
                                 os.path.join(w, "before.yaml"), os.path.join(w, "after.yaml"), "--schema",
                                 os.path.join(w, "schema.yaml"), "--json"], capture_output=True, text=True)
             got = sorted(f"{x['action']} {x['target']}" for x in json.loads(p.stdout)["actions"])
-            self.assertEqual(got, ["add c_history", "drop b_history", "rebuild a"])
+            self.assertEqual(got, ["add c__history", "drop b__history", "rebuild a"])
 
 
 if __name__ == "__main__":

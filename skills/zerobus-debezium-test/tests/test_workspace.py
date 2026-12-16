@@ -1,0 +1,188 @@
+"""zerobus_debezium.workspace offline (fake REST, warehouse and snapshot methods): the snapshot's dispatch and its
+tables, the CDC layer's temporal kinds, the producer's settings, and a cleanup that removes the dashboard and keeps
+going past a failure; run_in_ws --cleanup by the producer's names.
+
+    python3 -m unittest skills/zerobus-debezium-test/tests/test_workspace.py
+"""
+import os
+import sys
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from zerobus_debezium import engines, route, run_in_vm, workspace  # noqa: E402
+
+
+class Wh:
+    def __init__(self):
+        self.done = []
+
+    def sql(self, q):
+        self.done.append(q)
+
+
+class FakeQbc:
+    def source_names(self, engine, database, schema, table):
+        return {"catalog": database, "schema": schema, "table": table.upper()}
+
+    def snapshot(self, api, pipeline, conn, catalog, schema, src_catalog, src_schema, tables, full_refresh):
+        self.called = (pipeline, conn, catalog, schema, src_catalog, src_schema, tables, full_refresh)
+        return {"state": "COMPLETED", "pipeline_id": "p1", "seconds": 5}
+
+    def snapshot_table(self, catalog, schema, table):
+        return f"{catalog}.{schema}.{table.lower()}"
+
+
+class FakeJdbc:
+    def snapshot(self, api, conn, tables, catalog, schema, notebook, package):
+        self.called = (conn, tables, notebook, package)
+        return {"state": "COMPLETED", "url": "https://h/jobs/runs/9", "seconds": 7}
+
+    def snapshot_table(self, catalog, schema, table):
+        return f"{catalog}.{schema}.{table.split('.')[-1].lower()}"
+
+
+API = types.SimpleNamespace(host="https://h")
+
+
+class Snapshot(unittest.TestCase):
+    def test_qbc_one_pipeline_for_every_table(self):
+        q, wh = FakeQbc(), Wh()
+        with mock.patch.dict(workspace.SNAPSHOTS, {"qbc": q}):
+            got = workspace.snapshot(API, wh, "postgres", "qbc", "conn", "c", "s_snap", "dbz-pg-x-snapshot",
+                                     {"a": ("db", "public", "a"), "b": ("db", "public", "b")}, {"a": ["id"]})
+        self.assertEqual(q.called, ("dbz-pg-x-snapshot", "conn", "c", "s_snap", "db", "public", {"A": ["id"], "B": []}, True))
+        self.assertEqual(got["tables"], {"a": "c.s_snap.a", "b": "c.s_snap.b"})
+        self.assertEqual((got["how"], got["state"], got["link"]), ("qbc", "COMPLETED", "https://h/pipelines/p1"))
+        self.assertIn("CREATE SCHEMA IF NOT EXISTS", wh.done[0])
+
+    def test_jdbc_one_job(self):
+        j = FakeJdbc()
+        with mock.patch.dict(workspace.SNAPSHOTS, {"jdbc": j}):
+            got = workspace.snapshot(API, Wh(), "db2", "jdbc", "conn-jdbc", "c", "s_snap_jdbc", "unused",
+                                     {"customers": ("LFCDB", "DBZ", "CUSTOMERS")}, {}, "/Users/me/jdbc_snapshot", "pkg")
+        self.assertEqual(j.called, ("conn-jdbc", ["DBZ.CUSTOMERS"], "/Users/me/jdbc_snapshot", "pkg"))
+        self.assertEqual((got["tables"], got["link"]), ({"customers": "c.s_snap_jdbc.customers"}, "https://h/jobs/runs/9"))
+
+    def test_another_method_is_refused(self):
+        with self.assertRaises(ValueError):
+            workspace.snapshot(API, Wh(), "postgres", "files", "c", "c", "s", "p", {"a": ("d", "s", "a")}, {})
+
+
+class Layers(unittest.TestCase):
+    def test_a_temporal_column_gets_its_kind_and_precision(self):
+        src = workspace.cdc_source(engines.get("postgres"), "`c`.`s`.`cdc_log`", "dbz_pg", "t", "dbz_pg.public.t", ["id"],
+                                   {"id": "INT", "at": "TIMESTAMP", "d": "DATE"}, {"at": 3})
+        self.assertEqual(src.kinds, {"at": "timestamptz", "d": "date"})   # debezium.kind_of
+        self.assertEqual(src.precision, {"at": 3, "d": 6})
+
+    def test_producer_settings_name_no_secret_and_leave_out_what_is_not_given(self):
+        p = workspace.producer_params("postgres", "pkg", "c", "s", "v", {"host": "h", "port": 5432, "user": "u"}, "db",
+                                      "scope", "x-dbz-password", "app-id", "dbz_x", "dbz_pub", 2400)
+        self.assertEqual((p["db_port"], p["max_runtime_sec"], p["secret_key"]), ("5432", "2400", "x-dbz-password"))
+        self.assertNotIn("tables", p)
+        self.assertNotIn("db_schema", p)
+        self.assertEqual(workspace.producer_params("oracle", "pkg", "c", "s", "v", {"host": "h", "port": 1, "user": "u"},
+                                                   "PDB", "sc", "k", "a", "s", "p", 7200, db_schema="", tables="T")["tables"], "T")
+
+
+class Cleanup(unittest.TestCase):
+    def test_dashboard_first_schemas_last_and_a_failure_does_not_stop_the_rest(self):
+        done = []
+        api = types.SimpleNamespace(rm_tree=lambda f: done.append(("folder", f)),
+                                    post=lambda path, body: done.append(("secret", body["key"])))
+        with mock.patch.object(workspace.dashboard, "deployed", lambda api, cat, me: {"s_silver": "d1", "other": "d2"}), \
+                mock.patch.object(workspace, "trash_dashboard", lambda api, d: done.append(("dashboard", d))), \
+                mock.patch.object(workspace.pipeline, "find", lambda api, n: ["p1"]), \
+                mock.patch.object(workspace.pipeline, "delete", lambda api, i: (_ for _ in ()).throw(RuntimeError("gone"))), \
+                mock.patch.object(workspace.uc, "delete_schema", lambda api, n: done.append(("schema", n))):
+            failed = workspace.cleanup(api, "c", "me", ["s_silver", "s_snap"], pipelines=["x-snapshot"],
+                                       folders=["/Volumes/c/s/v/x"], secrets=[("scope", "x-dbz-password")])
+        self.assertEqual(done, [("dashboard", "d1"), ("folder", "/Volumes/c/s/v/x"), ("secret", "x-dbz-password"),
+                                ("schema", "c.s_silver"), ("schema", "c.s_snap")])   # only this producer's dashboard
+        self.assertEqual(len(failed), 1)
+        self.assertIn("pipeline x-snapshot", failed[0])
+
+    def test_what_is_gone_already_is_not_a_failure(self):   # a cleanup run twice, or after a run that stopped early
+        api = types.SimpleNamespace(rm_tree=lambda f: None, post=lambda path, body: (_ for _ in ()).throw(
+            RuntimeError("Secret x does not exist in scope s!")))
+        with mock.patch.object(workspace.dashboard, "deployed", lambda api, cat, me: {}), \
+                mock.patch.object(workspace.uc, "delete_schema", lambda api, n: (_ for _ in ()).throw(
+                    RuntimeError("Schema 'c.s' does not exist."))):
+            self.assertEqual(workspace.cleanup(api, "c", "me", ["s"], secrets=[("s", "x")]), [])
+
+    def test_route_cleanup_finds_the_producer_by_its_names(self):
+        got = {}
+        api = types.SimpleNamespace(me=lambda: {"userName": "me@x"})
+        a = types.SimpleNamespace(engine="postgres", slot_name="pg-a", schema="s", volume="debezium", cleanup=True,
+                                  observe=0, rounds=2, change_source_package=None, snap=None, profile="p", catalog="c")
+        with mock.patch.object(route.Rest, "connect", lambda p: api), \
+                mock.patch.object(route, "target_catalog", lambda api, c: c), \
+                mock.patch.object(workspace, "cleanup", lambda *x, **k: got.update(args=x, kw=k) or []):
+            r = route.Route(a, "dbz", "run_in_ws")
+            self.assertEqual(r.cleanup(folders=[r.names["folder"]], secrets=[("sc", r.names["pw_key"])]), 0)
+        self.assertEqual(got["args"][1:], ("c", "me@x", ["s_silver_dbz_pg_a", "s_snap_dbz_pg_a"]))
+        self.assertEqual(got["kw"], {"pipelines": ["dbz-postgres-pg-a-s-snapshot"],
+                                     "folders": ["/Volumes/c/s/debezium/dbz-postgres-pg-a"],
+                                     "secrets": [("sc", "pg-a-dbz-password")]})
+        with mock.patch.object(route.Rest, "connect", lambda p: api), mock.patch.object(route, "target_catalog", lambda api, c: c):
+            vm = route.Route(a, "dbzvm", "run_in_vm").names   # the other route's producer: its own names
+        self.assertEqual((vm["silver"], vm["name"]), ("s_silver_dbzvm_pg_a", "dbzvm-postgres-pg-a"))
+
+    def test_a_source_on_the_host_is_reached_from_its_container(self):
+        a = types.SimpleNamespace(dbz_db_host=None, host=None, slot_host="203.0.113.10", vm_ip="203.0.113.10")
+        self.assertEqual(run_in_vm.host_of(a), "host.containers.internal")
+        self.assertEqual(run_in_vm.host_of(types.SimpleNamespace(**{**vars(a), "vm_ip": "198.51.100.1"})), "203.0.113.10")
+
+
+class CatchUp(unittest.TestCase):
+    def test_a_round_waits_until_the_producer_is_near_its_source(self):
+        lags = iter([(None, None), (635.0, 1.0), (120.0, 2.0), (12.5, 1.0)])
+        with mock.patch.object(route, "lag_s", lambda wh, log, p: next(lags)):
+            ok, why, _ = route.caught_up(None, "log", "p", 60, 900, sleep=lambda s: None)
+        self.assertTrue(ok)
+        self.assertIn("12.5 s behind", why)
+
+    def test_a_quiet_source_is_caught_up_once_the_producer_has_sent_everything(self):   # its last lag stays at the drain
+        with mock.patch.object(route, "lag_s", lambda wh, log, p: (306.0, 45.0)):
+            ok, why, _ = route.caught_up(None, "log", "p", 60, 900, alive=lambda: True, sleep=lambda s: None)
+        self.assertTrue(ok)
+        self.assertIn("the source is quiet", why)
+
+    def test_a_stopped_or_busy_producer_fails_the_claim(self):
+        for idle, alive in ((45.0, False), (2.0, True)):   # stopped, or still sending its backlog
+            with mock.patch.object(route, "lag_s", lambda wh, log, p, i=idle: (306.0, i)), \
+                    mock.patch.object(route.time, "time", side_effect=[0, 0, 1000]):
+                ok, why, waited = route.caught_up(None, "log", "p", 60, 900, alive=lambda a=alive: a, sleep=lambda s: None)
+            self.assertEqual((ok, waited), (False, 1000), (idle, alive))
+
+
+class PipelineEvents(unittest.TestCase):
+    def test_each_flow_s_last_status_and_the_warnings(self):
+        rows = [(1, "INFO", "flow_progress", "c.s.orders", "", "RUNNING"),
+                (2, "WARN", "flow_progress", "c.s.lines", "slow", None),
+                (3, "INFO", "flow_progress", "c.s.orders", "", "COMPLETED")]
+        wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(workspace.pipeline_events(wh, "p1"), {"flows": {"orders": "COMPLETED"},
+                                                                "errors": ["WARN c.s.lines: slow"]})
+
+
+class RemoteSnapshot(unittest.TestCase):
+    def test_each_table_typed_by_its_columns_char_as_string(self):
+        calls = []
+        cols = {"order": [{"name": "o_id", "type": "INT", "pk": True, "default": ""},
+                          {"name": "o_c", "type": "CHAR", "pk": False, "default": ""}]}
+        with mock.patch.object(workspace.remote_schema, "columns", lambda *x, **k: cols), \
+                mock.patch.object(workspace.intake, "remote_query",
+                                  lambda wh, conn, db, src, target, typed, option: calls.append((db, src, target, typed, option)) or {"rows": 3}):
+            got = workspace.snapshot(API, Wh(), "cockroachdb", "remote_query", "conn", "c", "s_snap", "unused",
+                                     {"order": ("tpcc", "public", "order")}, {})
+        self.assertEqual(calls, [("tpcc", '"public"."order"', "`c`.`s_snap`.`order`",
+                                  [{"name": "o_id", "type": "INT"}, {"name": "o_c", "type": "STRING"}], "database")])
+        self.assertEqual((got["how"], got["tables"], got["rows"]), ("remote_query", {"order": "`c`.`s_snap`.`order`"}, {"order": 3}))
+        self.assertEqual(workspace.remote_schema.keys(cols), {"order": ["o_id"]})
+
+if __name__ == "__main__":
+    unittest.main()

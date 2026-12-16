@@ -43,7 +43,7 @@ class RegistryTest(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(snapshot.default(""), "qbc")
         self.assertEqual({e: snapshot.default(e) for e in snapshot.ENGINES},
-                         {"cockroachdb": "volume", "yugabytedb": "volume", "postgres": "qbc", "mysql": "qbc",
+                         {"cockroachdb": "qbc", "yugabytedb": "volume", "postgres": "qbc", "mysql": "qbc",
                           "sqlserver": "qbc", "oracle": "qbc", "db2": "jdbc", "informix": "jdbc"})
 
     def test_small_defaults(self):   # routing's snapshot_small "auto": no job to start where the engine takes it

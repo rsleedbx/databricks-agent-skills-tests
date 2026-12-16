@@ -167,7 +167,7 @@ class Page(unittest.TestCase):
             folder, text = fanin_page.page(d, "pg")
             self.assertEqual(folder, "postgresql")
             self.assertIn("2026-11-25: PostgreSQL 16.15 (docker.io/library/postgres:16)", text)
-            self.assertIn("all 2 tables (1 tables and their `_history`) equal to the skill's, every round", text)
+            self.assertIn("all 2 tables (1 tables and their `__history`) equal to the skill's, every round", text)
             self.assertIn("| 2 | 190 (120) | 185 (118) | 300 |", text)
             self.assertIn("engine --source pg --source-type POSTGRESQL", text)
             self.assertIn("zerobus_debezium.vm", text)   # your side: vm runs PostgreSQL
@@ -354,8 +354,10 @@ class DebeziumSources(unittest.TestCase):
         for st, e in fanin.DBZ_ENGINE.items():   # unset: the engine's default, which it takes
             pol = routing.Policy(shared_log="`c`.`s`.`cdc_log`", engine=e)
             self.assertIn(routing.snapshot_method("t", 0, pol), routing.SNAPSHOT_METHODS, st)
-        with self.assertRaisesRegex(ValueError, "qbc"):   # a method the engine can't take: refused, with why
-            routing.snapshot_method("t", 0, routing.Policy(shared_log="l", engine="db2", snapshot_method="qbc"))
+        with self.assertRaisesRegex(ValueError, "qbc"):   # a method the engine can't take: refused, with why (a big
+            # table: a small one takes the small-table method)
+            routing.snapshot_method("t", routing.SMALL_MAX_BYTES + 1,
+                                    routing.Policy(shared_log="l", engine="db2", snapshot_method="qbc"))
         self.assertEqual(fanin.DBZ_SEQ["YUGABYTEDB"], "ts_ns")
 
     def test_mysql_foreign_keys_from_the_models_file(self):   # vm's: the connection's schema has none

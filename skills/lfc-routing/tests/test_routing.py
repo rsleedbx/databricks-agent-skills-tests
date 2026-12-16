@@ -143,14 +143,18 @@ class SnapshotRegistryTest(unittest.TestCase):
     def test_chosen_method_the_engine_lacks_is_refused(self):
         from lfc_routing import routing
         p = routing.Policy(shared_log="s", engine="db2", snapshot_method="qbc")
-        with self.assertRaises(ValueError) as e:
-            routing.snapshot_method("t", 0, p)
+        with self.assertRaises(ValueError) as e:   # a big table: a small one takes the small method
+            routing.snapshot_method("t", routing.SMALL_MAX_BYTES + 1, p)
         self.assertIn("no query-based connector", str(e.exception))
 
     def test_engine_default(self):
         from lfc_routing import routing
-        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s", engine="cockroachdb")), "volume")
-        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s")), "qbc")
+        big = routing.SMALL_MAX_BYTES + 1   # CockroachDB through a POSTGRESQL connection, as PostgreSQL
+        self.assertEqual(routing.snapshot_method("t", big, routing.Policy(shared_log="s", engine="cockroachdb")), "qbc")
+        self.assertEqual(routing.snapshot_method("t", big, routing.Policy(shared_log="s")), "qbc")
+        # a small table: remote_query by default (no pipeline a table: SDP's limits with many tables)
+        self.assertEqual(routing.snapshot_method("t", 0, routing.Policy(shared_log="s", engine="cockroachdb")),
+                         "remote_query")
 
 
 class OverridesTest(unittest.TestCase):
@@ -158,9 +162,10 @@ class OverridesTest(unittest.TestCase):
         from lfc_routing import routing
         from lfc_routing.routing import SMALL_MAX_BYTES, Policy
         p = Policy(shared_log="l", engine="mysql", snapshot_method="qbc")
-        self.assertEqual(routing.snapshot_method("t", 10, p), "qbc")   # off by default: the run's method
+        self.assertEqual(routing.snapshot_method("t", 10, p), "remote_query")   # auto by default: no job to start
+        p.snapshot_small = ""
+        self.assertEqual(routing.snapshot_method("t", 10, p), "qbc")   # off: the run's method
         p.snapshot_small = "auto"
-        self.assertEqual(routing.snapshot_method("t", 10, p), "remote_query")   # no job to start
         self.assertEqual(routing.snapshot_method("t", SMALL_MAX_BYTES + 1, p), "qbc")   # past the cutoff
         p.snapshot_chosen = {"t": "jdbc"}
         self.assertEqual(routing.snapshot_method("t", 10, p), "jdbc")   # chosen by name wins
