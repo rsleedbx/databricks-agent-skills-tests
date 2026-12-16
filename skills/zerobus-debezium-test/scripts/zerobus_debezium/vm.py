@@ -150,9 +150,7 @@ from zerobus_debezium import (  # noqa: E402
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
-SQLD = {"cockroachdb": "crdb", "postgres": "pg", "informix": "informix", "mysql": "mysql",
-        "sqlserver": "mssql", "oracle": "oracle", "db2": "db2",
-        "yugabytedb": "pg"}   # model-sql.py's dialect
+from zerobus_debezium.model_sql import SQLD  # noqa: E402,F401  (model-sql.py's dialect; vm.SQLD for its callers)
 LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix", "mysql": "MySQL",
          "sqlserver": "SQL Server", "oracle": "Oracle", "db2": "Db2",
          "yugabytedb": "YugabyteDB"}

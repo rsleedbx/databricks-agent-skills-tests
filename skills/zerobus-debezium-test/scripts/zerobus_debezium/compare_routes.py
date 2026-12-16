@@ -35,7 +35,7 @@ from lfc_rest import Rest, target_catalog  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
 from zerobus_debezium import destination, remote_schema, route  # noqa: E402
-from zerobus_debezium.vm import SQLD  # noqa: E402  (model-sql.py's dialect for each engine)
+from zerobus_debezium.model_sql import SQLD  # noqa: E402  (model-sql.py's dialect for each engine)
 
 KIND = {"vm": "dbzvm", "ws": "dbz"}   # each route's producer kind (route.Route)
 RENDER = {"sqlserver": "sqlserver"}   # lfc_medallion.checksum's form a source reads with (else postgres: CockroachDB...)
