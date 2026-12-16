@@ -113,7 +113,8 @@ class Slot:
     def _out(self, words: list[str], stdin: str | None = None) -> str:
         p = self.run(words, stdin)
         if p.returncode:
-            raise RuntimeError(f"slot {words[0]} {self.name}: {p.stderr.strip()[-400:]}")
+            # sqlcmd prints its errors on stdout
+            raise RuntimeError(f"slot {words[0]} {self.name}: {(p.stderr.strip() or p.stdout.strip())[-400:]}")
         return p.stdout
 
     def up(self, engine: str, over_limit: bool = False, src: str = "") -> dict:
