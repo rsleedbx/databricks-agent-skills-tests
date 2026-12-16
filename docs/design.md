@@ -92,6 +92,13 @@ flowchart LR
    a table that moved route is built again. When a table's changed keys reach half its rows, upkeep checkpoints it:
    silver itself is copied as its new snapshot and the log up to that position is trimmed (no source read). A new
    source snapshot is taken only when the old one can't be used (lfc-routing `snapshots.keep_or_take`).
+
+   **One decider.** Each silver round runs a routing round first (lfc-routing `rounds.run_round`: the source's latest
+   introspection, the events its log showed since the last round, the overrides in `routing_decisions`) and carries
+   out that round's `routing_plan` (`routing.from_plan`); it doesn't plan again on its own. A table the plan lacks
+   stops the round. The plan's `snapshot_by` says how the snapshot travelled (`volume`: copied through a machine that
+   reaches both; `object_store`: written straight to storage the workspace reads; or a query) and `snapshot_export`
+   what the source's export wrote (`parquet`, `csv`, `bcp`, `backup`, `tsv`).
 4. **n:1 (optional).** Many sources' copies of a table into one ([n:1 consolidation](#n1-consolidation)).
 5. **Gold.** Materialized views over silver.
 

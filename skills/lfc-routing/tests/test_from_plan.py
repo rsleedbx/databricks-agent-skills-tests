@@ -1,0 +1,77 @@
+"""One decider: a persisted routing round's plan is what a silver round carries out (routing.from_plan, flowthrough's
+routes), and the plan says a file snapshot's export (snapshot_export) beside how it travels (snapshot_by). Offline:
+plain data, no database.
+
+    python3 -m unittest skills/lfc-routing/tests/test_from_plan.py
+"""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for s in ("lfc-routing", "lfc-medallion", "lfc-change-source", "lfc-log-silver"):
+    sys.path.insert(0, os.path.join(HERE, "..", "..", s, "scripts"))
+from lfc_change_source import snapshot  # noqa: E402
+from lfc_log_silver import flowthrough  # noqa: E402
+from lfc_routing import routing, tables  # noqa: E402
+from lfc_routing.classify import classify  # noqa: E402
+
+SCHEMA = {"tables": [
+    {"name": "Customer", "row_count": 1000,
+     "columns": [{"name": "id", "type": "integer", "primary_key": True}, {"name": "name", "type": "string"}]},
+    {"name": "orders", "row_count": 1000,
+     "columns": [{"name": "id", "type": "integer", "primary_key": True}, {"name": "cust", "type": "integer"}]}]}
+LOG = "`c`.`s`.`cdc_log`"
+
+
+def plan(policy: dict) -> dict:
+    return classify(SCHEMA, decisions={"policy": policy})
+
+
+class FromPlan(unittest.TestCase):
+    def test_a_route_a_table_on_its_own_log(self):
+        got = routing.from_plan(plan({"engine": "cockroachdb"})["tables"], {"customer": LOG, "orders": LOG})
+        self.assertEqual(set(got), {"customer", "orders"})   # the plan's Customer, case-insensitively
+        self.assertTrue(all(r.log == LOG for r in got.values()))
+        self.assertTrue(all(r.silver in routing.METHODS for r in got.values()))
+
+    def test_a_table_the_plan_lacks_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "no route in the plan for district"):
+            routing.from_plan(plan({})["tables"], {"customer": LOG, "district": LOG})
+
+    def test_an_own_log_not_split_says_so(self):
+        p = plan({"own_log_events_per_s": 0.0})   # every table busy enough for a log of its own
+        got = routing.from_plan(p["tables"], {"customer": LOG})
+        self.assertEqual(got["customer"].log, LOG)
+        self.assertIn("not split", got["customer"].why)
+
+    def test_flowthrough_refuses_a_source_without_a_route(self):
+        r = routing.from_plan(plan({})["tables"], {"customer": LOG})
+        with self.assertRaisesRegex(ValueError, "no route for orders"):
+            flowthrough.planned(r, {"customer": object(), "orders": object()})
+
+
+class SnapshotExport(unittest.TestCase):
+    def test_the_export_beside_how_it_travels(self):
+        self.assertEqual(snapshot.export("volume", "cockroachdb"), "parquet")         # copied through a machine
+        self.assertEqual(snapshot.export("object_store", "cockroachdb"), "parquet")   # straight to storage
+        self.assertEqual(snapshot.export("volume", "postgres"), "csv")
+        self.assertEqual(snapshot.export("qbc", "cockroachdb"), "")                   # a query: no files
+        self.assertTrue(all(c.export in snapshot.EXPORTS + ("",)
+                            for m in snapshot.METHODS.values() for c in m.engines.values()))
+
+    def test_the_plan_row_carries_it(self):
+        p = plan({"engine": "cockroachdb", "snapshot_method": "volume", "snapshot_small": ""})
+        rows = {r["tbl"]: r for r in tables.plan_rows(p, round_=2)}
+        self.assertEqual(rows["orders"]["snapshot_by"], "volume")
+        self.assertEqual(rows["orders"]["snapshot_export"], "parquet")
+        self.assertIs(rows["orders"]["history"], False)
+        self.assertEqual(set(tables.PLAN_COLUMNS) - set(rows["orders"]), set())
+
+    def test_a_query_snapshot_has_none(self):
+        p = plan({"engine": "cockroachdb", "snapshot_method": "qbc", "snapshot_small": ""})
+        self.assertIsNone(tables.plan_rows(p, round_=1)[0]["snapshot_export"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -41,8 +41,9 @@ CELLS = ("view: a view over its snapshot and log; nothing stored, every read pay
          "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables). "
          "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for).")
 SNAPSHOTS_TEXT = ("One of lfc_change_source.snapshot's methods: qbc (a Lakeflow Connect query-based pipeline), jdbc, "
-                  "remote_query (on the warehouse), volume (an export uploaded to a Volume), object_store "
-                  "(the source writes to cloud storage), transport (a gateway's own; no second read). By default a "
+                  "remote_query (on the warehouse), volume (the source's export copied into a Volume by a machine that "
+                  "reaches both, no object storage needed), object_store (the source writes its export straight to cloud "
+                  "storage the workspace reads), transport (a gateway's own; no second read). By default a "
                   "table of 1 GB or less takes remote_query (no pipeline a table: many tables would hit SDP's limits), "
                   "a bigger one the engine's default (qbc, else jdbc, else volume).")
 COMMENTS = {
@@ -65,6 +66,11 @@ PLAN_COMMENTS = {
              "Override: routing_decisions.override_class.",
     "cell": "How silver keeps it each round (cost and freshness). " + CELLS + " Override: routing_decisions.override_cell.",
     "snapshot_by": "How its one snapshot is taken. " + SNAPSHOTS_TEXT + " Override: routing_decisions.override_snapshot_by.",
+    "snapshot_export": "For a file snapshot (snapshot_by volume or object_store): what the source's export writes, "
+                       "one of parquet (CockroachDB's EXPORT INTO PARQUET, SQL Server's CETAS), csv, bcp (SQL Server's "
+                       "bcp), backup (a database backup) or tsv (a PostgreSQL or MySQL dump). NULL or empty for a "
+                       "snapshot read by a query (qbc, jdbc, remote_query).",
+    "history": "true: every version of its rows is kept too (SCD type 2, <table>__history), not only the latest.",
     "log": "The change log its changes come from: shared (the one log every table writes to) or a log of its own. "
            "Override: routing_decisions.override_log.",
     "keys": "The columns that identify a row: the primary key, else every column (as a query-based pipeline and a "
@@ -75,8 +81,8 @@ PLAN_COMMENTS = {
     "introspection_runs": "The introspection runs (introspection_runs.run, by source) this plan was made from.",
     "why": "Why the plan chose this: the table's size, change rate, parents and children, and any decision applied.",
 }
-PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "snapshot_by", "log", "keys", "key_kind", "members", "variant",
-                "introspection_runs", "why")
+PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "snapshot_by", "snapshot_export", "history", "log", "keys",
+                "key_kind", "members", "variant", "introspection_runs", "why")
 
 
 ITERATION_COMMENT = "lfc_routing: add a row (n + 1) when the decisions are done: the next round runs"
@@ -114,7 +120,7 @@ def decisions_comment(schema: str, warehouse: str | None = None) -> str:
 def ddl(schema: str, warehouse: str | None = None) -> list:
     """CREATE TABLE IF NOT EXISTS for the three tables in `schema` (a quoted catalog.schema); the iteration table keeps
     its change data feed, for the history of who asked for which round."""
-    types = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN"}
+    types = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN", "history": "BOOLEAN"}
     cols = ", ".join(f"`{c}` {types.get(c, 'STRING')} COMMENT '{_sq(PLAN_COMMENTS[c])}'" for c in PLAN_COLUMNS)
     return [f"CREATE TABLE IF NOT EXISTS {schema}.routing_plan ({cols}) COMMENT '{_sq(PLAN_COMMENT)}'",
             f"CREATE TABLE IF NOT EXISTS {schema}.routing_decisions (tbl STRING COMMENT 'the table (or group of "
@@ -191,7 +197,8 @@ def plan_rows(plan: dict, round_: int | None = None) -> list:
         r = p.get("route") or {}
         g = groups.get(t) or {}
         rows.append({"round": n, "tbl": t, "role": p.get("role"), "class": r.get("class"), "cell": r.get("silver"),
-                     "snapshot_by": r.get("snapshot_by"), "log": r.get("log"), "keys": p.get("keys"),
+                     "snapshot_by": r.get("snapshot_by"), "snapshot_export": r.get("snapshot_export") or None,
+                     "history": bool(r.get("history")), "log": r.get("log"), "keys": p.get("keys"),
                      "key_kind": p.get("key"), "members": len(g.get("members") or [None]),
                      "variant": bool(g.get("variant")),
                      "introspection_runs": json.dumps(plan["introspection_runs"]) if plan.get("introspection_runs") else None,
