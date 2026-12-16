@@ -16,7 +16,7 @@ append-only change log (one Delta table for every source table), then silver tab
 |---|---|---|
 | Microsoft SQL Server | [create an ingestion pipeline](sqlserver/debezium-zerobus.md) | [create an ingestion pipeline](sqlserver/lakeflow-connect-gateway.md) |
 | PostgreSQL | [create an ingestion pipeline](postgresql/debezium-zerobus.md) | Lakeflow Connect's own: [lakeflow-connect-database.md](../lakeflow-connect-database.md) |
-| CockroachDB | [create an ingestion pipeline](cockroachdb/debezium-zerobus.md) | not supported by Lakeflow Connect |
+| CockroachDB ([its routes](cockroachdb/README.md): its own changefeed, Debezium on a VM or in the workspace) | [create an ingestion pipeline](cockroachdb/debezium-zerobus.md) | not supported by Lakeflow Connect |
 | Informix | [create an ingestion pipeline](informix/debezium-zerobus.md) | not supported by Lakeflow Connect |
 
 Many engines into one n:1 (SQL Server, MySQL, PostgreSQL and Oracle sources of the same tables): [n1-heterogeneous.md](n1-heterogeneous.md).

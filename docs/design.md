@@ -63,6 +63,29 @@ flowchart LR
   silver --> n1 --> gold
 ```
 
+## Rounds
+
+Every source, by any route, hands FlowThrough the same two things: a snapshot table for each source table, each as of
+its position, and a change log of the changes after it. Silver is then kept in rounds:
+
+![FlowThrough's rounds: build, incremental, checkpoint, gold](diagrams/flowthrough-rounds.png)
+
+Source: [flowthrough-rounds.mmd](diagrams/flowthrough-rounds.mmd).
+
+1. **Snapshot and change log.** What the route landed; FlowThrough reads them where they are.
+2. **Silver round 1, build.** Each silver table made from its snapshot and the log's events up to the round's
+   position.
+3. **Silver rounds 2, 3, ..., incremental.** Only the log's events since the last round's position, up to the new one;
+   a table that moved route is built again. When a table's changed keys reach half its rows, upkeep checkpoints it:
+   silver itself is copied as its new snapshot and the log up to that position is trimmed (no source read). A new
+   source snapshot is taken only when the old one can't be used (lfc-routing `snapshots.keep_or_take`).
+4. **Gold.** Materialized views over silver.
+
+Each round is a row in the silver schema's `_rounds` (its kind, seconds, new change events and each silver method's
+time), on the FlowThrough dashboard's Silver rounds page; it measures the time from what had landed to silver, not
+the time from the source to the log. Each source's own page shows its routes into step 1:
+[database-connect](database-connect/README.md).
+
 ## Three contracts
 
 FlowThrough meets every source at three contracts, staged in Delta, and the process (silver, n:1, gold) reads only them:
