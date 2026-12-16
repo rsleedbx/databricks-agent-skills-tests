@@ -105,7 +105,7 @@ def file_columns(session, path: str, fmt: str, options: dict | None = None) -> s
     return _columns_of(session, _reader(path, fmt, options))
 
 
-def _copy(session, reader: str, have: set, target: str, columns: list, binhex: bool = False, how: str = "") -> None:
+def _copy(session, reader: str, have: set, target: str, columns: list, binhex: bool = False, *, how: str) -> None:
     """A reader's rows copied once into `target`, each column typed as the source's (value_sql)."""
     sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
     session.sql(f"CREATE OR REPLACE TABLE {target} COMMENT {_about(how)} AS SELECT {sel} FROM {reader}").collect()
@@ -123,7 +123,7 @@ def files(session, path: str, fmt: str, target: str, columns: list, options: dic
             raise
         session.sql(f"CREATE OR REPLACE TABLE {target} ({cols}) COMMENT {_about(f'no {fmt} files: empty')}").collect()
         return _done(session, target, t0, f"no {fmt} files: empty")
-    _copy(session, _reader(path, fmt, options), have, target, columns, binhex, f"{fmt} files copied")
+    _copy(session, _reader(path, fmt, options), have, target, columns, binhex, how=f"{fmt} files copied")
     return _done(session, target, t0, f"{fmt} files copied")
 
 
