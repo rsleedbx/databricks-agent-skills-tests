@@ -520,7 +520,7 @@
          },
          {
           "fieldName": "last_write_seconds",
-          "displayName": "Last write: seconds"
+          "displayName": "Last write: seconds to materialize"
          },
          {
           "fieldName": "updated_at",
@@ -530,7 +530,7 @@
        },
        "frame": {
         "showTitle": true,
-        "title": "Stored silver tables (after pinning): position kept and the last statement that wrote each"
+        "title": "Stored silver tables (after pinning): position kept, and the last statement that materialized the landed log and snapshot into each (source-to-log time not included)"
        }
       }
      },

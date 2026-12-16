@@ -168,9 +168,12 @@ STATE_COMMENTS = {
                        "table: a MERGE's rows inserted, updated or deleted; an append's rows inserted. 0 for a view, a "
                        "build (CREATE OR REPLACE TABLE), a checkpoint copy, or when the statement returned no count. "
                        "A shared group's build: its number of member tables.",
-    "last_write_seconds": "Wall-clock seconds of the one statement that last wrote this table, timed by the caller "
-                          "from submit to result (includes the warehouse's queue and start time); not the whole round's "
-                          "time. 0.0 for a checkpoint copy.",
+    "last_write_seconds": "How long it took to materialize into this silver table what had already landed: the change "
+                          "log's events up to position, over its snapshot table. Wall-clock seconds of the one statement "
+                          "that last wrote it, timed by the caller from submit to result (includes the warehouse's queue "
+                          "and start time). Not measured here: the time from the source to the change log, or from the "
+                          "source to the snapshot (the dashboard's Newest change age shows the log's), nor the wait for "
+                          "the next round; not the whole round's time. 0.0 for a checkpoint copy.",
     "updated_at": "When this row was last written (the save after that statement).",
     "snapshot_table": "The snapshot table (catalog.schema.table) the silver table was built from or reads, with the "
                       "change log's events after its position applied over it. NULL: none (its rows come from the "
