@@ -34,10 +34,15 @@ RUNS_COMMENTS = {
     "error": "Why it failed: the error's type and message (its first 500 characters); NULL when ok.",
     "plan_round": "The routing round whose plan it carried out (routing_plan.round); 0 from a route with no plan; "
                   "NULL when it failed first.",
-    "logs": "JSON: the change logs it used. {log: {tables: [...], landed: ...}} for each log the plan names, or a "
-            "route's array of its one log's name.",
-    "snapshots": "JSON: each table's snapshot. {table: {keep, why, asked}}: kept, or a new one asked for (asked), "
-                 "with why; or a route's {table: its snapshot table}.",
+    "logs": "JSON: the change logs it used. {log: {tables: [...], landed: what the landing returned for that log "
+            "(the events it copied; NULL when not counted)}} for each log the plan names, or a route's array of its "
+            "one log's name.",
+    "snapshots": "JSON: each table's snapshot. {table: {keep, why, asked}}: keep, the snapshot is kept; asked, a new "
+                 "one was asked of the producer. why, one of: 'no snapshot yet: take one'; 'its <schema or method> "
+                 "changed since the snapshot: take a new one'; 'its snapshot comes before every change in <log>' (a "
+                 "gateway's); 'its position <p> is in <log>: the log applies after it'; 'no log the table reads holds "
+                 "its position <p> (trimmed or started later): take a new one'; 'no log the table reads has its "
+                 "changes yet: take a new one'. A route's: {table: its snapshot table}.",
 }
 
 

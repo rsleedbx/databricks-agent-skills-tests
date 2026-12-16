@@ -42,7 +42,9 @@ ROLES = ("A guess from the table's shape (its keys and foreign keys, the why col
 CLASSES_TEXT = ("small_slow: small, few changes (most tables). small_fast: small, many changes. "
                 "big_slow: big, few changes. big_fast: big and busy; gets a log of its own, sharded. "
                 "small: a snapshot of at most 1 GiB (Policy.small_max_bytes); fast: at least 1 change event a second "
-                "(Policy.fast_events_per_s), measured in the change log between two routing rounds.")
+                "(Policy.fast_events_per_s), measured in the change log between two routing rounds. A table whose "
+                "rate reaches 10,000 change events a second (Policy.own_log_events_per_s) gets a log of its own "
+                "whatever its class.")
 CELLS = ("Every cell gives the same rows; they differ in cost and in how fresh a read is. "
          "view: a view over its snapshot and log; nothing stored, every read pays the work (rarely read tables). "
          "shared: kept with the group's other small tables in one table, _latest_merged_<group>, one MERGE a round "
@@ -53,25 +55,31 @@ CELLS = ("Every cell gives the same rows; they differ in cost and in how fresh a
          "merge_changed: a table of its own, MERGEd only in rounds that changed it (big, quiet tables; and a table "
          "without a key, kept by its whole row). "
          "auto_cdc: a continuous pipeline keeps it (big and busy; lowest latency, a pipeline to pay for). "
-         "How a table gets its cell: from its class, small_slow shared, small_fast merge_round, big_slow merge_changed, "
-         "big_fast auto_cdc; a small table leaves its group (merge_round, or view when slow) when it needs a table of "
-         "its own, carries over 10% of its group's changes (Policy.shared_max_share: its rows slow every member's "
-         "MERGE), or is read too often; a table without a key is merge_changed (appended instead when its changes carry no "
-         "before images). The why column names the rule. A new cell takes effect only after 3 rounds in a row "
+         "How a table gets its cell: from its class, small_slow and small_fast shared, big_slow merge_changed, "
+         "big_fast auto_cdc. A small table leaves its group (merge_round when fast, view when slow) when: it needs "
+         "a table of its own (Policy.own_table); it is fast and carries over 10% of its group's changes "
+         "(Policy.shared_max_share: its rows would slow every member's MERGE); it is read more than "
+         "Policy.shared_max_reads_per_day (off by default); or its rate reaches 10,000 a second, giving it a log of "
+         "its own. A table without a key is merge_changed (appended instead when its changes carry no before "
+         "images). The why column names the rule. A new cell takes effect only after 3 rounds in a row "
          "propose it (proposed_cell, Policy.steady_rounds).")
 SNAPSHOTS_TEXT = ("One of lfc_change_source.snapshot's methods: qbc (a Lakeflow Connect query-based pipeline), jdbc, "
                   "remote_query (on the warehouse), volume (the source's export copied into a Volume by a machine that "
                   "reaches both, no object storage needed), object_store (the source writes its export straight to cloud "
                   "storage the workspace reads), transport (a gateway's own; no second read). By default a "
-                  "table of 1 GB or less takes remote_query (no pipeline a table: many tables would hit SDP's limits), "
-                  "a bigger one the engine's default (qbc, else jdbc, else volume).")
+                  "table of 1 GiB or less (Policy.snapshot_small_bytes) takes remote_query where the engine can take "
+                  "it, else jdbc (no pipeline a table: many tables would hit SDP's limits); a bigger one the engine's "
+                  "default (qbc, else jdbc, else volume); over 10 TiB (Policy.snapshot_big_bytes) Policy.snapshot_big "
+                  "when set. A run that takes one method for every table (a route's --snap, or run_cdf's export) "
+                  "sets it for all.")
 COMMENTS = {
     "override_role": "The table's role, which picks how silver keeps its rows. NULL: the plan's. " + ROLES,
     "override_class": "Its size and change rate, which pick its log and silver cell. NULL: the plan's (measured). "
                       + CLASSES_TEXT,
     "override_cell": "How silver keeps it each round (cost and freshness). NULL: the plan's. " + CELLS,
     "override_snapshot_by": "How its one snapshot is taken. NULL: the plan's. " + SNAPSHOTS_TEXT,
-    "override_log": "The change log it goes to. NULL: the shared log. A catalog.schema.table name: a log of its own "
+    "override_log": "The change log it goes to. NULL: the plan's log (the shared log, or the table's own when its "
+                    "class is big_fast or its rate reaches 10,000 a second). A catalog.schema.table name: a log of its own "
                     "(a split): its changes land there from now on, the shared log stops taking them, its snapshot is "
                     "kept (make before break, no gap). For a table whose changes slow the others' reads.",
 }
@@ -94,8 +102,11 @@ PLAN_COMMENTS = {
                        "bcp), backup (a database backup) or tsv (a PostgreSQL or MySQL dump). NULL or empty for a "
                        "snapshot read by a query (qbc, jdbc, remote_query).",
     "history": "true: every version of its rows is kept too (SCD type 2, <table>__history), not only the latest.",
-    "log": "The change log its changes come from: shared (the one log every table writes to) or a log of its own. "
-           "Override: routing_decisions.override_log.",
+    "log": ("The change log its changes come from: shared (the one log every table without its own writes to), or "
+            "own: a log of its own (Policy.fast_log, <shared>_<table>) when its class is big_fast or its rate reaches "
+            "10,000 change events a second (Policy.own_log_events_per_s). The producer splits such a table out of the "
+            "shared log; until it does, why says 'own log planned, not split'. Override: "
+            "routing_decisions.override_log (a log's name makes a split; NULL keeps the plan's)."),
     "keys": "The columns that identify a row: the primary key, else every column (as a query-based pipeline and a "
             "gateway take a table without one).",
     "key_kind": "Where keys came from: primary_key, or every column for a table without one.",
@@ -106,7 +117,8 @@ PLAN_COMMENTS = {
             "key is its foreign keys' is a bridge), rows and key, snapshot size, change rate; then any rule applied: "
             "'out of its group: ...' (why it isn't shared), 'proposed merge_round for k of the last 3 rounds: stays "
             "shared' (held, Policy.steady_rounds; proposed_cell has the proposal), 'no key: kept by its whole row', "
-            "'chosen' (a routing_decisions override), "
+            "'chosen: <class>' or 'log chosen: <log>' or 'kept shared as chosen, though ...' (a routing_decisions "
+            "override), "
             "'own log planned, not split'."),
 }
 PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "proposed_cell", "snapshot_by", "snapshot_export", "history",
@@ -124,7 +136,9 @@ PLAN_COMMENT = ("lfc_routing: classify's plan, a row a table a round: how FlowTh
                 "role, class, silver cell, snapshot method and log). Each column's comment says what its values mean; "
                 "routing_decisions overrides them.")
 DECISIONS_COMMENTS = {"tbl": "the table (or group of repeating tables) in routing_plan.tbl", **COMMENTS,
-                      "note": "why", "by": "who", "at": "when"}
+                      "note": "The reason the person gave for the override, in their words.",
+                      "by": "Who set the override: the user name (current_user() in the UPDATE).",
+                      "at": "When the override was set (current_timestamp() in the UPDATE)."}
 
 
 def decisions_comment(schema: str, warehouse: str | None = None) -> str:
@@ -195,13 +209,16 @@ def described_tables() -> dict:
             ingest.RUNS: (ingest.RUNS_COMMENTS, ingest.RUNS_COMMENT)}
 
 
-def ensure_comments(session, schema: str) -> list:
+def ensure_comments(session, schema: str, warehouse: str | None = None) -> list:
     """The routing tables in `schema` (a quoted catalog.schema) made before their comments given them once
-    (comments.ensure: a DESCRIBE each, a statement only for what differs; a table not there is skipped): the
-    statements run."""
+    (comments.ensure: a DESCRIBE each, a statement only for what differs; a table not there is skipped), and
+    routing_decisions its table comment (how Genie carries out a person's change: decisions_comment, on `warehouse`,
+    else the session's): the statements run."""
     from lfc_change_source import comments
+    wh = warehouse or getattr(session, "id", None)
     return [s for t, (cols, tc) in described_tables().items()
-            for s in comments.ensure(session, f"{schema}.`{t}`", cols, tc)]
+            for s in comments.ensure(session, f"{schema}.`{t}`", cols,
+                                     decisions_comment(schema, wh) if t == "routing_decisions" else tc)]
 
 
 # the values each override takes (override_log: any log name)

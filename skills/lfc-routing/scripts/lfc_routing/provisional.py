@@ -25,8 +25,9 @@ RUNS_COMMENTS = {
     "run": "The run's number: the cdc_request.n it carries out, or the next number (max + 1) for a route's start.",
     "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",
     "at": "When the run was recorded (after the start or restart).",
-    "action": "What the producer did: start (none was running), restart (the tables it carries changed), none (it "
-              "carried them already); NULL when the run failed before deciding.",
+    "action": "What the producer did: start (none was running), restart (the tables it carries changed, or its log "
+              "did), none (it carried the same tables into the same log already); NULL when the run failed before "
+              "deciding.",
     "status": "ok, or failed (error says why).",
     "error": "Why it failed: the error's type and message (its first 500 characters); NULL when ok.",
     "log": "The change log the capture writes to (catalog.schema.table).",

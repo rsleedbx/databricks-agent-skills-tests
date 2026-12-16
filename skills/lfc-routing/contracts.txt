@@ -44,7 +44,7 @@ lfc_routing.tables.decisions_comment: routing_decisions' table comment: what it 
 lfc_routing.tables.ddl: CREATE TABLE IF NOT EXISTS for routing_plan, routing_decisions and routing_iteration, each with its comments | warehouse -> sql text
 lfc_routing.tables.migrate: an existing routing_plan given the plan rows' columns it lacks, each with its comment | session, routing tables [x] -> [routing tables]
 lfc_routing.tables.described_tables: each routing table's column comments and table comment, the runs tables' and introspection_runs' too | - -> comment
-lfc_routing.tables.ensure_comments: the routing tables made before their comments given them once, a statement only for what differs | session, [routing tables] -> sql text, [routing tables]
+lfc_routing.tables.ensure_comments: the routing tables made before their comments given them once, routing_decisions its table comment with Genie's steps, a statement only for what differs | session, [routing tables] -> sql text, [routing tables]
 lfc_routing.tables.decisions: the decisions from routing_decisions rows: each allowed non-null override, the last row a column wins, a bad value named in problems | routing tables -> decisions
 lfc_routing.tables.plan_rows: routing_plan rows from the plan | plan -> plan rows
 lfc_routing.tables.latest_round: the round a person asked for last (routing_iteration's largest n, 0 with none) | routing tables -> -
