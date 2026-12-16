@@ -1413,7 +1413,6 @@ def union_views(v: Vm) -> None:
     v.view_cols = None if observed else cols   # observed: made again, whole, once pinned
 
 
-@tracing.traced("silver")
 def source_columns(v: Vm, db) -> dict | None:
     """{table: source db's columns now}, through the run's UC connection (remote_schema), for the drift its schema
     shows (a dropped column the connector still sends as null); None without a connection (--schema-via volume) or
@@ -1429,6 +1428,7 @@ def source_columns(v: Vm, db) -> dict | None:
         return None
 
 
+@tracing.traced("silver")
 def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tuple[str, str]:
     """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
     event); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
