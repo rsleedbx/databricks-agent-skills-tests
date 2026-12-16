@@ -45,6 +45,62 @@ class Steady(unittest.TestCase):
         self.assertEqual(Policy(shared_log="x").steady_rounds, 3)
 
 
+class Flapping(unittest.TestCase):
+    def test_a_proposal_changing_back_and_forth_is_flagged(self):   # a bursty table: shared, merge_round, shared, ...
+        n, why = rounds.flapping({"t": "merge_round"}, {"t": ["shared", "merge_round", "shared", "merge_round",
+                                                              "shared"]}, 6, 3)
+        self.assertEqual(n, {"t": 5})
+        self.assertIn("flapping: its proposed cell changed 5 times in the last 6 rounds (shared, merge_round", why["t"])
+
+    def test_a_steady_or_moved_once_table_is_not(self):
+        n, why = rounds.flapping({"a": "shared", "b": "merge_round", "c": "shared"},
+                                 {"a": ["shared"] * 5, "b": ["shared", "shared", "merge_round", "merge_round"]}, 6, 3)
+        self.assertEqual((n, why), ({"a": 0, "b": 1, "c": 0}, {}))   # c: new, no rounds before
+
+    def test_only_the_last_rounds_count(self):   # flapped long ago, steady since
+        n, why = rounds.flapping({"t": "shared"}, {"t": ["a", "b", "a", "b"] + ["shared"] * 5}, 6, 3)
+        self.assertEqual((n, why), ({"t": 0}, {}))
+
+    def test_the_defaults(self):
+        p = Policy(shared_log="x")
+        self.assertEqual((p.flap_rounds, p.flap_changes), (6, 3))
+        self.assertIn("proposal_changes", tables.PLAN_COLUMNS)
+        self.assertIn("proposal_changes", tables.PLAN_COMMENTS)
+        self.assertEqual(tables.PLAN_TYPES["proposal_changes"], "INT")
+
+
+class SteadyRound(unittest.TestCase):
+    """rounds._steady on a plan, with routing_plan's rounds before it."""
+
+    def run_steady(self, before_rounds, proposed):
+        rows = [{"round": i + 1, "tbl": "t", "cell": cell, "proposed_cell": prop}
+                for i, (cell, prop) in enumerate(before_rounds)]
+
+        class S:
+            def sql(self, q):
+                out = rows if "SELECT round, tbl" in q else []
+                return type("R", (), {"collect": lambda self: [dict(r) for r in out]})()
+        tables_migrate, tables.migrate = tables.migrate, lambda session, schema: []
+        try:
+            plan = {"tables": {"t": {"route": {"silver": proposed, "group": "", "log": "l"}}}}
+            rounds._steady(S(), "`c`.`s`", len(rows) + 1, plan, {})
+        finally:
+            tables.migrate = tables_migrate
+        return plan["tables"]["t"]["route"]
+
+    def test_a_flapping_table_is_held_and_says_so(self):
+        r = self.run_steady([("shared", "shared"), ("shared", "merge_round"), ("shared", "shared"),
+                             ("shared", "merge_round"), ("shared", "shared")], "merge_round")
+        self.assertEqual((r["silver"], r["proposed_cell"], r["proposal_changes"]), ("shared", "merge_round", 5))
+        self.assertIn("flapping: its proposed cell changed 5 times", r["why"])
+        self.assertIn("stays shared until 3 in a row", r["why"])
+
+    def test_a_steady_table_has_no_changes(self):
+        r = self.run_steady([("shared", "shared")] * 3, "shared")
+        self.assertEqual((r["silver"], r["proposal_changes"]), ("shared", 0))
+        self.assertNotIn("why", r)
+
+
 class PlanRow(unittest.TestCase):
     def test_the_row_carries_the_proposal_beside_the_cell(self):
         plan = {"tables": {"stock": {"role": "bridge", "route": {"class": "small_fast", "silver": "shared",

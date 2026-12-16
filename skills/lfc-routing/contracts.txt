@@ -29,6 +29,7 @@ lfc_routing.provisional.tables_of: the connector's names (schema.table) of a sch
 lfc_routing.provisional.run_cdc_requests: each pending cdc request carried out: the source's latest introspection's tables reconciled with its producer's, then started or restarted | session, cdc request, producer, [history tables] -> [producer], [cdc run], cdc run
 lfc_routing.rounds.observed: what the change logs showed this round from the last round's counts and now's: per table its log, change events and change rate | flowthrough state, change events, change log -> observed rates
 lfc_routing.rounds.steady: the silver cell each table keeps, so a table moves to a new cell only after the plan proposed it enough rounds in a row, with why each was held | silver cell, plan rows -> silver cell
+lfc_routing.rounds.flapping: how many times each table's proposed cell changed over the last rounds, and why it is flapping when that reaches a threshold | silver cell, plan rows -> -
 lfc_routing.rounds.ddl: CREATE TABLE IF NOT EXISTS for routing_observed | - -> sql text
 lfc_routing.rounds.run_round: one classify round: each source's latest introspection, its log's change events since the last round and the decisions, classified by shape group and appended to routing_plan | session, change log, routing policy, [history tables], [change log], [routing tables] -> [routing tables], plan
 lfc_routing.shapes.family: a column's type family for a shape (whole numbers one, timestamps one, strings and chars one) | canonical type -> -

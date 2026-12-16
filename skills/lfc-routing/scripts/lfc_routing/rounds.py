@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from itertools import pairwise
 
 from . import shapes, tables
 
@@ -49,6 +50,21 @@ def steady(proposed: dict, before: dict, history: dict, rounds: int) -> tuple:
             keep[t] = old
             why[t] = f"proposed {new} for {n} of the last {rounds} rounds: stays {old} until {rounds} in a row"
     return keep, why
+
+
+def flapping(proposed: dict, history: dict, rounds: int, changes: int) -> tuple:
+    """How often each table's proposed cell changed over the last `rounds` rounds, this one included (a table whose
+    numbers keep crossing a threshold and back: each move would rebuild it, and steady() holds it meanwhile).
+    proposed: {table: this round's proposed cell}; history: {table: the proposed cells before, oldest first}.
+    ({table: changes}, {table: why}): why only for a table with `changes` or more."""
+    count, why = {}, {}
+    for t, new in proposed.items():
+        recent = list(history.get(t) or [])[-(rounds - 1):] + [new] if rounds > 1 else [new]
+        k = sum(1 for a, b in pairwise(recent) if a != b)
+        count[t] = k
+        if changes > 0 and k >= changes:
+            why[t] = f"flapping: its proposed cell changed {k} times in the last {len(recent)} rounds ({', '.join(recent)})"
+    return count, why
 
 
 def ddl(schema: str) -> list:
@@ -129,26 +145,32 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
 def _steady(session, schema: str, n: int, plan: dict, decisions: dict) -> None:
     """steady() on classify's plan, changed in place: each route's proposed_cell is what its numbers gave, and its cell
     stays the one in force (routing_plan's latest round before n) until steady_rounds rounds proposed the new one. A
-    table held in the shared group joins its log's group; the why says it was held."""
+    table held in the shared group joins its log's group; the why says it was held. Each route's proposal_changes is
+    flapping()'s count over Policy.flap_rounds, and a table flapping says so in its why."""
     from .classify import policy as policy_of
     pol = policy_of(decisions)
     tables.migrate(session, schema)   # an older routing_plan: proposed_cell added before it is read
     routes = {t: p["route"] for t, p in plan["tables"].items() if p.get("route")}
     for r in routes.values():
         r["proposed_cell"] = r.get("silver")
-    if pol.steady_rounds <= 1:
-        return
-    rows = _dicts(session.sql(f"SELECT round, tbl, cell, proposed_cell FROM {schema}.routing_plan WHERE round IN "
-                              f"(SELECT DISTINCT round FROM {schema}.routing_plan WHERE round < {int(n)} ORDER BY round "
-                              f"DESC LIMIT {int(pol.steady_rounds) - 1})").collect())
-    if not rows:
-        return
-    last = max(int(r["round"]) for r in rows)
-    before = {r["tbl"].lower(): r["cell"] for r in rows if int(r["round"]) == last}
+    back = max(int(pol.steady_rounds), int(pol.flap_rounds)) - 1   # the rounds before this one either reads
+    rows = [] if back < 1 else _dicts(session.sql(
+        f"SELECT round, tbl, cell, proposed_cell FROM {schema}.routing_plan WHERE round IN (SELECT DISTINCT round FROM "
+        f"{schema}.routing_plan WHERE round < {int(n)} ORDER BY round DESC LIMIT {back})").collect())
     history: dict = {}
     for r in sorted(rows, key=lambda r: int(r["round"])):
         history.setdefault(r["tbl"].lower(), []).append(r.get("proposed_cell") or r["cell"])
-    keep, why = steady({t.lower(): r["silver"] for t, r in routes.items()}, before, history, pol.steady_rounds)
+    proposed = {t.lower(): r["silver"] for t, r in routes.items()}
+    changes, flaps = flapping(proposed, history, pol.flap_rounds, pol.flap_changes)
+    for t, r in routes.items():
+        r["proposal_changes"] = changes.get(t.lower(), 0)
+        if t.lower() in flaps:
+            r["why"] = "; ".join(x for x in (r.get("why"), flaps[t.lower()]) if x)
+    if pol.steady_rounds <= 1 or not rows:
+        return
+    last = max(int(r["round"]) for r in rows)
+    before = {r["tbl"].lower(): r["cell"] for r in rows if int(r["round"]) == last}
+    keep, why = steady(proposed, before, history, pol.steady_rounds)
     for t, r in routes.items():
         k = t.lower()
         if k not in keep:
@@ -157,7 +179,6 @@ def _steady(session, schema: str, n: int, plan: dict, decisions: dict) -> None:
                       and o.get("log") == r.get("log")), "0") if keep[k] == "shared" else ""
         r.update(silver=keep[k], group=group)
         r["why"] = "; ".join(x for x in (r.get("why"), why[k]) if x)
-
 
 def _sql(v) -> str:
     if v is None:

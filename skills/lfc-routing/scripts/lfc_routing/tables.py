@@ -96,7 +96,13 @@ PLAN_COMMENTS = {
     "proposed_cell": ("The cell this round's numbers gave (class, the out-of-group rules, keyless), before the hold: "
                       "cell moves to it only after it was proposed 3 rounds in a row (Policy.steady_rounds), since each "
                       "move rebuilds the table. cell and proposed_cell differ while a table is held (the why says so); "
-                      "a proposed_cell that keeps changing across rounds is a table flapping, e.g. a bursty workload."),
+                      "a proposed_cell that keeps changing across rounds is a table flapping (proposal_changes)."),
+    "proposal_changes": ("How many times proposed_cell changed over the last 6 rounds, this one included "
+                         "(Policy.flap_rounds): 0 for a table whose numbers keep giving one cell. 3 or more "
+                         "(Policy.flap_changes) is a table flapping, e.g. a bursty workload whose rate crosses a "
+                         "threshold and back; its why says 'flapping: ...'. The hold (3 rounds in a row) keeps it where "
+                         "it is meanwhile; a cell chosen in routing_decisions.override_cell stops the proposals "
+                         "mattering. NULL: a row made before this column."),
     "snapshot_export": "For a file snapshot (snapshot_by volume or object_store): what the source's export writes, "
                        "one of parquet (CockroachDB's EXPORT INTO PARQUET, SQL Server's CETAS), csv, bcp (SQL Server's "
                        "bcp), backup (a database backup) or tsv (a PostgreSQL or MySQL dump). NULL or empty for a "
@@ -116,13 +122,14 @@ PLAN_COMMENTS = {
     "why": ("Why the plan chose this, in parts separated by ';': its parents and children (the role's evidence: 'its "
             "key is its foreign keys' is a bridge), rows and key, snapshot size, change rate; then any rule applied: "
             "'out of its group: ...' (why it isn't shared), 'proposed merge_round for k of the last 3 rounds: stays "
-            "shared' (held, Policy.steady_rounds; proposed_cell has the proposal), 'no key: kept by its whole row', "
+            "shared' (held, Policy.steady_rounds; proposed_cell has the proposal), 'flapping: its proposed cell "
+            "changed k times in the last 6 rounds (a, b, ...)' (proposal_changes), 'no key: kept by its whole row', "
             "'chosen: <class>' or 'log chosen: <log>' or 'kept shared as chosen, though ...' (a routing_decisions "
             "override), "
             "'own log planned, not split'."),
 }
-PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "proposed_cell", "snapshot_by", "snapshot_export", "history",
-                "log", "keys", "key_kind", "members", "variant", "introspection_runs", "why")
+PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "proposed_cell", "proposal_changes", "snapshot_by",
+                "snapshot_export", "history", "log", "keys", "key_kind", "members", "variant", "introspection_runs", "why")
 
 
 ITERATION_COMMENT = "lfc_routing: add a row (n + 1) when the decisions are done: the next round runs"
@@ -159,14 +166,15 @@ def decisions_comment(schema: str, warehouse: str | None = None) -> str:
             "dashboard shows it after a refresh.")
 
 
-PLAN_TYPES = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN", "history": "BOOLEAN"}
+PLAN_TYPES = {"round": "INT", "proposal_changes": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN",
+              "history": "BOOLEAN"}
 
 
-def migrate(session, schema: str) -> list:
-    """An existing routing_plan (made before a column was added: snapshot_export, history) given the PLAN_COLUMNS it
-    lacks, each with its comment, so a round's INSERT and the Plan page find them. The columns added ([] when none, or
-    no table yet: ddl() makes it whole)."""
-    have = describe(session, f"{schema}.routing_plan")
+def migrate(session, schema: str, have: dict | None = None) -> list:
+    """An existing routing_plan (made before a column was added: snapshot_export, history, proposal_changes) given the
+    PLAN_COLUMNS it lacks, each with its comment, so a round's INSERT and the Plan page find them. The columns added
+    ([] when none, or no table yet: ddl() makes it whole). have: its describe(), when read already."""
+    have = have if have is not None else describe(session, f"{schema}.routing_plan")
     if not have or not have["columns"]:
         return []
     cols = {c.lower() for c in have["columns"]}
@@ -213,12 +221,16 @@ def ensure_comments(session, schema: str, warehouse: str | None = None) -> list:
     """The routing tables in `schema` (a quoted catalog.schema) made before their comments given them once
     (comments.ensure: a DESCRIBE each, a statement only for what differs; a table not there is skipped), and
     routing_decisions its table comment (how Genie carries out a person's change: decisions_comment, on `warehouse`,
-    else the session's): the statements run."""
+    else the session's): the statements run. An older routing_plan gets its missing columns first (migrate()), so
+    a Plan page deployed before the next round finds them."""
     from lfc_change_source import comments
     wh = warehouse or getattr(session, "id", None)
+    plan = describe(session, f"{schema}.routing_plan")   # one read for both (the columns added get their comments)
+    migrate(session, schema, plan or {})
     return [s for t, (cols, tc) in described_tables().items()
             for s in comments.ensure(session, f"{schema}.`{t}`", cols,
-                                     decisions_comment(schema, wh) if t == "routing_decisions" else tc)]
+                                     decisions_comment(schema, wh) if t == "routing_decisions" else tc,
+                                     have=plan if t == "routing_plan" else None)]
 
 
 # the values each override takes (override_log: any log name)
@@ -260,6 +272,7 @@ def plan_rows(plan: dict, round_: int | None = None) -> list:
         g = groups.get(t) or {}
         rows.append({"round": n, "tbl": t, "role": p.get("role"), "class": r.get("class"), "cell": r.get("silver"),
                      "proposed_cell": r.get("proposed_cell") or r.get("silver"),
+                     "proposal_changes": r.get("proposal_changes"),
                      "snapshot_by": r.get("snapshot_by"), "snapshot_export": r.get("snapshot_export") or None,
                      "history": bool(r.get("history")), "log": r.get("log"), "keys": p.get("keys"),
                      "key_kind": p.get("key"), "members": len(g.get("members") or [None]),
