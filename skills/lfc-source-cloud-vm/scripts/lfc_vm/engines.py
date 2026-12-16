@@ -129,9 +129,11 @@ def table_cmd(e: Engine, database: str, wide: bool, ip: str = "") -> list[str] |
     if n == "postgres":
         return ["psql", "-U", "postgres", "-d", d or "postgres", "-v", "ON_ERROR_STOP=1", "-qtAX", "-F", "\t"]
     if n == "sqlserver":
+        # NOCOUNT: no "(n rows affected)" lines; -s: tab between columns (sqlcmd's default is a space)
         fl = "-b -y 0" if wide else "-b -W -h -1"
-        return ["sh", "-c", f'f=$(mktemp); cat > $f; {SQLCMD} -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" {fl} '
-                            f'-d {d or "master"} -i $f; r=$?; rm -f $f; exit $r']
+        return ["sh", "-c", f'f=$(mktemp); {{ echo "SET NOCOUNT ON;"; cat; }} > $f; {SQLCMD} -C -S localhost -U sa '
+                            f'-P "$MSSQL_SA_PASSWORD" {fl} -s "$(printf \'\\t\')" -d {d or "master"} -i $f; r=$?; '
+                            'rm -f $f; exit $r']
     if n in ("mysql", "mariadb"):
         key, cli = ("MYSQL_ROOT_PASSWORD", "mysql") if n == "mysql" else ("MARIADB_ROOT_PASSWORD", "mariadb")
         return ["sh", "-c", f'MYSQL_PWD="${key}" {cli} -uroot -N -B {d}'.rstrip()]
