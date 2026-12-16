@@ -63,6 +63,23 @@ def test_each_schema_deployed_and_one_failing_left_out(monkeypatch):
     assert dashboard.where(routing="`my.cat`.ctl")["routing_plan"] == "`my.cat`.`ctl`.`routing_plan`"
 
 
+def test_every_table_it_reads_is_described_by_its_owner():
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-catalog", "scripts"))
+    seen = []
+
+    def sql(q):   # no table has a comment yet
+        seen.append(q)
+        rows = [("destination", "string", None), ("route", "string", None), ("target", "string", None),
+                ("tbl", "string", None), ("", "", ""), ("# Detailed Table Information", "", ""), ("Type", "MANAGED", "")]
+        return type("R", (), {"collect": lambda self: rows})()
+    done = dashboard.commented(type("S", (), {"sql": staticmethod(sql)})(), "c-1", "silver", "c-1.bronze.cdc_log",
+                               "c-1.ctl")
+    told = {q.split()[2] for q in done if q.startswith("ALTER TABLE")}
+    assert {"`c-1`.`bronze`.`cdc_log`", "`c-1`.`silver`._log_silver", "`c-1`.`silver`._flowthrough",
+            "`c-1`.`ctl`.`snapshot_runs`", "`c-1`.`ctl`.`routing_plan`"} <= told | {
+        q.split()[2] for q in seen if q.startswith("ALTER TABLE `c-1`.`silver`._log_silver")}
+
+
 def test_deployed_reads_this_catalogs_schemas_from_the_folder():
     from lfc_rest import Rest
     objs = [{"path": "/Users/me/flowthrough/FlowThrough c.s1.lvdash.json", "object_type": "DASHBOARD", "resource_id": "d1"},

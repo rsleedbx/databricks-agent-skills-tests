@@ -48,7 +48,7 @@ zerobus_debezium.route.landed: each table's destination in the log once the sour
 zerobus_debezium.route.stop_on_term: makes SIGTERM end the process as an exit, so a route's finally still stops its producer | - -> -
 zerobus_debezium.route.lag_s: how far a producer is behind its source, its newest send time less the newest commit time it sent | warehouse, log, prefix [x] -> seconds
 zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind its source, up to a timeout | warehouse, log, prefix, lag, timeout [x] -> caught up, lag, seconds waited
-zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard | warehouse, silver schema, log, prefix [x] -> -
+zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard, the log's comments given first so the view takes them | warehouse, silver schema, log, prefix [x] -> -
 zerobus_debezium.control.ddl: every control table the dashboard's config pages read, in the route's schema | schema -> SQL
 zerobus_debezium.control.introspect: an introspection of the source asked for and run on the warehouse through its UC connection | warehouse, schema, source, engine, database, source schema [x] -> introspection runs
 zerobus_debezium.control.plan: the next routing round asked for and run, the plan from the latest introspection and the change log | warehouse, schema, source, log, prefix [x] -> plan

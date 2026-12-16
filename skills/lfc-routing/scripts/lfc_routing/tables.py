@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 
+from lfc_change_source.comments import sq as _sq
+
 from .routing import SNAPSHOT_METHODS
 
 # override column -> classify's decisions field: role (the role, its silver from it), class (small_slow ...), cell
@@ -77,9 +79,18 @@ PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "snapshot_by", "log", "
                 "introspection_runs", "why")
 
 
-def _sq(text: str) -> str:
-    """Text inside a SQL string literal: a quote doubled."""
-    return text.replace("'", "''")
+ITERATION_COMMENT = "lfc_routing: add a row (n + 1) when the decisions are done: the next round runs"
+ITERATION_COMMENTS = {
+    "n": "The round number asked for: max(n) + 1 when added; adding a row runs that round (routing_plan.round).",
+    "by": "Who asked for the round: a user name, or route for a route's own start.",
+    "at": "When the round was asked for.",
+    "note": "Why the round was asked for.",
+}
+PLAN_COMMENT = ("lfc_routing: classify's plan, a row a table a round: how FlowThrough takes each source table (its "
+                "role, class, silver cell, snapshot method and log). Each column's comment says what its values mean; "
+                "routing_decisions overrides them.")
+DECISIONS_COMMENTS = {"tbl": "the table (or group of repeating tables) in routing_plan.tbl", **COMMENTS,
+                      "note": "why", "by": "who", "at": "when"}
 
 
 def decisions_comment(schema: str, warehouse: str | None = None) -> str:
@@ -105,18 +116,41 @@ def ddl(schema: str, warehouse: str | None = None) -> list:
     its change data feed, for the history of who asked for which round."""
     types = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN"}
     cols = ", ".join(f"`{c}` {types.get(c, 'STRING')} COMMENT '{_sq(PLAN_COMMENTS[c])}'" for c in PLAN_COLUMNS)
-    return [f"CREATE TABLE IF NOT EXISTS {schema}.routing_plan ({cols}) "
-            "COMMENT 'lfc_routing: classify''s plan, a row a table a round: how FlowThrough takes each source table (its "
-            "role, class, silver cell, snapshot method and log). Each column''s comment says what its values mean; "
-            "routing_decisions overrides them.'",
+    return [f"CREATE TABLE IF NOT EXISTS {schema}.routing_plan ({cols}) COMMENT '{_sq(PLAN_COMMENT)}'",
             f"CREATE TABLE IF NOT EXISTS {schema}.routing_decisions (tbl STRING COMMENT 'the table (or group of "
             "repeating tables) in routing_plan.tbl', "
             + ", ".join(f"{c} STRING COMMENT '{_sq(COMMENTS[c])}'" for c in OVERRIDES)
             + ", note STRING COMMENT 'why', `by` STRING COMMENT 'who', at TIMESTAMP COMMENT 'when') "
             "COMMENT '" + decisions_comment(schema, warehouse).replace("'", "''") + "'",
-            f"CREATE TABLE IF NOT EXISTS {schema}.routing_iteration (n INT, `by` STRING, at TIMESTAMP, note STRING) "
-            "TBLPROPERTIES (delta.enableChangeDataFeed = true) "
-            "COMMENT 'lfc_routing: add a row (n + 1) when the decisions are done: the next round runs'"]
+            f"CREATE TABLE IF NOT EXISTS {schema}.routing_iteration (n INT COMMENT '{_sq(ITERATION_COMMENTS['n'])}', "
+            f"`by` STRING COMMENT '{_sq(ITERATION_COMMENTS['by'])}', at TIMESTAMP COMMENT "
+            f"'{_sq(ITERATION_COMMENTS['at'])}', note STRING COMMENT '{_sq(ITERATION_COMMENTS['note'])}') "
+            f"TBLPROPERTIES (delta.enableChangeDataFeed = true) COMMENT '{_sq(ITERATION_COMMENT)}'"]
+
+
+def described_tables() -> dict:
+    """{table: (its column comments, its table comment or None)} for the routing tables the FlowThrough dashboard's
+    routing pages read: this module's, the runs tables' (provisional, snapshots, ingest) and introspection_runs
+    (routing_decisions' table comment, which names its schema and warehouse, is left as its CREATE made it)."""
+    from lfc_source_catalog import history
+
+    from . import ingest, provisional, snapshots
+    return {"routing_plan": (PLAN_COMMENTS, PLAN_COMMENT),
+            "routing_decisions": (DECISIONS_COMMENTS, None),
+            "routing_iteration": (ITERATION_COMMENTS, ITERATION_COMMENT),
+            history.RUNS: (history.RUNS_COMMENTS, history.RUNS_COMMENT),
+            provisional.RUNS: (provisional.RUNS_COMMENTS, provisional.RUNS_COMMENT),
+            snapshots.RUNS: (snapshots.RUNS_COMMENTS, snapshots.RUNS_COMMENT),
+            ingest.RUNS: (ingest.RUNS_COMMENTS, ingest.RUNS_COMMENT)}
+
+
+def ensure_comments(session, schema: str) -> list:
+    """The routing tables in `schema` (a quoted catalog.schema) made before their comments given them once
+    (comments.ensure: a DESCRIBE each, a statement only for what differs; a table not there is skipped): the
+    statements run."""
+    from lfc_change_source import comments
+    return [s for t, (cols, tc) in described_tables().items()
+            for s in comments.ensure(session, f"{schema}.`{t}`", cols, tc)]
 
 
 # the values each override takes (override_log: any log name)

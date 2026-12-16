@@ -33,9 +33,11 @@ from __future__ import annotations
 
 def ensure_log(session, log: str) -> None:
     """The change log, clustered by destination so one table's read skips the others' files."""
-    session.sql(f"CREATE TABLE IF NOT EXISTS {log} (destination STRING, operation STRING, key VARIANT, value VARIANT, "
-                "gateway STRING, file STRING) CLUSTER BY (destination) COMMENT 'lfc_change_source: every source''s "
-                "change events, append only (a gateway''s change files landed, or Debezium through Zerobus)'")
+    from .cdc_log import LOG_COMMENT, LOG_COMMENTS
+    from .comments import columns_sql, sq
+    cols = columns_sql([("destination", "STRING"), ("operation", "STRING"), ("key", "VARIANT"), ("value", "VARIANT"),
+                        ("gateway", "STRING"), ("file", "STRING")], LOG_COMMENTS)
+    session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination) COMMENT '{sq(LOG_COMMENT)}'")
 
 
 def _lit(text: str) -> str:

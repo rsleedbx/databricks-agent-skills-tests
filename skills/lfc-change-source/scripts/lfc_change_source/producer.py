@@ -303,10 +303,12 @@ def zerobus_log_sql(fq: str, principal: str) -> list:
     """A change log Debezium Server's Zerobus sink writes (its envelope mode's columns), and the grants its service
     principal needs, directly on the table (a producer's token is scoped to its tables: inherited grants may not
     do, error 4024). fq: the quoted catalog.schema.table."""
-    return [f"CREATE TABLE IF NOT EXISTS {fq} (target_table STRING NOT NULL, destination STRING NOT NULL, "
-            "partition INT, operation STRING NOT NULL, idempotency_key STRING, key VARIANT, value VARIANT, "
-            "source_position VARIANT, headers VARIANT) CLUSTER BY (destination) "
-            "COMMENT 'Append-only change log: one Debezium envelope per source change'",
+    from .cdc_log import LOG_COMMENT, LOG_COMMENTS
+    from .comments import columns_sql, sq
+    cols = columns_sql([("target_table", "STRING NOT NULL"), ("destination", "STRING NOT NULL"), ("partition", "INT"),
+                        ("operation", "STRING NOT NULL"), ("idempotency_key", "STRING"), ("key", "VARIANT"),
+                        ("value", "VARIANT"), ("source_position", "VARIANT"), ("headers", "VARIANT")], LOG_COMMENTS)
+    return [f"CREATE TABLE IF NOT EXISTS {fq} ({cols}) CLUSTER BY (destination) COMMENT '{sq(LOG_COMMENT)}'",
             f"GRANT SELECT, MODIFY ON TABLE {fq} TO `{principal}`"]
 
 

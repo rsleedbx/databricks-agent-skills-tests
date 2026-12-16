@@ -150,8 +150,15 @@ def fresh_schema(wh, schema: str) -> None:
 
 def own_log(wh, silver_schema: str, log: str, prefix: str) -> None:
     """A view `cdc_log` in a producer's silver schema (quoted) over its own events in the shared change log: what the
-    FlowThrough dashboard reads there, so it shows this producer's data only."""
-    wh.sql(f"CREATE OR REPLACE VIEW {silver_schema}.`cdc_log` COMMENT 'The change log''s events of {prefix} only' AS "
+    FlowThrough dashboard reads there, so it shows this producer's data only. The log's column comments first
+    (cdc_log.ensure_comments): the view takes them from the log when it is made."""
+    from lfc_change_source.cdc_log import ensure_comments
+    try:
+        ensure_comments(wh, log)
+    except Exception as x:  # noqa: BLE001  a log someone else owns: the view without them
+        print(f"cdc_log comments skipped: {type(x).__name__}: {str(x)[:200]}", file=sys.stderr)
+    wh.sql(f"CREATE OR REPLACE VIEW {silver_schema}.`cdc_log` COMMENT 'The change log''s events of source {prefix} "
+           f"only (destination starting {prefix}.), one row per change event; its columns are the change log''s' AS "
            f"SELECT * FROM {log} WHERE startswith(destination, '{prefix}.')")
 
 
