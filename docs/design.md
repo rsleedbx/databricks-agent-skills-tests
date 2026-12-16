@@ -65,9 +65,23 @@ flowchart LR
 Every source, by any route, hands FlowThrough the same two things: a snapshot table for each source table, each as of
 its position, and a change log of the changes after it. Silver is then kept in rounds:
 
-![FlowThrough's rounds: build, incremental, checkpoint, n:1, gold](diagrams/flowthrough-rounds.png)
-
-Source: [flowthrough-rounds.mmd](diagrams/flowthrough-rounds.mmd).
+```mermaid
+flowchart LR
+  snap[("1. Snapshot tables<br/>each as of its position P0")]
+  log[("1. Change log<br/>the changes after P0")]
+  s1["2. Silver round 1: build<br/>each table from its snapshot<br/>+ the log's events up to P1"]
+  s2["3. Silver rounds 2, 3, ...: incremental<br/>only the log's events after the<br/>last round's position, up to Pn"]
+  ck["Checkpoint (upkeep)<br/>keys changed ≥ 50% of rows:<br/>silver copied as the new snapshot,<br/>the log trimmed up to Pn"]
+  n1["4. n:1<br/>many sources' tables<br/>into one (optional)"]
+  gold["5. Gold<br/>materialized views<br/>over silver"]
+  snap --> s1
+  log --> s1
+  s1 --> s2
+  log --> s2
+  s2 --> n1 --> gold
+  s2 -. "when due" .-> ck
+  ck -. "the next round<br/>starts from it" .-> s2
+```
 
 1. **Snapshot and change log.** What the route landed; FlowThrough reads them where they are.
 2. **Silver round 1, build.** Each silver table made from its snapshot and the log's events up to the round's
