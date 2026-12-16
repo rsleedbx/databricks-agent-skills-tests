@@ -15,6 +15,7 @@ lfc_routing.routing.transitions: what changing a table route from one to another
 lfc_routing.classify.table_bytes: each table's snapshot bytes from the stats document's data_size_bytes, else row count times the columns' widths | stats document, schema document -> snapshot bytes
 lfc_routing.classify.rates: each table's change rate: observed in the log if it was, else the activity's over its seconds | activity, observed rates -> change rate
 lfc_routing.classify.keys: the columns a change names a table's row by (the primary key, else every column) and which | schema document -> -
+lfc_routing.classify.keyless: a keyless table's table route as silver keeps it: with before images MERGE of the rows changed by its whole row, out of any group and without history, else its inserts appended | table route, routing policy -> table route
 lfc_routing.classify.policy: a routing policy with the decisions' per-table choices and policy fields in | decisions, change log -> routing policy
 lfc_routing.classify.review: roles a person or the docs gave applied to the plan (role, silver, cite), the problems returned | plan, hints -> plan
 lfc_routing.classify.classify: the plan from a schema document, its stats, activity, observed rates and decisions: each table's role, silver, keys and suggested table route | schema document, stats document, activity, observed rates, decisions -> plan

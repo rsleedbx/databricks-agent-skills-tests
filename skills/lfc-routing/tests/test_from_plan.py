@@ -51,6 +51,28 @@ class FromPlan(unittest.TestCase):
             flowthrough.planned(r, {"customer": object(), "orders": object()})
 
 
+KEYLESS = {"tables": [{"name": "history", "row_count": 30000,
+                       "columns": [{"name": "h_c_id", "type": "integer"}, {"name": "h_data", "type": "string"}]}]}
+
+
+class Keyless(unittest.TestCase):
+    """The plan says what silver does with a table that has no key (silver.method_of)."""
+
+    def test_with_before_images_it_is_merged_by_its_whole_row(self):
+        r = classify(KEYLESS, decisions={"policy": {"keyless_whole_row": True}})["tables"]["history"]["route"]
+        self.assertEqual((r["silver"], r["group"], r["history"]), ("merge_changed", "", False))
+        self.assertIn("whole row", r["why"])
+
+    def test_without_them_it_is_appended(self):
+        r = classify(KEYLESS)["tables"]["history"]["route"]
+        self.assertEqual(r["silver"], "shared")   # its cell; silver appends whatever it is
+        self.assertIn("appended", r["why"])
+
+    def test_a_keyed_table_is_left_alone(self):
+        r = classify(SCHEMA, decisions={"policy": {"keyless_whole_row": True}})["tables"]["orders"]["route"]
+        self.assertEqual(r["silver"], "shared")
+
+
 class SnapshotExport(unittest.TestCase):
     def test_the_export_beside_how_it_travels(self):
         self.assertEqual(snapshot.export("volume", "cockroachdb"), "parquet")         # copied through a machine

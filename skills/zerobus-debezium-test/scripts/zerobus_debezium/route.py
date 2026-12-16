@@ -335,10 +335,12 @@ class Route:
 
     def plan_policy(self) -> dict:
         """The routing policy's settings the run decides: its engine (what a method can take, and its export's
-        files: routing_plan.snapshot_export), the small tables' size (--small-max-bytes), and, when the run
+        files: routing_plan.snapshot_export), whether a keyless table's changes carry before images (kept by its whole
+        row), the small tables' size (--small-max-bytes), and, when the run
         takes one method for every table (--snap, or run_cdf's export: how "files"), that method, so the plan (and the
         dashboard) says what the run does instead of a choice by size."""
-        out = {"engine": self.e.name, **({"snapshot_small_bytes": self.a.small_max_bytes} if self.a.small_max_bytes else {})}
+        out = {"engine": self.e.name, "keyless_whole_row": bool(self.before),
+               **({"snapshot_small_bytes": self.a.small_max_bytes} if self.a.small_max_bytes else {})}
         if self.a.snap or self.how == "files":
             out.update(snapshot_method=snap_rules.SNAP_METHOD[self.how], snapshot_small="")
         return out

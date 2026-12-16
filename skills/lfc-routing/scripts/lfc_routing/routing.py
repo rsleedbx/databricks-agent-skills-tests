@@ -97,6 +97,8 @@ class Policy:
     #                                                   per-workspace pipeline limits once there are many tables
     snapshot_chosen: dict = field(default_factory=dict)   # {table: method}: chosen instead of by its size
     history: object = ()                              # the tables whose every version is kept: "all", or names
+    keyless_whole_row: bool = False                   # a keyless table's changes carry before images: kept by its
+    #                                                   whole row, MERGE of the rows changed (classify), else appended
     engine: str = ""                                  # the source's engine: a method it can't take is refused
     #                                                   (lfc_change_source.snapshot)
     checkpoint_share: float = 0.5                     # distinct keys changed since its snapshot, of its rows: a

@@ -276,12 +276,13 @@ class PlanPolicy(unittest.TestCase):
 
     def test_one_method_or_by_size(self):
         r = route.Route.__new__(route.Route)
-        r.e = engines.get("cockroachdb")   # the engine: what a method takes, and its export's files
+        r.e, r.before_images = engines.get("cockroachdb"), True   # the engine; the changefeed's diff
         r.a, r.how = types.SimpleNamespace(small_max_bytes=31457280, snap=None), "files"   # run_cdf's export
-        self.assertEqual(r.plan_policy(), {"engine": "cockroachdb", "snapshot_small_bytes": 31457280,
-                                           "snapshot_method": "volume", "snapshot_small": ""})
-        r.a, r.how = types.SimpleNamespace(small_max_bytes=None, snap=None), "remote_query"   # the routes' default
-        self.assertEqual(r.plan_policy(), {"engine": "cockroachdb"})
+        self.assertEqual(r.plan_policy(), {"engine": "cockroachdb", "keyless_whole_row": True,
+                                           "snapshot_small_bytes": 31457280, "snapshot_method": "volume",
+                                           "snapshot_small": ""})
+        r.a, r.how, r.before_images = types.SimpleNamespace(small_max_bytes=None, snap=None), "remote_query", False
+        self.assertEqual(r.plan_policy(), {"engine": "cockroachdb", "keyless_whole_row": False})
         from lfc_change_source import snapshot
         self.assertFalse(snapshot.check("volume", "cockroachdb"))   # the plan takes it for CockroachDB
 
