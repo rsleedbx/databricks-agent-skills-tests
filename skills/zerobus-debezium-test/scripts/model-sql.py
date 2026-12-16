@@ -59,20 +59,33 @@ from canonical_sql import ctype  # noqa: E402
 
 INTS = ("integer", "long")
 DATED = ("date", "timestamp", "timestamptz")
+SHORT = 4   # a text key this long or shorter goes on in keylit's letter form once z..n no longer fits
 TEXTS = ("string", "char")   # a key keylit writes as 'zz..n': the state reads the largest n already there
 BIGINT = {"oracle": "NUMBER", "mysql": "SIGNED", "informix": "INT8"}   # the cast for n, else BIGINT
 
 
-def made_max(k, t):
-    """The largest n of the keys keylit made in t, 0 with none: its form is z's then digits (('z' * length + n)[-length:],
-    'z1' in a 2-character key), its z's dropped a number. (the number's SQL, the WHERE that finds those keys)"""
+def made_max(k, t, length=0):
+    """The largest n of the keys keylit made in t, 0 with none: z's then digits (('z' * length + n)[-length:], 'z1' in a
+    2-character key), its z's dropped a number; in a key of SHORT or fewer characters too short for that (keylit's letter form), a letter a..y then
+    digits, n = ('z' - the letter) * 10^(length-1) + the digits. (the number's SQL, the WHERE that finds those keys)"""
     x = f"RTRIM({qi(k)})"   # a CHAR key is padded
-    n = f"COALESCE(MAX(CAST(REPLACE({x}, 'z', '') AS {BIGINT.get(DIALECT, 'BIGINT')})), 0)"
-    where = {"mssql": f"{x} LIKE 'z%' AND REPLACE({x}, 'z', '') <> '' AND REPLACE({x}, 'z', '') NOT LIKE '%[^0-9]%'",
-             "mysql": f"{x} REGEXP '^z+[0-9]+$'", "oracle": f"REGEXP_LIKE({x}, '^z+[0-9]+$')",
-             "db2": f"REGEXP_LIKE({x}, '^z+[0-9]+$')",
-             "informix": f"{x} MATCHES 'z*[0-9]'"}.get(DIALECT, f"{x} ~ '^z+[0-9]+$'")   # Informix: no regex, z..digit
-    return n, f"WHERE {where}"   # a key the state reads the maximum of, as text (render_text)
+    big = BIGINT.get(DIALECT, "BIGINT")
+    zs = {"mssql": f"{x} LIKE 'z%' AND REPLACE({x}, 'z', '') <> '' AND REPLACE({x}, 'z', '') NOT LIKE '%[^0-9]%'",
+          "mysql": f"{x} REGEXP '^z+[0-9]+$'", "oracle": f"REGEXP_LIKE({x}, '^z+[0-9]+$')",
+          "db2": f"REGEXP_LIKE({x}, '^z+[0-9]+$')",
+          "informix": f"{x} MATCHES 'z*[0-9]'"}.get(DIALECT, f"{x} ~ '^z+[0-9]+$'")   # Informix: no regex, z..digit
+    zn = f"CAST(REPLACE({x}, 'z', '') AS {big})"
+    if not 2 <= length <= SHORT:
+        return f"COALESCE(MAX({zn}), 0)", f"WHERE {zs}"   # a key the state reads the maximum of, as text (render_text)
+    sub = "SUBSTRING({}, 2, 400)" if DIALECT == "mssql" else "SUBSTR({}, 2)"
+    letter = {"mssql": f"{x} COLLATE Latin1_General_BIN LIKE '[a-y][0-9]%' AND {sub.format(x)} NOT LIKE '%[^0-9]%'",
+              "mysql": f"REGEXP_LIKE({x}, '^[a-y][0-9]+$', 'c')", "oracle": f"REGEXP_LIKE({x}, '^[a-y][0-9]+$')",
+              "db2": f"REGEXP_LIKE({x}, '^[a-y][0-9]+$')",
+              "informix": f"{x} MATCHES '[a-y][0-9]*'"}.get(DIALECT, f"{x} ~ '^[a-y][0-9]+$'")
+    first = f"SUBSTRING({x}, 1, 1)" if DIALECT == "mssql" else f"SUBSTR({x}, 1, 1)"
+    ln = f"(ASCII('z') - ASCII({first})) * {10 ** (length - 1)} + CAST({sub.format(x)} AS {big})"
+    return (f"COALESCE(MAX(CASE WHEN {letter} THEN {ln} ELSE {zn} END), 0)",
+            f"WHERE ({zs}) OR ({letter})")
 
 
 DIALECT = "pg"   # set from --dialect: MySQL quotes identifiers with backticks
@@ -238,7 +251,15 @@ class Rounds:
         if ctype(c) in TEXTS:   # 'zz..n': after the generated keys (lfc-source-datagen numbers from 0), n after the
             # largest the rounds made already (the state's: made_max), so the rounds run again on one database
             L, n = int(c.get("length") or 0), n + (self.base.get((t, k), 0) if isinstance(self.base.get((t, k)), int) else 0)
-            return "'" + ("zyxw"[n - 1] if L == 1 else ("z" * L + str(n))[-L:] if L else f"zz{n}") + "'"
+            # a key too short for a z before n: a letter a..y counting down from z, then n's last L-1 digits
+            if L == 1:
+                return "'" + "zyxw"[n - 1] + "'"
+            if not L or len(str(n)) < L:
+                return "'" + (("z" * L + str(n))[-L:] if L else f"zz{n}") + "'"
+            hi, lo = divmod(n, 10 ** (L - 1))
+            if hi > 25 or L > SHORT:
+                raise SystemExit(f"{t}.{k}: no {L}-character key left for row {n} (rebuild the schema)")
+            return "'" + chr(ord("z") - hi) + str(lo).zfill(L - 1) + "'"
         mx = self.base.get((t, k))
         if ctype(c) in DATED and isinstance(mx, str):   # after the state's maximum, as an integer key is
             at = datetime.datetime.strptime(mx[:19] if len(mx) > 10 else mx, "%Y-%m-%d %H:%M:%S" if len(mx) > 10 else "%Y-%m-%d")
@@ -557,12 +578,13 @@ def cmd_digest(m, a):
 
 def cmd_state(m, a):
     r = Rounds(m, a.prefix, None, a.keyless_changes)
+    made = lambda t, k: made_max(k, t, int(m.col(t, k).get("length") or 0))
     if DIALECT not in LITERAL_FIRST:
         parts = [f"SELECT '{t}' AS tbl, '{k}' AS col, COALESCE(MAX({qi(k)}), 0)::TEXT AS mx FROM {r.tbl(t)}"
                  if ctype(m.col(t, k)) in INTS else
                  f"SELECT '{t}' AS tbl, '{k}' AS col, MAX({qi(k)})::TEXT AS mx FROM {r.tbl(t)}"   # YYYY-MM-DD[ HH:MM:SS...]
                  if ctype(m.col(t, k)) in DATED else
-                 "SELECT '{}' AS tbl, '{}' AS col, {}::TEXT AS mx FROM {} {}".format(t, k, made_max(k, t)[0], r.tbl(t), made_max(k, t)[1])
+                 "SELECT '{}' AS tbl, '{}' AS col, ({})::TEXT AS mx FROM {} {}".format(t, k, *made(t, k)[:1], r.tbl(t), made(t, k)[1])
                  for t in m.order for k in m.t[t]["free"] if ctype(m.col(t, k)) in INTS + DATED + TEXTS]
         print(" UNION ALL ".join(parts) + ";" if parts else "SELECT '' AS tbl, '' AS col, '0' AS mx;")
         return
@@ -580,7 +602,7 @@ def cmd_state(m, a):
                 out.append(f"SELECT '{t}' AS tbl, '{k}' AS col, {render_text(m.col(t, k), f'MAX({qi(k)})')} AS mx "
                            f"FROM {r.tbl(t)}")
             elif ctype(m.col(t, k)) in TEXTS:   # a text key: the largest n of the ones the rounds made (keylit)
-                n, where = made_max(k, t)
+                n, where = made(t, k)
                 out.append(f"SELECT '{t}' AS tbl, '{k}' AS col, CAST({n} AS {txt}) AS mx FROM {r.tbl(t)} {where}")
         if not d["keys"]:
             continue
