@@ -58,6 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # canonical_sql
 from canonical_sql import ctype  # noqa: E402
 
 INTS = ("integer", "long")
+DATED = ("date", "timestamp", "timestamptz")   # a key the state reads the maximum of, as text (render_text)
 
 
 DIALECT = "pg"   # set from --dialect: MySQL quotes identifiers with backticks
@@ -204,7 +205,8 @@ class Rounds:
             if f[1].startswith("first:"):   # a table's first row by its key: column -> its value as text
                 self.firsts.setdefault(f[0], {})[f[1][6:]] = f[2]
             else:
-                self.base[(f[0], f[1])] = int(f[2] or 0) if f[2] not in ("", "NULL") else 0
+                v = f[2] if f[2] not in ("", "NULL") else "0"
+                self.base[(f[0], f[1])] = int(v) if v.lstrip("-").isdigit() else v   # a date or time key's: its text
 
     def tbl(self, t):
         return qi(t) if DIALECT == "informix" else f"{self.p}.{qi(t)}"   # Informix: a database per source
@@ -222,6 +224,12 @@ class Rounds:
         if ctype(c) in ("string", "char"):   # 'zz..n': after the generated keys (lfc-source-datagen numbers from 0)
             L = int(c.get("length") or 0)
             return "'" + ("zyxw"[n - 1] if L == 1 else ("z" * L + str(n))[-L:] if L else f"zz{n}") + "'"
+        mx = self.base.get((t, k))
+        if ctype(c) in DATED and isinstance(mx, str):   # after the state's maximum, as an integer key is
+            at = datetime.datetime.strptime(mx[:19] if len(mx) > 10 else mx, "%Y-%m-%d %H:%M:%S" if len(mx) > 10 else "%Y-%m-%d")
+            if ctype(c) == "date":
+                return literal(c, f"{(at + datetime.timedelta(days=n)).date()}")
+            return literal(c, f"{at + datetime.timedelta(seconds=n):%Y-%m-%d %H:%M:%S}")
         return value(c, 900000 + n)
 
     def first(self, t):   # the table's first row by its key: never one the workload inserts (those keys come after MAX)
@@ -536,11 +544,13 @@ def cmd_state(m, a):
     r = Rounds(m, a.prefix, None, a.keyless_changes)
     if DIALECT not in LITERAL_FIRST:
         parts = [f"SELECT '{t}' AS tbl, '{k}' AS col, COALESCE(MAX({qi(k)}), 0)::TEXT AS mx FROM {r.tbl(t)}"
-                 for t in m.order for k in m.t[t]["free"] if ctype(m.col(t, k)) in INTS]
+                 if ctype(m.col(t, k)) in INTS else
+                 f"SELECT '{t}' AS tbl, '{k}' AS col, MAX({qi(k)})::TEXT AS mx FROM {r.tbl(t)}"   # YYYY-MM-DD[ HH:MM:SS...]
+                 for t in m.order for k in m.t[t]["free"] if ctype(m.col(t, k)) in INTS + DATED]
         print(" UNION ALL ".join(parts) + ";" if parts else "SELECT '' AS tbl, '' AS col, '0' AS mx;")
         return
     # one statement per table (a single row needs TOP, FETCH FIRST or FIRST, which a UNION member can't always have):
-    # its free integer keys' maxima, then its first row's key and every column a child's foreign key reads
+    # its free integer, date and time keys' maxima, then its first row's key and every column a child's foreign key reads
     out = []
     txt = {"oracle": "VARCHAR2(400)", "mysql": "CHAR", "informix": "LVARCHAR(400)"}.get(DIALECT, "VARCHAR(400)")   # Informix: VARCHAR stops at 255
     referenced = {(p, pc) for t in m.t.values() for _, p, pcs in t["fks"] for pc in pcs}
@@ -549,6 +559,9 @@ def cmd_state(m, a):
         for k in d["free"]:
             if ctype(m.col(t, k)) in INTS:
                 out.append(f"SELECT '{t}' AS tbl, '{k}' AS col, CAST(COALESCE(MAX({qi(k)}), 0) AS {txt}) AS mx FROM {r.tbl(t)}")
+            elif ctype(m.col(t, k)) in DATED:   # a date or time key: the new rows' come after it too (keylit)
+                out.append(f"SELECT '{t}' AS tbl, '{k}' AS col, {render_text(m.col(t, k), f'MAX({qi(k)})')} AS mx "
+                           f"FROM {r.tbl(t)}")
         if not d["keys"]:
             continue
         cols = list(d["keys"]) + [c for (p, c) in sorted(referenced) if p == t and c not in d["keys"]]
