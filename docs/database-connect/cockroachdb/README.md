@@ -89,3 +89,5 @@ built from statschema's TPC-B.
 | 2026-12-16 | `model-rounds on statschema:tpch` | TPC-H | 8 | equal | equal | equal |
 | 2026-12-16 | `model-rounds on statschema:tpcds` | TPC-DS | 24 | equal | equal | equal |
 | 2026-12-16 | `model-rounds on statschema:tpcdi` | TPC-DI | 18 | equal | equal | equal |
+| 2026-12-16 | `model-rounds on statschema:tpce` | TPC-E | 32 | equal | equal | equal (its 2.5 GB export copied through the laptop) |
+| 2026-12-16 | `model-rounds on statschema:tpcb` | TPC-B | 4 | equal | equal | equal |

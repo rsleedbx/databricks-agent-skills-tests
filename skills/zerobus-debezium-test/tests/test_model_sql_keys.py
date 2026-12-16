@@ -56,5 +56,22 @@ class TextKeys(unittest.TestCase):
         self.assertTrue(made)
         self.assertTrue(all(int(k.lstrip("z")) > 4 for k in made), made)
 
+    def test_a_short_key_goes_on_with_a_letter(self):   # CHAR(2) sector.sc_id: 'z9', then 'y0' (not '10', a real key)
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "state.tsv")
+            with open(state, "w") as f:
+                f.write("sector\tsc_id\t9\nsector\tfirst:sc_id\tBK\n")
+            out = model_sql("round", "1", "--state", state, "--prefix", "lfc.tpce", "--dialect", "crdb", "--only", "sector")
+        made = sorted(set(re.findall(r"'([a-z][0-9])'", out)))
+        self.assertTrue(made)
+        self.assertTrue(all(k[0] < "z" for k in made), made)   # n >= 10: y0, y1, ...
+        self.assertNotIn("'10'", out)
+
+    def test_the_state_reads_the_letter_form_back(self):
+        out = model_sql("state", "--prefix", "lfc.tpce", "--dialect", "crdb", "--only", "sector")
+        self.assertIn("""(ASCII('z') - ASCII(SUBSTR(RTRIM("sc_id"), 1, 1))) * 10 + CAST(SUBSTR(RTRIM("sc_id"), 2) AS BIGINT)""", out)
+        self.assertIn("""OR (RTRIM("sc_id") ~ '^[a-y][0-9]+$')""", out)
+
+
 if __name__ == "__main__":
     unittest.main()
