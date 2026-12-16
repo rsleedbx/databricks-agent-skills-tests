@@ -4,7 +4,7 @@
    "name": "plan",
    "displayName": "plan",
    "queryLines": [
-    "SELECT tbl, members, variant, role, class, cell, snapshot_by, log, key_kind, why FROM __TABLE_routing_plan__ WHERE round = (SELECT max(round) FROM __TABLE_routing_plan__) ORDER BY members DESC, tbl"
+    "SELECT tbl, members, variant, role, class, cell, snapshot_by, snapshot_export, history, log, key_kind, why FROM __TABLE_routing_plan__ WHERE round = (SELECT max(round) FROM __TABLE_routing_plan__) ORDER BY members DESC, tbl"
    ]
   },
   {
@@ -117,6 +117,14 @@
            "expression": "`snapshot_by`"
           },
           {
+           "name": "snapshot_export",
+           "expression": "`snapshot_export`"
+          },
+          {
+           "name": "history",
+           "expression": "`history`"
+          },
+          {
            "name": "log",
            "expression": "`log`"
           },
@@ -165,6 +173,14 @@
          {
           "fieldName": "snapshot_by",
           "displayName": "snapshot_by"
+         },
+         {
+          "fieldName": "snapshot_export",
+          "displayName": "snapshot_export"
+         },
+         {
+          "fieldName": "history",
+          "displayName": "history"
          },
          {
           "fieldName": "log",

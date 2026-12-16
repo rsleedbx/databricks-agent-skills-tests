@@ -59,6 +59,22 @@ def keys(table: dict) -> tuple:
     return (pk, "primary_key") if pk else ([c["name"] for c in table["columns"]], "all_columns")
 
 
+def keyless(route: dict | None, kind: str, pol: routing.Policy) -> None:
+    """A table without a key, in its route (as silver keeps it, lfc_log_silver silver.method_of): with before images
+    (pol.keyless_whole_row) kept by its whole row, MERGE of the rows a round changed, out of any group (a group and
+    AUTO CDC match a stored key; a cell chosen as either is kept so too) and without history; without them its
+    inserts are appended, whatever its cell."""
+    if route is None or kind != "all_columns":
+        return
+    if not pol.keyless_whole_row:
+        route["why"] = "; ".join(x for x in (route.get("why"), "no key and no before images: its inserts appended") if x)
+        return
+    if route.get("silver") in ("shared", "auto_cdc"):
+        route.update(silver="merge_changed", group="")
+        route["why"] = "; ".join(x for x in (route.get("why"), "no key: kept by its whole row, MERGE of the rows changed") if x)
+    route["history"] = False
+
+
 def policy(decisions: dict | None, shared_log: str = "shared") -> routing.Policy:
     """A routing.Policy with the decisions' per-table choices and policy fields in."""
     d = decisions or {}
@@ -112,6 +128,7 @@ def classify(schema: dict, stats: dict | None = None, activity: dict | None = No
             if t["name"] in p["tables"]:
                 cols, kind = keys(t)
                 p["tables"][t["name"]].update(keys=cols, key=kind)
+                keyless(p["tables"][t["name"]].get("route"), kind, pol)
     for n, c in ((decisions or {}).get("tables") or {}).items():   # a log a person chose: a split (lfc_change_source.producer)
         r = p["tables"].get(n, {}).get("route")
         if r is not None and c.get("log"):

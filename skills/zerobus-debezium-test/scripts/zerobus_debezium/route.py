@@ -27,6 +27,7 @@ from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_log_silver import combine, dashboard  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
+from lfc_routing import routing  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
@@ -314,24 +315,33 @@ class Route:
             bad = [r for r in runs if r.get("status") != "ok"]
             if bad:
                 raise RuntimeError(f"introspection: {bad[0].get('error')}")
-            self.plan = control.plan(wh, self.control, a.connection, self.log, f"{n['prefix']}.{a.source_schema}.",
-                                     policy=self.plan_policy() or None)
+            self.plan = self.replan()
             rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
             self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
                                        f"{self.plan.get('round')}: {len(rows)} plan rows")
-        except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages
+        except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages and without silver
             self.plan = None
-            self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]}")
+            self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]} (no plan: the silver rounds, which carry "
+                                        "out the routing plan, are skipped)")
         workspace.fresh_schema(wh, silver)
         workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
         if a.dashboard:
             self.deploy_dashboard()
 
+    def replan(self) -> dict:
+        """The next routing round (control.plan): the source's latest introspection and the events its log showed
+        since the last round, under the run's policy (plan_policy). The plan in force, the one silver carries out."""
+        return control.plan(self.wh, self.control, self.a.connection, self.log,
+                            f"{self.names['prefix']}.{self.a.source_schema}.", policy=self.plan_policy() or None)
+
     def plan_policy(self) -> dict:
-        """The routing policy's settings the run decides: the small tables' size (--small-max-bytes), and, when the run
+        """The routing policy's settings the run decides: its engine (what a method can take, and its export's
+        files: routing_plan.snapshot_export), whether a keyless table's changes carry before images (kept by its whole
+        row), the small tables' size (--small-max-bytes), and, when the run
         takes one method for every table (--snap, or run_cdf's export: how "files"), that method, so the plan (and the
         dashboard) says what the run does instead of a choice by size."""
-        out = {"snapshot_small_bytes": self.a.small_max_bytes} if self.a.small_max_bytes else {}
+        out = {"engine": self.e.name, "keyless_whole_row": bool(self.before),
+               **({"snapshot_small_bytes": self.a.small_max_bytes} if self.a.small_max_bytes else {})}
         if self.a.snap or self.how == "files":
             out.update(snapshot_method=snap_rules.SNAP_METHOD[self.how], snapshot_small="")
         return out
@@ -450,6 +460,9 @@ class Route:
                                         {**self.table_precision.get(t, {}), **self.precision}, self.before,
                                         seq=self.seq, kinds=self.kinds.get(t))
                 for t, d in dests.items()}
+        if self.plan is None:   # configure's plan failed (its claim says why): silver carries out a plan, none here
+            self.claim("silver-1", False, "no routing plan (the config claim failed), so no silver round")
+            return
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
@@ -458,9 +471,15 @@ class Route:
             self.claim(f"caught-up-{i + 1}", ok, f"the producer {why}, after {waited} s")
             marks = [m for m in (s.watermark(wh) for s in srcs.values()) if m is not None]   # None: no event yet
             to = round_to(marks, self.seq)
+            try:   # one decider: the round carries out this routing round's plan (its rates from the log so far)
+                self.plan = self.replan()
+                routes = routing.from_plan(self.plan.get("tables") or {}, {t: s.fq for t, s in srcs.items()})
+            except Exception as x:  # noqa: BLE001 -- no plan, no round: never one decided here instead
+                self.claim(f"silver-{i + 1}", False, f"routing round: {type(x).__name__}: {str(x)[:400]}")
+                return
             got = workspace.silver_step(wh, silver_schema, srcs, to, a.engine, self.how, log,
                                         {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
-                                        a.observe, self.source_columns())
+                                        a.observe, self.source_columns(), routes)
             if a.dashboard and i == 0:   # silver has its state now: the monitoring pages too
                 self.deploy_dashboard()
             built = {t: s for t, s in srcs.items() if t not in got.get("left_out", ())}   # --observe: keyless wait
@@ -469,6 +488,7 @@ class Route:
             at_ = f"observing (views), against the whole log{wait}" if "observing" in got else f"at {to}"
             rd = got.get("round") or {}   # flowthrough's _rounds row: the round's own time from what had landed
             at_ += f"; {rd.get('kind')} round {rd.get('seconds')} s, {rd.get('events')} new event(s)" if rd else ""
+            at_ += f"; routing round {self.plan.get('round')}"
             if a.verify:   # an observed table is a view: the whole log, read in the same statement as its check
                 bad = check(wh, silver_schema, built, snaps, None if "observing" in got else to, at)
                 self.claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),

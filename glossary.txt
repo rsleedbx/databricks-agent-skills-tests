@@ -69,7 +69,9 @@ observed rates: what the change logs showed a round: its round, at, seconds and 
 shape: a table's columns in order: lower-case name, type family, in the primary key or not
 shape group: tables repeating across a source's databases or schemas with one shape, classified once
 routing tables: routing_plan, routing_decisions and routing_iteration: a person in routing's loop
-plan rows: routing_plan's rows: per table a round's role, class, cell, snapshot method, log, keys and why
+plan rows: routing_plan's rows: per table a round's role, class, cell, snapshot method, snapshot export, history, log, keys and why
+snapshot export: what a file snapshot method's source export writes: parquet, csv, bcp, backup or tsv (none for a query)
+before images: each change event's row as it was before the change (CockroachDB's diff); a keyless table with them is kept by its whole row
 cdc request: a row of cdc_request: a person's ask to start or restart a source's provisional change capture
 cdc run: a row of cdc_runs: one start or restart of a source's change capture
 ingestion request: a row of ingestion_start: a person's confirmation that a plan's real ingestion runs

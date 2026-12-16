@@ -95,6 +95,7 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
     if new:
         session.sql(f"INSERT INTO {schema}.routing_decisions (tbl) VALUES " + ", ".join(f"({_lit(t)})" for t in new)).collect()
     rows = tables.plan_rows(plan, round_=n)
+    tables.migrate(session, schema)   # a routing_plan from before a column was added
     session.sql(f"DELETE FROM {schema}.routing_plan WHERE round = {int(n)}").collect()
     cols = tables.PLAN_COLUMNS
     for i in range(0, len(rows), 200):

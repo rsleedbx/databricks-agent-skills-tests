@@ -24,7 +24,7 @@ from .catalog import REFUSED, _REFUSED_SIZE, refused, remote_query, sizes  # noq
 SQL = os.path.join(HERE, "sql")
 # engine -> (its columns query, its keys query (sql/<name>.sql), sqlglot's dialect for its type names)
 PG = ("pg-columns", "pg-keys", "postgres")
-ENGINES = {"postgres": PG, "yugabytedb": PG, "cockroachdb": PG,
+ENGINES = {"postgres": PG, "yugabytedb": PG, "cockroachdb": ("crdb-columns", "pg-keys", "postgres"),   # no hidden rowid
            "sqlserver": ("infoschema-columns", "infoschema-keys", "tsql"),
            "mysql": ("mysql-columns", "mysql-keys", "mysql"), "mariadb": ("mysql-columns", "mysql-keys", "mysql"),
            "oracle": ("oracle-columns", "oracle-keys", "oracle")}
@@ -68,7 +68,8 @@ def raw(columns: list, keys: list, sizes: list, engine: str, schema: str) -> dic
         if t is None:
             continue
         if r[0] == "P":
-            t["primary_key"].append(r[3])
+            if any(c["name"] == r[3] for c in t["columns"]):   # a hidden column (CockroachDB's rowid): no key to a reader
+                t["primary_key"].append(r[3])
         else:
             f = fks.setdefault((r[1], r[2]), {"columns": [], "ref_table": r[5], "ref_columns": [],
                                                "on_delete": r[7], "on_update": r[8]})

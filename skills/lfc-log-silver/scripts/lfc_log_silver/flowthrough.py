@@ -178,20 +178,21 @@ def measure(session, schema: str, sources: dict, now: float | None = None) -> tu
 
 def observe(session, schema: str, sources: dict, policy, ready: dict | None = None, sizes: dict | None = None,
             reads_per_day: dict | None = None, threads: int = 16, now: float | None = None,
-            positions: dict | None = None) -> dict:
+            positions: dict | None = None, routes: dict | None = None) -> dict:
     """While the snapshot is taken and the plan isn't pinned: every table a view (no stored table, no MERGE), its rate
     measured, and the route the plan would give it recorded as `proposed` for the customer to check. ready: {name: its
     snapshot table} for each snapshot that is complete; a table's view is created on the first round over the log alone
     (the rows changed so far), and recreated once over its snapshot when that becomes ready (a metadata change). Then
     step() with the pinned policy moves each view to its route, from its snapshot and the log. Returns the proposal
     by method, the rates, and the views made this round. positions: {name: its snapshot's position} (step()'s extra),
-    the log read after it."""
+    the log read after it. routes: step()'s, the proposal instead of a plan made here."""
     from lfc_routing import routing
     ready = ready or {}
     sources = _keyed(sources)
     silver.ensure_state(session, schema)   # empty until step() stores a table: the dashboard reads it from the start
     now, prev, got, rates = measure(session, schema, sources, now)
-    plan = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
+    plan = planned(routes, sources) if routes is not None else \
+        routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     # a table already pinned (step() gave it its route) is left as it is: its objects and its saved route
     pinned = {n for n in sources if n in prev and prev[n][0].get("why") != "observing"}
     # a keyless table without before images has no route to decide (always appended) and a view can't pick its rows
@@ -216,6 +217,15 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
             "left_out": sorted(n for n in sources if n not in pinned and not sources[n].keys)}
 
 
+def planned(routes: dict, sources: dict) -> dict:
+    """routes ({name: routing.Route}, the routing round's) for exactly these sources: one missing is refused, not
+    planned here instead."""
+    missing = sorted(n for n in sources if n not in routes)
+    if missing:
+        raise ValueError(f"no route for {', '.join(missing)} in the routing round given")
+    return {n: routes[n] for n in sources}
+
+
 def rounds_observed(prev: dict, names=None) -> int:
     """The observe() rounds run so far on a schema's state (load()'s), of `names` (default: every table): the most
     any of them records (one observed before the count was kept: 1)."""
@@ -232,14 +242,16 @@ def observing(prev: dict, sources: dict, rounds: int) -> bool:
 
 def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = None, reads_per_day: dict | None = None,
           extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0,
-          source_columns: dict | None = None) -> dict:
+          source_columns: dict | None = None, routes: dict | None = None) -> dict:
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
     method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them).
     observe_rounds: the first rounds (that many) are observe()'s: every keyed table a view over its snapshot (extra's)
     and the log, its proposed route recorded, a keyless one left out ("left_out"); the same keys, with "observing"
     (observe()'s result). The round after them pins the plan (observing()). source_columns: {table: the source's
-    columns now}, for the drift a source's schema shows (silver.drift_statements)."""
+    columns now}, for the drift a source's schema shows (silver.drift_statements). routes: {name: routing.Route} from
+    the routing round in force (routing.from_plan): the round carries them out, and a source without one is refused;
+    None: planned here from sizes and the measured rates (policy)."""
     from lfc_change_source import tracing
     from lfc_routing import routing
     started = time.time()
@@ -247,7 +259,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
         at = {n: (extra or {})[n].get("position") for n in ready}
-        got = observe(session, schema, sources, policy, ready, sizes, reads_per_day, threads, now, at)
+        got = observe(session, schema, sources, policy, ready, sizes, reads_per_day, threads, now, at, routes)
         kept = len(sources) - len(got["left_out"])   # observing: none pinned
         timing = record_round(session, schema, "observe", started, to, kept, None,
                               {"view": {"tables": kept, "done": kept, "seconds": round(time.time() - started, 1)}})
@@ -256,7 +268,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 "left_out": got["left_out"], "observing": got}
     with tracing.span("measure"):
         now, prev, got, rates = measure(session, schema, sources, now)
-    routes = routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
+    routes = planned(routes, sources) if routes is not None else \
+        routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
     for n, t in tables.items():   # a whole-row table: no history (silver.has_history), MERGE where its route can't
         if getattr(t.src, "whole_row", False):   # take it (method_of); its saved route says so

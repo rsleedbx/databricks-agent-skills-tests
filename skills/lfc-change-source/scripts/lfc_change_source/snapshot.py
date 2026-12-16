@@ -46,6 +46,7 @@ class Cell:
     exact: str = ""         # the exact read, if the engine has one: how, and what it costs the source
     exact_status: str = ""  # one of STATUS, with exact
     exact_ran: str = ""
+    export: str = ""        # a file method's: the files the source's export writes (EXPORTS), "" for a query
 
 
 @dataclass(frozen=True)
@@ -68,22 +69,26 @@ _SCN = "AS OF SCN T: undo from T needed for the whole read (ORA-01555 when it's 
 _MYSQL = ("FLUSH TABLES WITH READ LOCK (writes stop a moment), then START TRANSACTION WITH CONSISTENT SNAPSHOT at the "
           "binlog position: InnoDB keeps undo for that one transaction until the export ends")
 
+# a file method's export, by what it writes: routing_plan.snapshot_export, beside snapshot_by (how the files travel)
+EXPORTS = ("parquet", "csv", "bcp", "backup", "tsv")
+
 METHODS = {m.name: m for m in (
     Method("volume", "the source exports its tables to files on its host, uploaded to a UC Volume, copied once into "
            "Delta (intake.files)", "lfc_change_source.intake.files", {
                "cockroachdb": Cell("to_build", "EXPORT INTO PARQUET, no AS OF", exact=f"EXPORT ... {_AOST}",
-                                   exact_status="tested", exact_ran=_VM),
+                                   exact_status="tested", exact_ran=f"{_VM}, zerobus_debezium.run_cdf",
+                                   export="parquet"),
                "yugabytedb": Cell("to_build", "COPY ... CSV", exact=f"COPY ... under {_YB}", exact_status="tested",
-                                  exact_ran=_VM),
-               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", _VM),
+                                  exact_ran=_VM, export="csv"),
+               "postgres": Cell("tested", "COPY ... CSV after the slot's LSN", _VM, export="csv"),
                "mysql": Cell("tested", "export.py (pymysql) after the binlog position, nothing writing", _VM,
-                             exact=_MYSQL, exact_status="tested", exact_ran=_SHELL),
-               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _VM),
+                             exact=_MYSQL, exact_status="tested", exact_ran=_SHELL, export="csv"),
+               "sqlserver": Cell("tested", "export.py (mssql-python) after the log's last LSN", _VM, export="csv"),
                "oracle": Cell("tested", "export.py (python-oracledb) after the SCN", _VM, exact=_SCN,
-                              exact_status="to_build"),
-               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", _VM),
+                              exact_status="to_build", export="csv"),
+               "db2": Cell("tested", "export.py (ibm-db) after the ASN capture's synch point", _VM, export="csv"),
                "informix": Cell("tested", "export.py (informix driver) once Debezium streams: T is 0",
-                                _VM)}),
+                                _VM, export="csv")}),
     Method("object_store", "the source writes its tables straight to cloud object storage with its own credential; "
            "Databricks reads them through a UC external location the workspace and the run's principal can read "
            "(intake.files, or intake.parquet_in_place: no copy)", "lfc_change_source.intake.files", {
@@ -94,10 +99,11 @@ METHODS = {m.name: m for m in (
                                          f"(zerobus_debezium.vm --snap object_store; its export to azure-blob ran "
                                          f"live, read back with a SAS on classic compute; the volume step not yet: "
                                          f"no external location)",
-                                   exact_status="built"),
+                                   exact_status="built", export="parquet"),
                "sqlserver": Cell("to_build", "CREATE EXTERNAL TABLE AS SELECT (SQL Server 2022 and later, PolyBase "
-                                 "export on): Parquet to Azure Blob / ADLS or S3-compatible storage"),
-               "oracle": Cell("to_build", "DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)"),
+                                 "export on): Parquet to Azure Blob / ADLS or S3-compatible storage", export="parquet"),
+               "oracle": Cell("to_build", "DBMS_CLOUD.EXPORT_DATA (Autonomous Database; installed by hand elsewhere)",
+                             export="parquet"),
            }, "no export to object storage in this engine as run here (self-managed); use volume"),
     Method("qbc", "a Lakeflow Connect query-based pipeline through a UC connection, each table read once "
            "(SCD type 1, no cursor)", "lfc_change_source.qbc", {
@@ -166,6 +172,13 @@ def cell(method: str, engine: str) -> Cell:
     if m is None:
         raise ValueError(f"snapshot: {method!r}, one of {', '.join(METHODS)}")
     return m.engines.get(engine) or Cell("no", note=m.missing or "not this engine")
+
+
+def export(method: str, engine: str) -> str:
+    """What the method's files are for the engine (one of EXPORTS: parquet, csv, ...); "" for a query or none known."""
+    m = METHODS.get(method)
+    c = m.engines.get(engine) if m else None
+    return c.export if c else ""
 
 
 def check(method: str, engine: str) -> str:

@@ -97,6 +97,8 @@ class Policy:
     #                                                   per-workspace pipeline limits once there are many tables
     snapshot_chosen: dict = field(default_factory=dict)   # {table: method}: chosen instead of by its size
     history: object = ()                              # the tables whose every version is kept: "all", or names
+    keyless_whole_row: bool = False                   # a keyless table's changes carry before images: kept by its
+    #                                                   whole row, MERGE of the rows changed (classify), else appended
     engine: str = ""                                  # the source's engine: a method it can't take is refused
     #                                                   (lfc_change_source.snapshot)
     checkpoint_share: float = 0.5                     # distinct keys changed since its snapshot, of its rows: a
@@ -209,7 +211,8 @@ def upkeep(rows: int, events: int, keys: int, policy: Policy, silver: str = "", 
 
 def suggest(tables: dict, policy: Policy) -> dict:
     """A route to suggest per table from the source's statistics, for the user to check and change: {table: {class,
-    snapshot_by, log (shared or own), shards, silver, why}}. tables: {table: {"bytes": snapshot bytes or None,
+    snapshot_by, snapshot_export (its files: parquet, csv, ...; "" for a query), history, log (shared or own), shards,
+    silver, group, why}}. tables: {table: {"bytes": snapshot bytes or None,
     "events_per_s": change rate or None}}. A table of unknown size is class `auto` (small or big, set by its real bytes
     once its snapshot is taken). An unknown rate counts as slow, and says so."""
     out = {}
@@ -227,9 +230,33 @@ def suggest(tables: dict, policy: Policy) -> dict:
         unknown = b is None and t not in policy.chosen   # small or big: its bytes say, when the snapshot lands
         speed = route.cls.split("_")[1]
         out[t] = {"class": f"auto_{speed}" if unknown else route.cls, "snapshot_by": route.snapshot_by,
+                  "snapshot_export": snapshot_methods.export(route.snapshot_by, policy.engine) if policy.engine else "",
+                  "history": route.history,
                   "log": "own" if route.log != policy.shared_log else "shared", "shards": route.shards,
                   "silver": route.silver if not unknown or route.silver == "shared" or t in policy.silver_chosen else
                   ("merge_round" if speed == "fast" else "view"), "group": route.group, "why": "; ".join(why)}
+    return out
+
+
+def from_plan(planned: dict, logs: dict) -> dict:
+    """{table: Route} from a persisted plan (classify's tables, {name: {"route": suggest()'s}}, a routing round's) for
+    each table in logs ({table: its change log, quoted}), so a silver round carries out the plan rather than deciding
+    again. A table's log is the one its changes are in: a plan's own log takes the producer splitting the table into
+    it (lfc_change_source.producer), and until then the route says so in why. A table with no route in the plan is
+    refused (names match case-insensitively, as classify keys them)."""
+    by = {n.lower(): v for n, v in planned.items()}
+    out, missing = {}, []
+    for t, log in logs.items():
+        r = (by.get(t.lower()) or {}).get("route")
+        if not r:
+            missing.append(t)
+            continue
+        why = [r.get("why") or ""] + (["own log planned, not split: its changes are in the shared log"]
+                                      if r.get("log") == "own" else [])
+        out[t] = Route(t, r["class"], log, int(r.get("shards") or 1), r["silver"], r.get("group") or "",
+                       "; ".join(x for x in why if x), r.get("snapshot_by") or "", bool(r.get("history")))
+    if missing:
+        raise ValueError(f"no route in the plan for {', '.join(sorted(missing))}: run a routing round with them")
     return out
 
 

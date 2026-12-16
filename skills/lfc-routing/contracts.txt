@@ -8,12 +8,14 @@ lfc_routing.routing.snapshot_method: a table's snapshot method: chosen by name, 
 lfc_routing.routing.plan: each table's table route, shared tables taken out of their group by the rules (own table, share of changes, reads per day), the rest grouped by log | snapshot bytes, change rate, routing policy, reads per day -> table route
 lfc_routing.routing.upkeep: a table's upkeep from its snapshot's rows and its change events and changed keys since: checkpoint, compact or nothing, with why | change events, routing policy, silver cell -> upkeep
 lfc_routing.routing.suggest: a table route to suggest per table from the source's statistics, an unknown size class auto and an unknown rate slow, with why | snapshot bytes, change rate, reads per day, routing policy -> table route
+lfc_routing.routing.from_plan: each table's table route from a routing round's plan, on the change log its changes are in, a table the plan lacks refused | plan, change log -> table route
 lfc_routing.routing.rates: each table's change rate from two counts of its change events `seconds` apart | change events -> change rate
 lfc_routing.routing.history_fq: a table's change log across its route's history as a FROM clause: each log's change events after its segment's position up to the next's | change log, position -> sql text
 lfc_routing.routing.transitions: what changing a table route from one to another takes, each with why | table route -> transition
 lfc_routing.classify.table_bytes: each table's snapshot bytes from the stats document's data_size_bytes, else row count times the columns' widths | stats document, schema document -> snapshot bytes
 lfc_routing.classify.rates: each table's change rate: observed in the log if it was, else the activity's over its seconds | activity, observed rates -> change rate
 lfc_routing.classify.keys: the columns a change names a table's row by (the primary key, else every column) and which | schema document -> -
+lfc_routing.classify.keyless: a keyless table's table route as silver keeps it: with before images MERGE of the rows changed by its whole row, out of any group and without history, else its inserts appended | table route, routing policy -> table route
 lfc_routing.classify.policy: a routing policy with the decisions' per-table choices and policy fields in | decisions, change log -> routing policy
 lfc_routing.classify.review: roles a person or the docs gave applied to the plan (role, silver, cite), the problems returned | plan, hints -> plan
 lfc_routing.classify.classify: the plan from a schema document, its stats, activity, observed rates and decisions: each table's role, silver, keys and suggested table route | schema document, stats document, activity, observed rates, decisions -> plan
@@ -39,6 +41,7 @@ lfc_routing.snapshots.keep_or_take: whether a table's snapshot is kept, while a 
 lfc_routing.snapshots.logs_of: the tables each change log gets in the plan: the shared log, or a table's own | plan, change log -> change log
 lfc_routing.tables.decisions_comment: routing_decisions' table comment: what it is and how an assistant carries out a person's change | warehouse -> comment
 lfc_routing.tables.ddl: CREATE TABLE IF NOT EXISTS for routing_plan, routing_decisions and routing_iteration, each with its comments | warehouse -> sql text
+lfc_routing.tables.migrate: an existing routing_plan given the plan rows' columns it lacks, each with its comment | session, routing tables [x] -> [routing tables]
 lfc_routing.tables.described_tables: each routing table's column comments and table comment, the runs tables' and introspection_runs' too | - -> comment
 lfc_routing.tables.ensure_comments: the routing tables made before their comments given them once, a statement only for what differs | session, [routing tables] -> sql text, [routing tables]
 lfc_routing.tables.decisions: the decisions from routing_decisions rows: each allowed non-null override, the last row a column wins, a bad value named in problems | routing tables -> decisions

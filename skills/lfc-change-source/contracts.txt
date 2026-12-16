@@ -8,3 +8,4 @@ lfc_change_source.comments.statements: the statements that give a table the comm
 lfc_change_source.comments.describe: a table's type, comment and column comments, read once | session [x] -> comment
 lfc_change_source.comments.ensure: a table made before its comments given them, a statement only for what differs | session, comment [x] -> sql text
 lfc_change_source.cdc_log.ensure_comments: the change log's column comments (and a table's own) given when it lacks them | session, change log [x] -> sql text
+lfc_change_source.snapshot.export: the snapshot export a snapshot method's files are for an engine, none for a query | snapshot method, engine -> snapshot export
