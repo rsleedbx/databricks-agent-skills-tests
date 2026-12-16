@@ -351,8 +351,8 @@ class Checkpoint(unittest.TestCase):
                 rows = [(n, json.dumps(r), e, a) for n, (r, e, a) in state.items()]
             elif q.startswith("SELECT count(*) FROM `c`.`snap`."):
                 rows = [(numbers[q.split("`")[-2]][0],)]
-            elif q.startswith("SHOW TABLES IN `c`.`s` LIKE '*_history'"):
-                rows = [("s", "versions_history", False)]                       # made by another runner
+            elif q.startswith("SHOW TABLES IN `c`.`s` LIKE '*__history'"):
+                rows = [("s", "versions__history", False)]                       # made by another runner
             elif q.startswith("SELECT count(*), count(DISTINCT"):
                 n = q.split("destination = 'db.s.")[1].split("'")[0]
                 rows = [numbers[n][1:]]
@@ -478,11 +478,11 @@ class History(unittest.TestCase):
         seen = []
         got = silver.run(session(seen), {"t": t}, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
         self.assertEqual(got["history"]["done"], 1)
-        b = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t_history`"))
+        b = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t__history`"))
         self.assertIn("p AS __START_AT, e AS __END_AT", b)
         self.assertIn(f"named_struct('v', 0, 'o', 0) AS _seq FROM {SNAP}", b)       # the snapshot's rows at its position
         self.assertIn("LEAD(p) OVER (PARTITION BY `id` ORDER BY p, ver)", b)       # ended at the key's next point
-        m = history.merge_sql(t, "`c`.`s`.`t_history`", Position("lsn", "9"), Position("lsn", "12"))
+        m = history.merge_sql(t, "`c`.`s`.`t__history`", Position("lsn", "9"), Position("lsn", "12"))
         self.assertIn("WHERE h.__END_AT IS NULL", m)                                # with the key's open version
         self.assertIn("value:source:lsn::BIGINT > 9", m)                            # and the new changes
         self.assertIn("WHEN MATCHED AND NOT (h.__END_AT <=> s.e) THEN UPDATE SET h.__END_AT = s.e", m)
@@ -543,11 +543,11 @@ class Round(unittest.TestCase):
         from dataclasses import replace
         a = silver.Table(replace(src("a"), replays_ns=600 * 10**9), "auto_cdc", history=True)
         item = silver.auto_cdc_tables({"a": a})[0][0]
-        self.assertEqual((item["history"], item["replays_s"]), ("a_history", 600))
+        self.assertEqual((item["history"], item["replays_s"]), ("a__history", 600))
         moved = silver.Table(replace(a.src, fq="`c`.`x`.`cdc_log_a`"), "auto_cdc", history=True)
         new = silver.auto_cdc_tables({"a": moved, "b": silver.Table(src("b"), "auto_cdc")})
         self.assertEqual(new[0][0]["logs"], ["`c`.`x`.`cdc_log_a`"])
-        self.assertEqual(silver.auto_cdc_refresh([[item]], new), ["a", "a_history"])   # b: new, built at once
+        self.assertEqual(silver.auto_cdc_refresh([[item]], new), ["a", "a__history"])   # b: new, built at once
         self.assertEqual(silver.auto_cdc_refresh(new, new), [])
 
     def test_auto_cdc_moved_reads_each_log_on_its_side_of_the_cut(self):   # review: no overlap read twice
@@ -627,7 +627,7 @@ class FewerCalls(unittest.TestCase):
 
     def test_a_round_reads_once_merges_at_once_saves_once(self):
         seen = []
-        kept = [("a", "gateway_cursor", "05", None), ("a_history", "gateway_cursor", "05", None)]
+        kept = [("a", "gateway_cursor", "05", None), ("a__history", "gateway_cursor", "05", None)]
 
         def sql(q):
             seen.append(q)
@@ -645,10 +645,10 @@ class FewerCalls(unittest.TestCase):
         self.assertEqual(sum("information_schema" in q for q in seen), 1)
         self.assertFalse([q for q in seen if q.startswith(("CREATE TABLE IF NOT EXISTS", "DESCRIBE"))])
         self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`a` ") for q in seen))
-        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`a_history` ") for q in seen))
+        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`a__history` ") for q in seen))
         saves = [q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")]
         self.assertEqual(len(saves), 1)
-        self.assertIn("'a_history'", saves[0])
+        self.assertIn("'a__history'", saves[0])
 
     def test_a_missing_state_table_is_made_on_its_first_read(self):
         seen, made = [], []
@@ -674,10 +674,10 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
         def sql(q):
             seen.append(q)
             if q.startswith("SELECT target"):
-                rows = [("a", "gateway_cursor", "05", None), ("a_history", "gateway_cursor", "05", None)]
+                rows = [("a", "gateway_cursor", "05", None), ("a__history", "gateway_cursor", "05", None)]
             elif "information_schema" in q:
                 rows = [("_log_silver", "snapshot_table", "string", "MANAGED")]
-            elif q.startswith("MERGE INTO `c`.`s`.`a_history` "):
+            elif q.startswith("MERGE INTO `c`.`s`.`a__history` "):
                 raise RuntimeError("DELTA_CONCURRENT_APPEND: history")
             else:
                 rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
@@ -687,7 +687,7 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
                        "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
         save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
         self.assertIn("('a', 'gateway_cursor', '09'", save)   # the table's merge kept at `to`
-        self.assertNotIn("'a_history'", save)                 # its history's stays where it was
+        self.assertNotIn("'a__history'", save)                 # its history's stays where it was
 
     def test_a_table_whose_drift_failed_keeps_its_position(self):   # review: drift reads from the table's position
         from lfc_change_source.cdc_log import CdcLog

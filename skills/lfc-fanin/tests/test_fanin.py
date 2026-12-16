@@ -354,8 +354,10 @@ class DebeziumSources(unittest.TestCase):
         for st, e in fanin.DBZ_ENGINE.items():   # unset: the engine's default, which it takes
             pol = routing.Policy(shared_log="`c`.`s`.`cdc_log`", engine=e)
             self.assertIn(routing.snapshot_method("t", 0, pol), routing.SNAPSHOT_METHODS, st)
-        with self.assertRaisesRegex(ValueError, "qbc"):   # a method the engine can't take: refused, with why
-            routing.snapshot_method("t", 0, routing.Policy(shared_log="l", engine="db2", snapshot_method="qbc"))
+        with self.assertRaisesRegex(ValueError, "qbc"):   # a method the engine can't take: refused, with why (a big
+            # table: a small one takes the small-table method)
+            routing.snapshot_method("t", routing.SMALL_MAX_BYTES + 1,
+                                    routing.Policy(shared_log="l", engine="db2", snapshot_method="qbc"))
         self.assertEqual(fanin.DBZ_SEQ["YUGABYTEDB"], "ts_ns")
 
     def test_mysql_foreign_keys_from_the_models_file(self):   # vm's: the connection's schema has none

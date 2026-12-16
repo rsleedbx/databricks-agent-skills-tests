@@ -68,7 +68,7 @@ class Route:
     group: str = ""       # shared: its group (plan() sets it)
     why: str = ""         # out of its group: the rule that took it out
     snapshot_by: str = "qbc"   # one of SNAPSHOT_METHODS: how its snapshot is taken
-    history: bool = False      # every version kept too (SCD type 2, <table>_history)
+    history: bool = False      # every version kept too (SCD type 2, <table>__history)
 
 
 @dataclass

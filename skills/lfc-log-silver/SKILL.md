@@ -62,7 +62,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   A snapshot read after its position (a replay read) whose log carries before images is streamed from its copy
   as of that position, `<snapshot table>__at` (`at_snapshot`, made once at the first build), so the history's
   version at T is each key's row before its first change, as MERGE's history gives it.
-  A table with history gets `<table>_history` (SCD type 2) from the same events, a producer's replays left out
+  A table with history gets `<table>__history` (SCD type 2) from the same events, a producer's replays left out
   (`replays_s`: the same destination, idempotency key, key, operation and row within that many seconds). Drift is
   recorded for AUTO CDC tables too, by `run` on the warehouse (from the log's start each round: they keep no
   position there); they aren't checkpointed.

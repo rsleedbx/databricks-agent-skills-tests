@@ -136,6 +136,7 @@ from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # no
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
@@ -462,7 +463,7 @@ def make_source(v: Vm) -> None:
     v.claim("model-fill", True, f"{s.model} at SF {s.sf} (shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}), "
                                 f"{s.nsrc} database(s): {'; '.join(filled)}")
     v.nodedup = next((t for t in v.tables if t.upper() == v.nodedup.upper()), v.nodedup)   # as the source names it
-    v.hs = "__history" if any(f"{t.lower()}_history" in {x.lower() for x in v.tables} for t in v.tables) else "_history"
+    v.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them
 
 
 # --- the snapshot as of T: EXPORT INTO PARQUET, AS OF SYSTEM TIME, copied off the VM ----------------------------------
@@ -490,7 +491,11 @@ def export_snapshot(v: Vm) -> None:
         make_store(v)
     for db in v.dbs:
         v.use(db.i)
-        cols = v.src(f"""SELECT table_name, string_agg(CASE WHEN data_type = 'numeric' THEN quote_ident(column_name)
+        # numeric and time as text: Parquet's DECIMAL can't take an unbounded NUMERIC, and a TIME comes as Parquet's
+        # INT64 TIME(MICROS), which read_files refuses (PARQUET_TYPE_ILLEGAL; TPC-DI, 2026-12-15); the snapshot reader
+        # decodes HH:MM:SS text (debezium.decode)
+        cols = v.src(f"""SELECT table_name, string_agg(CASE WHEN data_type IN ('numeric', 'time without time zone',
+            'time with time zone') THEN quote_ident(column_name)
             || '::STRING AS ' || quote_ident(column_name) ELSE quote_ident(column_name) END, ', '
             ORDER BY ordinal_position) FROM {db.database}.information_schema.columns
             WHERE table_schema = 'public' AND table_name <> 'audit' AND is_hidden = 'NO' GROUP BY table_name;""")
@@ -1400,7 +1405,7 @@ def union_views(v: Vm) -> None:
         names = ", ".join(f"`{c}`" for c, _ in cs)
         when = (", __START_AT.v AS __START_AT, __END_AT.v AS __END_AT" if piped(v, t)   # AUTO CDC's: (v, o)
                 else ", __START_AT, __END_AT")   # as MERGE's history has them: the position
-        hist = [(f"{t}{v.hs}", f"{t}_history", when)] if t in keyed and t not in observed else []
+        hist = [(f"{t}{v.hs}", f"{t}{HIST_SUFFIX}", when)] if t in keyed and t not in observed else []
         for name, frm, more in [(t, t, "")] + hist:
             parts = [f"SELECT {names}{more}, '{v.destp[db.i]}' AS _source FROM {silver_of(v, db.i, t)}.`{frm}`"
                      for db in v.dbs]

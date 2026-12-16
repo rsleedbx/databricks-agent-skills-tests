@@ -11,7 +11,7 @@ a name, a destination catalog and schema, and an ingestion definition with a con
 
 | `connector_type` | You give | It creates in `<catalog>.<schema>` | Each run |
 |---|---|---|---|
-| `fanin_dbz_zbus` | `change_log` (the log Debezium writes), `snapshot_volume` (`_sources.yaml`: each source's snapshot table and position; `_schema/`), `source_type` | a view `cdc_log` over your log, each table's silver and `<table>_history`, `_fanin` (several sources: a schema each and an n:1 view a table) | one FlowThrough round |
+| `fanin_dbz_zbus` | `change_log` (the log Debezium writes), `snapshot_volume` (`_sources.yaml`: each source's snapshot table and position; `_schema/`), `source_type` | a view `cdc_log` over your log, each table's silver and `<table>__history`, `_fanin` (several sources: a schema each and an n:1 view a table) | one FlowThrough round |
 | `fanin_crdb_cdf` | `changefeed_path` (a folder a table), `tables` (`database.schema.table:key1\|key2`) | the change log `cdc_log`, `_fanin` | the new files into the log |
 
 The source side, set up and checked end to end: [zerobus-debezium-test](../zerobus-debezium-test/SKILL.md) (`--engine <engine>`,

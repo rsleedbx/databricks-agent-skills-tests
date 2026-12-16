@@ -52,7 +52,7 @@ class Table:
     snapshot_table: str | None = None
     position: object = None              # that snapshot's position (a Position; None: before every change)
     group: str = ""                      # shared: its group (routing.Route.group)
-    history: bool = False                # every version kept too, in <name>_history (history.py)
+    history: bool = False                # every version kept too, in <name>__history (history.SUFFIX)
     # the snapshot table's columns, lower case (aligned()): a column it lacks (added since) reads as the column's
     # default, else NULL. (): read as it is
     snapshot_columns: tuple = ()
