@@ -94,3 +94,4 @@ zerobus_debezium.crdb_export.select_list: an export's select list, numeric and t
 zerobus_debezium.crdb_export.statements: each table's EXPORT INTO PARQUET as of a time into its folder | columns, database, schema, folder, time -> SQL
 zerobus_debezium.crdb_export.ident: a name quoted for CockroachDB | name -> SQL
 zerobus_debezium.crdb_export.lit: a text literal for CockroachDB | text -> SQL
+zerobus_debezium.compare_routes.with_silver: the routes whose silver schema holds every table | warehouse, catalog, silver schemas, tables [x] -> routes
