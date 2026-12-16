@@ -252,11 +252,11 @@ class Route:
         if why:   # checked before Debezium starts too
             raise SystemExit(why)
         self.wh = Warehouse.pick(self.api)
-        self.times: dict = {}   # {table: {column: time kind}}: a time of day, which its stored type doesn't say
+        self.kinds: dict = {}   # {table: {column: kind}}: a time of day, a CHAR: what its stored type doesn't say
         if self.how != "jdbc":   # the source's columns, through the connection (not a TYPE JDBC one)
             cols = remote_schema.columns(self.wh, e.name, a.connection, a.database or a.service, a.source_schema,
                                          tables=set(self.tables), pdb=a.service)
-            self.times = {t: remote_schema.time_columns(cs) for t, cs in cols.items()}
+            self.kinds = {t: remote_schema.column_kinds(cs) for t, cs in cols.items()}
         if not self.keys and self.how != "jdbc":   # each table's primary key
             self.keys = {t: k for t, k in remote_schema.keys(cols).items() if k}
             print(f"keys through {a.connection}: {self.keys or 'none'}; keyless: "
@@ -448,7 +448,7 @@ class Route:
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]),
                                         {**self.table_precision.get(t, {}), **self.precision}, self.before,
-                                        seq=self.seq, times=self.times.get(t))
+                                        seq=self.seq, kinds=self.kinds.get(t))
                 for t, d in dests.items()}
         for i in range(a.rounds):
             if i:

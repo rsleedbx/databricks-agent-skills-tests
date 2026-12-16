@@ -131,16 +131,17 @@ def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, 
 
 def cdc_source(e, log: str, prefix: str, table: str, dest: str, keys: list, columns: dict,
                precision: dict | None = None, before: bool = False, seq: str | None = None,
-               times: dict | None = None) -> CdcLog:
+               kinds: dict | None = None) -> CdcLog:
     """FlowThrough's CDC layer for one table: a CdcLog over its destination in the log, typed by columns (names as
     the events carry them); a temporal column decoded by its kind, in Debezium's unit for its digits of fraction
     (precision {column, lower case: digits}, default 6: Debezium sends milliseconds for 0-3, nanoseconds for 7-9);
     before: its events carry the row before each update and delete, so silver keys a keyless table by its whole row;
     seq: the log's order when not the engine's Debezium one (a changefeed's hlc: its events in the same shape);
-    times: {column: its time kind} (remote_schema.time_columns): a time of day, kept as STRING, so its type doesn't say
-    it (Debezium sends microseconds of the day, a changefeed text: both become HH:mm:ss.SSSSSS)."""
+    kinds: {column: its kind} (remote_schema.column_kinds) where its STRING type doesn't say it: a time of day
+    (Debezium's microseconds of the day, a changefeed's text: both HH:mm:ss.SSSSSS), a CHAR (its padding dropped)."""
+    given = kinds
     kinds = {c: debezium.kind_of(ty) for c, ty in columns.items() if debezium.kind_of(ty)}
-    kinds.update({c: k for c, k in (times or {}).items() if c in columns})
+    kinds.update({c: k for c, k in (given or {}).items() if c in columns})
     return CdcLog(prefix, log, table, dest, keys=keys, columns=columns, seq=seq or e.seq, kinds=kinds,
                   precision={c: (precision or {}).get(c.lower(), 6) for c in kinds}, before=before)
 

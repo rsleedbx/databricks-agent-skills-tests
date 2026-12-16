@@ -98,21 +98,24 @@ ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
 # a schema type the warehouse stores as another: CHAR as STRING (compared without its padding), a time of day as its
 # HH:mm:ss.SSSSSS text (the SQL warehouse has no TIME type)
 STORED = {"CHAR": "STRING", "TIME": "STRING", "TIMETZ": "STRING"}
-TIMES = {"TIME": "time", "TIMETZ": "timetz"}   # a time of day: its kind for lfc_change_source.debezium.decode
+# a column whose stored type doesn't say how to read it: a time of day (kept as STRING) and a CHAR (kept as STRING,
+# without its padding: Debezium's events pad it, a snapshot through remote_query doesn't); its kind for
+# lfc_change_source.debezium.typed and intake.value_sql
+KINDS = {"TIME": "time", "TIMETZ": "timetz", "CHAR": "char"}
 
 
 def stored(cols: list) -> list:
     """A table's columns (columns()) as the warehouse stores them, for a snapshot's reader (intake): each with its
-    stored type, and a time of day with its kind, so its value (a timestamp on 1970-01-01 through remote_query, text in
-    an export) becomes HH:mm:ss.SSSSSS as its changes do (time_columns)."""
+    stored type, and its kind where the type doesn't say (column_kinds): a time of day becomes HH:mm:ss.SSSSSS (a
+    timestamp on 1970-01-01 through remote_query, text in an export), a CHAR loses its padding, as its changes do."""
     return [{"name": c["name"], "type": STORED.get(c["type"], c["type"]),
-             **({"kind": TIMES[c["type"]]} if c["type"] in TIMES else {})} for c in cols]
+             **({"kind": KINDS[c["type"]]} if c["type"] in KINDS else {})} for c in cols]
 
 
-def time_columns(cols: list) -> dict:
-    """{column: its time kind} of a table's columns (columns()): a time of day, which the warehouse keeps as STRING, so
-    its Databricks type alone doesn't say it (Debezium sends it as microseconds of the day: decoded by this kind)."""
-    return {c["name"]: TIMES[c["type"]] for c in cols if c["type"] in TIMES}
+def column_kinds(cols: list) -> dict:
+    """{column: its kind} of a table's columns (columns()) whose stored STRING type doesn't say how to read them: a
+    time of day (Debezium sends microseconds of the day) and a CHAR (Debezium's events pad it)."""
+    return {c["name"]: KINDS[c["type"]] for c in cols if c["type"] in KINDS}
 
 
 def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") -> list:

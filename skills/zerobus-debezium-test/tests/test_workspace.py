@@ -180,7 +180,7 @@ class RemoteSnapshot(unittest.TestCase):
             got = workspace.snapshot(API, Wh(), "cockroachdb", "remote_query", "conn", "c", "s_snap", "unused",
                                      {"order": ("tpcc", "public", "order")}, {})
         self.assertEqual(calls, [("tpcc", '"public"."order"', "`c`.`s_snap`.`order`",
-                                  [{"name": "o_id", "type": "INT"}, {"name": "o_c", "type": "STRING"}], "database")])
+                                  [{"name": "o_id", "type": "INT"}, {"name": "o_c", "type": "STRING", "kind": "char"}], "database")])
         self.assertEqual((got["how"], got["tables"], got["rows"]), ("remote_query", {"order": "`c`.`s_snap`.`order`"}, {"order": 3}))
         self.assertEqual(workspace.remote_schema.keys(cols), {"order": ["o_id"]})
 
@@ -305,7 +305,23 @@ class TimeOfDay(unittest.TestCase):
         self.assertEqual(remote_schema.stored(cols)[1], {"name": "TimeValue", "type": "STRING", "kind": "time"})
         src = workspace.cdc_source(engines.get("cockroachdb"), "`c`.`s`.`cdc_log`", "p", "DimTime", "p.tpcdi.DimTime",
                                    ["SK_TimeID"], {"SK_TimeID": "BIGINT", "TimeValue": "STRING"},
-                                   times=remote_schema.time_columns(cols))
+                                   kinds=remote_schema.column_kinds(cols))
         sql = src.column_values()["TimeValue"]
         self.assertIn("date_format(", sql)
         self.assertIn("'HH:mm:ss.SSSSSS'", sql)
+
+
+class CharPadding(unittest.TestCase):
+    """A CHAR column loses its padding in the log and the snapshot alike (Debezium's events pad it, remote_query's
+    snapshot doesn't): a keyless table kept as a set would otherwise hold one row twice (TPC-B's history.h_filler)."""
+
+    def test_char_is_trimmed_in_both(self):
+        from lfc_change_source import intake
+        from zerobus_debezium import remote_schema
+        cols = [{"name": "h_t_id", "type": "INT"}, {"name": "h_filler", "type": "CHAR"}]
+        typed = remote_schema.stored(cols)
+        self.assertEqual(typed[1], {"name": "h_filler", "type": "STRING", "kind": "char"})
+        self.assertIn("rtrim(", intake.value_sql(typed[1], {"h_filler"}))
+        src = workspace.cdc_source(engines.get("cockroachdb"), "`c`.`s`.`cdc_log`", "p", "history", "p.tpcb.history",
+                                   [], {"h_t_id": "INT", "h_filler": "STRING"}, kinds=remote_schema.column_kinds(cols))
+        self.assertIn("rtrim(", src.column_values()["h_filler"])
