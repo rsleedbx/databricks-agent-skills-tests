@@ -21,6 +21,11 @@ class Table(unittest.TestCase):
         self.assertEqual(out[2], "| orders | 3/30 | 3/30 | 2/20 | NO |")
         self.assertEqual(out[3], "| lines | 5/50 | 5/50 | 5/50 | yes |")
 
+    def test_a_set_says_how_many_source_rows_repeat(self):   # a keyless table kept by its whole row
+        rows = [("history", {"source": (4, 40), "copies": 2, "vm": (4, 40), "ws": (4, 40)})]
+        self.assertEqual(compare_routes.table(rows, ["vm", "ws"]).splitlines()[2],
+                         "| history | 4/40 | 4/40 | 4/40 | yes (a set: 2 source rows repeat another) |")
+
 
 class Rate(unittest.TestCase):
     def test_events_a_second_and_the_drain(self):

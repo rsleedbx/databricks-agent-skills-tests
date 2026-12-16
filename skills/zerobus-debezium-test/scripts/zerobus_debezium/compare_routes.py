@@ -34,7 +34,7 @@ from lfc_medallion import checksum  # noqa: E402
 from lfc_rest import Rest, target_catalog  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
-from zerobus_debezium import destination, route  # noqa: E402
+from zerobus_debezium import destination, remote_schema, route  # noqa: E402
 from zerobus_debezium.vm import SQLD  # noqa: E402  (model-sql.py's dialect for each engine)
 
 KIND = {"vm": "dbzvm", "ws": "dbz"}   # each route's producer kind (route.Route)
@@ -79,18 +79,25 @@ def tpcc_workload(slot: Slot, admin_key: str, owner: str, duration: str, rate: i
 
 
 def digests(wh, connection: str, database: str, source_schema: str, catalog: str, tables: list, silvers: dict,
-            engine: str = "cockroachdb") -> list:
+            engine: str = "cockroachdb", sets=()) -> list:
     """Per table: (table, {"source" and each silver's label: (rows, digest)}), the source read through the UC
-    connection (remote_query), each silver on the warehouse, over the silver table's columns."""
+    connection (remote_query), each silver on the warehouse, over the silver table's columns. A table in sets is kept
+    by its whole row (lfc_change_source.by_row: a set), so its source is read as one: its distinct rows, and "copies"
+    how many of its rows repeat another."""
     sql = lambda q: wh.sql(q)   # noqa: E731
     out = []
     for t in tables:
         first = destination.q(catalog, next(iter(silvers.values())), t)
         cols = [c for c in checksum.describe(sql, first) if not c["name"].startswith("_")]
-        q = checksum.query(cols, RENDER.get(engine, "postgres"), source_relation(engine, source_schema, t)) \
-            .replace("\\", "\\\\").replace("'", "\\'")
-        r = wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()[0]
-        got = {"source": (int(r[0]), int(r[1]))}
+        rel = source_relation(engine, source_schema, t)
+
+        def src(relation: str) -> tuple:
+            q = checksum.query(cols, RENDER.get(engine, "postgres"), relation).replace("\\", "\\\\").replace("'", "\\'")
+            r = wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()[0]
+            return int(r[0]), int(r[1])
+        got = {"source": src(f"(SELECT DISTINCT * FROM {rel}) d" if t in sets else rel)}
+        if t in sets:
+            got["copies"] = src(rel)[0] - got["source"][0]
         for label, sch in silvers.items():
             got[label] = checksum.databricks(sql, destination.q(catalog, sch, t), cols)
         out.append((t, got))
@@ -112,8 +119,9 @@ def table(rows: list, labels: list) -> str:
     lines = [head]
     for t, got in rows:
         same = all(got[x] == got["source"] for x in labels)
+        how = f" (a set: {got['copies']} source rows repeat another)" if "copies" in got else ""
         lines.append(f"| {t} | " + " | ".join(f"{got[x][0]}/{got[x][1]}" for x in ["source", *labels]) +
-                     f" | {'yes' if same else 'NO'} |")
+                     f" | {'yes' if same else 'NO'}{how} |")
     return "\n".join(lines)
 
 
@@ -205,8 +213,11 @@ def main(argv=None) -> int:
     silvers = {r: f"{a.base}_{r}_silver_{KIND[r]}_{tag}" for r in routes}
     for r in routes:
         print(f"{r}: {rate(wh, destination.q(catalog, f'{a.base}_{r}', 'cdc_log'))} (exit {procs[r].returncode})", flush=True)
-    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, [t for t in a.tables.split(",") if t],
-                   silvers, a.engine)
+    tables = [t for t in a.tables.split(",") if t]
+    keyless = {t for t, k in remote_schema.keys(remote_schema.columns(wh, a.engine, a.connection, a.database,
+                                                                      a.source_schema, tables=set(tables))).items() if not k}
+    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, tables, silvers, a.engine,
+                   sets=keyless)   # the routes keep a keyless table by its whole row (route.Route.before)
     print(table(rows, routes), flush=True)
     same = all(got[r] == got["source"] for _, got in rows for r in routes)
     if a.cleanup:
