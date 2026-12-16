@@ -99,3 +99,7 @@ zerobus_debezium.remote_schema.stored: a table's columns as the warehouse stores
 zerobus_debezium.remote_schema.column_kinds: each column of a table whose stored type does not say how to read it (a time of day, a CHAR) and its kind | columns -> column kinds
 zerobus_debezium.compare_routes.hlc_position: a silver schema's last round's position when it is a source time, a changefeed's HLC | warehouse, catalog, silver schema [x] -> position
 zerobus_debezium.compare_routes.against: what a route's silver is checked against, the source as of its position when read, else the source now | digests -> rows and digest
+zerobus_debezium.perf.folder: the perf runs folder given or in LFC_PERF_DIR, when its recorder is beside it | folder [x] -> folder
+zerobus_debezium.perf.write: a run's performance record piped to the perf store's recorder, never failing the run | performance record, folder [x] -> written
+zerobus_debezium.run_cdf.copy_text: a relay copy cost as text, files, MB, seconds and MB/s each way | copy cost -> text
+zerobus_debezium.run_cdf.record_copy: the relay's copy times and sizes, the export apart from the changes, as a performance record | route, settings, copy costs [x] -> -

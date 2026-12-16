@@ -154,6 +154,15 @@ class Relay(unittest.TestCase):
         self.assertIn("orders/d/1.RESOLVED", first)   # in the first pass, beside one export batch
         self.assertEqual(landed, [["_snapshot/t/0.parquet", "orders/d/1.ndjson", "orders/d/1.RESOLVED"]])   # landed once
 
+    def test_stats_per_lane_group(self):   # the export's lane apart from the changes'
+        from lfc_source_contract import relay
+        self.host.update({"_snapshot/t/0.parquet": b"x" * 8, "orders/d/1.ndjson": b"c"})
+        self.r.once()
+        exp = relay.stats(self.r.lanes, lambda k: k == "_snapshot")
+        chg = relay.stats(self.r.lanes, lambda k: k != "_snapshot")
+        self.assertEqual((exp["files"], exp["bytes"], chg["files"], chg["bytes"]), (1, 8, 1, 1))
+        self.assertTrue(all(k in exp for k in ("get_s", "put_s", "get_mb_s", "put_mb_s")))
+
     def test_follow_says_a_failure_and_goes_on(self):
         import threading
         stop, said = threading.Event(), []

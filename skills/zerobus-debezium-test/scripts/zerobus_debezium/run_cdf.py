@@ -20,6 +20,7 @@ route's schema too, with its change log). --connection stays.
 from __future__ import annotations
 
 import argparse
+import platform
 import os
 import sys
 import threading
@@ -35,7 +36,7 @@ from lfc_change_source.contract import Position  # noqa: E402
 from lfc_source_contract import relay  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
-from zerobus_debezium import crdb_export, destination, remote_schema, route  # noqa: E402
+from zerobus_debezium import crdb_export, destination, perf, remote_schema, route  # noqa: E402
 from zerobus_debezium.crdb_export import ident, lit  # noqa: E402
 
 SNAP = "_snapshot"   # the export's folder beside the tables' changefeed folders (no table's name starts with _)
@@ -124,6 +125,7 @@ def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, 
                 raise RuntimeError(f"the export's files not copied after {wait_s} s: {len(want - cp.sent)} left")
             sleep(2)
         copied = time.time() - t0
+        r.export_copy_s = round(time.time() - getattr(cp, "started", t0), 1)   # the relay's start to the last file in
         cols = remote_schema.columns(r.wh, r.e.name, a.connection, a.database, a.source_schema, tables=set(dests))
         r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         tables, rows = {}, {}
@@ -139,11 +141,34 @@ def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, 
     return take
 
 
+def copy_text(st: dict) -> str:
+    """A lane group's copy (relay.stats) as text: files, MB, and the seconds and MB/s off the host and into the Volume."""
+    return (f"{st['files']} file(s), {st['bytes'] / 1e6:.1f} MB: off the VM {st['get_s']} s ({st['get_mb_s']} MB/s), "
+            f"into the Volume {st['put_s']} s ({st['put_mb_s']} MB/s)")
+
+
+def record_copy(r, a, exp: dict, chg: dict, lanes: int) -> None:
+    """The relay's copy times and sizes as a perf record (zerobus_debezium.perf: --perf-dir or LFC_PERF_DIR)."""
+    metrics = {f"{g}_{k}": v for g, st in (("export", exp), ("changes", chg)) for k, v in st.items() if v is not None}
+    if getattr(r, "export_copy_s", None):
+        metrics["export_copy_wall_s"] = r.export_copy_s
+    rec = {"run_id": f"relay-{r.names['name']}-{a.schema}-{int(time.time())}", "date": time.strftime("%Y-%m-%d"),
+           "scenario": "relay-copy-vm-to-volume",
+           "config": {"engine": a.engine, "copier": platform.node(), "copier_os": platform.system(),
+                      "slot": a.slot_name, "workspace": r.api.host, "tables": len(r.tables), "lanes": lanes,
+                      "batch_bytes": relay.BATCH_BYTES, "lanes_at_once": relay.LANES, "snapshot": r.how},
+           "metrics": metrics}
+    if perf.write(rec, a.perf_dir):
+        print(f"performance record {rec['run_id']} written", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     route.add_args(ap)
     ap.add_argument("--resolved-s", type=int, default=10, help="each changefeed's RESOLVED mark every this many s")
     ap.add_argument("--copy-every-s", type=float, default=5, help="new files copied and landed every this many s")
+    ap.add_argument("--perf-dir", help="a perf/runs folder with record.sh one level up (else LFC_PERF_DIR): the relay's "
+                                       "copy times and sizes recorded there (zerobus_debezium.perf)")
     a = ap.parse_args(argv)
     route.stop_on_term()
     if a.engine != "cockroachdb":
@@ -193,12 +218,17 @@ def main(argv=None) -> int:
         cp = relay.from_slot(slot, box, lambda p, data: r.api.upload(f"{n['folder']}/{p}", data))
         lander = Lander(wh, n["folder"], r.log, dests, keys, n["prefix"])
         loop = threading.Thread(target=cp.follow, args=(stop, a.copy_every_s), kwargs={"then": lander}, daemon=True)
+        cp.started = time.time()
         loop.start()
         r.rounds(None, alive=lambda: running(slot, ids) and loop.is_alive(),
                  snapshot=file_snapshot(r, cp, slot, box, cursor) if r.how == "files" else None)
-        r.claim("copied", not cp.last_error, f"{cp.files} file(s), {cp.bytes} bytes copied into {n['folder']}; "
-                                             f"{lander.rows} row(s) landed" + (f"; last error {cp.last_error}"
-                                                                                if cp.last_error else ""))
+        exp, chg = (relay.stats(cp.lanes, lambda k: k == SNAP), relay.stats(cp.lanes, lambda k: k != SNAP))
+        r.claim("copied", not cp.last_error, f"through {platform.node() or 'this machine'} into {n['folder']}: "
+                f"the export {copy_text(exp)}" + (f", {r.export_copy_s} s from the relay's start to its last file"
+                                                  if getattr(r, "export_copy_s", None) else "") +
+                f"; the changes {copy_text(chg)}; {lander.rows} row(s) landed" +
+                (f"; last error {cp.last_error}" if cp.last_error else ""))
+        record_copy(r, a, exp, chg, len(cp.lanes))
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the changefeeds are stopped below
         r.claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
     finally:

@@ -18,6 +18,7 @@ import io
 import sys
 import tarfile
 import threading
+import time
 
 BATCH_BYTES = 16 << 20   # a lane's tar a pass, at most (a bigger file goes alone): a big lane can't hold a pass long
 LANES = 8                # lanes copied at once
@@ -31,6 +32,7 @@ class Relay:
         self.sent: set = set()
         self.backlog = 0
         self._lock = threading.Lock()   # lanes copy at once
+        self.lanes: dict = {}   # {lane: {"files", "bytes", "get_s", "put_s"}}: what each top-level folder cost
         self.files = self.bytes = 0
         self.last_error = ""
 
@@ -64,15 +66,24 @@ class Relay:
     def _copy(self, paths: list) -> list:
         done = []
         if paths:
+            t0 = time.time()
             with tarfile.open(fileobj=io.BytesIO(self.get(paths))) as tf:
                 data = {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+            got_s = time.time() - t0
+            lane = paths[0].split("/", 1)[0]
+            with self._lock:
+                st = self.lanes.setdefault(lane, {"files": 0, "bytes": 0, "get_s": 0.0, "put_s": 0.0})
+                st["get_s"] += got_s
             for p in paths:   # the listing's order, not the tar's
                 if p not in data:
                     raise RuntimeError(f"relay: {p} not in the host's tar")
+                t1 = time.time()
                 self.put(p, data[p])
                 with self._lock:
                     self.sent.add(p)
                     self.files, self.bytes = self.files + 1, self.bytes + len(data[p])
+                    st["files"], st["bytes"], st["put_s"] = st["files"] + 1, st["bytes"] + len(data[p]), \
+                        st["put_s"] + time.time() - t1
                 done.append(p)
         return done
 
@@ -94,6 +105,19 @@ class Relay:
             if last:
                 return
             stop.wait(every_s)
+
+
+def stats(lanes: dict, which) -> dict:
+    """The relay's cost for the lanes which(lane) picks: files, bytes, seconds getting them off the host (ssh, a tar
+    a batch) and putting them (the Files API, a file at a time), summed over the lanes (they run at once, so the
+    seconds are work, not wall time), and MB/s of each."""
+    pick = [v for k, v in lanes.items() if which(k)]
+    out = {k: sum(v[k] for v in pick) for k in ("files", "bytes", "get_s", "put_s")}
+    mb = out["bytes"] / 1e6
+    out.update(get_mb_s=round(mb / out["get_s"], 2) if out["get_s"] else None,
+               put_mb_s=round(mb / out["put_s"], 2) if out["put_s"] else None)
+    out["get_s"], out["put_s"] = round(out["get_s"], 1), round(out["put_s"], 1)
+    return out
 
 
 def from_slot(slot, folder: str, put, batch_bytes: int = BATCH_BYTES) -> Relay:
