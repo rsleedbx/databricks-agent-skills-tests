@@ -252,10 +252,13 @@ class Route:
         if why:   # checked before Debezium starts too
             raise SystemExit(why)
         self.wh = Warehouse.pick(self.api)
-        if not self.keys and self.how != "jdbc":   # each table's primary key, through the connection (not a TYPE JDBC one)
-            self.keys = {t: k for t, k in remote_schema.keys(remote_schema.columns(
-                self.wh, e.name, a.connection, a.database or a.service, a.source_schema, tables=set(self.tables),
-                pdb=a.service)).items() if k}
+        self.times: dict = {}   # {table: {column: time kind}}: a time of day, which its stored type doesn't say
+        if self.how != "jdbc":   # the source's columns, through the connection (not a TYPE JDBC one)
+            cols = remote_schema.columns(self.wh, e.name, a.connection, a.database or a.service, a.source_schema,
+                                         tables=set(self.tables), pdb=a.service)
+            self.times = {t: remote_schema.time_columns(cs) for t, cs in cols.items()}
+        if not self.keys and self.how != "jdbc":   # each table's primary key
+            self.keys = {t: k for t, k in remote_schema.keys(cols).items() if k}
             print(f"keys through {a.connection}: {self.keys or 'none'}; keyless: "
                   f"{', '.join(t for t in self.tables if t not in self.keys) or 'none'}", flush=True)
         if self.how != "jdbc":   # each temporal column's digits, where the events' unit depends on them (--precision wins)
@@ -445,7 +448,7 @@ class Route:
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]),
                                         {**self.table_precision.get(t, {}), **self.precision}, self.before,
-                                        seq=self.seq)
+                                        seq=self.seq, times=self.times.get(t))
                 for t, d in dests.items()}
         for i in range(a.rounds):
             if i:

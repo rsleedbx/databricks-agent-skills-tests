@@ -293,3 +293,19 @@ class PlannedMethods(unittest.TestCase):
         rows = [("dimaccount", "remote_query"), ("dimmessage", "remote_query")]
         r.wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
         self.assertEqual(r.methods(), {"remote_query": ["DimAccount", "DimMessage"]})
+
+
+class TimeOfDay(unittest.TestCase):
+    """A source TIME column (kept as STRING) is decoded by its kind in the snapshot and in the log alike: Debezium's
+    microseconds of the day and a changefeed's or an export's text both become HH:mm:ss.SSSSSS (TPC-DI's DimTime)."""
+
+    def test_snapshot_and_log_both_take_the_time_kind(self):
+        from zerobus_debezium import remote_schema
+        cols = [{"name": "SK_TimeID", "type": "BIGINT"}, {"name": "TimeValue", "type": "TIME"}]
+        self.assertEqual(remote_schema.stored(cols)[1], {"name": "TimeValue", "type": "STRING", "kind": "time"})
+        src = workspace.cdc_source(engines.get("cockroachdb"), "`c`.`s`.`cdc_log`", "p", "DimTime", "p.tpcdi.DimTime",
+                                   ["SK_TimeID"], {"SK_TimeID": "BIGINT", "TimeValue": "STRING"},
+                                   times=remote_schema.time_columns(cols))
+        sql = src.column_values()["TimeValue"]
+        self.assertIn("date_format(", sql)
+        self.assertIn("'HH:mm:ss.SSSSSS'", sql)

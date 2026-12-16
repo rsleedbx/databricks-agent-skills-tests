@@ -129,7 +129,7 @@ def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, 
         tables, rows = {}, {}
         for t in dests:
             target = destination.q(r.catalog, r.names["snap"], t)
-            typed = [{"name": c["name"], "type": remote_schema.STORED.get(c["type"], c["type"])} for c in cols[t]]
+            typed = remote_schema.stored(cols[t])
             got = intake.files(r.wh, f"{r.names['folder']}/{SNAP}/{t}", "parquet", target, typed)
             tables[t], rows[t] = target, got["rows"]
         took = {"files": f"{len(tables)} table(s): the export as of {cursor} ({len(want)} file(s) copied in "

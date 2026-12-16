@@ -121,7 +121,7 @@ def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, 
             if src not in got:
                 raise RuntimeError(f"{database}.{schema}.{src}: no columns through {conn}")
             target = destination.q(catalog, snap_schema, t)
-            typed = [{"name": c["name"], "type": remote_schema.STORED.get(c["type"], c["type"])} for c in got[src]]
+            typed = remote_schema.stored(got[src])
             r = intake.remote_query(wh, conn, database, source_name(engine, schema, src), target, typed,
                                     option="service_name" if engine == "oracle" else "database")
             out[t], cols[t], rows[t] = destination.q(catalog, snap_schema, t), got[src], r["rows"]
@@ -130,13 +130,17 @@ def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, 
 
 
 def cdc_source(e, log: str, prefix: str, table: str, dest: str, keys: list, columns: dict,
-               precision: dict | None = None, before: bool = False, seq: str | None = None) -> CdcLog:
+               precision: dict | None = None, before: bool = False, seq: str | None = None,
+               times: dict | None = None) -> CdcLog:
     """FlowThrough's CDC layer for one table: a CdcLog over its destination in the log, typed by columns (names as
     the events carry them); a temporal column decoded by its kind, in Debezium's unit for its digits of fraction
     (precision {column, lower case: digits}, default 6: Debezium sends milliseconds for 0-3, nanoseconds for 7-9);
     before: its events carry the row before each update and delete, so silver keys a keyless table by its whole row;
-    seq: the log's order when not the engine's Debezium one (a changefeed's hlc: its events in the same shape)."""
+    seq: the log's order when not the engine's Debezium one (a changefeed's hlc: its events in the same shape);
+    times: {column: its time kind} (remote_schema.time_columns): a time of day, kept as STRING, so its type doesn't say
+    it (Debezium sends microseconds of the day, a changefeed text: both become HH:mm:ss.SSSSSS)."""
     kinds = {c: debezium.kind_of(ty) for c, ty in columns.items() if debezium.kind_of(ty)}
+    kinds.update({c: k for c, k in (times or {}).items() if c in columns})
     return CdcLog(prefix, log, table, dest, keys=keys, columns=columns, seq=seq or e.seq, kinds=kinds,
                   precision={c: (precision or {}).get(c.lower(), 6) for c in kinds}, before=before)
 

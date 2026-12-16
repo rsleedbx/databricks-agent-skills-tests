@@ -98,6 +98,21 @@ ORACLE_FETCH = """SELECT table_name, CAST(ordinal_position AS INT), column_name,
 # a schema type the warehouse stores as another: CHAR as STRING (compared without its padding), a time of day as its
 # HH:mm:ss.SSSSSS text (the SQL warehouse has no TIME type)
 STORED = {"CHAR": "STRING", "TIME": "STRING", "TIMETZ": "STRING"}
+TIMES = {"TIME": "time", "TIMETZ": "timetz"}   # a time of day: its kind for lfc_change_source.debezium.decode
+
+
+def stored(cols: list) -> list:
+    """A table's columns (columns()) as the warehouse stores them, for a snapshot's reader (intake): each with its
+    stored type, and a time of day with its kind, so its value (a timestamp on 1970-01-01 through remote_query, text in
+    an export) becomes HH:mm:ss.SSSSSS as its changes do (time_columns)."""
+    return [{"name": c["name"], "type": STORED.get(c["type"], c["type"]),
+             **({"kind": TIMES[c["type"]]} if c["type"] in TIMES else {})} for c in cols]
+
+
+def time_columns(cols: list) -> dict:
+    """{column: its time kind} of a table's columns (columns()): a time of day, which the warehouse keeps as STRING, so
+    its Databricks type alone doesn't say it (Debezium sends it as microseconds of the day: decoded by this kind)."""
+    return {c["name"]: TIMES[c["type"]] for c in cols if c["type"] in TIMES}
 
 
 def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") -> list:

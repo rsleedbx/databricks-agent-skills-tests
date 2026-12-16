@@ -95,3 +95,5 @@ zerobus_debezium.crdb_export.statements: each table's EXPORT INTO PARQUET as of 
 zerobus_debezium.crdb_export.ident: a name quoted for CockroachDB | name -> SQL
 zerobus_debezium.crdb_export.lit: a text literal for CockroachDB | text -> SQL
 zerobus_debezium.compare_routes.with_silver: the routes whose silver schema holds every table | warehouse, catalog, silver schemas, tables [x] -> routes
+zerobus_debezium.remote_schema.stored: a table's columns as the warehouse stores them for a snapshot's reader, a time of day with its kind | columns -> typed columns
+zerobus_debezium.remote_schema.time_columns: each time-of-day column of a table and its kind | columns -> time kinds
