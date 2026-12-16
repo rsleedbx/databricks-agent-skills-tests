@@ -8,7 +8,9 @@ database already; a test makes one.
 1. **Rangefeeds on** (the changefeed needs them): `SET CLUSTER SETTING kv.rangefeed.enabled = true;` as an admin.
    `--capture` does it for you.
 2. **A login for Debezium and the snapshot**, with `SELECT` and `CHANGEFEED` on the tables:
-   `GRANT SELECT, CHANGEFEED ON TABLE <db>.public.* TO <user>;`
+   `GRANT SELECT, CHANGEFEED ON TABLE <db>.<schema>.* TO <user>;`. `--capture` grants them on the run's tables to the
+   route's login; without them CockroachDB refuses Debezium's changefeed, and Debezium Server retries forever with
+   nothing sent (seen with a model in a schema of its own, which `lfc_user`'s grants on `public` don't cover).
 3. **A UC connection of type POSTGRESQL** to it (CockroachDB speaks PostgreSQL's protocol): the snapshot reads through
    it, qbc with Lakeflow Connect's PostgreSQL query-based connector and remote_query on the warehouse. Each table's
    primary key and size are read through it too (`remote_schema`, the introspection), so `--keys` isn't needed.
@@ -17,6 +19,22 @@ database already; a test makes one.
 
 Run a route with `--engine cockroachdb --database <db> --source-schema public --tables <t1,t2,...> --connection
 <conn>`, and, for the source's login, `--host`, `--port`, `--user` and `--password-file`.
+
+**CockroachDB's own changefeed (`run_cdf`), no object storage.** No Debezium and no Zerobus: one changefeed a table
+(`format = 'json', updated, diff, resolved`, from a cursor, no initial scan) writes JSON files into a folder on the
+database's host (`nodelocal://self/<folder>`, a slot's `files` folder), and this machine copies each new file into the
+route's Volume (lfc-source-contract's `relay`) and lands each pass's files into the route's change log in one COPY INTO
+(`land.changefeeds`). The snapshot comes the same way by default: each table's `EXPORT INTO PARQUET ... AS OF SYSTEM
+TIME <cursor>` (numeric and time as text, `crdb_export`), copied and read as files; every table's snapshot position is
+the cursor. `--snap remote_query` or `qbc` reads it through the connection instead. A round reads each table up to the
+oldest table's newest RESOLVED mark (every table's changes up to it are in), and the route is caught up when that mark
+is at most `--max-lag-s` old. For a workspace that can reach the host's object storage, a changefeed straight into a
+bucket and Auto Loader need no copy through this machine; this route is for a workspace or a test without one.
+
+```bash
+python -m zerobus_debezium.run_cdf --profile <p> --schema <s> --engine cockroachdb --slot-host <vm> --slot-name <slot> \
+  --database <db> --source-schema <schema> --tables <t1,t2,...> --connection <conn> --capture --verify --dashboard
+```
 
 **Table sizes.** The introspection reads each table's live bytes from its own span
 (`crdb_internal.tenant_span_stats` over `crdb_internal.table_span`). `SHOW RANGES` doesn't do: a small database's

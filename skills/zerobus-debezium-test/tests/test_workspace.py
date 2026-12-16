@@ -269,3 +269,27 @@ class CrdbExport(unittest.TestCase):
                                     '"i_price"::STRING AS "i_price", "i_at"::STRING AS "i_at" FROM "lfc"."tpcc"."item" '
                                     "AS OF SYSTEM TIME '17.0000000001';\n")
         self.assertIn("table_name <> 'audit'", crdb_export.columns_sql("d", "public", leave_out=("audit",)))
+
+
+class PlanPolicy(unittest.TestCase):
+    """The plan says the run's snapshot method when the run takes one for every table, else chooses by size."""
+
+    def test_one_method_or_by_size(self):
+        r = route.Route.__new__(route.Route)
+        r.a, r.how = types.SimpleNamespace(small_max_bytes=31457280, snap=None), "files"   # run_cdf's export
+        self.assertEqual(r.plan_policy(), {"snapshot_small_bytes": 31457280, "snapshot_method": "volume",
+                                           "snapshot_small": ""})
+        r.a, r.how = types.SimpleNamespace(small_max_bytes=None, snap=None), "remote_query"   # the routes' default
+        self.assertEqual(r.plan_policy(), {})
+        from lfc_change_source import snapshot
+        self.assertFalse(snapshot.check("volume", "cockroachdb"))   # the plan takes it for CockroachDB
+
+
+class PlannedMethods(unittest.TestCase):
+    def test_a_mixed_case_table_takes_the_plan_s_method(self):   # TPC-DI's DimAccount, planned as dimaccount
+        r = route.Route.__new__(route.Route)
+        r.a, r.how, r.plan = types.SimpleNamespace(snap=None, change_source_package=None, catalog="c", schema="s"), "qbc", {"round": 1}
+        r.catalog, r.e, r.tables = "c", engines.get("cockroachdb"), ["DimAccount", "DimMessage"]
+        rows = [("dimaccount", "remote_query"), ("dimmessage", "remote_query")]
+        r.wh = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(r.methods(), {"remote_query": ["DimAccount", "DimMessage"]})

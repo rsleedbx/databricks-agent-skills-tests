@@ -312,7 +312,7 @@ class Route:
             if bad:
                 raise RuntimeError(f"introspection: {bad[0].get('error')}")
             self.plan = control.plan(wh, self.control, a.connection, self.log, f"{n['prefix']}.{a.source_schema}.",
-                                     policy={"snapshot_small_bytes": a.small_max_bytes} if a.small_max_bytes else None)
+                                     policy=self.plan_policy() or None)
             rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
             self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
                                        f"{self.plan.get('round')}: {len(rows)} plan rows")
@@ -324,6 +324,15 @@ class Route:
         if a.dashboard:
             self.deploy_dashboard()
 
+    def plan_policy(self) -> dict:
+        """The routing policy's settings the run decides: the small tables' size (--small-max-bytes), and, when the run
+        takes one method for every table (--snap, or run_cdf's export: how "files"), that method, so the plan (and the
+        dashboard) says what the run does instead of a choice by size."""
+        out = {"snapshot_small_bytes": self.a.small_max_bytes} if self.a.small_max_bytes else {}
+        if self.a.snap or self.how == "files":
+            out.update(snapshot_method=snap_rules.SNAP_METHOD[self.how], snapshot_small="")
+        return out
+
     def methods(self) -> dict:
         """{snapshot method: [tables]}: each table's from the plan (routing's snapshot_by: remote_query for a small
         table, qbc for a big one), else the run's; a method the workspace doesn't take for the engine falls back to
@@ -331,11 +340,11 @@ class Route:
         a, out = self.a, {}
         planned = {}
         if self.plan and not a.snap:   # --snap: the run's method for every table
-            planned = {r[0]: r[1] for r in self.wh.sql(
+            planned = {r[0].lower(): r[1] for r in self.wh.sql(
                 f"SELECT tbl, snapshot_by FROM {self.control}.routing_plan WHERE round = "
                 f"(SELECT max(round) FROM {self.control}.routing_plan)").collect()}
         for t in self.tables:
-            m = planned.get(t) or self.how
+            m = planned.get(t.lower()) or self.how   # the plan keys a table by its lower-case name (classify)
             try:
                 m = engines.snapshot_method(self.e.name, a.change_source_package, m)
             except ValueError as x:
@@ -400,6 +409,12 @@ class Route:
         if snapshot:
             got_s = snapshot(dests)
             snaps, rows, took, at = got_s["tables"], got_s["rows"], got_s["took"], got_s["at"]
+            try:   # the Runs page: each table's snapshot, as the connection's methods record theirs
+                control.snapshot_runs(wh, self.control, a.connection, snap_rules.SNAP_METHOD[self.how],
+                                      {"tables": snaps, "rows": rows, "state": "COMPLETED",
+                                       "seconds": got_s.get("seconds")}, at)
+            except Exception as x:  # noqa: BLE001
+                print(f"snapshot_runs: {x}", file=sys.stderr)
         else:
             at = positions(wh, log, self.seq, dests)   # the snapshot's position: each table's newest event, before it
             snaps, rows, took = {}, {}, {}

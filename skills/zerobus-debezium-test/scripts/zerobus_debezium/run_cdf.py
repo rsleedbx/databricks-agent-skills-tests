@@ -134,7 +134,8 @@ def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, 
             tables[t], rows[t] = target, got["rows"]
         took = {"files": f"{len(tables)} table(s): the export as of {cursor} ({len(want)} file(s) copied in "
                          f"{copied:.0f} s), read in {time.time() - t0 - copied:.0f} s"}
-        return {"tables": tables, "rows": rows, "took": took, "at": {t: Position("hlc", cursor) for t in dests}}
+        return {"tables": tables, "rows": rows, "took": took, "seconds": round(time.time() - t0, 1),
+                "at": {t: Position("hlc", cursor) for t in dests}}
     return take
 
 
