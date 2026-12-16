@@ -115,6 +115,13 @@ class Introspect(unittest.TestCase):
         self.assertFalse(any("remote_query" in s["query"] for s in seen))
         self.assertTrue(all(not s["query"].endswith(";") for s in seen))   # Spark wraps it in a subquery
 
+    def test_a_hidden_key_is_no_key(self):   # CockroachDB's rowid: crdb-columns.sql leaves it out, its key goes too
+        doc = intro.raw(COLS, KEYS + [("P", "hits", "hits_pkey", "rowid", 1, None, None, None, None)], [],
+                        "cockroachdb", "app")
+        hits = next(t for t in doc["tables"] if t["name"] == "hits")
+        self.assertEqual(hits["primary_key"], [])
+        self.assertIn("is_hidden = 'NO'", open(os.path.join(intro.SQL, intro.ENGINES["cockroachdb"][0] + ".sql")).read())
+
     def test_native_type_text(self):
         self.assertEqual(native("sqlserver", "nvarchar", -1, None, None, None), "nvarchar")   # (max)
         self.assertEqual(native("sqlserver", "datetime2", None, None, None, 7), "datetime2(7)")
