@@ -4,7 +4,7 @@
    "name": "plan",
    "displayName": "plan",
    "queryLines": [
-    "SELECT p.tbl, p.members, p.variant, p.role, p.class, p.cell, p.proposed_cell, o.changes AS changes_last_round, o.per_s AS changes_per_s, p.snapshot_by, p.snapshot_export, p.history, p.log, p.key_kind, p.why FROM __TABLE_routing_plan__ p LEFT JOIN (SELECT tbl, max_by(events, round) - min_by(events, round) AS changes, round((max_by(events, round) - min_by(events, round)) / nullif(max_by(at, round) - min_by(at, round), 0), 2) AS per_s FROM __TABLE_routing_observed__ WHERE round >= (SELECT max(round) FROM __TABLE_routing_observed__) - 1 GROUP BY tbl) o ON o.tbl = p.tbl WHERE p.round = (SELECT max(round) FROM __TABLE_routing_plan__) ORDER BY p.members DESC, p.tbl"
+    "SELECT p.tbl, p.members, p.variant, p.role, p.class, p.cell, p.proposed_cell, p.proposal_changes, o.changes AS changes_last_round, o.per_s AS changes_per_s, p.snapshot_by, p.snapshot_export, p.history, p.log, p.key_kind, p.why FROM __TABLE_routing_plan__ p LEFT JOIN (SELECT tbl, max_by(events, round) - min_by(events, round) AS changes, round((max_by(events, round) - min_by(events, round)) / nullif(max_by(at, round) - min_by(at, round), 0), 2) AS per_s FROM __TABLE_routing_observed__ WHERE round >= (SELECT max(round) FROM __TABLE_routing_observed__) - 1 GROUP BY tbl) o ON o.tbl = p.tbl WHERE p.round = (SELECT max(round) FROM __TABLE_routing_plan__) ORDER BY p.members DESC, p.tbl"
    ]
   },
   {
@@ -117,6 +117,10 @@
            "expression": "`proposed_cell`"
           },
           {
+           "name": "proposal_changes",
+           "expression": "`proposal_changes`"
+          },
+          {
            "name": "changes_last_round",
            "expression": "`changes_last_round`"
           },
@@ -185,6 +189,10 @@
          {
           "fieldName": "proposed_cell",
           "displayName": "proposed_cell"
+         },
+         {
+          "fieldName": "proposal_changes",
+          "displayName": "proposal changes (last 6 rounds; 3+: flapping)"
          },
          {
           "fieldName": "changes_last_round",

@@ -78,6 +78,8 @@ class Policy:
     fast_events_per_s: float = 1.0                    # change events a second at which a table is fast
     steady_rounds: int = 3                            # rounds in a row the plan proposes a new cell before a table
     #                                                   moves to it: a move rebuilds it (rounds.steady); 1: at once
+    flap_rounds: int = 6                              # rounds rounds.flapping counts proposal changes over
+    flap_changes: int = 3                             # changes in them that make a table flapping (a flag)
     own_log_events_per_s: float = 10_000.0            # ... at which any table gets a log of its own
     small_max_bytes: int = SMALL_MAX_BYTES            # a snapshot this size or less: small, else big
     shard_events_per_s: float = STREAM_RECORDS_PER_S  # events a second one stream (and one reader) carries

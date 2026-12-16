@@ -99,7 +99,9 @@ flowchart LR
    stops the round. A table moves to a new cell only after the plan proposed it `steady_rounds` rounds in a row (3
    by default; 1: at once), since each move rebuilds the table: each round records the cell its numbers gave
    (`proposed_cell`) beside the one in force (`cell`), and the `why` says when a table was held (`rounds.steady`). A
-   `proposed_cell` that keeps changing is a table flapping. The plan's
+   `proposed_cell` that keeps changing is a table flapping: `proposal_changes` counts its changes over the last
+   `flap_rounds` (6) rounds, and at `flap_changes` (3) its `why` says 'flapping: ...' (`rounds.flapping`; a flag: the
+   hold already keeps it where it is). The plan's
    `snapshot_by` says how the snapshot travelled (`volume`: copied through a machine that
    reaches both; `object_store`: written straight to storage the workspace reads; or a query) and `snapshot_export`
    what the source's export wrote (`parquet`, `csv`, `bcp`, `backup`, `tsv`).
