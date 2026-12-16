@@ -143,7 +143,7 @@ from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy buil
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
-    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MSSQL_PRECISION, FETCH_MYSQL, ORACLE_FETCH)
+    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
     app, audit, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
     remote_schema, run_in_vm, snaps, source)
@@ -864,11 +864,10 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
         if v.s.engine in ("mysql", "oracle"):   # a DATETIME's, DATE's, TIMESTAMP's digits of fraction: 0 to 3 come
             # as milliseconds; also the schema's (schema-tsv-to-canonical.py), which the fan-in decodes by
-            v.precision[db.i] = {(r[0], r[2]): int(r[6]) for r in rows if r[6] is not None}
+            v.precision[db.i] = remote_schema.precision(v.wh, v.s.engine, v.conn, db.database, db.schema, got=rows)
         elif v.s.engine == "sqlserver" and v.s.schema_via == "connection":   # DATETIME, DATETIME2 and TIME: their
             # digits of fraction from information_schema (7 by default); the schema's too, as MySQL's and Oracle's
-            v.precision[db.i] = {(r[0], r[1]): int(r[2]) for r in v.q(FETCH_MSSQL_PRECISION.format(
-                conn=v.conn, db=db.database, schema=db.schema)) if r[2] is not None}
+            v.precision[db.i] = remote_schema.precision(v.wh, "sqlserver", v.conn, db.database, db.schema)
             rows = [(*r[:6], v.precision[db.i].get((r[0], r[2]))) for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         via = "read on the host" if v.s.schema_via == "volume" else f"through the UC connection {v.conn}"

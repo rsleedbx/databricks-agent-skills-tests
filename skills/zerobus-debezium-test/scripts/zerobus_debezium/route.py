@@ -202,6 +202,7 @@ class Route:
         self.tables = [t.strip() for t in a.tables.split(",") if t.strip()]
         self.keys = {k: [c for c in v.split("+") if c] for k, v in (x.split("=", 1) for x in a.keys.split(",") if x)}
         self.precision = {k.lower(): int(v) for k, v in (x.split("=", 1) for x in a.precision.split(",") if x)}
+        self.table_precision: dict = {}   # {table: {column: digits}} read from the source
         why = connection_refused(uc.connection(self.api, a.connection), self.how, e.name)
         if why:   # checked before Debezium starts too
             raise SystemExit(why)
@@ -212,6 +213,12 @@ class Route:
                 pdb=a.service)).items() if k}
             print(f"keys through {a.connection}: {self.keys or 'none'}; keyless: "
                   f"{', '.join(t for t in self.tables if t not in self.keys) or 'none'}", flush=True)
+        if self.how != "jdbc":   # each temporal column's digits, where the events' unit depends on them (--precision wins)
+            got = remote_schema.precision(self.wh, e.name, a.connection, a.database or a.service, a.source_schema,
+                                          pdb=a.service)
+            for (t, c), p in got.items():
+                if t in self.tables:
+                    self.table_precision.setdefault(t, {})[c.lower()] = p
         slot = Slot(a.slot_host, a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)
         if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
             if a.password_file:
@@ -372,7 +379,9 @@ class Route:
             print(f"ingestion_runs: {x}", file=sys.stderr)
         self.claim("snapshot", True, f"{took}: {rows}")
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
-                                        workspace.columns_of(wh, snaps[t]), self.precision) for t, d in dests.items()}
+                                        workspace.columns_of(wh, snaps[t]),
+                                        {**self.table_precision.get(t, {}), **self.precision}, self.before)
+                for t, d in dests.items()}
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up

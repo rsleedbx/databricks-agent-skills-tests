@@ -186,3 +186,17 @@ class RemoteSnapshot(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Precision(unittest.TestCase):
+    def test_each_engines_digits_of_fraction(self):
+        from types import SimpleNamespace
+        from zerobus_debezium import remote_schema
+        seen = []
+        wh = SimpleNamespace(sql=lambda q: seen.append(q) or SimpleNamespace(
+            collect=lambda: [("orders", "placed", 7), ("orders", "x", None)]))
+        self.assertEqual(remote_schema.precision(wh, "sqlserver", "c", "d", "dbo"), {("orders", "placed"): 7})
+        self.assertIn("information_schema.columns WHERE table_schema = 'dbo'", seen[-1])
+        got = [("t", 1, "id", "INT", 1, "", None), ("t", 2, "at", "TIMESTAMP_NTZ", 0, "", 3)]
+        self.assertEqual(remote_schema.precision(None, "mysql", "c", "d", "s", got=got), {("t", "at"): 3})
+        self.assertEqual(remote_schema.precision(None, "postgres", "c", "d", "s"), {})   # microseconds: none to read

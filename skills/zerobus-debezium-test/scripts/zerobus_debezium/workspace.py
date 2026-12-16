@@ -130,13 +130,14 @@ def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, 
 
 
 def cdc_source(e, log: str, prefix: str, table: str, dest: str, keys: list, columns: dict,
-               precision: dict | None = None) -> CdcLog:
+               precision: dict | None = None, before: bool = False) -> CdcLog:
     """FlowThrough's CDC layer for one table: a CdcLog over its destination in the log, typed by columns (names as
     the events carry them); a temporal column decoded by its kind, in Debezium's unit for its digits of fraction
-    (precision {column, lower case: digits}, default 6: Debezium sends milliseconds for 0-3, nanoseconds for 7-9)."""
+    (precision {column, lower case: digits}, default 6: Debezium sends milliseconds for 0-3, nanoseconds for 7-9);
+    before: its events carry the row before each update and delete, so silver keys a keyless table by its whole row."""
     kinds = {c: debezium.kind_of(ty) for c, ty in columns.items() if debezium.kind_of(ty)}
     return CdcLog(prefix, log, table, dest, keys=keys, columns=columns, seq=e.seq, kinds=kinds,
-                  precision={c: (precision or {}).get(c.lower(), 6) for c in kinds})
+                  precision={c: (precision or {}).get(c.lower(), 6) for c in kinds}, before=before)
 
 
 def fresh_schema(wh, schema: str) -> None:
