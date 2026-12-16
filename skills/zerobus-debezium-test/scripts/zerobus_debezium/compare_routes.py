@@ -115,6 +115,19 @@ def digests(wh, connection: str, database: str, source_schema: str, catalog: str
     return out
 
 
+def with_silver(wh, catalog: str, silvers: dict, tables: list) -> list:
+    """The routes whose silver schema holds every table (a route that failed before its silver has none to compare)."""
+    out = []
+    for r, sch in silvers.items():
+        try:
+            have = {x[1].lower() for x in wh.sql(f"SHOW TABLES IN {destination.q(catalog, sch)}").collect()}
+        except Exception:  # noqa: BLE001 -- no schema
+            continue
+        if all(t.lower() in have for t in tables):
+            out.append(r)
+    return out
+
+
 def rate(wh, log: str) -> dict:
     """A change log's events: how many, how fast they were sent, and how long after the source's last commit the last
     one went. A changefeed's (no envelope): how many, and how fast the source committed them (its HLC)."""
@@ -236,10 +249,14 @@ def main(argv=None) -> int:
     tables = [t for t in a.tables.split(",") if t]
     keyless = {t for t, k in remote_schema.keys(remote_schema.columns(wh, a.engine, a.connection, a.database,
                                                                       a.source_schema, tables=set(tables))).items() if not k}
-    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, tables, silvers, a.engine,
-                   sets=keyless)   # the routes keep a keyless table by its whole row (route.Route.before)
-    print(table(rows, routes), flush=True)
-    same = all(got[r] == got["source"] for _, got in rows for r in routes)
+    built = with_silver(wh, catalog, silvers, tables)
+    for r in routes:
+        if r not in built:
+            print(f"{r}: no silver for every table (its run failed before it): left out of the comparison", flush=True)
+    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, tables, {r: silvers[r] for r in built},
+                   a.engine, sets=keyless) if built else []   # a keyless table: its whole row (route.Route.before)
+    print(table(rows, built), flush=True)
+    same = len(built) == len(routes) and all(got[r] == got["source"] for _, got in rows for r in built)
     if a.cleanup:
         for r in routes:
             subprocess.run([sys.executable, "-m", f"zerobus_debezium.{MODULE[r]}", "--cleanup", "--with-schema",
