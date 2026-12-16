@@ -385,8 +385,11 @@ def cmd_alter(m, a):
                 break
         t, c = pick or (first_keyed(m), None)
         d = m.t[t]
+        # never the column round 6 updates (the table's upd): TPC-E's taxrate has two, tx_rate retyped and tx_name, its
+        # upd (2026-12-15: round 6's UPDATE failed, "column tx_name does not exist"); no other: no drop this round
         drop = next((x["name"] for x in reversed(d["cols"]) if x["name"] not in d["keys"] and x["name"] not in d["fkc"]
-                     and (c is None or x["name"] != c["name"]) and x["name"] not in gold), None)
+                     and (c is None or x["name"] != c["name"]) and x["name"] not in gold
+                     and (d.get("upd") is None or x["name"] != d["upd"]["name"])), None)
         man = {"table": t, "drop": drop, "retype": None, "probe": "true"}
         ddl = ["SET sql_safe_updates = false;", "SET enable_experimental_alter_column_type_general = true;"] if a.dialect == "crdb" else []
         if drop:
