@@ -40,7 +40,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
 ```
 
 - `shared`: a group's tables (one log and transport, keys landed: lfc-change-source `land.gateway_keys`) keep their
-  current rows in `<schema>._shared_<group>` (destination, key, the event's row as a VARIANT): one scan of the log and
+  current rows in `<schema>._latest_merged_<group>` (destination, key, the event's row as a VARIANT): one scan of the log and
   one MERGE a round for the group, with nothing a table in its SQL, and a typed view a table (the source's own typing,
   `stored_values`). A table moved into a group has its own table dropped for the view; a group with unkeyed events is
   refused (`land.backfill_keys` fills them in).

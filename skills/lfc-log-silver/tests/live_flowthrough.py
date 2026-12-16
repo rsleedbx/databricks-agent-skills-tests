@@ -26,7 +26,7 @@ wh = Warehouse(os.environ["WAREHOUSE"], WorkspaceClient(profile=os.environ["PROF
 q = lambda s: wh.sql(s).collect()  # noqa: E731
 LOG = f"{S}.cdc_log"
 q(f"CREATE SCHEMA IF NOT EXISTS {S}")
-for t in ("customers", "events", "_log_silver", "_flowthrough", "_shared_0", "schema_drift"):
+for t in ("customers", "events", "_log_silver", "_flowthrough", "_latest_merged_0", "schema_drift"):
     for k in ("VIEW", "TABLE"):
         try:
             q(f"DROP {k} IF EXISTS {S}.`{t}`")

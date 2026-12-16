@@ -100,17 +100,17 @@ class Shared(unittest.TestCase):
         self.assertNotIn("CASE destination", q)
         self.assertIn("value:cursor.sequence::STRING > '05'", q)
         v = silver.shared_view_sql(tables["a"], "`c`.`s`", "`c`.`s`.`a`")
-        self.assertIn("data:`C1`::INT AS `id`, data:`C2`::STRING AS `v` FROM `c`.`s`.`_shared_0` "
+        self.assertIn("data:`C1`::INT AS `id`, data:`C2`::STRING AS `v` FROM `c`.`s`.`_latest_merged_0` "
                       "WHERE destination = 'db.s.a' AND NOT coalesce(deleted, false)", v)     # typed as the source
         self.assertNotIn("UNION ALL", v)                                                     # no snapshot table
         seen = []
         silver.run(session(seen), tables, "`c`.`s`", Position("gateway_cursor", "09"), threads=1, first=True)
-        self.assertEqual(sum(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_shared_0`") for q in seen), 1)
+        self.assertEqual(sum(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`") for q in seen), 1)
         self.assertEqual(sum(q.startswith("CREATE OR REPLACE VIEW") for q in seen), 2)
         seen.clear()
-        got = silver.run(session(seen, kept=[("_shared_0", "gateway_cursor", "05")]), tables, "`c`.`s`",
+        got = silver.run(session(seen, kept=[("_latest_merged_0", "gateway_cursor", "05")]), tables, "`c`.`s`",
                          Position("gateway_cursor", "12"), threads=1)
-        merges = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.`_shared_0`")]
+        merges = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.`_latest_merged_0`")]
         self.assertEqual((len(merges), got["shared"]["groups"], got["shared"]["done"]), (1, 1, 1))  # one MERGE
         self.assertIn("ON t.destination = c.destination AND t.k = c.k", merges[0])
         self.assertIn("t.deleted = c._op = 'delete'", merges[0])                             # a delete: its marker
@@ -133,10 +133,10 @@ class Shared(unittest.TestCase):
         t = silver.Table(src("a"), "shared", snapshot_table=SNAP, group="0")
         v = silver.shared_view_sql(t, "`c`.`s`", "`c`.`s`.`a`")
         self.assertIn(f"UNION ALL SELECT CAST(s.`id` AS INT) AS `id`, CAST(s.`v` AS STRING) AS `v` FROM {SNAP} s WHERE NOT EXISTS (SELECT 1 FROM "
-                      "`c`.`s`.`_shared_0` x WHERE x.destination = 'db.s.a' AND variant_get(parse_json(x.k), '$[0]', 'INT') <=> s.`id`)", v)
+                      "`c`.`s`.`_latest_merged_0` x WHERE x.destination = 'db.s.a' AND variant_get(parse_json(x.k), '$[0]', 'INT') <=> s.`id`)", v)
         seen = []
         silver.run(session(seen), {"a": t}, "`c`.`s`", Position("gateway_cursor", "09"), threads=1, first=True)
-        build = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_shared_0`"))
+        build = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`"))
         self.assertIn("_op = 'delete' AS deleted", build)                                    # deletes kept as markers
         self.assertNotIn(SNAP, build)                                                        # the snapshot isn't copied
 
@@ -184,7 +184,7 @@ class FlowThrough(unittest.TestCase):
         self.assertEqual(got["routes"], {"merge_round": 1, "shared": 2})
         self.assertEqual([(m["table"], m["from"], m["to"]) for m in got["moves"]], [("a", "shared", "merge_round")])
         self.assertIn("of its group's changes", got["moves"][0]["why"])
-        self.assertTrue(any(q.startswith("DELETE FROM `c`.`s`.`_shared_0` WHERE destination = 'db.s.a'") for q in seen))
+        self.assertTrue(any(q.startswith("DELETE FROM `c`.`s`.`_latest_merged_0` WHERE destination = 'db.s.a'") for q in seen))
         self.assertTrue(any("table_type = 'VIEW'" in q and "table_name IN ('a')" in q for q in seen))   # its view looked up, then dropped
         self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`a`") for q in seen))   # built from the log
         self.assertFalse(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`b`") for q in seen))  # b stays shared
@@ -216,7 +216,7 @@ class FlowThrough(unittest.TestCase):
         self.assertIn("value:before", build)                  # an update's or a delete's row before
         self.assertIn("PARTITION BY `id`, `v`", build)        # each row's last change
         self.assertFalse(any(q.startswith("INSERT INTO `c`.`s`.`h`") for q in seen))
-        self.assertFalse(any("_shared_" in q for q in seen   # an appended table was never in its route's group
+        self.assertFalse(any("_latest_merged_" in q for q in seen   # an appended table was never in its route's group
                              if not q.startswith("CREATE TABLE IF NOT EXISTS `c`.`s`._log_silver")))   # its comment
         self.assertFalse(got["auto_cdc_changed"])
 
@@ -649,7 +649,7 @@ class MethodChanged(unittest.TestCase):
         class S:
             def sql(self, q):
                 if "information_schema.views" in q:   # c reads its group (a shared member's view), f the log
-                    rows = [("c", "SELECT ... FROM `c`.`s`.`_shared_0` ..."), ("f", "SELECT ... FROM `c`.`x`.`log`")]
+                    rows = [("c", "SELECT ... FROM `c`.`s`.`_latest_merged_0` ..."), ("f", "SELECT ... FROM `c`.`x`.`log`")]
                 else:
                     rows = [("a", "VIEW"), ("b", "MANAGED"), ("c", "VIEW"), ("d", "MANAGED"), ("f", "VIEW")]
                 return type("R", (), {"collect": lambda self: rows})()

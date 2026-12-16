@@ -102,7 +102,7 @@ def run(wh, cat: str, sch: str, engine: str) -> list:
     q = lambda s: wh.sql(s).collect()  # noqa: E731
     S = f"`{cat}`.`{sch}_{engine.lower()}`"
     q(f"CREATE SCHEMA IF NOT EXISTS {S}")
-    for t in ("_log_silver", "_shared_0", "schema_drift"):
+    for t in ("_log_silver", "_latest_merged_0", "schema_drift"):
         q(f"DROP TABLE IF EXISTS {S}.{t}")
     log = f"{S}.cdc_log"
     q(f"CREATE OR REPLACE TABLE {log} (destination STRING, operation STRING, key VARIANT, value VARIANT)")
