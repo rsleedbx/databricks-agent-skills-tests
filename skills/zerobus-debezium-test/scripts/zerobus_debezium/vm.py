@@ -1922,6 +1922,25 @@ def audit_redo(v: Vm, t: str) -> None:
         v.observe(f"audit-triggers-{t}", f"the audit triggers of {t} couldn't be made again: {str(x)[:200]}")
 
 
+def schema_jobs_done(v: Vm, n: int, timeout_s: int = 900) -> None:
+    """CockroachDB runs an ALTER as a schema-change job in the background: until it ends, the changefeed still sends a
+    dropped column (2026-12-15: TPC-B, TPC-DS and TPC-E's round 5, the drop not in schema_drift yet) and backfills the
+    rows late. Round n's DDL waits for its jobs before the round's changes and checks (observed: how long)."""
+    if v.s.engine != "cockroachdb":
+        return
+    t0 = time.time()
+    left = "?"
+    while time.time() - t0 < timeout_s:
+        out = v.src("SELECT count(*) FROM [SHOW JOBS] WHERE job_type IN ('SCHEMA CHANGE', 'NEW SCHEMA CHANGE') "
+                    "AND status NOT IN ('succeeded', 'failed', 'canceled', 'revert-failed');")
+        left = (out.strip().splitlines() or ["", "?"])[-1].strip()
+        if left == "0":
+            break
+        time.sleep(5)
+    v.observe(f"schema-change-jobs-{n}", f"CockroachDB's schema-change jobs for round {n}'s ALTERs: "
+                                       f"{'done' if left == '0' else f'{left} still running'} after {int(time.time() - t0)} s")
+
+
 def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
     args = ["alter", str(n), "--part", part, "--state", v.file(f"state-{v.i}.tsv")]
     args += ["--manifest", v.file(man)] if man else []
@@ -1935,6 +1954,7 @@ def round4(v: Vm) -> None:
     v.use(1)
     try:
         v.src(alter(v, 4, "ddl", "a4.json"))
+        schema_jobs_done(v, 4)
     except (RuntimeError, OSError) as x:
         v.observe("schema-add-ddl", f"the ALTER failed on CockroachDB: {str(x)[:200]}")
     with open(v.file("a4.json")) as f:
@@ -1978,6 +1998,7 @@ def round5(v: Vm) -> None:
         v.src(alter(v, 5, "ddl", "a5.json"))
     except (RuntimeError, OSError) as x:
         v.observe("schema-change-ddl", f"the ALTERs failed on CockroachDB: {str(x)[:200]}")
+    schema_jobs_done(v, 5)
     with open(v.file("a5.json")) as f:
         a5 = json.load(f)
     t, x5, p5 = a5["table"], a5.get("drop") or "", a5["probe"]
