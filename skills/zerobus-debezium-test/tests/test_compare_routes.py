@@ -32,3 +32,20 @@ class Rate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StopOnTerm(unittest.TestCase):
+    def test_a_terminated_route_still_runs_its_finally(self):   # its producer stopped, not left running
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            mark = os.path.join(d, "stopped")
+            code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from zerobus_debezium import route\n"
+                    "route.stop_on_term()\ntry:\n    print('up', flush=True); time.sleep(60)\n"
+                    "finally:\n    open(sys.argv[2], 'w').close()\n")
+            p = subprocess.Popen([sys.executable, "-c", code, os.path.join(HERE, "..", "scripts"), mark],
+                                 stdout=subprocess.PIPE, text=True)
+            self.assertEqual(p.stdout.readline().strip(), "up")
+            p.terminate()
+            self.assertEqual(p.wait(timeout=30), 143)
+            self.assertTrue(os.path.exists(mark))

@@ -34,7 +34,7 @@ from lfc_medallion import checksum  # noqa: E402
 from lfc_rest import Rest, target_catalog  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
-from zerobus_debezium import destination  # noqa: E402
+from zerobus_debezium import destination, route  # noqa: E402
 from zerobus_debezium.vm import SQLD  # noqa: E402  (model-sql.py's dialect for each engine)
 
 KIND = {"vm": "dbzvm", "ws": "dbz"}   # each route's producer kind (route.Route)
@@ -142,6 +142,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="/tmp/compare_routes", help="each route's log goes here")
     ap.add_argument("--cleanup", action="store_true", help="after the comparison: remove both runs")
     a = ap.parse_args(argv)
+    route.stop_on_term()   # a SIGTERM here stops the routes too (the except below)
     routes = [r for r in a.routes.split(",") if r]
     os.makedirs(a.out, exist_ok=True)
     common = ["--profile", a.profile, "--engine", a.engine, "--slot-host", a.slot_host, "--slot-name", a.slot_name,
@@ -161,34 +162,41 @@ def main(argv=None) -> int:
                                      "--schema", f"{a.base}_{r}", *own[r]],
                                     cwd=os.path.join(HERE, ".."), stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
         print(f"{r}: started, its log {logs[r]}", flush=True)
-    seen: dict = {r: 0 for r in routes}
+    try:   # a failure here (the workload): the routes are stopped, each stopping its producer (route.stop_on_term)
+        seen: dict = {r: 0 for r in routes}
 
-    def claims() -> None:   # each route's new claim lines, as they come
-        for r in routes:
+        def claims() -> None:   # each route's new claim lines, as they come
+            for r in routes:
+                with open(logs[r], errors="replace") as f:
+                    lines = [ln.rstrip() for ln in f if ln.startswith(("PASS ", "FAIL "))]
+                for ln in lines[seen[r]:]:
+                    print(f"{r}: {ln[:200]}", flush=True)
+                seen[r] = len(lines)
+
+        def streaming(r) -> bool:
             with open(logs[r], errors="replace") as f:
-                lines = [ln.rstrip() for ln in f if ln.startswith(("PASS ", "FAIL "))]
-            for ln in lines[seen[r]:]:
-                print(f"{r}: {ln[:200]}", flush=True)
-            seen[r] = len(lines)
+                return any(" streaming:" in ln or ln.startswith("FAIL") for ln in f) or procs[r].poll() is not None
 
-    def streaming(r) -> bool:
-        with open(logs[r], errors="replace") as f:
-            return any(" streaming:" in ln or ln.startswith("FAIL") for ln in f) or procs[r].poll() is not None
-
-    while not all(streaming(r) for r in routes):
-        claims()
-        time.sleep(5)
-    slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
-    if (a.workload or ("cockroach-tpcc" if a.engine == "cockroachdb" else "model-sql")) == "cockroach-tpcc":
-        tpcc_workload(slot, os.path.expanduser(a.admin_key), a.owner, a.duration, a.rate)
-        print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
-              flush=True)
-    else:
-        print(f"workload: model-sql.py {a.model}: {model_sql_workload(slot, a.engine, a.model, a.database, a.source_schema)}",
-              flush=True)
-    while any(p.poll() is None for p in procs.values()):
-        claims()
-        time.sleep(10)
+        while not all(streaming(r) for r in routes):
+            claims()
+            time.sleep(5)
+        slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
+        if (a.workload or ("cockroach-tpcc" if a.engine == "cockroachdb" else "model-sql")) == "cockroach-tpcc":
+            tpcc_workload(slot, os.path.expanduser(a.admin_key), a.owner, a.duration, a.rate)
+            print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
+                  flush=True)
+        else:
+            print(f"workload: model-sql.py {a.model}: {model_sql_workload(slot, a.engine, a.model, a.database, a.source_schema)}",
+                  flush=True)
+        while any(p.poll() is None for p in procs.values()):
+            claims()
+            time.sleep(10)
+    except BaseException:
+        for p in procs.values():
+            p.terminate()
+        for p in procs.values():
+            p.wait(timeout=300)
+        raise
     claims()
     api = Rest.connect(a.profile)
     catalog = target_catalog(api, a.catalog)

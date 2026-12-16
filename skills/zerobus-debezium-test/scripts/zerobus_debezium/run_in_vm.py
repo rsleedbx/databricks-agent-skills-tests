@@ -70,6 +70,7 @@ def main(argv=None) -> int:
     ap.add_argument("--zb-client-id", help="the service principal Zerobus writes as (its application id)")
     ap.add_argument("--zb-secret-file", help="its OAuth secret: a file (0600), copied to the host's folder")
     a = ap.parse_args(argv)
+    route.stop_on_term()
     if not a.cleanup and None in (a.zb_client_id, a.zb_secret_file):
         raise SystemExit("run_in_vm: --zb-client-id --zb-secret-file (or --cleanup)")
     r = route.Route(a, "dbzvm", "run_in_vm")

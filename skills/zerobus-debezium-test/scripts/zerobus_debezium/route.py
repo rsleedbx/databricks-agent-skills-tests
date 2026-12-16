@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import time
 
@@ -122,6 +123,12 @@ def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict
         out[t] = tuple(int(wh.sql(f"SELECT count(*) FROM ((SELECT {cols} FROM {x}) EXCEPT ALL (SELECT {cols} FROM {y}))")
                            .collect()[0][0]) for x, y in ((have, f"({want})"), (f"({want})", have)))
     return out
+
+
+def stop_on_term() -> None:
+    """SIGTERM ends this process as an exit (SystemExit), so a route's finally still stops its producer; Python's
+    default ends it at once, the producer left running."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
 def lag_s(wh, log: str, prefix: str) -> tuple[float | None, float | None]:
