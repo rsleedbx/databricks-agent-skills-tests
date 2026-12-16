@@ -49,8 +49,9 @@ its own, as a master build does: **lfc-source-statschema**'s DDL (`zerobus_debez
 
 ## What was tested (2026-12-16, an Azure classic workspace, serverless compute)
 
-Each TPC model at SF 1 from a SQL Server 2022 master, both routes at once, `model-sql.py`'s rounds 1 to 3 as the
-workload, two silver rounds with `--verify`, then each table's rows and digest (`lfc_medallion.checksum`) in the source
+Each TPC model at SF 1 from a SQL Server 2022 master (lfc-source-statschema's models, filled by lfc-source-datagen;
+TPC-B in `tpcb_spec`, the master's `tpcb` being pgbench's shape), both routes at once, `model-sql.py`'s rounds 1 to 3
+as the workload (a few inserts, updates and deletes on every table: a correctness test, low load, not a load test), two silver rounds with `--verify`, then each table's rows and digest (`lfc_medallion.checksum`) in the source
 and in each route's silver:
 
 | Model | Tables | Rows (largest table) | Result |

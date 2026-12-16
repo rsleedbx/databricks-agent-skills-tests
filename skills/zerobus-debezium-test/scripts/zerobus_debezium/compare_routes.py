@@ -167,6 +167,18 @@ def against(got: dict, label: str) -> tuple:
     return got.get(f"source@{label}", got["source"])
 
 
+def workload_line(a, kind: str) -> str:
+    """What the comparison ran on, said with the table: the schema and where its model came from, the workload and
+    its load, so a low-load model round isn't read as a load test."""
+    if kind == "cockroach-tpcc":
+        return (f"Workload: CockroachDB's own TPC-C (cockroach workload init/run tpcc) on {a.database}, "
+                f"{a.duration}" + (f" at most {a.rate} transactions/s" if a.rate else " at full rate") + "; schema: "
+                "CockroachDB's TPC-C, not statschema's")
+    return (f"Workload: model-sql.py {a.model} rounds 1 to 3 (a few inserts, updates and deletes on every table: a "
+            f"correctness test, low load) on {a.database}.{a.source_schema}; schema: lfc-source-statschema's "
+            f"{a.model}.yaml model (its spec names), filled by lfc-source-datagen")
+
+
 def table(rows: list, labels: list) -> str:
     """table | source now | each route (its own source as of its position after it, where it has one) | same."""
     def cell(got, x):
@@ -247,7 +259,8 @@ def main(argv=None) -> int:
             claims()
             time.sleep(5)
         slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
-        if (a.workload or ("cockroach-tpcc" if a.engine == "cockroachdb" else "model-sql")) == "cockroach-tpcc":
+        kind = a.workload or ("cockroach-tpcc" if a.engine == "cockroachdb" else "model-sql")
+        if kind == "cockroach-tpcc":
             tpcc_workload(slot, os.path.expanduser(a.admin_key), a.owner, a.duration, a.rate)
             print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
                   flush=True)
@@ -287,6 +300,7 @@ def main(argv=None) -> int:
         return int(r[0]), int(r[1])
     rows = digests(wh, a.connection, a.database, a.source_schema, catalog, tables, {r: silvers[r] for r in built},
                    a.engine, sets=keyless, as_of=as_of, at=at) if built else []   # a keyless table: its whole row
+    print(workload_line(a, kind), flush=True)
     print(table(rows, built), flush=True)
     same = len(built) == len(routes) and all(got[r] == against(got, r) for _, got in rows for r in built)
     if a.cleanup:
