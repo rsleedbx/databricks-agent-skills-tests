@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 
+from lfc_change_source.comments import describe
 from lfc_change_source.comments import sq as _sq
 
 from .routing import SNAPSHOT_METHODS
@@ -117,11 +118,28 @@ def decisions_comment(schema: str, warehouse: str | None = None) -> str:
             "dashboard shows it after a refresh.")
 
 
+PLAN_TYPES = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN", "history": "BOOLEAN"}
+
+
+def migrate(session, schema: str) -> list:
+    """An existing routing_plan (made before a column was added: snapshot_export, history) given the PLAN_COLUMNS it
+    lacks, each with its comment, so a round's INSERT and the Plan page find them. The columns added ([] when none, or
+    no table yet: ddl() makes it whole)."""
+    have = describe(session, f"{schema}.routing_plan")
+    if not have or not have["columns"]:
+        return []
+    cols = {c.lower() for c in have["columns"]}
+    new = [c for c in PLAN_COLUMNS if c.lower() not in cols]
+    if new:
+        session.sql(f"ALTER TABLE {schema}.routing_plan ADD COLUMNS (" + ", ".join(
+            f"`{c}` {PLAN_TYPES.get(c, 'STRING')} COMMENT '{_sq(PLAN_COMMENTS[c])}'" for c in new) + ")").collect()
+    return new
+
+
 def ddl(schema: str, warehouse: str | None = None) -> list:
     """CREATE TABLE IF NOT EXISTS for the three tables in `schema` (a quoted catalog.schema); the iteration table keeps
     its change data feed, for the history of who asked for which round."""
-    types = {"round": "INT", "keys": "ARRAY<STRING>", "members": "INT", "variant": "BOOLEAN", "history": "BOOLEAN"}
-    cols = ", ".join(f"`{c}` {types.get(c, 'STRING')} COMMENT '{_sq(PLAN_COMMENTS[c])}'" for c in PLAN_COLUMNS)
+    cols = ", ".join(f"`{c}` {PLAN_TYPES.get(c, 'STRING')} COMMENT '{_sq(PLAN_COMMENTS[c])}'" for c in PLAN_COLUMNS)
     return [f"CREATE TABLE IF NOT EXISTS {schema}.routing_plan ({cols}) COMMENT '{_sq(PLAN_COMMENT)}'",
             f"CREATE TABLE IF NOT EXISTS {schema}.routing_decisions (tbl STRING COMMENT 'the table (or group of "
             "repeating tables) in routing_plan.tbl', "

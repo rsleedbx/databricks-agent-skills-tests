@@ -319,9 +319,10 @@ class Route:
             rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
             self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
                                        f"{self.plan.get('round')}: {len(rows)} plan rows")
-        except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages
+        except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages and without silver
             self.plan = None
-            self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]}")
+            self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]} (no plan: the silver rounds, which carry "
+                                        "out the routing plan, are skipped)")
         workspace.fresh_schema(wh, silver)
         workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
         if a.dashboard:
@@ -459,6 +460,9 @@ class Route:
                                         {**self.table_precision.get(t, {}), **self.precision}, self.before,
                                         seq=self.seq, kinds=self.kinds.get(t))
                 for t, d in dests.items()}
+        if self.plan is None:   # configure's plan failed (its claim says why): silver carries out a plan, none here
+            self.claim("silver-1", False, "no routing plan (the config claim failed), so no silver round")
+            return
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up

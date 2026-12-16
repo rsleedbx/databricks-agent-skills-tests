@@ -95,5 +95,23 @@ class SnapshotExport(unittest.TestCase):
         self.assertIsNone(tables.plan_rows(p, round_=1)[0]["snapshot_export"])
 
 
+class Migrate(unittest.TestCase):
+    """A routing_plan made before snapshot_export and history gains them, so a round's INSERT finds them."""
+
+    def test_an_older_plan_table_gains_the_new_columns(self):
+        old = [c for c in tables.PLAN_COLUMNS if c not in ("snapshot_export", "history")]
+        ran = []
+
+        class Session:
+            def sql(self, q):
+                ran.append(q)
+                rows = [(c, "string", None) for c in old] if q.startswith("DESCRIBE") else []
+                return type("R", (), {"collect": lambda self: rows})()
+
+        self.assertEqual(tables.migrate(Session(), "`c`.`s`"), ["snapshot_export", "history"])
+        self.assertIn("ADD COLUMNS (`snapshot_export` STRING COMMENT", ran[-1])
+        self.assertIn("`history` BOOLEAN COMMENT", ran[-1])
+
+
 if __name__ == "__main__":
     unittest.main()
