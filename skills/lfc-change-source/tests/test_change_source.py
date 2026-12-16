@@ -111,6 +111,15 @@ class CdcLog(unittest.TestCase):
         self.assertFalse(hasattr(CdcLog("pg1", "`c`.`x`.`log`", "t", "pg1.public.t", ["id"], {"id": "INT"}, seq="lsn"),
                                  "current_sql"))                              # combining with a snapshot is silver's
 
+    def test_a_table_with_no_event_yet_has_no_watermark(self):   # not Position("lsn", "None")
+        from types import SimpleNamespace
+        from lfc_change_source.cdc_log import CdcLog as Log
+        src = Log("ms1", "`c`.`x`.`log`", "t", "ms1.db.dbo.t", ["id"], {"id": "INT"}, seq="lsn")
+        rows = lambda v: SimpleNamespace(sql=lambda q: SimpleNamespace(collect=lambda: [(v,)]))  # noqa: E731
+        self.assertIsNone(src.watermark(rows(None)))
+        self.assertEqual(src.watermark(rows(42)), Position("lsn", "42"))
+
+
 class GatewayStaging(unittest.TestCase):
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "gateway")
 

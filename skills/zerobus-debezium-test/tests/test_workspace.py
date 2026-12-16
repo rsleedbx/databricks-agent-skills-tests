@@ -200,3 +200,30 @@ class Precision(unittest.TestCase):
         got = [("t", 1, "id", "INT", 1, "", None), ("t", 2, "at", "TIMESTAMP_NTZ", 0, "", 3)]
         self.assertEqual(remote_schema.precision(None, "mysql", "c", "d", "s", got=got), {("t", "at"): 3})
         self.assertEqual(remote_schema.precision(None, "postgres", "c", "d", "s"), {})   # microseconds: none to read
+
+
+class Landed(unittest.TestCase):
+    """route.landed: a table the source hasn't changed starts at the start of its log, named beside a landed one."""
+
+    def run_it(self, seen):
+        from unittest import mock
+        from zerobus_debezium import route
+        calls = iter(seen)
+        with mock.patch.object(route.workspace, "destinations", lambda *a: next(calls)), \
+                mock.patch.object(route, "caught_up", lambda *a, **k: (True, "", 0)):
+            return route.landed(None, "log", "ms", ["a", "b", "quiet"], 60, 180, sleep=lambda s: None)
+
+    def test_the_quiet_table_named_beside_the_landed_ones(self):
+        got = self.run_it([{}, {"a": "ms.db.dbo.a"}, {"a": "ms.db.dbo.a", "b": "ms.db.dbo.b"}])
+        self.assertEqual(got, ({"a": "ms.db.dbo.a", "b": "ms.db.dbo.b", "quiet": "ms.db.dbo.quiet"}, ["quiet"]))
+
+    def test_every_table_landed_needs_no_catch_up(self):
+        every = {t: f"ms.db.dbo.{t}" for t in ("a", "b", "quiet")}
+        self.assertEqual(self.run_it([every]), (every, []))
+
+    def test_no_event_at_all_is_nothing(self):
+        from unittest import mock
+        from zerobus_debezium import route
+        with mock.patch.object(route.workspace, "destinations", lambda *a: {}), mock.patch.object(route.time, "time",
+                                                                                                  side_effect=[0, 0, 700]):
+            self.assertEqual(route.landed(None, "log", "ms", ["a"], 60, 180, sleep=lambda s: None), ({}, ["a"]))
