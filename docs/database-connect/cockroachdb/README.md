@@ -155,8 +155,8 @@ statschema's TPC-B.
 
 | Date | Workload | Model | Tables | run_in_vm | run_in_ws | run_cdf |
 |---|---|---|---|---|---|---|
-| 2026-12-15 | `cockroach-tpcc on cockroach:tpcc`, 20/s | crdb:TPC-C | 9 | equal | equal | not built yet |
-| 2026-12-15 | `cockroach-tpcc on cockroach:tpcc`, full rate | crdb:TPC-C | 9 | equal | equal once drained (690 vs 3,200 events/s) | not built yet |
+| 2026-12-15 | `cockroach-tpcc on cockroach:tpcc`, 20/s | crdb:TPC-C | 9 | equal | equal | (built 2026-12-16: the next rows) |
+| 2026-12-15 | `cockroach-tpcc on cockroach:tpcc`, full rate | crdb:TPC-C | 9 | equal | equal once drained (690 vs 3,200 events/s) | not run at full rate yet |
 | 2026-12-16 | `cockroach-tpcc on cockroach:tpcc`, 20/s for 2 minutes | crdb:TPC-C | 9 | equal | equal | equal (its UUID exported as text) |
 | 2026-12-16 | `model-rounds on statschema:tpcc` | statschema:TPC-C | 9 | equal | equal | equal |
 | 2026-12-16 | `model-rounds on statschema:tpch` | statschema:TPC-H | 8 | equal | equal | equal |

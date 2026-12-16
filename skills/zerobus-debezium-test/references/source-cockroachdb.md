@@ -54,7 +54,7 @@ rounds don't fit it (they insert `zz1` into a UUID key and pick parents without 
 doesn't carry): drive it with `cockroach workload run tpcc`, which never writes `item` (touch one row first, so every
 table has a change to land).
 
-Both routes on it at once, and the comparison:
+The three routes on it at once (`run_in_vm`, `run_in_ws`, `run_cdf`), and the comparison:
 
 ```bash
 cd skills/zerobus-debezium-test/scripts
@@ -62,17 +62,22 @@ python -m zerobus_debezium.compare_routes --profile <p> --base <base> --engine c
   --slot-host <vm> --slot-name <slot> --database tpcc --source-schema public \
   --tables customer,district,history,item,new_order,order,order_line,stock,warehouse --connection <conn> \
   --zb-client-id <application id> --zb-secret-file <0600 file> --scope <scope> \
-  --notebook /Users/<me>/debezium-server-zerobus --package <archive> --owner <you> --duration 2m [--rate 20] [--cleanup]
+  --notebook /Users/<me>/debezium-server-zerobus --package <archive> --owner <you> --routes vm,ws,cdf \
+  --workload cockroach-tpcc --duration 2m [--rate 20] [--cleanup]
 ```
 
 ## What was tested (2026-12-15, an Azure classic workspace)
 
+All three routes since (`run_cdf` included, `statschema:` models and `crdb:TPC-C` under load), each with its
+workload: [the CockroachDB page's Tested table](../../../docs/database-connect/cockroachdb/README.md#6-tested), and
+how to run them yourself there (section 5).
+
 | What | Result |
 |---|---|
-| Both routes, TPC-C at 20 transactions a second | every claim passed; all 9 tables equal to the source |
-| Both routes, TPC-C at full rate | run_in_vm equal to the source; run_in_ws equal once it had sent everything |
+| Both Debezium routes, `crdb:TPC-C` at 20 transactions a second | every claim passed; all 9 tables equal to the source |
+| Both Debezium routes, `crdb:TPC-C` at full rate | run_in_vm equal to the source; run_in_ws equal once it had sent everything |
 | The snapshot by size | qbc for `order_line` and `stock` (over 30 MB in the test), remote_query for the 7 others; the pipelines' flows COMPLETED |
-| The harness (`zerobus_debezium.vm`), on the same code | shop 58/0; TPC-B 71/0, TPC-C 136/0, TPC-H 128/0, TPC-DS 336/0, TPC-E 453/0, TPC-DI 266/0 (PASS/FAIL) |
+| The harness (`zerobus_debezium.vm`), on the same code | shop 58/0; statschema:TPC-B 71/0, statschema:TPC-C 136/0, statschema:TPC-H 128/0, statschema:TPC-DS 336/0, statschema:TPC-E 453/0, statschema:TPC-DI 266/0 (PASS/FAIL) |
 
 What the TPC models found on CockroachDB, each fixed where it applies to every source:
 
