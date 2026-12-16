@@ -1,5 +1,7 @@
-"""lfc_routing.rounds.steady: a table's speed (slow, fast) changes in the plan only after steady_rounds rounds in a row
-at its new speed, so a burst doesn't move it out of its group and back (each move rebuilds it). Offline.
+"""lfc_routing.rounds.steady: a table moves to a new cell only after the plan proposed it steady_rounds rounds in a row,
+so a burst doesn't move it out of its group and back (each move rebuilds it). The rates stay real: an idle round
+proposes nothing new (crdb:TPC-C, 2026-12-16: holding the rate at the fast line made every held table look 1/8 of an
+idle group's changes, and 8 of 9 left the group). Offline.
 
     python3 -m unittest skills/lfc-routing/tests/test_steady.py
 """
@@ -10,47 +12,46 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 for s in ("lfc-routing", "lfc-medallion", "lfc-change-source", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(HERE, "..", "..", s, "scripts"))
-from lfc_routing import rounds  # noqa: E402
+from lfc_routing import rounds, tables  # noqa: E402
 from lfc_routing.routing import Policy  # noqa: E402
-
-FAST = 1.0
 
 
 class Steady(unittest.TestCase):
-    def test_a_burst_keeps_a_slow_table_slow(self):   # crdb:TPC-C: busy one round, idle before
-        got, why = rounds.steady({"s.order": 40.0}, {"s.order": [0.0, 0.0]}, {"s.order": "slow"}, FAST, 3)
-        self.assertLess(got["s.order"], FAST)
-        self.assertIn("fast for 1 of the last 3 rounds", why["s.order"])
-        self.assertIn("stays slow", why["s.order"])
+    def test_a_burst_keeps_a_table_in_its_group(self):   # busy for one round
+        keep, why = rounds.steady({"stock": "merge_round"}, {"stock": "shared"}, {"stock": ["shared", "shared"]}, 3)
+        self.assertEqual(keep, {"stock": "shared"})
+        self.assertIn("proposed merge_round for 1 of the last 3 rounds: stays shared", why["stock"])
 
     def test_three_rounds_in_a_row_move_it(self):
-        got, why = rounds.steady({"s.order": 40.0}, {"s.order": [5.0, 12.0]}, {"s.order": "slow"}, FAST, 3)
-        self.assertEqual((got["s.order"], why), (40.0, {}))
+        keep, why = rounds.steady({"stock": "merge_round"}, {"stock": "shared"},
+                                  {"stock": ["merge_round", "merge_round"]}, 3)
+        self.assertEqual((keep, why), ({}, {}))
 
-    def test_a_quiet_round_keeps_a_fast_table_fast(self):   # the workload stopped: one idle round
-        got, why = rounds.steady({"s.order": 0.0}, {"s.order": [30.0, 40.0]}, {"s.order": "fast"}, FAST, 3)
-        self.assertGreaterEqual(got["s.order"], FAST)
-        self.assertIn("stays fast", why["s.order"])
+    def test_an_idle_round_keeps_a_moved_table_where_it_is(self):   # the workload stopped: back to shared proposed once
+        keep, _ = rounds.steady({"stock": "shared"}, {"stock": "merge_round"},
+                                {"stock": ["merge_round", "merge_round"]}, 3)
+        self.assertEqual(keep, {"stock": "merge_round"})
 
-    def test_too_few_rounds_yet_hold_it(self):   # the run's first rounds: not enough history to move
-        _, why = rounds.steady({"s.order": 40.0}, {}, {"s.order": "slow"}, FAST, 3)
-        self.assertIn("fast for 1 of the last 3", why["s.order"])
+    def test_a_flapping_table_stays_put(self):   # proposed back and forth: never 3 in a row
+        keep, _ = rounds.steady({"t": "merge_round"}, {"t": "shared"}, {"t": ["merge_round", "shared"]}, 3)
+        self.assertEqual(keep, {"t": "shared"})
 
     def test_unchanged_new_or_off_is_left_alone(self):
-        self.assertEqual(rounds.steady({"s.a": 0.1}, {}, {"s.a": "slow"}, FAST, 3), ({"s.a": 0.1}, {}))   # same speed
-        self.assertEqual(rounds.steady({"s.b": 9.0}, {}, {}, FAST, 3), ({"s.b": 9.0}, {}))   # no plan before
-        self.assertEqual(rounds.steady({"s.c": 9.0}, {}, {"s.c": "slow"}, FAST, 1), ({"s.c": 9.0}, {}))   # off
+        self.assertEqual(rounds.steady({"a": "shared"}, {"a": "shared"}, {}, 3), ({}, {}))   # the same cell
+        self.assertEqual(rounds.steady({"b": "merge_round"}, {}, {}, 3), ({}, {}))   # no plan before: as proposed
+        self.assertEqual(rounds.steady({"c": "merge_round"}, {"c": "shared"}, {}, 1), ({}, {}))   # off
 
     def test_the_default_is_three_rounds(self):
         self.assertEqual(Policy(shared_log="x").steady_rounds, 3)
 
 
-class History(unittest.TestCase):
-    def test_a_rate_between_each_two_rounds(self):
-        rows = [{"round": 3, "source": "s", "tbl": "t", "events": 130, "at": 300.0},
-                {"round": 1, "source": "s", "tbl": "t", "events": 10, "at": 100.0},
-                {"round": 2, "source": "s", "tbl": "t", "events": 30, "at": 200.0}]
-        self.assertEqual(rounds._history(rows), {"s.t": [0.2, 1.0]})
+class PlanRow(unittest.TestCase):
+    def test_the_row_carries_the_proposal_beside_the_cell(self):
+        plan = {"tables": {"stock": {"role": "bridge", "route": {"class": "small_fast", "silver": "shared",
+                                                                   "proposed_cell": "merge_round"}}}}
+        row = tables.plan_rows(plan, round_=4)[0]
+        self.assertEqual((row["cell"], row["proposed_cell"]), ("shared", "merge_round"))
+        self.assertIn("proposed_cell", tables.PLAN_COMMENTS)
 
 
 if __name__ == "__main__":

@@ -42,9 +42,7 @@ ROLES = ("A guess from the table's shape (its keys and foreign keys, the why col
 CLASSES_TEXT = ("small_slow: small, few changes (most tables). small_fast: small, many changes. "
                 "big_slow: big, few changes. big_fast: big and busy; gets a log of its own, sharded. "
                 "small: a snapshot of at most 1 GiB (Policy.small_max_bytes); fast: at least 1 change event a second "
-                "(Policy.fast_events_per_s), measured in the change log between two routing rounds. A table's speed "
-                "moves only after 3 rounds in a row at the new one (Policy.steady_rounds), so a burst doesn't move it; "
-                "the why column says when it was held.")
+                "(Policy.fast_events_per_s), measured in the change log between two routing rounds.")
 CELLS = ("Every cell gives the same rows; they differ in cost and in how fresh a read is. "
          "view: a view over its snapshot and log; nothing stored, every read pays the work (rarely read tables). "
          "shared: kept with the group's other small tables in one table, _latest_merged_<group>, one MERGE a round "
@@ -59,7 +57,8 @@ CELLS = ("Every cell gives the same rows; they differ in cost and in how fresh a
          "big_fast auto_cdc; a small table leaves its group (merge_round, or view when slow) when it needs a table of "
          "its own, carries over 10% of its group's changes (Policy.shared_max_share: its rows slow every member's "
          "MERGE), or is read too often; a table without a key is merge_changed (appended instead when its changes carry no "
-         "before images). The why column names the rule.")
+         "before images). The why column names the rule. A new cell takes effect only after 3 rounds in a row "
+         "propose it (proposed_cell, Policy.steady_rounds).")
 SNAPSHOTS_TEXT = ("One of lfc_change_source.snapshot's methods: qbc (a Lakeflow Connect query-based pipeline), jdbc, "
                   "remote_query (on the warehouse), volume (the source's export copied into a Volume by a machine that "
                   "reaches both, no object storage needed), object_store (the source writes its export straight to cloud "
@@ -86,6 +85,10 @@ PLAN_COMMENTS = {
              "Override: routing_decisions.override_class.",
     "cell": "How silver keeps it each round (cost and freshness). " + CELLS + " Override: routing_decisions.override_cell.",
     "snapshot_by": "How its one snapshot is taken. " + SNAPSHOTS_TEXT + " Override: routing_decisions.override_snapshot_by.",
+    "proposed_cell": ("The cell this round's numbers gave (class, the out-of-group rules, keyless), before the hold: "
+                      "cell moves to it only after it was proposed 3 rounds in a row (Policy.steady_rounds), since each "
+                      "move rebuilds the table. cell and proposed_cell differ while a table is held (the why says so); "
+                      "a proposed_cell that keeps changing across rounds is a table flapping, e.g. a bursty workload."),
     "snapshot_export": "For a file snapshot (snapshot_by volume or object_store): what the source's export writes, "
                        "one of parquet (CockroachDB's EXPORT INTO PARQUET, SQL Server's CETAS), csv, bcp (SQL Server's "
                        "bcp), backup (a database backup) or tsv (a PostgreSQL or MySQL dump). NULL or empty for a "
@@ -101,12 +104,13 @@ PLAN_COMMENTS = {
     "introspection_runs": "The introspection runs (introspection_runs.run, by source) this plan was made from.",
     "why": ("Why the plan chose this, in parts separated by ';': its parents and children (the role's evidence: 'its "
             "key is its foreign keys' is a bridge), rows and key, snapshot size, change rate; then any rule applied: "
-            "'out of its group: ...' (why it isn't shared), 'fast for k of the last 3 rounds: stays slow' (held, "
-            "Policy.steady_rounds), 'no key: kept by its whole row', 'chosen' (a routing_decisions override), "
+            "'out of its group: ...' (why it isn't shared), 'proposed merge_round for k of the last 3 rounds: stays "
+            "shared' (held, Policy.steady_rounds; proposed_cell has the proposal), 'no key: kept by its whole row', "
+            "'chosen' (a routing_decisions override), "
             "'own log planned, not split'."),
 }
-PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "snapshot_by", "snapshot_export", "history", "log", "keys",
-                "key_kind", "members", "variant", "introspection_runs", "why")
+PLAN_COLUMNS = ("round", "tbl", "role", "class", "cell", "proposed_cell", "snapshot_by", "snapshot_export", "history",
+                "log", "keys", "key_kind", "members", "variant", "introspection_runs", "why")
 
 
 ITERATION_COMMENT = "lfc_routing: add a row (n + 1) when the decisions are done: the next round runs"
@@ -238,6 +242,7 @@ def plan_rows(plan: dict, round_: int | None = None) -> list:
         r = p.get("route") or {}
         g = groups.get(t) or {}
         rows.append({"round": n, "tbl": t, "role": p.get("role"), "class": r.get("class"), "cell": r.get("silver"),
+                     "proposed_cell": r.get("proposed_cell") or r.get("silver"),
                      "snapshot_by": r.get("snapshot_by"), "snapshot_export": r.get("snapshot_export") or None,
                      "history": bool(r.get("history")), "log": r.get("log"), "keys": p.get("keys"),
                      "key_kind": p.get("key"), "members": len(g.get("members") or [None]),
