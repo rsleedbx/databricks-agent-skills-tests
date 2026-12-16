@@ -23,7 +23,9 @@ RUNS_COMMENTS = {
     "at": "When the snapshot was recorded (after it finished).",
     "method": "How it was taken: provisional_jdbc (routing's provisional snapshot through JDBC), transport (the "
               "producer's own, a gateway's, copied), or a route's snapshot method (qbc, jdbc, remote_query, volume, "
-              "object_store).",
+              "object_store): the plan's snapshot_by (routing_plan.snapshot_by), set by the table's size "
+              "(Policy.snapshot_small_bytes 1 GiB, Policy.snapshot_big_bytes 10 TiB), by name "
+              "(routing_decisions.override_snapshot_by), or by the run (one method for every table).",
     "status": "ok or failed (error says why); COMPLETED from a route, which records finished snapshots only.",
     "error": "Why it failed: the error's type and message; NULL when it didn't.",
     "snapshot_table": "The Delta table holding the snapshot (catalog.schema.table); NULL when it failed.",

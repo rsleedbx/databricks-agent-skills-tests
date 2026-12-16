@@ -38,12 +38,22 @@ STATE_COMMENT = ("lfc_log_silver flowthrough: one row per source table FlowThrou
                  "measured.")
 STATE_COMMENTS = {
     "name": "The silver table's name in this schema (one row per source table).",
-    "route": "The table's route as JSON. silver: how silver keeps it (view, shared, merge_round, merge_changed, "
-             "auto_cdc, append) and method (view, shared, merge, auto_cdc, append); class: its size and change rate "
-             "(small_slow, small_fast, big_slow, big_fast); group: its shared group; log, shards; snapshot_by and snapshot_table: how its snapshot was taken and where it "
-             "is; destination: its source table in the change log; why: why this route ('observing': not pinned yet, "
-             "a view until the plan is); proposed: while observing, the route the plan would give it; observed: "
-             "rounds observed; checkpoint: the last checkpoint's snapshot table and position.",
+    "route": ("The table's route as JSON, written each round from the routing round in force (routing_plan; the "
+              "rules and their Policy fields are in routing_plan's column comments). silver: how silver keeps it: "
+              "shared (in its group's table _latest_merged_<group>, one MERGE a round for the group; the table is a "
+              "view over it and its snapshot), view (a view over its snapshot and the log, nothing stored), "
+              "merge_round (its own table, MERGEd every round), merge_changed (its own table, MERGEd only in rounds "
+              "that change it), auto_cdc (a continuous pipeline), append (no key: its inserts appended). method: the "
+              "silver method behind it (view, shared, merge, auto_cdc, append). class: small_slow, small_fast, "
+              "big_slow or big_fast (small: a snapshot up to 1 GiB; fast: at least 1 change event a second). log: the "
+              "shared log, or its own (big_fast, or 10,000 events a second). shards: streams its changes are split "
+              "into, with its own log only. group: its shared group (0, 1, ...; up to 1,000 tables each). history: "
+              "true when every version is kept too (<name>__history). snapshot_by, snapshot_table: how its snapshot "
+              "was taken and where it is. destination: its source table in the change log. why: the plan's reasons "
+              "(routing_plan.why's phrases; 'observing': not pinned yet, a view until the plan is). proposed: while "
+              "observing, the route the plan would give it from the rates so far (a guess until pinned). observed: "
+              "rounds observed. checkpoint: the last checkpoint's snapshot table and position. To change a route, set "
+              "routing_decisions' override_* columns; the next round applies it."),
     "events": "The table's change events in its change log when last measured (resolved marks not counted): every "
               "event the log holds for it, not those since the previous round (the rate is the difference over the "
               "time between rounds).",
@@ -58,9 +68,11 @@ def ensure_state(session, schema: str) -> None:
 
 
 def ensure_comments(session, schema: str) -> list:
-    """The state table's comments given once, a table made before them (comments.ensure): the statements run."""
+    """The state table's and the rounds table's comments given once, tables made before them (comments.ensure): the
+    statements run."""
     from lfc_change_source import comments
-    return comments.ensure(session, f"{schema}.{STATE}", STATE_COMMENTS, STATE_COMMENT)
+    return (comments.ensure(session, f"{schema}.{STATE}", STATE_COMMENTS, STATE_COMMENT)
+            + comments.ensure(session, f"{schema}.{ROUNDS}", ROUNDS_COMMENTS, ROUNDS_COMMENT))
 
 
 def load(session, schema: str) -> dict:

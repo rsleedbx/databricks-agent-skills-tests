@@ -56,7 +56,7 @@ lfc_log_silver.fk.WithFkActions.changes_sql: the wrapped source's change events 
 lfc_log_silver.fk.edges: the fk edges from a schema document's tables, children and parents among `names` | schema document -> fk edges
 lfc_log_silver.fk.with_actions: each change source with fk edges wrapped with its foreign keys' actions, parents first, `depth` levels at most | change source, fk edges, sql text, position -> change source
 lfc_log_silver.flowthrough.ensure_state: the flowthrough state table made when missing, with its comments | session, silver schema -> [flowthrough state]
-lfc_log_silver.flowthrough.ensure_comments: the flowthrough state table's comments given once, a statement only for what differs | session, silver schema, [flowthrough state] -> sql text, [flowthrough state]
+lfc_log_silver.flowthrough.ensure_comments: the flowthrough state and rounds tables' comments given once, a statement only for what differs | session, silver schema, [flowthrough state] -> sql text, [flowthrough state]
 lfc_log_silver.flowthrough.load: each table's saved table route, change events and time from the last round, the table made when missing | session, silver schema, [flowthrough state] -> flowthrough state
 lfc_log_silver.flowthrough.save: each table's route, change events and time merged into the flowthrough state | session, silver schema, table route, change events -> [flowthrough state]
 lfc_log_silver.flowthrough.counts: each change source's change events in its log, one grouped query a log | session, change source, [change log] -> change events

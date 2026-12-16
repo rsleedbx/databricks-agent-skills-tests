@@ -124,7 +124,9 @@ class Tables(unittest.TestCase):
                                          "the cdc_request.n it carries out, or the next number (max + 1) for a route''s "
                                          "start.', `at` COMMENT") for q in done))   # both columns, one statement
         self.assertFalse([q for q in done if "snapshot_runs" in q])
-        self.assertFalse([q for q in done if q.startswith("COMMENT ON TABLE `c`.`s`.`routing_decisions`")])
+        decided = [q for q in done if q.startswith("COMMENT ON TABLE `c`.`s`.`routing_decisions`")]
+        self.assertEqual(len(decided), 1)   # its steps for Genie, given to a table made before them too
+        self.assertIn("UPDATE `c`.`s`.routing_decisions SET override_", decided[0])
         for m in (provisional, snapshots, ingest):   # a comment for every column each CREATE makes
             self.assertEqual([c for c, _ in m.RUNS_COLUMNS], list(m.RUNS_COMMENTS))
             self.assertIn("COMMENT '", m.ddl("`c`.`s`")[-1])

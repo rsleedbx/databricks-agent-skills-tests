@@ -96,7 +96,11 @@ flowchart LR
    **One decider.** Each silver round runs a routing round first (lfc-routing `rounds.run_round`: the source's latest
    introspection, the events its log showed since the last round, the overrides in `routing_decisions`) and carries
    out that round's `routing_plan` (`routing.from_plan`); it doesn't plan again on its own. A table the plan lacks
-   stops the round. The plan's `snapshot_by` says how the snapshot travelled (`volume`: copied through a machine that
+   stops the round. A table moves to a new cell only after the plan proposed it `steady_rounds` rounds in a row (3
+   by default; 1: at once), since each move rebuilds the table: each round records the cell its numbers gave
+   (`proposed_cell`) beside the one in force (`cell`), and the `why` says when a table was held (`rounds.steady`). A
+   `proposed_cell` that keeps changing is a table flapping. The plan's
+   `snapshot_by` says how the snapshot travelled (`volume`: copied through a machine that
    reaches both; `object_store`: written straight to storage the workspace reads; or a query) and `snapshot_export`
    what the source's export wrote (`parquet`, `csv`, `bcp`, `backup`, `tsv`).
 4. **n:1 (optional).** Many sources' copies of a table into one ([n:1 consolidation](#n1-consolidation)).

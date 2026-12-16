@@ -30,6 +30,27 @@ def observed(prev: dict, got: dict, now: float, logs: dict | None = None, round_
         tables[n] = {"log": (logs or {}).get(n), "events": e, "events_per_s": rate}
     return {"round": round_, "at": round(now, 3), "seconds": round(max(seconds), 3) if seconds else None,
             "tables": tables}
+def steady(proposed: dict, before: dict, history: dict, rounds: int) -> tuple:
+    """The cell each table keeps this round, so a table moves to a new cell only after the plan proposed it `rounds`
+    rounds in a row (a move rebuilds its silver table; a burst shouldn't move it out of its group and back).
+    proposed: {table: the cell this round's numbers give}; before: {table: its cell in the plan in force}; history:
+    {table: the cells proposed in the rounds before, oldest first}. ({table: the cell to keep}, {table: why held}):
+    only tables held."""
+    keep, why = {}, {}
+    if rounds <= 1:
+        return keep, why
+    for t, new in proposed.items():
+        old = before.get(t)
+        if old is None or new == old:
+            continue
+        recent = list(history.get(t) or [])[-(rounds - 1):] + [new]
+        n = sum(1 for c in recent if c == new)
+        if n < rounds:
+            keep[t] = old
+            why[t] = f"proposed {new} for {n} of the last {rounds} rounds: stays {old} until {rounds} in a row"
+    return keep, why
+
+
 def ddl(schema: str) -> list:
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{OBSERVED} (round INT, source STRING, tbl STRING, log STRING, "
             "events BIGINT, at DOUBLE) COMMENT 'lfc_routing: each round''s event count a table in its log'"]
@@ -83,6 +104,7 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
     if policy:
         decisions["policy"] = {**policy, **(decisions.get("policy") or {})}
     plan = shapes.classify_many(docs, observed=obs, decisions=decisions)
+    _steady(session, schema, n, plan, decisions)   # a new cell only after steady_rounds rounds in a row
     plan["introspection_runs"] = runs
     session.sql(f"DELETE FROM {schema}.{OBSERVED} WHERE round = {int(n)}").collect()   # a round run again counts again
     vals = [f"({int(n)}, {_lit(k.split('.', 1)[0])}, {_lit(k.split('.', 1)[1])}, {_lit(logs.get(k))}, {e}, {now:.3f})"
@@ -102,6 +124,39 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
         session.sql(f"INSERT INTO {schema}.routing_plan ({', '.join('`' + c + '`' for c in cols)}) VALUES " + ", ".join(
             "(" + ", ".join(_sql(r[c]) for c in cols) + ")" for r in rows[i:i + 200])).collect()
     return plan
+
+
+def _steady(session, schema: str, n: int, plan: dict, decisions: dict) -> None:
+    """steady() on classify's plan, changed in place: each route's proposed_cell is what its numbers gave, and its cell
+    stays the one in force (routing_plan's latest round before n) until steady_rounds rounds proposed the new one. A
+    table held in the shared group joins its log's group; the why says it was held."""
+    from .classify import policy as policy_of
+    pol = policy_of(decisions)
+    tables.migrate(session, schema)   # an older routing_plan: proposed_cell added before it is read
+    routes = {t: p["route"] for t, p in plan["tables"].items() if p.get("route")}
+    for r in routes.values():
+        r["proposed_cell"] = r.get("silver")
+    if pol.steady_rounds <= 1:
+        return
+    rows = _dicts(session.sql(f"SELECT round, tbl, cell, proposed_cell FROM {schema}.routing_plan WHERE round IN "
+                              f"(SELECT DISTINCT round FROM {schema}.routing_plan WHERE round < {int(n)} ORDER BY round "
+                              f"DESC LIMIT {int(pol.steady_rounds) - 1})").collect())
+    if not rows:
+        return
+    last = max(int(r["round"]) for r in rows)
+    before = {r["tbl"].lower(): r["cell"] for r in rows if int(r["round"]) == last}
+    history: dict = {}
+    for r in sorted(rows, key=lambda r: int(r["round"])):
+        history.setdefault(r["tbl"].lower(), []).append(r.get("proposed_cell") or r["cell"])
+    keep, why = steady({t.lower(): r["silver"] for t, r in routes.items()}, before, history, pol.steady_rounds)
+    for t, r in routes.items():
+        k = t.lower()
+        if k not in keep:
+            continue
+        group = next((o.get("group") for o in routes.values() if o.get("silver") == "shared" and o.get("group")
+                      and o.get("log") == r.get("log")), "0") if keep[k] == "shared" else ""
+        r.update(silver=keep[k], group=group)
+        r["why"] = "; ".join(x for x in (r.get("why"), why[k]) if x)
 
 
 def _sql(v) -> str:
