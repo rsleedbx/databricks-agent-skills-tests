@@ -841,4 +841,6 @@ class StateColumns(unittest.TestCase):
         from lfc_log_silver import dashboard
         with open(dashboard.FILES[0]) as f:
             ds = {d["name"]: " ".join(d["queryLines"]) for d in json.load(f)["datasets"]}
-        self.assertIn("last_write_rows, last_write_seconds", ds["silver"])
+        self.assertIn("AS last_write_rows, s.last_write_seconds", ds["silver"])
+        self.assertIn("AS cell", ds["silver"])   # how each is kept, and what it is: a shared table is a view
+        self.assertIn("AS stores", ds["silver"])

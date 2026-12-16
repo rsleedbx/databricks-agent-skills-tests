@@ -186,7 +186,9 @@ STATE_COMMENTS = {
     "last_write_rows": "Rows the warehouse reported (num_affected_rows) for the one statement that last wrote this "
                        "table: a MERGE's rows inserted, updated or deleted; an append's rows inserted. 0 for a view, a "
                        "build (CREATE OR REPLACE TABLE), a checkpoint copy, or when the statement returned no count. "
-                       "A shared group's build: its number of member tables.",
+                       "A shared group's build: its number of member tables. A shared table is a view (0 here, nothing "
+                       "written to it): its changes are written to its group's _latest_merged_<group> table, whose "
+                       "row counts every member's rows together (the FlowThrough dashboard leaves a view's cell empty).",
     "last_write_seconds": "How long it took to materialize into this silver table what had already landed: the change "
                           "log's events up to position, over its snapshot table. Wall-clock seconds of the one statement "
                           "that last wrote it, timed by the caller from submit to result (includes the warehouse's queue "

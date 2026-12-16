@@ -27,7 +27,7 @@
    "name": "silver",
    "displayName": "Stored silver tables",
    "queryLines": [
-    "SELECT target AS table_name, kind, position, last_write_rows, last_write_seconds, updated_at FROM __TABLE__log_silver__ ORDER BY updated_at DESC"
+    "SELECT s.target AS table_name, CASE WHEN s.target RLIKE '^_(latest_merged|shared)_' THEN 'group storage' ELSE coalesce(get_json_object(f.route, '$.silver'), 'view') END AS cell, CASE WHEN s.target RLIKE '^_(latest_merged|shared)_' THEN concat('the latest merged rows of: ', ( SELECT array_join(sort_array(collect_list(m.name)), ', ') FROM __TABLE__flowthrough__ m WHERE get_json_object(m.route, '$.silver') = 'shared' AND get_json_object(m.route, '$.group') = regexp_extract(s.target, '_([^_]+)$', 1))) WHEN get_json_object(f.route, '$.silver') = 'shared' THEN concat('a view over ', '_latest_merged_', get_json_object(f.route, '$.group'), ' and its snapshot') WHEN get_json_object(f.route, '$.silver') = 'view' THEN 'a view over its snapshot and the log' ELSE 'its own Delta table' END AS stores, s.kind, s.position, CASE WHEN get_json_object(f.route, '$.silver') IN ('shared', 'view') THEN NULL ELSE s.last_write_rows END AS last_write_rows, s.last_write_seconds, s.updated_at FROM __TABLE__log_silver__ s LEFT JOIN __TABLE__flowthrough__ f ON f.name = s.target ORDER BY s.updated_at DESC"
    ]
   },
   {
@@ -480,6 +480,14 @@
            "expression": "`table_name`"
           },
           {
+           "name": "cell",
+           "expression": "`cell`"
+          },
+          {
+           "name": "stores",
+           "expression": "`stores`"
+          },
+          {
            "name": "kind",
            "expression": "`kind`"
           },
@@ -514,6 +522,14 @@
           "displayName": "Table"
          },
          {
+          "fieldName": "cell",
+          "displayName": "Cell (how silver keeps it)"
+         },
+         {
+          "fieldName": "stores",
+          "displayName": "What it is"
+         },
+         {
           "fieldName": "kind",
           "displayName": "Kind"
          },
@@ -537,7 +553,7 @@
        },
        "frame": {
         "showTitle": true,
-        "title": "Stored silver tables (after pinning): position kept, and the last statement that materialized the landed log and snapshot into each (source-to-log time not included)"
+        "title": "Silver tables (after pinning): how each is kept and what it is (a shared table is a view over its group's _latest_merged_ table), the position kept, and the last statement that materialized the landed log and snapshot into each (source-to-log time not included)"
        }
       }
      },
