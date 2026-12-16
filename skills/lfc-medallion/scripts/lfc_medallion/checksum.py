@@ -4,7 +4,7 @@ silver against the source, lfc-fanin's two silvers).
 
 A row's digest is the first 8 hex digits of MD5 over its columns as canonical text, as a whole number (0 .. 2^32-1);
 a table's checksum is COUNT(*) and the SUM of its rows' digests: the same in any order and on any engine that has MD5
-(PostgreSQL md5, and CockroachDB and YugabyteDB with it; Databricks md5; an XOR aggregate isn't on all of them). The sum
+(PostgreSQL md5, and CockroachDB and YugabyteDB with it; SQL Server HASHBYTES('MD5'); Databricks md5; an XOR aggregate isn't on all of them). The sum
 stays inside 64 bits up to 2^31 rows. The canonical text of a column comes from its type (RENDER: one expression per
 type and engine), so every engine writes the same characters:
 
@@ -66,6 +66,18 @@ RENDER = {
         "null": "COALESCE({x}, chr(1))", "join": " || '|' || ",
         "digest": "CAST(conv(substr(md5({t}), 1, 8), 16, 10) AS BIGINT)", "q": "`{n}`",
         "sum": "COALESCE(SUM({d}), 0)"},
+    # SQL Server (through remote_query on a SQLSERVER connection): MD5's first 4 bytes as an unsigned number, as
+    # Databricks' conv(substr(md5), 16, 10); text as varchar (ASCII the same bytes as UTF-8; an nvarchar would hash
+    # UTF-16); GROUP BY a column, as it has no GROUP BY 1
+    "sqlserver": {
+        "int": "CAST({c} AS varchar(40))", "dec": "CAST(CAST({c} AS decimal(38,{s})) AS varchar(60))",
+        "char": "RTRIM(CAST({c} AS varchar(max)))", "date": "CAST(DATEDIFF(day, '19700101', {c}) AS varchar(20))",
+        "ts": "CAST(DATEDIFF_BIG(microsecond, '19700101', CAST({c} AS datetime2)) AS varchar(30))",
+        "tstz": "CAST(DATEDIFF_BIG(microsecond, '19700101', CAST(SWITCHOFFSET({c}, '+00:00') AS datetime2)) AS varchar(30))",
+        "bool": "CASE WHEN {c} = 1 THEN '1' ELSE '0' END", "text": "CAST({c} AS varchar(max))",
+        "null": "COALESCE({x}, CHAR(1))", "join": " + '|' + ",
+        "digest": "CAST(CAST(SUBSTRING(HASHBYTES('MD5', {t}), 1, 4) AS binary(4)) AS bigint)", "q": "[{n}]",
+        "sum": "COALESCE(SUM({d}), 0)", "group": "GROUP BY {by}"},
 }
 
 
@@ -88,7 +100,7 @@ def query(columns: list[dict], engine: str, relation: str, where: str = "", labe
     d = r["digest"].format(t=f"({row_text(columns, engine)})")
     g = f"'{label}' AS g, " if label is not None else f"{by} AS g, " if by else ""
     return (f"SELECT {g}COUNT(*) AS n_rows, {r['sum'].format(d=d)} AS digest FROM {relation}"
-            + (f" WHERE {where}" if where else "") + (" GROUP BY 1" if by else ""))
+            + (f" WHERE {where}" if where else "") + (" " + r.get("group", "GROUP BY 1").format(by=by) if by else ""))
 
 
 def from_databricks(types: dict) -> list[dict]:
