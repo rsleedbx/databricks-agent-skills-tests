@@ -77,4 +77,4 @@ zerobus_debezium.vm.schema_jobs_done: on CockroachDB, waits for a round's ALTERs
 zerobus_debezium.route.Route.source_columns: each table's columns now, read through the source's UC connection, for the drift its schema shows | route [x] -> {table: columns}
 zerobus_debezium.vm.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
 zerobus_debezium.compare_routes.source_relation: a source table as its engine quotes it | engine, schema, table -> name
-zerobus_debezium.compare_routes.model_sql_workload: model-sql.py's rounds 1 to 3 on a source database built from a statschema model | slot, engine, model, database, schema [x] -> rounds done
+zerobus_debezium.compare_routes.model_sql_workload: model-sql.py's rounds 1 to 3 on a source database's tables, from a statschema model | slot, engine, model, database, schema, tables [x] -> rounds done

@@ -48,14 +48,15 @@ def source_relation(engine: str, schema: str, table: str) -> str:
     return f"{schema}.[{table}]" if engine == "sqlserver" else f'{schema}."{table}"'
 
 
-def model_sql_workload(slot: Slot, engine: str, model: str, database: str, schema: str, pause_s: int = 20) -> list:
-    """model-sql.py's rounds 1 to 3 on the source (its state first: each key's max, so the inserts are new), pause_s
-    apart: what each round did."""
+def model_sql_workload(slot: Slot, engine: str, model: str, database: str, schema: str, tables: list,
+                       pause_s: int = 20) -> list:
+    """model-sql.py's rounds 1 to 3 on the source's tables (--only: the run's, so a model table the database doesn't
+    have is left out; its state first: each key's max, so the inserts are new), pause_s apart: what each round did."""
     y, d = os.path.join(MODELS, f"{model}.yaml"), SQLD[engine]
 
     def sql(*args) -> str:
-        return subprocess.run([sys.executable, MODEL_SQL, y, *args, "--prefix", schema, "--dialect", d], check=True,
-                              capture_output=True, text=True).stdout
+        return subprocess.run([sys.executable, MODEL_SQL, y, *args, "--prefix", schema, "--dialect", d,
+                               "--only", ",".join(tables)], check=True, capture_output=True, text=True).stdout
     state = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"compare-{model}-{os.getpid()}.tsv")
     with open(state, "w") as f:
         f.write(slot.sql(sql("state"), database=database))
@@ -194,7 +195,8 @@ def main(argv=None) -> int:
             print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
                   flush=True)
         else:
-            print(f"workload: model-sql.py {a.model}: {model_sql_workload(slot, a.engine, a.model, a.database, a.source_schema)}",
+            print(f"workload: model-sql.py {a.model}: {model_sql_workload(slot, a.engine, a.model, a.database, a.source_schema,
+                                                             [t for t in a.tables.split(",") if t])}",
                   flush=True)
         while any(p.poll() is None for p in procs.values()):
             claims()
