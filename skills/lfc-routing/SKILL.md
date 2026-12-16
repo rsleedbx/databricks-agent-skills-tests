@@ -47,7 +47,7 @@ runs it ([docs/design.md](../../docs/design.md#where-flowthrough-fits-poorly): w
 **Rounds from the tables.** [rounds.py](scripts/lfc_routing/rounds.py) runs a round (step 4) when a row is added to
 `routing_iteration`: each source's latest introspection, what its log showed since the last round (`routing_observed`),
 the overrides in `routing_decisions`, classify with the repeating tables grouped, appended to `routing_plan` with the
-introspection runs it came from; the routes' silver rounds run one before each round and carry out its plan (`routing.from_plan`), so the plan the dashboard shows is the one silver took. The [bundle](bundle/databricks.yml) has it and the provisional snapshot (step 3) as
+introspection runs it came from; the routes' silver rounds run one before each round and carry out its plan (`routing.from_plan`), so the plan the dashboard shows is the one silver took. A table's speed moves only after `steady_rounds` (3) rounds in a row at the new one (`rounds.steady`): a burst doesn't move a table out of its group and back. The [bundle](bundle/databricks.yml) has it and the provisional snapshot (step 3) as
 generic notebooks; run a triggered job once by hand after a deploy (its trigger fired only after that). Live
 (2026-11-26, a kept PostgreSQL run): round 3 ran shortly after its row, with the plan rows (TPC-H's dimensions, facts, a
 bridge; an override kept).

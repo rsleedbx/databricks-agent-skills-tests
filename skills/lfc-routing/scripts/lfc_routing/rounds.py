@@ -30,6 +30,38 @@ def observed(prev: dict, got: dict, now: float, logs: dict | None = None, round_
         tables[n] = {"log": (logs or {}).get(n), "events": e, "events_per_s": rate}
     return {"round": round_, "at": round(now, 3), "seconds": round(max(seconds), 3) if seconds else None,
             "tables": tables}
+def steady(rates: dict, history: dict, before: dict, fast: float, rounds: int) -> tuple:
+    """The rates a round classifies by, so a table's speed changes in the plan only after `rounds` rounds in a row at
+    its new speed (a move rebuilds its silver table; a burst shouldn't move it out and back). rates: {table: this
+    round's events a second}; history: {table: the rounds before's, oldest first}; before: {table: "slow" or "fast",
+    its speed in the plan in force}; fast: Policy.fast_events_per_s. A table held gets a rate on its old side of
+    `fast`. (rates, {table: why it was held})."""
+    out, why = dict(rates), {}
+    if rounds <= 1:
+        return out, why
+    for t, r in rates.items():
+        was = before.get(t)
+        now = "fast" if r >= fast else "slow"
+        if was not in ("slow", "fast") or now == was:
+            continue
+        recent = list(history.get(t) or [])[-(rounds - 1):] + [r]
+        at_new = sum(1 for x in recent if (x >= fast) == (now == "fast"))
+        if at_new < rounds:
+            out[t] = min(r, fast * 0.99) if was == "slow" else max(r, fast)
+            why[t] = (f"{now} for {at_new} of the last {rounds} rounds ({r:,.2f} changes/s): stays {was} until "
+                      f"{rounds} in a row")
+    return out, why
+
+
+def _history(rows: list) -> dict:
+    """{source.tbl: [events a second between each two rounds, oldest first]} from routing_observed rows (round, source,
+    tbl, events, at)."""
+    by: dict = {}
+    for r in sorted(rows, key=lambda r: int(r["round"])):
+        by.setdefault(f"{r['source']}.{r['tbl']}", []).append((int(r["events"]), float(r["at"])))
+    return {k: [max(0, b[0] - a[0]) / max(b[1] - a[1], 1e-9) for a, b in zip(v, v[1:])] for k, v in by.items()}
+
+
 def ddl(schema: str) -> list:
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{OBSERVED} (round INT, source STRING, tbl STRING, log STRING, "
             "events BIGINT, at DOUBLE) COMMENT 'lfc_routing: each round''s event count a table in its log'"]
@@ -82,7 +114,12 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
     decisions = tables.decisions(_dicts(session.sql(f"SELECT * FROM {schema}.routing_decisions").collect()))
     if policy:
         decisions["policy"] = {**policy, **(decisions.get("policy") or {})}
+    held = _steady(session, schema, n, obs, decisions)   # a speed change only after steady_rounds rounds in a row
     plan = shapes.classify_many(docs, observed=obs, decisions=decisions)
+    for k, w in held.items():   # the plan says why a table kept its speed
+        r = (plan["tables"].get(k.split(".", 1)[1]) or {}).get("route")
+        if r is not None:
+            r["why"] = "; ".join(x for x in (r.get("why"), w) if x)
     plan["introspection_runs"] = runs
     session.sql(f"DELETE FROM {schema}.{OBSERVED} WHERE round = {int(n)}").collect()   # a round run again counts again
     vals = [f"({int(n)}, {_lit(k.split('.', 1)[0])}, {_lit(k.split('.', 1)[1])}, {_lit(logs.get(k))}, {e}, {now:.3f})"
@@ -102,6 +139,30 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
         session.sql(f"INSERT INTO {schema}.routing_plan ({', '.join('`' + c + '`' for c in cols)}) VALUES " + ", ".join(
             "(" + ", ".join(_sql(r[c]) for c in cols) + ")" for r in rows[i:i + 200])).collect()
     return plan
+
+
+def _steady(session, schema: str, n: int, obs: dict, decisions: dict) -> dict:
+    """steady() on this round's observed rates (obs, changed in place): the rounds before's rates from routing_observed
+    and each table's speed in the plan in force (routing_plan's latest round before n). {source.tbl: why held}."""
+    from .classify import policy as policy_of
+    pol = policy_of(decisions)
+    if pol.steady_rounds <= 1:
+        return {}
+    before = {r["tbl"].lower(): str(r["class"] or "").rsplit("_", 1)[-1] for r in _dicts(session.sql(
+        f"SELECT tbl, class FROM {schema}.routing_plan WHERE round = (SELECT max(round) FROM {schema}.routing_plan "
+        f"WHERE round < {int(n)})").collect())}
+    if not before:
+        return {}
+    rows = _dicts(session.sql(f"SELECT round, source, tbl, events, at FROM {schema}.{OBSERVED} WHERE round IN (SELECT "
+                              f"DISTINCT round FROM {schema}.{OBSERVED} WHERE round < {int(n)} ORDER BY round DESC "
+                              f"LIMIT {int(pol.steady_rounds)})").collect())
+    t = obs.get("tables") or {}
+    rates = {k: float(v["events_per_s"] or 0) for k, v in t.items()}
+    got, why = steady(rates, _history(rows), {k: before.get(k.split(".", 1)[1].lower()) for k in rates},
+                      pol.fast_events_per_s, pol.steady_rounds)
+    for k in why:
+        t[k]["events_per_s"] = got[k]
+    return why
 
 
 def _sql(v) -> str:
