@@ -399,6 +399,20 @@ class Combine(unittest.TestCase):
         self.assertIn("value:source:lsn::BIGINT > 7", q)                              # and the changes after it
         self.assertEqual(combine.current_sql(dbz), dbz.snapshot_sql())                # none: the log alone
 
+    def test_a_keyless_table_by_its_whole_row_or_appended(self):   # never a PARTITION BY over no keys
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import combine
+        cols = {"a": "INT", "b": "STRING"}
+        with_before = CdcLog("ms1", "`c`.`x`.`log`", "h", "ms1.db.dbo.h", [], cols, seq="lsn", before=True)
+        q = combine.current_sql(with_before, "SELECT * FROM `c`.`snap`.`h`", Position("lsn", "7"))
+        self.assertNotIn("PARTITION BY )", q)
+        self.assertRegex(q, r"PARTITION BY [^)]*`a`")                                   # keyed by its whole row
+        appended = CdcLog("ms1", "`c`.`x`.`log`", "h", "ms1.db.dbo.h", [], cols, seq="lsn")
+        q = combine.current_sql(appended, "SELECT * FROM `c`.`snap`.`h`", Position("lsn", "7"))
+        self.assertNotIn("PARTITION BY", q)
+        self.assertIn("FROM (SELECT * FROM `c`.`snap`.`h`) UNION ALL", q)             # the snapshot and its inserts
+        self.assertIn("SELECT DISTINCT `a`, `b`, _seq, _event", q)
+
 
 class Append(unittest.TestCase):
     def test_a_keyless_table_is_its_snapshot_and_its_inserts(self):

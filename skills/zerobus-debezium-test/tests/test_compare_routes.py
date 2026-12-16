@@ -21,6 +21,11 @@ class Table(unittest.TestCase):
         self.assertEqual(out[2], "| orders | 3/30 | 3/30 | 2/20 | NO |")
         self.assertEqual(out[3], "| lines | 5/50 | 5/50 | 5/50 | yes |")
 
+    def test_a_set_says_how_many_source_rows_repeat(self):   # a keyless table kept by its whole row
+        rows = [("history", {"source": (4, 40), "copies": 2, "vm": (4, 40), "ws": (4, 40)})]
+        self.assertEqual(compare_routes.table(rows, ["vm", "ws"]).splitlines()[2],
+                         "| history | 4/40 | 4/40 | 4/40 | yes (a set: 2 source rows repeat another) |")
+
 
 class Rate(unittest.TestCase):
     def test_events_a_second_and_the_drain(self):
@@ -32,3 +37,21 @@ class Rate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StopOnTerm(unittest.TestCase):
+    def test_a_terminated_route_still_runs_its_finally(self):   # its producer stopped, not left running
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            mark = os.path.join(d, "stopped")
+            code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from zerobus_debezium import route\n"
+                    "route.stop_on_term()\ntry:\n    print('up', flush=True); time.sleep(60)\n"
+                    "finally:\n    open(sys.argv[2], 'w').close()\n")
+            p = subprocess.Popen([sys.executable, "-c", code, os.path.join(HERE, "..", "scripts"), mark],
+                                 stdout=subprocess.PIPE, text=True)
+            self.assertEqual(p.stdout.readline().strip(), "up")
+            p.terminate()
+            self.assertEqual(p.wait(timeout=30), 143)
+            self.assertTrue(os.path.exists(mark))
+

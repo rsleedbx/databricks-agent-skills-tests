@@ -3,7 +3,7 @@
 A source's changes reach the workspace the same way whichever database it is: Debezium reads the source, its
 Zerobus sink writes each change into a change log (`cdc_log`), each table gets one snapshot, and FlowThrough keeps
 silver from the snapshot and the log. What a source needs on its own side is in its page
-([source-cockroachdb.md](source-cockroachdb.md)). This page is what the workspace needs, whatever the source.
+([source-cockroachdb.md](source-cockroachdb.md), [source-sqlserver.md](source-sqlserver.md)). This page is what the workspace needs, whatever the source.
 
 ## Two routes: where Debezium runs
 

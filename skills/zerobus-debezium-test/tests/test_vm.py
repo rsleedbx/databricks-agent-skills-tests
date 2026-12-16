@@ -684,6 +684,7 @@ class Silver(unittest.TestCase):
                 return [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
             v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
                                 dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")], q=q, use=lambda i: None,
+                                wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
                                 version="2022", file=lambda f: os.path.join(w, f),
                                 write=lambda f, t: open(os.path.join(w, f), "w").write(t),
                                 read=lambda f: open(os.path.join(w, f)).read(),
@@ -1369,7 +1370,8 @@ class Yugabyte(unittest.TestCase):
             {"host": "postgres", "port": 5432, "user": "postgres", "password": "x"}, "/d", "pg1"))
         self.assertFalse(any(engines.YB_SHIM in st[1] for st in engines.get("postgres").capture({}, "s", ["a"])))
         self.assertTrue(engines.get("yugabytedb").capture({"full": False}, "s", ["a"])[1][1].startswith(
-            "DO $$BEGIN ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
+            "DO $$BEGIN PERFORM pg_advisory_xact_lock(hashtext('lfc_capture:dbz_publication')); "
+            "ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
 
     def test_names_and_order(self):
         self.assertEqual((vm.SQLD["yugabytedb"], vm.LABEL["yugabytedb"], vm.LOGIN["yugabytedb"]),

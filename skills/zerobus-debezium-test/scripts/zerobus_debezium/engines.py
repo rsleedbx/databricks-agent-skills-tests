@@ -141,15 +141,24 @@ def _mssql_setup(conn):
                     f"IF OBJECT_ID('dbo.{TABLE}') IS NULL {_ddl('dbo')};\nGO\n")] + _mssql_capture(conn, "dbo", [TABLE], False)
 
 
+CAPTURE_LOCK = "lfc_capture"   # the lock a capture setup holds in its database: two setups at once take turns
+
+
 def _mssql_capture(conn, schema, tables, restart):
     """CDC on the database and each table not in it yet (a table with change tracking keeps it: they're independent).
-    SQL Server Agent runs the capture jobs; no restart."""
+    SQL Server Agent runs the capture jobs; no restart. The checks and enables run under the database's application
+    lock (sp_getapplock, the session's: sqlcmd runs the batches on one connection, and a failed one drops it and the
+    lock), so another setup on the database at the same time waits instead of racing past the check (error 22926)."""
     db = conn.get("database", "dbz")
     return [("sql", f"USE [{db}];\nGO\n"
+                    f"DECLARE @r int; EXEC @r = sp_getapplock @Resource = N'{CAPTURE_LOCK}', @LockMode = N'Exclusive', "
+                    "@LockOwner = N'Session', @LockTimeout = 600000;\n"
+                    f"IF @r < 0 THROW 50001, N'{CAPTURE_LOCK}: lock not granted', 1;\nGO\n"
                     "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db;\nGO\n"
                     + "".join(f"IF NOT EXISTS (SELECT 1 FROM cdc.change_tables WHERE source_object_id = OBJECT_ID('{schema}.{t}'))\n"
                               f"  EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'{t}', "
-                              "@role_name = NULL, @supports_net_changes = 0;\nGO\n" for t in tables))]
+                              "@role_name = NULL, @supports_net_changes = 0;\nGO\n" for t in tables)
+                    + f"EXEC sp_releaseapplock @Resource = N'{CAPTURE_LOCK}', @LockOwner = N'Session';\nGO\n")]
 
 
 def _mssql_lsn(v: str) -> int:
@@ -370,7 +379,8 @@ def _pg_capture(conn, schema, tables, restart):
     (slot.name) at its first start. wal_level must be logical already (a restart to change it isn't done here). A
     keyless table with the default replica identity gets REPLICA IDENTITY FULL first: in a publication that publishes
     updates and deletes, PostgreSQL refuses them on a table with no replica identity (the application's own too).
-    conn full: every table REPLICA IDENTITY FULL, so each update and delete carries its whole row before."""
+    conn full: every table REPLICA IDENTITY FULL, so each update and delete carries its whole row before. Under an
+    advisory lock per publication: two setups at once can't both create it or add one table twice."""
     pub = conn.get("publication", "dbz_publication")
     def q(t):
         return '"' + t.replace('"', '""') + '"'
@@ -387,7 +397,9 @@ def _pg_capture(conn, schema, tables, restart):
     # make_slot: the slot made now, after the publication, so T (its consistent point) is read before Debezium starts
     slot = (f"SELECT 1 FROM pg_create_logical_replication_slot('{conn.get('slot', 'dbz_slot')}', 'pgoutput');\n"
             if conn.get("make_slot") else "")
-    return [("sql", f"DO $$BEGIN {ident}IF NOT EXISTS (SELECT FROM pg_publication WHERE pubname = '{pub}') THEN "
+    # the advisory lock (the DO's transaction's): another setup of this publication at the same time waits for it
+    return [("sql", f"DO $$BEGIN PERFORM pg_advisory_xact_lock(hashtext('{CAPTURE_LOCK}:{pub}')); "
+                    f"{ident}IF NOT EXISTS (SELECT FROM pg_publication WHERE pubname = '{pub}') THEN "
                     f"CREATE PUBLICATION {pub} FOR TABLE {', '.join(f'{schema}.{q(t)}' for t in tables)}; END IF; "
                     f"{adds}END$$;\nSHOW wal_level;\n{slot}", db)]
 

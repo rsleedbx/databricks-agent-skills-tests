@@ -254,17 +254,17 @@ class CdcLog:
                 f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
                 f"FROM {self.fq} WHERE {' AND '.join(where)}")
 
-    def watermark(self, session, kind: str | None = None) -> Position:
+    def watermark(self, session, kind: str | None = None) -> Position | None:
         """The latest event's position for this table (the log is append-only: every earlier event is in), or, for a
         kind with RESOLVED, the newest resolved position landed for it (later events can still arrive below the
-        newest event's: a changefeed's files from several nodes)."""
+        newest event's: a changefeed's files from several nodes); None with no event for it yet."""
         if self.seq in RESOLVED:
             rows = session.sql(f"SELECT max({RESOLVED[self.seq]}) AS v FROM {self.fq} "
                                f"WHERE destination = '{self.destination}' AND operation = 'resolved'").collect()
         else:
             rows = session.sql(f"SELECT max({SEQUENCES[self.seq]}) AS v FROM {self.fq} "
                                f"WHERE destination = '{self.destination}'").collect()
-        return Position(self.seq, str(rows[0][0]))
+        return Position(self.seq, str(rows[0][0])) if rows[0][0] is not None else None
 
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)

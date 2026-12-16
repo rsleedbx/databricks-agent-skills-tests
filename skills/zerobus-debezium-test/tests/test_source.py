@@ -195,3 +195,23 @@ class ModelDdl(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CaptureLock(unittest.TestCase):
+    """Two capture setups on one database at the same time take turns (the database's own lock), so neither races
+    past the other's exists check."""
+
+    def test_sqlserver_enables_under_the_databases_application_lock(self):
+        from zerobus_debezium import engines
+        text = engines.get("sqlserver").capture({"database": "tpch"}, "dbo", ["orders", "lineitem"], False)[0][1]
+        lock, first, release = (text.index(x) for x in ("sp_getapplock", "sp_cdc_enable_db", "sp_releaseapplock"))
+        self.assertLess(lock, first)
+        self.assertLess(text.rindex("sp_cdc_enable_table"), release)
+        self.assertIn("@LockOwner = N'Session'", text)   # across the GO batches of one connection
+        self.assertIn("IF @r < 0 THROW", text)            # not granted: the setup fails, it doesn't go on unlocked
+
+    def test_postgres_creates_and_adds_under_an_advisory_lock(self):
+        from zerobus_debezium import engines
+        text = engines.get("postgres").capture({"database": "d", "publication": "p"}, "public", ["t"], False)[0][1]
+        self.assertTrue(text.startswith("DO $$BEGIN PERFORM pg_advisory_xact_lock(hashtext('lfc_capture:p'));"))
+        self.assertLess(text.index("pg_advisory_xact_lock"), text.index("CREATE PUBLICATION"))

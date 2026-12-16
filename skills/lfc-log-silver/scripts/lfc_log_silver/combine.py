@@ -12,7 +12,9 @@ from __future__ import annotations
 def current_sql(src, snapshot_sql: str | None = None, position=None, to=None) -> str:
     """The table's current rows (its columns, _op upsert): with no snapshot, from the log alone (src.snapshot_sql, a
     log that starts with the table); else the snapshot's rows at `position` (None: before every change) and each key's
-    last change after it, up to `to` (None: the newest)."""
+    last change after it, up to `to` (None: the newest). A keyless source silver can't key (no before images): the
+    snapshot's rows and its inserts after `position`, as silver appends them."""
+    from lfc_change_source.by_row import keyed
     from lfc_change_source.cdc_log import TEXT
     from lfc_change_source.contract import (
         DELETE,
@@ -22,10 +24,14 @@ def current_sql(src, snapshot_sql: str | None = None, position=None, to=None) ->
         last_change_sql,
         quote,
     )
+    src = keyed(src)   # as silver keys it (silver.keyed): a keyless table with before images by its whole row
     if not snapshot_sql:
         return src.snapshot_sql()
     cols = ", ".join(quote(c) for c in src.columns)
     typed = ", ".join(f"CAST({quote(c)} AS {t}) AS {quote(c)}" for c, t in src.columns.items())   # as the source types it
+    if not src.keys:   # keyless, no before images: silver appends its inserts (silver.append_build_sql)
+        return (f"SELECT {typed}, '{UPSERT}' AS {OP} FROM ({snapshot_sql}) UNION ALL SELECT {cols}, '{UPSERT}' AS {OP} "
+                f"FROM (SELECT DISTINCT {cols}, _seq, _event FROM ({src.inserts_sql(position, to)}))")
     v = src.position_sql(position) if position is not None else ("''" if src.seq in TEXT else "-1")
     both = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM ({snapshot_sql}) "
             f"UNION ALL SELECT {cols}, {OP}, {SEQ} FROM ({src.changes_sql(position, to)})")

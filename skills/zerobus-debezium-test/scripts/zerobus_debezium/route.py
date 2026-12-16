@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import time
 
@@ -124,6 +125,34 @@ def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict
     return out
 
 
+def landed(wh, log: str, prefix: str, tables: list, max_lag_s: int, catch_up_s: int, alive=None,
+           first_s: int = 600, sleep=time.sleep) -> tuple[dict, list]:
+    """({table: its destination in the log}, the tables with no event yet): the source's first event (up to first_s),
+    then everything it had sent once the producer caught up (caught_up). A table with no change yet gets its
+    destination by name, beside a landed one (one source schema, one path), and no event: its snapshot's position is
+    the start of its log, every later change applied over it (a whole row; a keyless table's kept as a set). No event
+    at all: {}."""
+    end, dests = time.time() + first_s, {}
+    while not dests and time.time() < end:
+        dests = workspace.destinations(wh, log, prefix, tables)
+        if not dests:
+            sleep(20)
+    if dests and len(dests) < len(tables):
+        caught_up(wh, log, prefix, max_lag_s, catch_up_s, alive=alive, sleep=sleep)
+        dests = workspace.destinations(wh, log, prefix, tables)
+    quiet = [t for t in tables if t not in dests]
+    if dests and quiet:
+        path = next(iter(dests.values())).rsplit(".", 1)[0]
+        dests.update({t: f"{path}.{t}" for t in quiet})
+    return dests, quiet
+
+
+def stop_on_term() -> None:
+    """SIGTERM ends this process as an exit (SystemExit), so a route's finally still stops its producer; Python's
+    default ends it at once, the producer left running."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+
 def lag_s(wh, log: str, prefix: str) -> tuple[float | None, float | None]:
     """(lag, idle) in seconds for this producer: lag, its newest event's send time (the envelope's ts_ms) less the
     newest commit time it has sent (source.ts_ms, every Debezium connector's): near 0 while it keeps up, large while
@@ -195,6 +224,7 @@ class Route:
         self.tables = [t.strip() for t in a.tables.split(",") if t.strip()]
         self.keys = {k: [c for c in v.split("+") if c] for k, v in (x.split("=", 1) for x in a.keys.split(",") if x)}
         self.precision = {k.lower(): int(v) for k, v in (x.split("=", 1) for x in a.precision.split(",") if x)}
+        self.table_precision: dict = {}   # {table: {column: digits}} read from the source
         why = connection_refused(uc.connection(self.api, a.connection), self.how, e.name)
         if why:   # checked before Debezium starts too
             raise SystemExit(why)
@@ -205,6 +235,12 @@ class Route:
                 pdb=a.service)).items() if k}
             print(f"keys through {a.connection}: {self.keys or 'none'}; keyless: "
                   f"{', '.join(t for t in self.tables if t not in self.keys) or 'none'}", flush=True)
+        if self.how != "jdbc":   # each temporal column's digits, where the events' unit depends on them (--precision wins)
+            got = remote_schema.precision(self.wh, e.name, a.connection, a.database or a.service, a.source_schema,
+                                          pdb=a.service)
+            for (t, c), p in got.items():
+                if t in self.tables:
+                    self.table_precision.setdefault(t, {})[c.lower()] = p
         slot = Slot(a.slot_host, a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)
         if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
             if a.password_file:
@@ -329,14 +365,10 @@ class Route:
         layer, the silver rounds (--verify, --dashboard). Each failure is a failed claim."""
         a, e, n, wh, log = self.a, self.e, self.names, self.wh, self.log
         silver_schema = destination.q(self.catalog, n["silver"])
-        end, dests = time.time() + 600, {}
-        while time.time() < end:   # the source's own changes: each table's first event in the log
-            dests = workspace.destinations(wh, log, n["prefix"], self.tables)
-            if len(dests) == len(self.tables):
-                break
-            time.sleep(20)
-        self.claim("changes-landed", len(dests) == len(self.tables), f"destinations {dests}")
-        if len(dests) != len(self.tables):
+        dests, quiet = landed(wh, log, n["prefix"], self.tables, a.max_lag_s, a.catch_up_s, alive)
+        self.claim("changes-landed", bool(dests), f"destinations {dests}" + (
+            f"; no change yet, so their snapshot is at the start of their log: {quiet}" if quiet else ""))
+        if not dests:
             return
         at = positions(wh, log, e, dests)   # the snapshot's position: each table's newest event, just before it
         snaps, rows, took = {}, {}, {}
@@ -365,7 +397,9 @@ class Route:
             print(f"ingestion_runs: {x}", file=sys.stderr)
         self.claim("snapshot", True, f"{took}: {rows}")
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
-                                        workspace.columns_of(wh, snaps[t]), self.precision) for t, d in dests.items()}
+                                        workspace.columns_of(wh, snaps[t]),
+                                        {**self.table_precision.get(t, {}), **self.precision}, self.before)
+                for t, d in dests.items()}
         for i in range(a.rounds):
             if i:
                 time.sleep(a.round_wait)   # the source's changes go on; the next round picks them up
@@ -374,7 +408,8 @@ class Route:
             self.claim(f"caught-up-{i + 1}", ok, f"the producer {why}, after {waited} s")
             # the newest of the tables' positions: numbers by length then digits (text would put 9 after 10); the TEXT
             # kinds are fixed-width, so the same key orders them too
-            to = max((s.watermark(wh) for s in srcs.values()), key=lambda x: (len(x.value), x.value))
+            marks = [m for m in (s.watermark(wh) for s in srcs.values()) if m is not None]   # None: no event yet
+            to = max(marks, key=lambda x: (len(x.value), x.value))
             got = workspace.silver_step(wh, silver_schema, srcs, to, a.engine, self.how, log,
                                         {t: {"snapshot_table": snaps[t], "position": at.get(t)} for t in srcs},
                                         a.observe, self.source_columns())

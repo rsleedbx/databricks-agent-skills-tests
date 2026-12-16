@@ -58,7 +58,8 @@ class Source(Protocol):
 
     def changes_sql(self, after: Position, to: Position | None) -> str: ...   # None: to the latest
 
-    def watermark(self, session, kind: str | None = None) -> Position: ...   # kind: one of its own
+    # kind: one of its own; None: no event for the table yet (a table the source hasn't changed)
+    def watermark(self, session, kind: str | None = None) -> Position | None: ...
 
     def stats(self, session, after: Position | None) -> Stats: ...
 

@@ -10,9 +10,11 @@ both runs afterwards (each route's --cleanup --with-schema).
         --notebook /Users/<me>/debezium-server-zerobus --package <archive or wheel> [--duration 2m] [--rate 20] \\
         [--routes vm,ws] [--node-type <classic node>] [--cleanup] [-- <more route flags>]
 
-The workload is CockroachDB's own TPC-C (cockroach workload run tpcc in the slot's container, the database made by
-cockroach workload init tpcc), which never writes item: one item row is touched first, so every table has a change
-to land. Prints the routes' claims as they come, then a markdown table: table | source | each route | same.
+The workload (--workload): cockroach-tpcc, CockroachDB's own TPC-C (cockroach workload run tpcc in the slot's
+container, the database made by cockroach workload init tpcc), which never writes item, so one item row is touched
+first; or model-sql (every other engine's default), model-sql.py's rounds 1 to 3 on a database built from
+statschema's model (--model: a TPC master's database, lfc-vm masters), every table changed in round 1. Prints the
+routes' claims as they come, then a markdown table: table | source | each route | same.
 """
 from __future__ import annotations
 
@@ -32,9 +34,39 @@ from lfc_medallion import checksum  # noqa: E402
 from lfc_rest import Rest, target_catalog  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
-from zerobus_debezium import destination  # noqa: E402
+from zerobus_debezium import destination, remote_schema, route  # noqa: E402
+from zerobus_debezium.model_sql import SQLD  # noqa: E402  (model-sql.py's dialect for each engine)
 
 KIND = {"vm": "dbzvm", "ws": "dbz"}   # each route's producer kind (route.Route)
+RENDER = {"sqlserver": "sqlserver"}   # lfc_medallion.checksum's form a source reads with (else postgres: CockroachDB...)
+MODEL_SQL = os.path.join(HERE, "..", "model-sql.py")
+MODELS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
+
+
+def source_relation(engine: str, schema: str, table: str) -> str:
+    """A source table as its engine quotes it."""
+    return f"{schema}.[{table}]" if engine == "sqlserver" else f'{schema}."{table}"'
+
+
+def model_sql_workload(slot: Slot, engine: str, model: str, database: str, schema: str, tables: list,
+                       pause_s: int = 20) -> list:
+    """model-sql.py's rounds 1 to 3 on the source's tables (--only: the run's, so a model table the database doesn't
+    have is left out; its state first: each key's max, so the inserts are new), pause_s apart: what each round did."""
+    y, d = os.path.join(MODELS, f"{model}.yaml"), SQLD[engine]
+
+    def sql(*args) -> str:
+        return subprocess.run([sys.executable, MODEL_SQL, y, *args, "--prefix", schema, "--dialect", d,
+                               "--only", ",".join(tables)], check=True, capture_output=True, text=True).stdout
+    state = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"compare-{model}-{os.getpid()}.tsv")
+    with open(state, "w") as f:
+        f.write(slot.sql(sql("state"), database=database))
+    done = []
+    for n in (1, 2, 3):
+        if n > 1:
+            time.sleep(pause_s)
+        slot.sql(sql("round", str(n), "--state", state), database=database)
+        done.append(f"round {n}")
+    return done
 
 
 def tpcc_workload(slot: Slot, admin_key: str, owner: str, duration: str, rate: int | None = None) -> None:
@@ -47,17 +79,34 @@ def tpcc_workload(slot: Slot, admin_key: str, owner: str, duration: str, rate: i
                    admin_key, owner, detached=True)
 
 
-def digests(wh, connection: str, database: str, source_schema: str, catalog: str, tables: list, silvers: dict) -> list:
+def digests(wh, connection: str, database: str, source_schema: str, catalog: str, tables: list, silvers: dict,
+            engine: str = "cockroachdb", sets=()) -> list:
     """Per table: (table, {"source" and each silver's label: (rows, digest)}), the source read through the UC
-    connection (remote_query), each silver on the warehouse, over the silver table's columns."""
+    connection (remote_query), each silver on the warehouse, over the silver table's columns. A table in sets is kept
+    by its whole row (lfc_change_source.by_row: a set), so its source is read as one: its distinct rows, and "copies"
+    how many of its rows repeat another."""
     sql = lambda q: wh.sql(q)   # noqa: E731
     out = []
     for t in tables:
         first = destination.q(catalog, next(iter(silvers.values())), t)
-        cols = [c for c in checksum.describe(sql, first) if not c["name"].startswith("_")]
-        q = checksum.query(cols, "postgres", f'{source_schema}."{t}"').replace("\\", "\\\\").replace("'", "\\'")
-        r = wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()[0]
-        got = {"source": (int(r[0]), int(r[1]))}
+        rel = source_relation(engine, source_schema, t)
+
+        def remote(q: str) -> list:
+            q = q.replace("\\", "\\\\").replace("'", "\\'")
+            return wh.sql(f"SELECT * FROM remote_query('{connection}', database => '{database}', query => '{q}')").collect()
+        # a source TIME column is checksummed as a time of day (silver keeps it as a timestamp: its type alone doesn't say)
+        times = {r[0] for r in remote(f"SELECT column_name FROM information_schema.columns WHERE table_schema = "
+                                      f"'{source_schema}' AND table_name = '{t}' AND data_type IN "
+                                      "('time', 'time without time zone')")}
+        cols = [{**c, "type": "time"} if c["name"] in times else c for c in checksum.describe(sql, first)
+                if not c["name"].startswith("_")]
+
+        def src(relation: str) -> tuple:
+            r = remote(checksum.query(cols, RENDER.get(engine, "postgres"), relation))[0]
+            return int(r[0]), int(r[1])
+        got = {"source": src(f"(SELECT DISTINCT * FROM {rel}) d" if t in sets else rel)}
+        if t in sets:
+            got["copies"] = src(rel)[0] - got["source"][0]
         for label, sch in silvers.items():
             got[label] = checksum.databricks(sql, destination.q(catalog, sch, t), cols)
         out.append((t, got))
@@ -79,8 +128,9 @@ def table(rows: list, labels: list) -> str:
     lines = [head]
     for t, got in rows:
         same = all(got[x] == got["source"] for x in labels)
+        how = f" (a set: {got['copies']} source rows repeat another)" if "copies" in got else ""
         lines.append(f"| {t} | " + " | ".join(f"{got[x][0]}/{got[x][1]}" for x in ["source", *labels]) +
-                     f" | {'yes' if same else 'NO'} |")
+                     f" | {'yes' if same else 'NO'}{how} |")
     return "\n".join(lines)
 
 
@@ -96,6 +146,9 @@ def main(argv=None) -> int:
               "small-max-bytes"):
         ap.add_argument(f"--{k}")
     ap.add_argument("--routes", default="vm,ws")
+    ap.add_argument("--workload", choices=("cockroach-tpcc", "model-sql"),
+                    help="default: cockroach-tpcc on CockroachDB, else model-sql")
+    ap.add_argument("--model", default="tpcc", help="model-sql's: statschema's model the database was built from")
     ap.add_argument("--duration", default="2m", help="the workload's (cockroach workload run --duration)")
     ap.add_argument("--rate", type=int, help="the workload's transactions a second at most (default: as fast as it goes)")
     ap.add_argument("--rounds", default="2")
@@ -106,6 +159,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="/tmp/compare_routes", help="each route's log goes here")
     ap.add_argument("--cleanup", action="store_true", help="after the comparison: remove both runs")
     a = ap.parse_args(argv)
+    route.stop_on_term()   # a SIGTERM here stops the routes too (the except below)
     routes = [r for r in a.routes.split(",") if r]
     os.makedirs(a.out, exist_ok=True)
     common = ["--profile", a.profile, "--engine", a.engine, "--slot-host", a.slot_host, "--slot-name", a.slot_name,
@@ -119,36 +173,48 @@ def main(argv=None) -> int:
            "ws": ["--scope", a.scope, "--notebook", a.notebook, "--package", a.package, "--zb-client-id",
                   a.zb_client_id, *(["--node-type", a.node_type] if a.node_type else [])]}
     procs, logs = {}, {}
-    for r in routes:
-        logs[r] = os.path.join(a.out, f"{a.base}_{r}.log")
-        procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.run_in_{r}", *common,
-                                     "--schema", f"{a.base}_{r}", *own[r]],
-                                    cwd=os.path.join(HERE, ".."), stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
-        print(f"{r}: started, its log {logs[r]}", flush=True)
-    seen: dict = {r: 0 for r in routes}
+    try:   # a failure here (the workload): the routes are stopped, each stopping its producer (route.stop_on_term)
+        for r in routes:   # at once: each engine's capture setup is safe to run twice together (engines.CAPTURE_LOCK)
+            logs[r] = os.path.join(a.out, f"{a.base}_{r}.log")
+            procs[r] = subprocess.Popen([sys.executable, "-u", "-m", f"zerobus_debezium.run_in_{r}", *common,
+                                         "--schema", f"{a.base}_{r}", *own[r]], cwd=os.path.join(HERE, ".."),
+                                        stdout=open(logs[r], "w"), stderr=subprocess.STDOUT)
+            print(f"{r}: started, its log {logs[r]}", flush=True)
+        seen: dict = {r: 0 for r in routes}
 
-    def claims() -> None:   # each route's new claim lines, as they come
-        for r in routes:
+        def claims() -> None:   # each route's new claim lines, as they come
+            for r in routes:
+                with open(logs[r], errors="replace") as f:
+                    lines = [ln.rstrip() for ln in f if ln.startswith(("PASS ", "FAIL "))]
+                for ln in lines[seen[r]:]:
+                    print(f"{r}: {ln[:200]}", flush=True)
+                seen[r] = len(lines)
+
+        def streaming(r) -> bool:
             with open(logs[r], errors="replace") as f:
-                lines = [ln.rstrip() for ln in f if ln.startswith(("PASS ", "FAIL "))]
-            for ln in lines[seen[r]:]:
-                print(f"{r}: {ln[:200]}", flush=True)
-            seen[r] = len(lines)
+                return any(" streaming:" in ln or ln.startswith("FAIL") for ln in f) or procs[r].poll() is not None
 
-    def streaming(r) -> bool:
-        with open(logs[r], errors="replace") as f:
-            return any(" streaming:" in ln or ln.startswith("FAIL") for ln in f) or procs[r].poll() is not None
-
-    while not all(streaming(r) for r in routes):
-        claims()
-        time.sleep(5)
-    slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
-    tpcc_workload(slot, os.path.expanduser(a.admin_key), a.owner, a.duration, a.rate)
-    print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
-          flush=True)
-    while any(p.poll() is None for p in procs.values()):
-        claims()
-        time.sleep(10)
+        while not all(streaming(r) for r in routes):
+            claims()
+            time.sleep(5)
+        slot = Slot(a.slot_host, a.slot_name, owner=a.owner or None, admin_user="azureuser")
+        if (a.workload or ("cockroach-tpcc" if a.engine == "cockroachdb" else "model-sql")) == "cockroach-tpcc":
+            tpcc_workload(slot, os.path.expanduser(a.admin_key), a.owner, a.duration, a.rate)
+            print(f"workload: cockroach workload run tpcc for {a.duration}" + (f", at most {a.rate}/s" if a.rate else ""),
+                  flush=True)
+        else:
+            print(f"workload: model-sql.py {a.model}: {model_sql_workload(slot, a.engine, a.model, a.database, a.source_schema,
+                                                             [t for t in a.tables.split(",") if t])}",
+                  flush=True)
+        while any(p.poll() is None for p in procs.values()):
+            claims()
+            time.sleep(10)
+    except BaseException:
+        for p in procs.values():
+            p.terminate()
+        for p in procs.values():
+            p.wait(timeout=300)
+        raise
     claims()
     api = Rest.connect(a.profile)
     catalog = target_catalog(api, a.catalog)
@@ -157,8 +223,11 @@ def main(argv=None) -> int:
     silvers = {r: f"{a.base}_{r}_silver_{KIND[r]}_{tag}" for r in routes}
     for r in routes:
         print(f"{r}: {rate(wh, destination.q(catalog, f'{a.base}_{r}', 'cdc_log'))} (exit {procs[r].returncode})", flush=True)
-    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, [t for t in a.tables.split(",") if t],
-                   silvers)
+    tables = [t for t in a.tables.split(",") if t]
+    keyless = {t for t, k in remote_schema.keys(remote_schema.columns(wh, a.engine, a.connection, a.database,
+                                                                      a.source_schema, tables=set(tables))).items() if not k}
+    rows = digests(wh, a.connection, a.database, a.source_schema, catalog, tables, silvers, a.engine,
+                   sets=keyless)   # the routes keep a keyless table by its whole row (route.Route.before)
     print(table(rows, routes), flush=True)
     same = all(got[r] == got["source"] for _, got in rows for r in routes)
     if a.cleanup:

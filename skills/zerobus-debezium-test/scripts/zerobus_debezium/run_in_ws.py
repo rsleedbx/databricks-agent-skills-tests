@@ -54,6 +54,7 @@ def main(argv=None) -> int:
     ap.add_argument("--node-type", help="run Debezium Server on a classic single-node cluster of this node type "
                                         "(e.g. Standard_D4ds_v5); default: serverless")
     a = ap.parse_args(argv)
+    route.stop_on_term()
     if not a.cleanup and None in (a.notebook, a.package, a.zb_client_id):
         raise SystemExit("run_in_ws: --notebook --package --zb-client-id (or --cleanup)")
     r = route.Route(a, "dbz", "run_in_ws")

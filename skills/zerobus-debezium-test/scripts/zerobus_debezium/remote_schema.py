@@ -122,6 +122,20 @@ def columns(wh, engine: str, conn: str, database: str, schema: str, tables=None,
     return out
 
 
+def precision(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "", got: list | None = None) -> dict:
+    """{(table, column): digits of fraction} of the temporal columns whose events' unit depends on them (Debezium:
+    milliseconds for 0 to 3, nanoseconds for 7): MySQL's and Oracle's from the schema query (got: its rows already
+    read), SQL Server's from information_schema; other engines' {} (microseconds)."""
+    if engine in ("mysql", "oracle"):
+        return {(r[0], r[2]): int(r[6]) for r in (got if got is not None else rows(wh, engine, conn, database, schema,
+                                                                                    pdb)) if len(r) > 6 and r[6] is not None}
+    if engine == "sqlserver":
+        return {(r[0], r[1]): int(r[2]) for r in wh.sql(FETCH_MSSQL_PRECISION.format(conn=conn, db=database,
+                                                                                       schema=schema)).collect()
+                if r[2] is not None}
+    return {}
+
+
 def keys(cols: dict) -> dict:
     """{table: [its primary key's columns]}; a keyless table's list is empty."""
     return {t: [c["name"] for c in cs if c["pk"]] for t, cs in cols.items()}
