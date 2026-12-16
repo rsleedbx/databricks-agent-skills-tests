@@ -467,6 +467,8 @@ class Route:
             rows = {t: int(wh.sql(f"SELECT count(*) FROM {silver_schema}.`{t}`").collect()[0][0]) for t in built}
             wait = f"; no silver yet (keyless): {got['left_out']}" if got.get("left_out") else ""
             at_ = f"observing (views), against the whole log{wait}" if "observing" in got else f"at {to}"
+            rd = got.get("round") or {}   # flowthrough's _rounds row: the round's own time from what had landed
+            at_ += f"; {rd.get('kind')} round {rd.get('seconds')} s, {rd.get('events')} new event(s)" if rd else ""
             if a.verify:   # an observed table is a view: the whole log, read in the same statement as its check
                 bad = check(wh, silver_schema, built, snaps, None if "observing" in got else to, at)
                 self.claim(f"silver-{i + 1}", all(b == (0, 0) for b in bad.values()),

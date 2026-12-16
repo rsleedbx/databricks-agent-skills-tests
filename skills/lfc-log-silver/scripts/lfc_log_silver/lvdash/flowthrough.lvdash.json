@@ -97,6 +97,13 @@
      }
     }
    ]
+  },
+  {
+   "name": "rounds",
+   "displayName": "Silver rounds",
+   "queryLines": [
+    "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ ORDER BY round"
+   ]
   }
  ],
  "pages": [
@@ -1453,6 +1460,193 @@
       "y": 1,
       "width": 6,
       "height": 10
+     }
+    }
+   ]
+  },
+  {
+   "name": "rounds",
+   "displayName": "Silver rounds",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layout": [
+    {
+     "widget": {
+      "name": "rounds-title",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Silver rounds\n",
+        "Each round's time to bring every silver table up to its position from what had already landed (the change log and the snapshots): **build**, the first round, from the snapshot and the log; **incremental**, a later round, the events since the previous one. The time from the source to the log or to a snapshot is not in it (FlowThrough's *Newest change* shows the log's)."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 6,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "rounds-bar",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "rounds",
+         "fields": [
+          {
+           "name": "round_label",
+           "expression": "`round_label`"
+          },
+          {
+           "name": "sum(seconds)",
+           "expression": "SUM(`seconds`)"
+          },
+          {
+           "name": "kind",
+           "expression": "`kind`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "round_label",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Round"
+        },
+        "y": {
+         "fieldName": "sum(seconds)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Seconds"
+        },
+        "color": {
+         "fieldName": "kind",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Kind"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Seconds a round: build vs incremental"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 2,
+      "width": 6,
+      "height": 5
+     }
+    },
+    {
+     "widget": {
+      "name": "t-rounds",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "rounds",
+         "fields": [
+          {
+           "name": "round",
+           "expression": "`round`"
+          },
+          {
+           "name": "kind",
+           "expression": "`kind`"
+          },
+          {
+           "name": "started_at",
+           "expression": "`started_at`"
+          },
+          {
+           "name": "seconds",
+           "expression": "`seconds`"
+          },
+          {
+           "name": "tables",
+           "expression": "`tables`"
+          },
+          {
+           "name": "events",
+           "expression": "`events`"
+          },
+          {
+           "name": "position",
+           "expression": "`position`"
+          },
+          {
+           "name": "methods",
+           "expression": "`methods`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "round",
+          "displayName": "Round"
+         },
+         {
+          "fieldName": "kind",
+          "displayName": "Kind"
+         },
+         {
+          "fieldName": "started_at",
+          "displayName": "Started"
+         },
+         {
+          "fieldName": "seconds",
+          "displayName": "Seconds"
+         },
+         {
+          "fieldName": "tables",
+          "displayName": "Tables"
+         },
+         {
+          "fieldName": "events",
+          "displayName": "New events"
+         },
+         {
+          "fieldName": "position",
+          "displayName": "Position"
+         },
+         {
+          "fieldName": "methods",
+          "displayName": "By method: tables, seconds"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Each round: its time from the landed log and snapshots to silver"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 7,
+      "width": 6,
+      "height": 6
      }
     }
    ]

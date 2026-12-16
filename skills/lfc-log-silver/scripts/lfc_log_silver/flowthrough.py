@@ -86,6 +86,55 @@ def save(session, schema: str, routes: dict, counts: dict, at: float) -> None:
                 "WHEN NOT MATCHED THEN INSERT (name, route, events, at) VALUES (n.name, n.route, n.events, n.at)")
 
 
+ROUNDS = "_rounds"
+ROUNDS_COLUMNS = (("round", "INT"), ("kind", "STRING"), ("started_at", "TIMESTAMP"), ("seconds", "DOUBLE"),
+                  ("position_kind", "STRING"), ("position", "STRING"), ("tables", "INT"), ("events", "BIGINT"),
+                  ("methods", "STRING"))
+ROUNDS_COMMENT = ("lfc_log_silver flowthrough: one row per silver round in this schema, appended when the round ends: "
+                  "how long the round took to bring every silver table up to its position from what had already "
+                  "landed (the change log and the snapshots). The time from the source to the log or to a snapshot is "
+                  "not in it.")
+ROUNDS_COMMENTS = {
+    "round": "The round's number in this schema, from 1.",
+    "kind": "build: the first round, each silver table made from its snapshot table and the change log's events up to "
+            "position; incremental: a later round, only the events after the previous round's position applied "
+            "(and any table that moved route built again); observe: a round while the plan is observed, every keyed "
+            "table a view.",
+    "started_at": "When the round started.",
+    "seconds": "Wall-clock seconds of the whole round, from its start to its end on the caller's clock: measuring the "
+               "log, any moves, every silver statement (run several at once) and saving the state; includes the "
+               "warehouse's queue and start time. Not the time from the source to the log.",
+    "position_kind": "The kind of position (as _log_silver.kind: lsn, binlog, scn, change_lsn, hlc, ts_ns, ...).",
+    "position": "How far the round read the change log: every table is brought up to this position.",
+    "tables": "How many silver tables the round kept.",
+    "events": "Change events the log holds for these tables that the previous round hadn't counted (resolved marks "
+              "left out): in a build round, every event up to now; NULL for an observe round.",
+    "methods": "JSON {method: {tables, done, seconds}} from the round's silver statements by silver method (shared, "
+               "view, merge, history, append, auto_cdc): seconds are each method's own wall-clock time.",
+}
+
+
+def ensure_rounds(session, schema: str) -> None:
+    from lfc_change_source import comments
+    session.sql(f"CREATE TABLE IF NOT EXISTS {schema}.{ROUNDS} "
+                f"({comments.columns_sql(ROUNDS_COLUMNS, ROUNDS_COMMENTS)}) COMMENT '{comments.sq(ROUNDS_COMMENT)}'")
+
+
+def record_round(session, schema: str, kind: str, started: float, to, tables: int, events, methods: dict) -> dict:
+    """One row in _rounds for the round that started at `started` (epoch seconds) and ends now: its number, kind
+    (build, incremental, observe), seconds, position, tables, new events and each method's timing. The row."""
+    ensure_rounds(session, schema)
+    row = {"kind": kind, "seconds": round(time.time() - started, 3), "tables": int(tables),
+           "events": None if events is None else int(events), "methods": methods}
+    kind_sql = silver._lit(to.kind) if to is not None else "NULL"
+    pos_sql = silver._lit(to.value) if to is not None else "NULL"
+    ev = "NULL" if events is None else str(int(events))
+    session.sql(f"INSERT INTO {schema}.{ROUNDS} SELECT coalesce(max(round), 0) + 1, {silver._lit(kind)}, "
+                f"timestamp_seconds({started:.3f}), {row['seconds']}, {kind_sql}, {pos_sql}, {int(tables)}, {ev}, "
+                f"{silver._lit(json.dumps(methods))} FROM {schema}.{ROUNDS}")
+    return row
+
+
 def counts(session, sources: dict) -> dict:
     """{name: its change events in its log} (resolved marks left out), one grouped query a log."""
     by_log: dict = {}
@@ -193,13 +242,16 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     columns now}, for the drift a source's schema shows (silver.drift_statements)."""
     from lfc_change_source import tracing
     from lfc_routing import routing
+    started = time.time()
     sources = _keyed(sources)
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
         at = {n: (extra or {})[n].get("position") for n in ready}
         got = observe(session, schema, sources, policy, ready, sizes, reads_per_day, threads, now, at)
         kept = len(sources) - len(got["left_out"])   # observing: none pinned
-        return {"routes": {"view": kept} if kept else {},
+        timing = record_round(session, schema, "observe", started, to, kept, None,
+                              {"view": {"tables": kept, "done": kept, "seconds": round(time.time() - started, 1)}})
+        return {"routes": {"view": kept} if kept else {}, "round": timing,
                 "rates": got["rates"], "moves": [], "held": [], "silver": {}, "auto_cdc": [], "auto_cdc_changed": False,
                 "left_out": got["left_out"], "observing": got}
     with tracing.span("measure"):
@@ -242,8 +294,11 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     by_method: dict = {}
     for r in routes.values():
         by_method[r.silver] = by_method.get(r.silver, 0) + 1
+    new = sum(max(0, got.get(n, 0) - (0 if first else prev.get(n, (None, 0))[1])) for n in sources)
+    timing = record_round(session, schema, "build" if first else "incremental", started, to, len(tables), new,
+                          {m: v for m, v in ran.items() if v.get("tables")})
     auto = {n: t for n, t in tables.items() if t.method == "auto_cdc"}
-    return {"routes": by_method, "rates": {n: float(f"{r:.4g}") for n, r in rates.items() if r},
+    return {"routes": by_method, "round": timing, "rates": {n: float(f"{r:.4g}") for n, r in rates.items() if r},
             "moves": [{"table": n, "from": (o or {}).get("silver"), "to": w["silver"], "why": w.get("why") or "",
                        "takes": [x for _, x in routing.transitions(o or {}, w)]} for n, o, w in moves],
             "held": held, "silver": ran, "auto_cdc": silver.auto_cdc_tables(auto, session=session) if auto else [],
