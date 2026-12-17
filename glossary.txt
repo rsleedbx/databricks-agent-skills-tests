@@ -40,6 +40,10 @@ change log: the append-only Delta table of change events every producer writes (
 change source: an lfc_change_source source: one source table's change events in a change log, with its columns, keys and position kind
 change events: a change source's rows in its change log: inserts, updates and deletes, each at a position (resolved marks aren't)
 position: a place in a change log's order: its kind (lsn, binlog, scn, change_lsn, hlc, ts_ns, gateway_cursor, ...) and its value
+member positions: a position for each member of a table group ({_source: position}), each member read from its own; kept in _log_silver.position as one JSON object (not: group position)
+table group: one source table across every source of a run that has it (the routing plan's group, classify_many): one silver table and one history, keyed by _source and the table's key (not: shared group)
+member: one source's copy of a table in a table group: its destination and its _source (the destination's prefix)
+group change source: a change source over a table group's members: _source and the members' columns, each member read from its own position (lfc_change_source.group_log.GroupLog)
 cursor family: a gateway cursor's family, cdc or ct: positions order only against their own family's
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
 snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
