@@ -32,7 +32,8 @@ class Dashboard(unittest.TestCase):
         from unittest import mock
 
         from lfc_log_silver import dashboard, fk, flowthrough
-        srcs = [{"tag": t, "label": t, "sources": {}, "edges": {}, "extra": {}, "snapshot_method": ""} for t in "ab"]
+        srcs = [{"tag": t, "label": t, "sources": {}, "edges": {"o": ["fk"]}, "extra": {}, "snapshot_method": ""}
+                for t in "ab"]   # MySQL's foreign key actions: silver by source
         spark = types.SimpleNamespace(sql=lambda *a, **k: types.SimpleNamespace(collect=lambda: [[None]]))
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
              "ingestion_definition": {"dashboard_warehouse": "wh"},
@@ -54,6 +55,37 @@ class Dashboard(unittest.TestCase):
         self.assertEqual((first, second), ({**old, "s_a": "u"}, {**old, "s_a": "u", "s_b": "u"}))
         self.assertNotIn("_dashboards", third)   # all deployed: not asked again
         self.assertEqual(saved, [first, second])   # each change kept in _fanin, none when nothing changed
+
+    def test_several_sources_by_table_group(self):
+        from unittest import mock
+
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_log_silver import dashboard, flowthrough
+        log = lambda s: CdcLog(s, "`c`.`d`.`cdc_log`", "t", f"{s}.t", ["id"], {"id": "INT"}, seq="lsn")  # noqa: E731
+        srcs = [{"tag": t, "label": f"{t}.dbz", "sources": {"t": log(f"{t}.dbz")}, "edges": {}, "snapshot_method": "",
+                 "extra": {"t": {"snapshot_table": f"`c`.`snap_{t}`.`t`", "position": Position("lsn", t)}}}
+                for t in "ab"]
+        made, calls, deployed = [], [], []
+        spark = types.SimpleNamespace(sql=lambda q, **k: made.append(q) or types.SimpleNamespace(collect=lambda: [["9"]]))
+        p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
+             "ingestion_definition": {"dashboard_warehouse": "wh"}, "parts": {"source_type": "SQLSERVER"}}
+
+        def step(session, schema, sources, to, policy, **k):
+            calls.append((schema, sources, to, k["extra"]))
+            return {"routes": {"merge": 1}, "moves": [], "held": [], "silver": {}, "auto_cdc": []}
+        with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), mock.patch.object(flowthrough, "step", step), \
+                mock.patch.object(dashboard, "each", lambda w, wh, c, sch, log, have: deployed.append(sch) or {}):
+            got = fanin.land(None, spark, p)
+        (schema, groups, to, extra), = calls   # one step for every source
+        self.assertEqual((schema, list(groups), list(groups["t"].members)), ("`c`.`s`", ["t"], ["a.dbz", "b.dbz"]))
+        self.assertEqual({m: x.value for m, x in to.items()}, {"a.dbz": "9", "b.dbz": "9"})
+        self.assertEqual(extra["t"]["snapshot_table"], {"a.dbz": "`c`.`snap_a`.`t`", "b.dbz": "`c`.`snap_b`.`t`"})
+        self.assertEqual(deployed, [["s"]])   # one dashboard, on the fan-in's schema
+        self.assertEqual(got["_groups"]["routes"], {"merge": 1})
+        self.assertFalse([q for q in made if q.startswith(("CREATE SCHEMA", "CREATE OR REPLACE VIEW"))])   # no n:1 views
+        self.assertFalse(fanin.by_group(srcs, 1))   # observe rounds: by source
+        self.assertFalse(fanin.by_group(srcs[:1], 0))
 
     def test_create_refuses_observe_rounds_that_are_not_a_count(self):
         with self.assertRaisesRegex(ValueError, "observe_rounds 'two'"):

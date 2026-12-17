@@ -180,11 +180,37 @@ def _dbz_create(w, spark, p: dict, d: dict) -> None:
     p["parts"] = {"destinations": {r["destination"]: int(r["n"]) for r in rows}, "volume": vol, "source_type": st}
 
 
+def by_group(srcs: list, observe_rounds: int) -> bool:
+    """Several sources' silver by table group (zerobus_debezium settings' rule): not with MySQL's derived foreign key
+    actions (a group's changes are the log's own) or observe rounds (a group's one table isn't observed yet)."""
+    return len(srcs) > 1 and not observe_rounds and not any(s["edges"] for s in srcs)
+
+
+def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
+    """One FlowThrough step for every source (by_group): each table a table group (lfc-change-source GroupLog), every
+    source a member under its prefix (_source), its one silver table and history in the fan-in's schema."""
+    from lfc_change_source.group_log import GroupLog
+    from lfc_log_silver import flowthrough
+    from lfc_routing import routing
+    tables = list(dict.fromkeys(t for s in srcs for t in s["sources"]))
+    groups = {t: GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]}) for t in tables}
+    extra = {t: {k: {s["label"]: s["extra"][t][k] for s in srcs if t in s["extra"]}
+                 for k in ("snapshot_table", "position")} for t in tables if any(t in s["extra"] for s in srcs)}
+    policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
+                            snapshot_method=srcs[0]["snapshot_method"])
+    got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(p['schema'])}", groups,
+                           {s["label"]: to for s in srcs}, policy, extra=extra)
+    if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
+        raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
+    return {"_groups": {k: got[k] for k in ("routes", "moves", "held", "silver") if k in got}}
+
+
 def _dbz_land(w, spark, p: dict) -> dict:
-    """One FlowThrough round a source (lfc-log-silver flowthrough.step): each table routed by its size and measured
-    rate (lfc-routing), its silver and its history (every keyed table) built or brought up to the log's newest
-    position. One source: in the fan-in's schema. Several: each in <schema>_<source>, then one n:1 view a table in the
-    fan-in's schema, with _source (lfc-medallion stack_sql)."""
+    """One FlowThrough round (lfc-log-silver flowthrough.step): each table routed by its size and measured rate
+    (lfc-routing), its silver and its history (every keyed table) built or brought up to the log's newest position.
+    One source: in the fan-in's schema. Several, by_group: one table and one history a table group in the fan-in's
+    schema, keyed by _source. Else each source in <schema>_<source>, then one n:1 view a table in the fan-in's
+    schema, with _source (lfc-medallion stack_sql)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT, position_of
     from lfc_change_source.contract import Position
     from lfc_log_silver import fk, flowthrough, history
@@ -196,7 +222,10 @@ def _dbz_land(w, spark, p: dict) -> dict:
     srcs = dbz_sources(w, p)
     many, out = len(srcs) > 1, {}
     waiting, observed = set(), set()   # observe_rounds: keyless tables with no silver yet; tables a source observed
-    for src in srcs:
+    group = by_group(srcs, int(p["ingestion_definition"].get("observe_rounds") or 0))
+    if group:
+        out = _dbz_group(spark, p, srcs, to)
+    for src in [] if group else srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
         snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
@@ -214,7 +243,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         waiting |= set(got.get("left_out", ()))
         observed |= set(sources) if "observing" in got else set()
     wh = p["ingestion_definition"].get("dashboard_warehouse")
-    every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
+    every = [p["schema"]] if group or not many else [f"{p['schema']}_{s['tag']}" for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
     had = p["parts"].get("dashboards") or {}
     if wh and set(every) - set(had):   # silver's schemas and state are there now; each kept in _fanin once deployed
@@ -227,7 +256,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
             except Exception as x:  # noqa: BLE001
                 import sys
                 print(f"fanin: the dashboards weren't kept in _fanin: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
-    if many:   # n:1: one table a name, every source's rows with its _source
+    if many and not group:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():
             if t in waiting:   # observed, keyless: no silver to stack yet
