@@ -159,6 +159,14 @@ round sent 38 MERGEs against 380 by source, 313 statement-seconds against 3,198,
 **Effort:** Easy.
 
 **Change:** `vm.digests` reads the group's silver table grouped by `_source` (it reads the n:1 views that way now).
+Each source's rows and changes are its own on the same keys: the fill takes `--seed` the source's index from 0, the
+rounds `--tenant` (model-sql.py moves every value that isn't a key by 216 a source), the first source's as before.
+
+**Found in testing:** with every source given the same rows and the same changes (tpce7's and tpce8's digests were
+equal), a row or change applied to another member as well matched what that member had, so no check could see it. What
+stays the same in every source: the fill's plain blocks (every 4th block of 1,000 keys, the first among them, so all
+of a table of 1,000 rows or fewer but its foreign keys) and a table whose every column is a key (`trade_history`); a
+mix-up there writes what the member already has.
 
 **Done when:** a seeded difference in one member is found by `checksum.diff` with that member's `_source`.
 

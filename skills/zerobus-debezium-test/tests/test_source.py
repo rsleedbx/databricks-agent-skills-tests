@@ -264,6 +264,8 @@ class FillsAtOnce(unittest.TestCase):
     def test_every_fill_before_any_capture_and_the_image_checked_each_fill(self):
         _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
         fills = [vm.index(rf"fill\.py sqlserver dbo .*--database shop{i} ") for i in (1, 2, 3)]
+        self.assertEqual([vm.has(rf"fill\.py sqlserver dbo .*--database shop{i} .*--seed {i - 1}\b") for i in (1, 2, 3)],
+                         [True] * 3)   # each source's rows its own, the first's as before
         self.assertLess(vm.index(r"sq.sh shop3\n[\s\S]*CREATE TABLE customers"), min(fills))   # tables first
         self.assertLess(max(fills), vm.index(r"sp_cdc_enable_table"))                      # then every fill
         self.assertEqual(sum(1 for c, _ in vm.calls if "image exists" in c), 4)   # once before, then each fill's check

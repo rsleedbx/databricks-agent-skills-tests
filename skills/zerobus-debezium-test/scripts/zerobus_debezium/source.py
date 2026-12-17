@@ -396,8 +396,10 @@ class Run:
         return img
 
     def fill(self, db: Db) -> None:
+        """fill.py on db, --seed its index from 0: each source's rows are its own (the first's as before), its keys the
+        same. A fill keeps every 4th block of 1,000 keys plain (the first among them), the same in every source."""
         img = self.fill_image()
-        args = self.box.fill.format(db=db.database, schema=db.schema)
+        args = self.box.fill.format(db=db.database, schema=db.schema) + f" --seed {db.i - 1}"
         try:
             self.vm(self._cache().format(how="--rm") + f" {img} sh -c 'pip install -q --disable-pip-version-check "
                     f"{self.box.pip} && python /dg/{args}'")
