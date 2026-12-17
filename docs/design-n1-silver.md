@@ -224,9 +224,10 @@ planning grew with the members. A constant map is folded once, so planning stays
 - `GroupLog.column_exprs`: `_source` is the destination's text before `.<table>`, one expression for any number of
   members. A member named otherwise falls back to the `CASE`.
 - `GroupLog.position_sql`: the members' positions as a map looked up by `_source`.
-- The shared cell's read (lfc-log-silver `silver.shared_changes_sql`) names each destination of every table of every
-  member, so it grows with the tables times the members. It gets the same treatment as its own change, measured at
-  that size first.
+- The shared cell's read (lfc-log-silver `silver.shared_changes_sql`, `_group_where`) covers every table of every
+  member. With each destination `<member>.<table>`, the member is the destination's first parts, the bounds are maps
+  by member, and a snapshot's floor is kept only while it's ahead of its member's position. The destinations are
+  named as members times tables when that's all of them. Otherwise the bounds are maps by destination.
 
 **Found in testing** (EXPLAIN of the trade history MERGE over the N=20 run's tables, members past 20 synthetic):
 
@@ -235,6 +236,18 @@ planning grew with the members. A constant map is folded once, so planning stays
 | 20 | 33 KB, 1.3 s | 15 KB, 0.8 s | 9 KB, 1.0 s |
 | 200 | 287 KB, 5.1 s | 92 KB, 1.0 s | 41 KB, 0.9 s |
 | 1,818 | 2.6 MB, 42 s | 803 KB, 3.0 s | 336 KB, 1.1 s |
+
+The shared cell's read, 33 tables times the members (EXPLAIN, the same tables):
+
+| Members | A clause a destination | Maps by destination | Maps by member |
+|---|---|---|---|
+| 20 | 625 KB, 14.5 s | 86 KB, 0.8 s | 4 KB, 0.5 s |
+| 200 | 6.2 MB, 117 s | 862 KB, 3.4 s | 23 KB, 0.8 s |
+| 1,818 | about 57 MB, over a statement's 16 MiB | 8.0 MB, 48 s | 195 KB, 1.5 s |
+
+At N=20 the shared MERGE took 18.7 s, and planning its read took about 14 of them. Over the N=20 log, the
+maps-by-member read gave the same 656 rows as the clauses, and planned in 0.9 s against 13.3 s. That covered members
+from the start, members with no upper bound, and floors ahead of some members.
 
 The joined form plans fastest, but it turns each read into a join, and the log's file skipping by destination then
 depends on the join's pruning. The map keeps a plain `WHERE`, and only `GroupLog` changes, not its callers. Over the
