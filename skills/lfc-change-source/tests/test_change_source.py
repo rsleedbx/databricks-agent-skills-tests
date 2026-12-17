@@ -120,6 +120,78 @@ class CdcLog(unittest.TestCase):
         self.assertEqual(src.watermark(rows(42)), Position("lsn", "42"))
 
 
+class GroupLog(unittest.TestCase):
+    """A table group's change source: every member in one scan, each from its own position, with _source."""
+    LOG = "`c`.`s`.`cdc_log`"
+
+    def group(self, cols2=None):
+        from lfc_change_source.cdc_log import CdcLog as Log
+        from lfc_change_source.group_log import GroupLog as G
+        return G.of({"p1.d.s1": Log("p1.d.s1", self.LOG, "t", "p1.d.s1.t", ["id"], {"id": "INT", "v": "STRING"},
+                                    seq="lsn"),
+                     "p2.d.s2": Log("p2.d.s2", self.LOG, "t", "p2.d.s2.t", ["id"], cols2 or {"id": "INT", "v": "STRING"},
+                                    seq="lsn", defaults={"w": "0"})})
+
+    def test_each_member_from_its_own_range_in_one_scan(self):
+        g = self.group()
+        self.assertEqual((list(g.columns), g.keys), (["_source", "id", "v"], ["_source", "id"]))
+        q = g.changes_sql({"p1.d.s1": Position("lsn", "5"), "p2.d.s2": None},
+                          {"p1.d.s1": Position("lsn", "9"), "p2.d.s2": Position("lsn", "7")})
+        self.assertEqual(q.count(f"FROM {self.LOG}"), 1)
+        self.assertIn("((destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 5 AND value:source:lsn::BIGINT <= 9)"
+                      " OR (destination = 'p2.d.s2.t' AND value:source:lsn::BIGINT <= 7)) AND operation <> 'resolved'", q)
+        self.assertIn("CASE destination WHEN 'p1.d.s1.t' THEN 'p1.d.s1' WHEN 'p2.d.s2.t' THEN 'p2.d.s2' END AS "
+                      "`_source`", q)
+        one = g.changes_sql(Position("lsn", "3"), None)   # one position: every member at it
+        self.assertEqual(one.count("> 3"), 2)
+
+    def test_a_key_is_one_a_member(self):   # each member's last change of a key: partitioned by _source too
+        from lfc_change_source.contract import last_change_sql
+        g = self.group()
+        self.assertIn("PARTITION BY `_source`, `id`", last_change_sql(g.changes_sql(None, None), g.keys))
+
+    def test_member_positions_as_sql_and_kept_text(self):
+        from lfc_change_source.group_log import kind_of, position_from, position_text
+        g = self.group()
+        at = {"p1.d.s1": Position("lsn", "5"), "p2.d.s2": None}
+        self.assertEqual(g.position_sql(at), "CASE `_source` WHEN 'p1.d.s1' THEN 5 WHEN 'p2.d.s2' THEN -1 END")
+        self.assertEqual(position_text(at), '{"p1.d.s1": "5", "p2.d.s2": null}')
+        self.assertEqual(position_from("lsn", position_text(at)), at)
+        self.assertEqual(position_from("lsn", "7"), Position("lsn", "7"))   # a table kept before groups
+        self.assertEqual(kind_of(at), "lsn")
+
+    def test_columns_are_every_members_with_their_defaults(self):
+        g = self.group({"id": "INT", "v": "STRING", "w": "INT"})
+        self.assertEqual(list(g.columns), ["_source", "id", "v", "w"])
+        self.assertIn("CAST(0 AS INT)", dict(zip(g.columns, g.column_exprs()))["w"])   # a member lacking it: default
+
+    def test_members_must_agree(self):
+        from lfc_change_source.cdc_log import CdcLog as Log
+        from lfc_change_source.group_log import GroupLog as G
+        a = Log("a", self.LOG, "t", "a.t", ["id"], {"id": "INT"}, seq="lsn")
+        for b in (Log("b", self.LOG, "t", "b.t", ["id"], {"id": "BIGINT"}, seq="lsn"),   # another type
+                  Log("b", self.LOG, "t", "b.t", ["k"], {"k": "INT"}, seq="lsn"),        # another key
+                  Log("b", "`x`.`y`.`log`", "t", "b.t", ["id"], {"id": "INT"}, seq="lsn")):   # another log
+            with self.assertRaises(ValueError):
+                G.of({"a": a, "b": b})
+        with self.assertRaises(ValueError):   # keyless: appended per source
+            G.of({"a": Log("a", self.LOG, "t", "a.t", [], {"v": "INT"}, seq="lsn")})
+
+    def test_no_one_destination_to_read_by_mistake(self):
+        g = self.group()
+        self.assertEqual(g.destinations, ["p1.d.s1.t", "p2.d.s2.t"])
+        with self.assertRaises(TypeError):
+            _ = g.destination
+        with self.assertRaises(TypeError):
+            _ = g.name
+        self.assertIn("2 members", repr(g))
+
+    def test_watermark_is_member_positions(self):
+        g = self.group()
+        session = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: [("p1.d.s1.t", 12)]))
+        self.assertEqual(g.watermark(session), {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": None})
+
+
 class GatewayStaging(unittest.TestCase):
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "gateway")
 
