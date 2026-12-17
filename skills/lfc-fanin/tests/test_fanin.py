@@ -92,6 +92,9 @@ class Dashboard(unittest.TestCase):
             self.assertFalse(fanin.silver_by(spark, q, srcs))
             self.assertEqual(q["parts"]["silver_by"], "source")
             self.assertTrue(fanin.silver_by(spark, p, srcs))   # as recorded, whatever is there now
+            one = {**p, "parts": {"source_type": "SQLSERVER"}}
+            self.assertFalse(fanin.silver_by(spark, one, srcs[:1]))
+            self.assertNotIn("silver_by", one["parts"])   # one source: decided once there are several
         (schema, groups, to, extra), = calls   # one step for every source
         self.assertEqual((schema, list(groups), list(groups["t"].members)), ("`c`.`s`", ["t"], ["a.dbz", "b.dbz"]))
         self.assertEqual({m: x.value for m, x in to.items()}, {"a.dbz": "9", "b.dbz": "9"})
@@ -104,6 +107,8 @@ class Dashboard(unittest.TestCase):
         keyless = [{**s, "sources": {"t": CdcLog(s["label"], "`c`.`d`.`cdc_log`", "t", f"{s['label']}.t", [],
                                                  {"id": "INT"}, seq="lsn")}} for s in srcs]
         self.assertFalse(fanin.by_group(keyless, 0))   # a table that makes no group: by source
+        with self.assertRaisesRegex(ValueError, "by table group .* keyless"):   # recorded group: said, not by source
+            fanin.silver_by(spark, {**p, "parts": {"silver_by": "group"}}, keyless)
 
     def test_create_refuses_observe_rounds_that_are_not_a_count(self):
         with self.assertRaisesRegex(ValueError, "observe_rounds 'two'"):

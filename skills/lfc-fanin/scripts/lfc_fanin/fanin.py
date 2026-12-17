@@ -180,34 +180,46 @@ def _dbz_create(w, spark, p: dict, d: dict) -> None:
     p["parts"] = {"destinations": {r["destination"]: int(r["n"]) for r in rows}, "volume": vol, "source_type": st}
 
 
-def by_group(srcs: list, observe_rounds: int) -> bool:
-    """Several sources' silver by table group (zerobus_debezium's rule, vm.settle_silver_by): not with observe rounds
-    (a group's one table isn't observed yet) or MySQL's derived foreign key actions (a group's changes are the log's
-    own), and only when every table makes a group (lfc-change-source GroupLog.of: keyed, its members alike)."""
+def not_by_group(srcs: list, observe_rounds: int) -> str:
+    """Why several sources' silver can't be by table group (zerobus_debezium's rule, vm.settle_silver_by), or '':
+    observe rounds (a group's one table isn't observed yet), MySQL's derived foreign key actions (a group's changes
+    are the log's own), or a table that makes no group (lfc-change-source GroupLog.of: keyed, its members alike)."""
     from lfc_change_source.group_log import GroupLog
-    if len(srcs) < 2 or observe_rounds or any(s["edges"] for s in srcs):
-        return False
+    if len(srcs) < 2:
+        return "one source"
+    if observe_rounds:
+        return "observe_rounds"
+    if any(s["edges"] for s in srcs):
+        return "MySQL's foreign key actions, derived by silver"
     try:
         for t in dict.fromkeys(t for s in srcs for t in s["sources"]):
             GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]})
-    except ValueError:
-        return False
-    return True
+    except ValueError as x:
+        return str(x)[:200]
+    return ""
+
+
+def by_group(srcs: list, observe_rounds: int) -> bool:
+    """Several sources' silver by table group: not_by_group finds no reason against it."""
+    return not not_by_group(srcs, observe_rounds)
 
 
 def silver_by(spark, p: dict, srcs: list) -> bool:
     """Whether this fan-in's silver is by table group: as it was first landed (_fanin's silver_by; a fan-in whose
     <schema>_<source> schemas exist landed by source, its n:1 views hold the tables' names), else by_group's answer,
     kept in _fanin."""
-    rec = p["parts"].get("silver_by")
+    rec, why = p["parts"].get("silver_by"), not_by_group(srcs, int(p["ingestion_definition"].get("observe_rounds") or 0))
+    if rec == "group" and why:   # its silver tables are the groups': by source would collide with them
+        raise ValueError(f"fanin_dbz_zbus: this fan-in's silver is by table group (_fanin's silver_by), and {why}: "
+                         "a new fan-in schema lands it by source")
     if rec:
         return rec == "group"
-    old = any(spark.sql(f"SHOW SCHEMAS IN {_q(p['catalog'])} LIKE '{p['schema']}_{s['tag']}'").collect()
-              for s in srcs) if len(srcs) > 1 else False
-    group = not old and by_group(srcs, int(p["ingestion_definition"].get("observe_rounds") or 0))
-    p["parts"]["silver_by"] = "group" if group else "source"
+    if len(srcs) < 2:   # one source: its silver in the schema itself, the layout decided once there are several
+        return False
+    old = any(spark.sql(f"SHOW SCHEMAS IN {_q(p['catalog'])} LIKE '{p['schema']}_{s['tag']}'").collect() for s in srcs)
+    p["parts"]["silver_by"] = "source" if old or why else "group"
     save(spark, p)
-    return group
+    return p["parts"]["silver_by"] == "group"
 
 
 def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
