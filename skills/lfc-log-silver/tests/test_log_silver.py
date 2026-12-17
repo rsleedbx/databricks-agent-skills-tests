@@ -76,7 +76,7 @@ class TableGroup(unittest.TestCase):
         from lfc_log_silver import history
         q = history.build_sql(group(), "`c`.`s`.`t__history`", {"p1.d.s1": Position("lsn", "9"),
                                                                 "p2.d.s2": Position("lsn", "8")})
-        self.assertIn("named_struct('v', CASE `_source` WHEN 'p1.d.s1' THEN 5 WHEN 'p2.d.s2' THEN 4 END, 'o', 0)", q)
+        self.assertIn("named_struct('v', try_element_at(map('p1.d.s1', 5, 'p2.d.s2', 4), `_source`), 'o', 0)", q)
         self.assertIn("PARTITION BY `_source`, `id`", q)   # a key's versions are its member's
 
     def test_one_history_merge_a_round_from_member_positions(self):
@@ -87,8 +87,9 @@ class TableGroup(unittest.TestCase):
         self.assertEqual(list(stmts), ["t__history"])
         q = stmts["t__history"]
         self.assertTrue(q.startswith("MERGE INTO `c`.`s`.`t__history` h"))
-        self.assertIn("(destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT <= 12)", q)
-        self.assertIn("(destination = 'p2.d.s2.t' AND value:source:lsn::BIGINT > 8 AND value:source:lsn::BIGINT <= 10)", q)
+        self.assertIn("value:source:lsn::BIGINT > try_element_at(map('p1.d.s1.t', 9, 'p2.d.s2.t', 8), destination)", q)
+        self.assertIn("value:source:lsn::BIGINT <= try_element_at(map('p1.d.s1.t', 12, 'p2.d.s2.t', 10), destination)",
+                      q)
         self.assertEqual(silver._at(to), ("lsn", '{"p1.d.s1": "12", "p2.d.s2": "10"}'))   # saved: one row
 
     def test_a_replay_window_is_each_members_own(self):

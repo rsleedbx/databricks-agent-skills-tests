@@ -209,30 +209,42 @@ change counts (one query a source) and 17 s for the rest.
 - a round of 2 sources and a round of 20 send the same number of routing queries;
 - the plan rows are equal to the per-source reads' (offline, the same fake sources).
 
-#### S9. Members' positions as a joined table
+#### S9. Members' positions as one constant map
 
-**Why:** a group statement now names every member in its SQL: each member's range in an `OR`, a `CASE` from
-destination to `_source`, and a `CASE` of positions. Its text, compile time and per-row work grow with the members.
-Joined to a small table instead, the statement's text stays the same size at any number of sources.
+**Why:** a group statement named every member in its own clause: each member's range in an `OR`, a `CASE` from
+destination to `_source`, a `CASE` of positions. A planner works through those member by member, so a statement's
+planning grew with the members. A constant map is folded once, so planning stays about flat.
 
 **Effort:** Medium.
 
 **Change:**
-- A round writes one `_members` table in the run's silver schema, with a row a (group, member): `_source`,
-  `destination`, the position kept (`after`) and the round's (`to`), typed as the log's `seq`. It's written in one
-  statement, before the group MERGEs, from the positions `_log_silver` and `vm.upto` give now.
-- lfc-change-source `GroupLog._where`, `column_exprs` and `position_sql` join it on `destination`, in place of their
-  literals: `seq > m.after AND seq <= m.to`, `m._source`, the member's position.
-- Each history and shared MERGE (lfc-log-silver `history.merge_sql`, `silver.apply_shared`) reads its changes through
-  that join.
+- lfc-change-source `GroupLog._where`: the members' destinations as an `IN` list, which keeps the log's file skipping
+  by destination. Each event's bounds are looked up by its destination, `seq > try_element_at(map(d1, after1, ...),
+  destination)`, and the same for `to`.
+- `GroupLog.column_exprs`: `_source` is the destination's text before `.<table>`, one expression for any number of
+  members. A member named otherwise falls back to the `CASE`.
+- `GroupLog.position_sql`: the members' positions as a map looked up by `_source`.
+- The shared cell's read (lfc-log-silver `silver.shared_changes_sql`) names each destination of every table of every
+  member, so it grows with the tables times the members. It gets the same treatment as its own change, measured at
+  that size first.
 
-**Found in testing:** see S4's 20 sources: compile time went from 0.5 s to 1.0 s, about 0.05 s a member. At 1,818
-sources that's about 90 s to compile each group MERGE, and about 200 KB of SQL.
+**Found in testing** (EXPLAIN of the trade history MERGE over the N=20 run's tables, members past 20 synthetic):
+
+| Members | Clauses a member: SQL, planning | Constant map: SQL, planning | A joined VALUES: SQL, planning |
+|---|---|---|---|
+| 20 | 33 KB, 1.3 s | 15 KB, 0.8 s | 9 KB, 1.0 s |
+| 200 | 287 KB, 5.1 s | 92 KB, 1.0 s | 41 KB, 0.9 s |
+| 1,818 | 2.6 MB, 42 s | 803 KB, 3.0 s | 336 KB, 1.1 s |
+
+The joined form plans fastest, but it turns each read into a join, and the log's file skipping by destination then
+depends on the join's pruning. The map keeps a plain `WHERE`, and only `GroupLog` changes, not its callers. Over the
+N=20 log, the map form's rows for trade and settlement equal each member's own read, `UNION ALL`, with their
+`_source` (some members from the start, some with no upper bound).
 
 **Done when:**
-- a group statement's text is the same length for 2 members and for 20;
-- a group's rows and positions are the same as with the literals (offline, and S1's two-member checks);
-- in a run, the change log's files pruned are no fewer than with the literals.
+- a group statement's position expression appears as often for 200 members as for 2, and it has no `OR` a member;
+- a group's rows are the same as each member's own read (offline, and on a run's log);
+- in a run, a group MERGE's planning time stays about the same from 10 sources to 20.
 
 ### Experiments
 
@@ -247,8 +259,9 @@ itself. Clustered by `_source` and key, a table with many files can skip the fil
 no files. But every history table was one or two files, at most 0.5 MB, and the change log was three files, 0.4 MB.
 So nothing could be pruned, and the data's size isn't what the MERGE's seconds go to at this size.
 
-**Try it when:** a run's history holds many files a table, from many rows kept, not from more sources. Then compare
-the files pruned and the seconds with and without the clustering.
+**Try it when:** a run's history holds many files a table. A group's history keeps every member's rows, so that
+comes with more rows kept a member or with more members. Then compare the files pruned and the seconds with and
+without the clustering.
 
 ## Background
 
@@ -289,5 +302,5 @@ A round's costs grow with four things:
 | Change rows read and merged | C | S7: none for idle groups |
 | Introspection reads, change counts | N queries | S8 |
 | `routing_observed` and `routing_plan` rows | G × N rows | S8: statements by size |
-| A group statement's text and compile time | N | S9 |
+| A group statement's planning | N (G × N for the shared cell's) | S9 |
 | History rows a MERGE reads | R (every member's) | S10, an experiment |
