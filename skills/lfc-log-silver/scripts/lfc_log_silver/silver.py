@@ -88,14 +88,16 @@ class Table:
     only_changed: bool = False           # merge: skip a round with no event past the kept position
     # its snapshot read in place: a Delta table (a streaming table too) with the source's column names and types,
     # whatever took it (routing's snapshot_by: qbc's table, files converted with CONVERT TO DELTA or landed). None:
-    # the snapshot is in the log. Views and MERGE read it in batch, AUTO CDC as a stream
-    snapshot_table: str | None = None
-    position: object = None              # that snapshot's position (a Position; None: before every change)
+    # the snapshot is in the log. Views and MERGE read it in batch, AUTO CDC as a stream. A table group's (src a
+    # GroupLog): {_source: its member's snapshot table}, read as one (a member without one: its log only)
+    snapshot_table: str | dict | None = None
+    position: object = None              # that snapshot's position (a Position, a group's member positions; None:
+    #                                      before every change)
     group: str = ""                      # shared: its group (routing.Route.group)
     history: bool = False                # every version kept too, in <name>__history (history.SUFFIX)
     # the snapshot table's columns, lower case (aligned()): a column it lacks (added since) reads as the column's
-    # default, else NULL. (): read as it is
-    snapshot_columns: tuple = ()
+    # default, else NULL. (): read as it is. A group's: {_source: its member's}
+    snapshot_columns: tuple | dict = ()
 
     def current_sql(self, to=None) -> str:
         # silver's one rule: the snapshot table and the log's changes after it (up to `to`)
@@ -112,10 +114,22 @@ class Table:
         return [(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" if typed else _q(c)) if not have or c.lower() in have else
                 f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}" for c, ty in self.src.columns.items()]
 
+    def _member_snapshot(self, source: str, table: str) -> str:
+        """One member's snapshot rows, with its _source, each column as the group's (one it lacks: its default)."""
+        from lfc_change_source.group_log import SOURCE
+        have = set((self.snapshot_columns or {}).get(source, ()))
+        defaults = getattr(self.src, "defaults", {}) or {}
+        cols = [f"{_lit(source)} AS {_q(SOURCE)}"] + [
+            _q(c) if not have or c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
+            for c, ty in self.src.columns.items() if c != SOURCE]
+        return f"SELECT {', '.join(cols)} FROM {table}"
+
     @property
     def snapshot_sql(self) -> str | None:
         if not self.snapshot_table:
             return None
+        if isinstance(self.snapshot_table, dict):   # a table group's: every member's snapshot as one
+            return " UNION ALL ".join(self._member_snapshot(m, x) for m, x in self.snapshot_table.items() if x)
         cols = self.snapshot_exprs()
         return f"SELECT {'*' if cols is None else ', '.join(cols)} FROM {self.snapshot_table}"
 
@@ -123,7 +137,9 @@ class Table:
     def snapshot_from(self) -> str | None:
         """What a FROM reads the snapshot as: its table, or snapshot_sql's projection when it lacks a column."""
         sql = self.snapshot_sql
-        return None if sql is None else self.snapshot_table if sql.startswith("SELECT * ") else f"({sql})"
+        if sql is None:
+            return None
+        return self.snapshot_table if isinstance(self.snapshot_table, str) and sql.startswith("SELECT * ") else f"({sql})"
 
 
 def _name_parts(name: str) -> list:
@@ -134,26 +150,41 @@ def _name_parts(name: str) -> list:
 
 
 def aligned(session, tables: dict) -> dict:
-    """The tables with their snapshot table's columns read (one information_schema query a snapshot schema, for all
-    its tables), for a build from the snapshot after the source's columns changed: a column the snapshot lacks is its
-    default (snapshot_sql). A snapshot table that isn't there has no columns read (None: as built)."""
-    by: dict = {}
+    """The tables with their snapshot table's columns read (one information_schema query a catalog, for every snapshot
+    schema's tables: a table group's members each have one), for a build from the snapshot after the source's columns
+    changed: a column the snapshot lacks is its default (snapshot_sql). A snapshot table that isn't there has no
+    columns read (None: as built)."""
+    def snaps(t) -> list:   # a table's snapshot tables: one, or a group's members'
+        return [x for x in (t.snapshot_table.values() if isinstance(t.snapshot_table, dict) else [t.snapshot_table])
+                if x]
+    by: dict = {}   # {catalog: {(schema, table)}}
     for t in tables.values():
-        if t.snapshot_table:
-            p = _name_parts(t.snapshot_table)
+        for x in snaps(t):
+            p = _name_parts(x)
             if len(p) == 3:
-                by.setdefault((p[0], p[1]), set()).add(p[2].lower())
+                by.setdefault(p[0], set()).add((p[1], p[2].lower()))
     seen: dict = {}
-    for (cat, sch), names in by.items():
-        rows = session.sql(f"SELECT lower(table_name), lower(column_name) FROM {_q(cat)}.information_schema.columns "
-                           f"WHERE table_schema = {_lit(sch)} AND lower(table_name) IN "
-                           f"({', '.join(_lit(x) for x in sorted(names))}) ORDER BY table_name, ordinal_position").collect()
+    for cat, pairs in by.items():
+        schemas = sorted({a for a, _ in pairs})
+        names = sorted({b for _, b in pairs})
+        rows = session.sql(f"SELECT table_schema, lower(table_name), lower(column_name) FROM "
+                           f"{_q(cat)}.information_schema.columns WHERE table_schema IN "
+                           f"({', '.join(_lit(x) for x in schemas)}) AND lower(table_name) IN "
+                           f"({', '.join(_lit(x) for x in names)}) ORDER BY table_schema, table_name, ordinal_position"
+                           ).collect()
         for r in rows:
-            seen.setdefault((cat, sch, r[0]), []).append(r[1])
+            if (r[0], r[1]) in pairs:
+                seen.setdefault((cat, r[0], r[1]), []).append(r[2])
+    def cols_of(x):
+        p = _name_parts(x) if x else []
+        return seen.get((p[0], p[1], p[2].lower())) if len(p) == 3 else None
     out = {}
     for n, t in tables.items():
-        p = _name_parts(t.snapshot_table) if t.snapshot_table else []
-        cols = seen.get((p[0], p[1], p[2].lower())) if len(p) == 3 else None
+        if isinstance(t.snapshot_table, dict):
+            got = {m: tuple(c) for m, x in t.snapshot_table.items() if (c := cols_of(x))}
+            out[n] = replace(t, snapshot_columns=got) if got else t
+            continue
+        cols = cols_of(t.snapshot_table)
         out[n] = replace(t, snapshot_columns=tuple(cols)) if cols else t
     return out
 
@@ -295,12 +326,34 @@ def snapshots(session, schema: str, st: dict | None = None) -> dict:
 
 
 
+def snapshot_text(snapshot_table) -> str | None:
+    """A Table's snapshot_table as _log_silver keeps it: its name, or a group's {_source: name} as one JSON object."""
+    import json
+    if isinstance(snapshot_table, dict):
+        return json.dumps(snapshot_table, sort_keys=True)
+    return snapshot_table
+
+
+def _at(to) -> tuple:
+    """(kind, text) _log_silver keeps a position as: a Position's, or a group's member positions as one JSON object."""
+    from lfc_change_source.group_log import kind_of, position_text
+    return kind_of(to), position_text(to)
+
+
+def _after(kept: dict, name: str, to):
+    """The position kept for `name` (positions()), as a round reads after it: a Position, a group's member positions,
+    None when none is kept (to: the round's, for the kind)."""
+    from lfc_change_source.group_log import kind_of, position_from
+    kind, pos = kept.get(name, (kind_of(to), None))
+    return position_from(kind, pos)
+
+
 def _save(session, schema: str, rows: list) -> None:
     """[(target, kind, position, rows, seconds, snapshot table or None)] into the state, one MERGE for the run (a state
     table with the columns' old names: brought up to date by ensure_state, then the MERGE again)."""
     if not rows:
         return
-    snap = lambda r: _lit(r[5]) if len(r) > 5 and r[5] else "CAST(NULL AS STRING)"
+    snap = lambda r: _lit(snapshot_text(r[5])) if len(r) > 5 and r[5] else "CAST(NULL AS STRING)"
     vals = ", ".join(f"({_lit(r[0])}, {_lit(r[1])}, {_lit(r[2])}, {int(r[3] or 0)}, {r[4]:.3f}, {snap(r)})" for r in rows)
     q = (f"MERGE INTO {schema}.{STATE} s USING (SELECT * FROM VALUES {vals} AS n(target, kind, position, "
          "last_write_rows, last_write_seconds, snapshot_table)) n ON s.target = n.target WHEN MATCHED THEN UPDATE SET "
@@ -364,7 +417,7 @@ def appended(session, tables: dict, schema: str, to, threads: int = 16, first: b
                  renewed({n: t}, snapshots(session, schema)) else append_sql(t, _target(schema, n), after(n), to))
              for n, t in tables.items()}
     done = _each(session, stmts, threads)
-    _save(session, schema, [(n, to.kind, to.value, r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])
+    _save(session, schema, [(n, *_at(to), r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])
     return done
 
 
@@ -414,7 +467,7 @@ def views(session, tables: dict, schema: str, threads: int = 16, to=None) -> dic
     done = _each(session, {n: view_sql(t, _target(schema, n)) for n, t in tables.items()}, threads)
     if to is not None and done:
         ensure_state(session, schema)
-        _save(session, schema, [(n, to.kind, to.value, 0, sec, tables[n].snapshot_table) for n, (_, sec) in done.items()])
+        _save(session, schema, [(n, *_at(to), 0, sec, tables[n].snapshot_table) for n, (_, sec) in done.items()])
     return done
 
 
@@ -425,7 +478,7 @@ def build(session, tables: dict, schema: str, to, threads: int = 16) -> dict:
     ensure_state(session, schema)
     tables = aligned(session, tables)
     done = _each(session, {n: build_sql(t, _target(schema, n), to) for n, t in tables.items()}, threads)
-    _save(session, schema, [(n, to.kind, to.value, 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
+    _save(session, schema, [(n, *_at(to), 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
     return done
 
 
@@ -470,17 +523,20 @@ def schema_changed(session, tables: dict, schema: str, objs: dict | None = None)
 def renewed(tables: dict, kept_snap: dict) -> list:
     """The tables kept from a snapshot table other than the one they have now (a new snapshot is a new table; a
     table built before its snapshot was ready, from the log alone, counts too): rebuilt, or its view recreated."""
-    return [n for n, t in tables.items() if n in kept_snap and kept_snap[n] != t.snapshot_table]
+    return [n for n, t in tables.items() if n in kept_snap and kept_snap[n] != snapshot_text(t.snapshot_table)]
 
 
 
 def changed(session, tables: dict, schema: str, to, kept: dict | None = None) -> list:
     """The tables with a change event after their kept position, up to `to`: one grouped query a log (each table's
     newest position against its kept one), so a table on a log of its own is seen too. A table never built counts as
-    changed."""
+    changed. A table group counts as changed (its members' positions differ: a skip a group is task S7 of
+    docs/design-n1-silver.md)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT
+    groups = [n for n, t in tables.items() if hasattr(t.src, "members")]
+    tables = {n: t for n, t in tables.items() if n not in groups}
     if not tables:
-        return []
+        return groups
     kept = kept if kept is not None else positions(session, schema)
     by_log: dict = {}
     for n, t in tables.items():
@@ -495,15 +551,15 @@ def changed(session, tables: dict, schema: str, to, kept: dict | None = None) ->
 
     def order(n, v):
         return str(v) if tables[n].src.seq in TEXT else int(v)
-    return [n for n in tables if n not in kept or kept[n][1] is None
-            or (n in newest and order(n, newest[n]) > order(n, kept[n][1]))]
+    return groups + [n for n in tables if n not in kept or kept[n][1] is None
+                     or (n in newest and order(n, newest[n]) > order(n, kept[n][1]))]
 
 
 def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_schema: list | None = None) -> dict:
     """Each table: one MERGE of its changes after its kept position up to `to`; a table with only_changed and no
     event past its position is skipped. {name: (rows, seconds)} for the tables merged."""
     done = _each(session, apply_statements(session, tables, schema, to, changed_schema), threads)
-    _save(session, schema, [(n, to.kind, to.value, r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])
+    _save(session, schema, [(n, *_at(to), r, s, tables[n].snapshot_table) for n, (r, s) in done.items()])
     return done
 
 
@@ -511,7 +567,6 @@ def apply_statements(session, tables: dict, schema: str, to, changed_schema: lis
                      st: dict | None = None) -> dict:
     """apply()'s statements, {name: SQL}, not run (st: state() read already): run() runs them with the round's
     others."""
-    from lfc_change_source.contract import Position
     st = st if st is not None else state(session, schema)
     skip_ok = {n: t for n, t in tables.items() if t.only_changed}
     todo = {n: t for n, t in tables.items() if not t.only_changed}
@@ -521,8 +576,7 @@ def apply_statements(session, tables: dict, schema: str, to, changed_schema: lis
     redo |= set(changed_schema or ()) & set(tables)                    # a schema change: rebuilt from the log too
 
     def after(n):
-        kind, pos = kept.get(n, (to.kind, None))
-        return Position(kind, pos) if pos is not None else None
+        return _after(kept, n, to)
     rebuilt = aligned(session, {n: tables[n] for n in redo})
     stmts = {n: build_sql(rebuilt[n], _target(schema, n), to) for n in redo}
     stmts.update({n: merge_sql(t.src, _target(schema, n), after(n), to) for n, t in todo.items() if n not in redo})
@@ -536,21 +590,35 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
     group's size isn't bound by its SQL. floors: {destination: its snapshot's position}: a member's events at or
     before it are left out (its snapshot holds them; a log can hold older history with gaps, e.g. events of an earlier
     gateway whose later deletes never landed), as merge does."""
-    from lfc_change_source.cdc_log import EVENT, SEQUENCES
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES, CdcLog
     from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT
+    from lfc_change_source.group_log import member_at
     one = members[0]
-    bad = [m.destination for m in members if m.fq != one.fq or m.seq != one.seq or m.row_sql() != one.row_sql()
+    bad = [m.table for m in members if m.fq != one.fq or m.seq != one.seq or m.row_sql() != one.row_sql()
            or not m.keys]
     if bad:
         raise ValueError(f"shared: every table in a group needs keys and the same log, position kind and transport: "
                          f"{bad[:5]}")
     seq = SEQUENCES[one.seq]
+    dests = [x for m in members for x in _member_dests(m)]
+    if isinstance(after, dict) or isinstance(to, dict):   # table groups: each member from its own range and floor
+        fl = floors or {}
+        parts = []
+        for d, sname in dests:
+            lo, hi, f = (CdcLog._kind(one, member_at(after, sname)), CdcLog._kind(one, member_at(to, sname)),
+                         CdcLog._kind(one, fl.get(d)))
+            parts.append(" AND ".join([f"destination = {_lit(d)}"] + [f"{seq} > {v}" for v in (lo, f) if v is not None]
+                                      + ([f"{seq} <= {hi}"] if hi is not None else [])))
+        return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
+                f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
+                f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
+                f"FROM {one.fq} WHERE ({' OR '.join(f'({x})' for x in parts)}) AND {EVENT}")
     lo, hi = one.position_sql(after), one.position_sql(to)
-    where = [f"destination IN ({', '.join(_lit(m.destination) for m in members)})", EVENT] + \
+    where = [f"destination IN ({', '.join(_lit(d) for d, _ in dests)})", EVENT] + \
         ([f"{seq} > {lo}"] if lo is not None else []) + ([f"{seq} <= {hi}"] if hi is not None else [])
     fl = {d: one.position_sql(p) for d, p in (floors or {}).items() if p is not None}
     if fl:   # each member from its own snapshot on; a member without one: from the log's start
-        rest = [m.destination for m in members if m.destination not in fl]
+        rest = [d for d, _ in dests if d not in fl]
         parts = [f"(destination = {_lit(d)} AND {seq} > {v})" for d, v in fl.items()] + (
             [f"destination IN ({', '.join(_lit(d) for d in rest)})"] if rest else [])
         where.append("(" + " OR ".join(parts) + ")")
@@ -566,7 +634,8 @@ def missing_keys(session, members: list) -> int:
     one = members[0]
     from lfc_change_source.cdc_log import EVENT
     r = session.sql(f"SELECT count(*) FROM {one.fq} WHERE destination IN "
-                    f"({', '.join(_lit(m.destination) for m in members)}) AND {EVENT} AND key IS NULL").collect()
+                    f"({', '.join(_lit(d) for m in members for d, _ in _member_dests(m))}) AND {EVENT} AND key IS NULL"
+                    ).collect()
     return int(r[0][0]) if r else 0
 
 
@@ -575,6 +644,8 @@ def shared_view_sql(t: Table, schema: str, target: str) -> str:
     stored_values; a delete kept as a marker), and its snapshot table's rows for the keys the group hasn't changed or
     deleted (matched by the key typed from the group's stored key: stored_key_values). The view is a table's own SQL;
     the group's table and MERGE stay the same for every member."""
+    if hasattr(t.src, "members"):
+        return _group_view_sql(t, schema, target)
     g, d = _target(schema, SHARED.format(group=t.group or "0")), _lit(t.src.destination)
     cols = ", ".join(f"{e} AS {_q(c)}" for c, e in t.src.stored_values("data").items())
     live = f"SELECT {cols} FROM {g} WHERE destination = {d} AND NOT coalesce(deleted, false)"
@@ -587,6 +658,46 @@ def shared_view_sql(t: Table, schema: str, target: str) -> str:
             f"(SELECT 1 FROM {g} x WHERE x.destination = {d} AND {same})")
     return f"CREATE OR REPLACE VIEW {target} COMMENT {about} AS {live} UNION ALL {snap}"
 
+
+
+def _member_dests(src) -> list:
+    """[(destination, _source)] a source's events are under: a table group's members, else its one (_source None)."""
+    if hasattr(src, "members"):
+        return [(d, sname) for sname, d in src.members.items()]
+    return [(src.destination, None)]
+
+
+def _floors(t) -> dict:
+    """{destination: its snapshot's position} of a Table's snapshot-built members (a table group's each its own)."""
+    from lfc_change_source.group_log import member_at
+    if not hasattr(t.src, "members"):
+        return {t.src.destination: t.position} if t.snapshot_table and t.position is not None else {}
+    snaps = t.snapshot_table if isinstance(t.snapshot_table, dict) else {}
+    return {d: member_at(t.position, sname) for d, sname in _member_dests(t.src)
+            if snaps.get(sname) and member_at(t.position, sname) is not None}
+
+
+def _group_view_sql(t: Table, schema: str, target: str) -> str:
+    """A table group's typed view over the shared table: each member's rows, with its _source (from its
+    destination), and each member's snapshot rows for the keys the group hasn't changed or deleted."""
+    from lfc_change_source.group_log import SOURCE
+    g = _target(schema, SHARED.format(group=t.group or "0"))
+    dests = _member_dests(t.src)
+    case = "CASE destination " + " ".join(f"WHEN {_lit(d)} THEN {_lit(sname)}" for d, sname in dests) + \
+        f" END AS {_q(SOURCE)}"
+    cols = ", ".join(f"{e} AS {_q(c)}" for c, e in t.src.stored_values("data").items())
+    live = (f"SELECT {case}, {cols} FROM {g} WHERE destination IN ({', '.join(_lit(d) for d, _ in dests)}) "
+            "AND NOT coalesce(deleted, false)")
+    snaps = t.snapshot_table if isinstance(t.snapshot_table, dict) else {}
+    parts = [live]
+    for d, sname in dests:
+        if not snaps.get(sname):
+            continue
+        same = " AND ".join(f"{e} <=> s.{_q(c)}" for c, e in t.src.stored_key_values("x.k").items())
+        typed = ", ".join(f"CAST(s.{_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
+        parts.append(f"SELECT {typed} FROM ({t._member_snapshot(sname, snaps[sname])}) s WHERE NOT EXISTS "
+                     f"(SELECT 1 FROM {g} x WHERE x.destination = {_lit(d)} AND {same})")
+    return f"CREATE OR REPLACE VIEW {target} COMMENT {_lit(TABLE_COMMENTS['shared'])} AS {' UNION ALL '.join(parts)}"
 
 
 def _groups(tables: dict) -> dict:
@@ -711,14 +822,14 @@ def build_shared(session, tables: dict, schema: str, to, threads: int = 16) -> d
         done = dict(pool.map(lambda kv: (kv[0], _build_group(session, schema, kv[0], kv[1], to)), groups.items()))
     _drop_tables(session, schema, list(tables))
     _member_views(session, tables, schema, to, threads)
-    _save(session, schema, [(SHARED.format(group=g), to.kind, to.value, n, s) for g, (n, s) in done.items()])
+    _save(session, schema, [(SHARED.format(group=g), *_at(to), n, s) for g, (n, s) in done.items()])
     return done
 
 
 def _member_views(session, tables: dict, schema: str, to, threads: int) -> None:
     """Each member's view, and its snapshot table recorded (a different one later: the view recreated, no rebuild)."""
     done = _each(session, {n: shared_view_sql(t, schema, _target(schema, n)) for n, t in tables.items()}, threads)
-    _save(session, schema, [(n, to.kind, to.value, 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
+    _save(session, schema, [(n, *_at(to), 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
 
 
 def _ensure_deleted(session, target: str) -> None:
@@ -735,7 +846,7 @@ def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
     hides the key's snapshot row). (members, seconds)."""
     from lfc_change_source.contract import DELETE, OP, last_change_sql
     t0 = time.time()
-    floors = {m.src.destination: m.position for m in members.values() if m.snapshot_table and m.position is not None}
+    floors = {d: p for m in members.values() for d, p in _floors(m).items()}
     cur = last_change_sql(shared_changes_sql([m.src for m in members.values()], None, to, floors), ["destination", "k"])
     session.sql(f"CREATE OR REPLACE TABLE {_target(schema, SHARED.format(group=g))} CLUSTER BY (destination) AS "
                 f"SELECT destination, k, data, {OP} = '{DELETE}' AS deleted FROM ({cur})").collect()
@@ -749,7 +860,7 @@ def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
 def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejoin: list | None = None) -> dict:
     """One MERGE a group: each key's last change after the group's kept position up to `to` (a delete: its marker).
     A member whose snapshot table changed gets its view recreated. {group: (rows, s)}."""
-    from lfc_change_source.contract import DELETE, OP, Position, last_change_sql
+    from lfc_change_source.contract import DELETE, OP, last_change_sql
     groups = _groups(tables)
     kept = positions(session, schema)
     stmts = {}
@@ -768,23 +879,22 @@ def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejo
         if t.method != "shared" or (not has_snap and n not in joining):
             continue
         g = _target(schema, SHARED.format(group=t.group or "0"))
-        d = _lit(t.src.destination)
-        floor = {t.src.destination: t.position} if has_snap else None   # no snapshot: every change it has
+        d = ", ".join(_lit(x) for x, _ in _member_dests(t.src))   # a table group: every member's rows
+        floor = _floors(t) if has_snap else None   # no snapshot: every change it has
         cur = last_change_sql(shared_changes_sql([t.src], None, to, floor), ["destination", "k"])
-        session.sql(f"DELETE FROM {g} WHERE destination = {d}").collect()
+        session.sql(f"DELETE FROM {g} WHERE destination IN ({d})").collect()
         session.sql(f"INSERT INTO {g} (destination, k, data, deleted) SELECT destination, k, data, {OP} = '{DELETE}' "
                     f"FROM ({cur})").collect()
     for g, members in groups.items():
-        kind, pos = kept.get(SHARED.format(group=g), (to.kind, None))
-        after = Position(kind, pos) if pos is not None else None
-        floors = {m.src.destination: m.position for m in members.values() if m.snapshot_table and m.position is not None}
+        after = _after(kept, SHARED.format(group=g), to)   # table groups: member positions
+        floors = {d: p for m in members.values() for d, p in _floors(m).items()}
         c = last_change_sql(shared_changes_sql([m.src for m in members.values()], after, to, floors), ["destination", "k"])
         stmts[g] = (f"MERGE INTO {_target(schema, SHARED.format(group=g))} t USING ({c}) c ON t.destination = "
                     f"c.destination AND t.k = c.k WHEN MATCHED THEN UPDATE SET t.data = c.data, t.deleted = "
                     f"c.{OP} = '{DELETE}' WHEN NOT MATCHED THEN INSERT (destination, k, data, deleted) VALUES "
                     f"(c.destination, c.k, c.data, c.{OP} = '{DELETE}')")
     done = _each(session, stmts, threads)
-    _save(session, schema, [(SHARED.format(group=g), to.kind, to.value, r, s) for g, (r, s) in done.items()])
+    _save(session, schema, [(SHARED.format(group=g), *_at(to), r, s) for g, (r, s) in done.items()])
     if again:
         _member_views(session, {n: tables[n] for n in again}, schema, to, threads)
     return done
@@ -801,6 +911,9 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
     (findings.md#deep-clone-copies-touched-files), recorded so it isn't rebuilt; a view's or a shared member's is its
     rows in a new table, and its view is recreated over it; an AUTO CDC table's is its rows, for its pipeline's next
     start. {name: {"snapshot_table", "kind", "position"}}."""
+    groups = sorted(n for n, t in tables.items() if hasattr(t.src, "members"))
+    if groups:   # a copy a member and member positions: task S6 of docs/design-n1-silver.md
+        raise ValueError(f"a table group's checkpoint isn't supported yet: {', '.join(groups[:5])}")
     stamp = stamp or time.strftime("%Y%m%d%H%M%S", time.gmtime())
     merges = {n: t for n, t in tables.items() if t.method == "merge"}
     if merges:   # each MERGE table up to `to` first: its copy is then the table as of `to`, and the trim loses nothing
@@ -815,7 +928,7 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
         session.sql(f"COMMENT ON TABLE {new[n]} IS {_lit(TABLE_COMMENTS['checkpoint'])}").collect()
     moved = {n: replace(t, snapshot_table=new[n], position=to) for n, t in tables.items()}
     ensure_state(session, schema)
-    _save(session, schema, [(n, to.kind, to.value, 0, 0.0, new[n]) for n, t in moved.items() if t.method == "merge"])
+    _save(session, schema, [(n, *_at(to), 0, 0.0, new[n]) for n, t in moved.items() if t.method == "merge"])
     views(session, {n: t for n, t in moved.items() if t.method == "view"}, schema, threads, to)
     shared = {n: t for n, t in moved.items() if t.method == "shared"}
     if shared:
@@ -927,23 +1040,27 @@ def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None
     table has and the source doesn't is recorded missing, as the source's schema says. Not from the events: a
     connector can keep a dropped column in every event as null (Debezium's CockroachDB connector, 2026-12-15), which
     reads the same as a column set to null."""
-    from lfc_change_source.contract import Position
+    from lfc_change_source.group_log import member_at
     mine = {n: t for n, t in tables.items() if getattr(t.src, "cast", "CAST") == "TRY_CAST"}
     if not mine:
         return {}
     kept = kept if kept is not None else positions(session, schema)
 
     def found(n, t):
-        kind, pos = kept.get(n, (to.kind, None))
-        after = Position(kind, pos) if pos is not None else None
-        q = (f"SELECT {_lit(n)} AS tbl, {_lit(t.src.name)} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
-             f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY kind, col")
+        after = _after(kept, n, to)   # a table group's: member positions
+        dests = _member_dests(t.src) if hasattr(t.src, "members") else [(None, None)]
+        who = (_lit(t.src.name) if dests[0][1] is None else
+               "CASE destination " + " ".join(f"WHEN {_lit(d)} THEN {_lit(m)}" for d, m in dests) + " END")
+        q = (f"SELECT {_lit(n)} AS tbl, {who} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
+             f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY "
+             f"{'kind, col' if dests[0][1] is None else '2, kind, col'}")
         have = {c.lower() for c in (source_columns or {}).get(n, ())}
         gone = [c for c in t.src.columns if have and c.lower() not in have and c not in t.src.keys]
-        if gone:   # the source's schema: dropped there (an event's null can't say so)
+        if gone:   # the source's schema: dropped there (an event's null can't say so); each member's, a group's
             q = f"SELECT * FROM ({q}) WHERE NOT (kind = 'missing' AND col IN ({', '.join(_lit(c) for c in gone)}))" \
-                + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name)}, 'missing', {_lit(c)}, {_lit(str(to.value))}, "
-                          f"{_lit('not in the source schema')} " for c in gone)
+                + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name if m is None else m)}, 'missing', {_lit(c)}, "
+                          f"{_lit(str(member_at(to, m).value if m is not None else to.value))}, "
+                          f"{_lit('not in the source schema')} " for c in gone for _, m in dests)
         return q
     return {n: found(n, t) for n, t in mine.items()}
 
@@ -1072,9 +1189,9 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
         # so the next round records that range again
         failed += held
         redo = {n for (k, n), _ in failed if k == "drift"}
-        _save(session, schema, [(n, to.kind, to.value, r, s, merged[n].snapshot_table)
+        _save(session, schema, [(n, *_at(to), r, s, merged[n].snapshot_table)
                                 for (k, n), (r, s) in done.items() if k == "merge" and n not in redo]
-              + [(n, to.kind, to.value, r, s) for (k, n), (r, s) in done.items() if k == "history"])
+              + [(n, *_at(to), r, s) for (k, n), (r, s) in done.items() if k == "history"])
         if failed:
             raise failed[0][1]
     took = round(time.time() - t1, 1)

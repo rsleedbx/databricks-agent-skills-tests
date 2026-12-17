@@ -138,8 +138,9 @@ def record_round(session, schema: str, kind: str, started: float, to, tables: in
     ensure_rounds(session, schema)
     row = {"kind": kind, "seconds": round(time.time() - started, 3), "tables": int(tables),
            "events": None if events is None else int(events), "methods": methods}
-    kind_sql = silver._lit(to.kind) if to is not None else "NULL"
-    pos_sql = silver._lit(to.value) if to is not None else "NULL"
+    pk, pos = silver._at(to)   # a table group's run: member positions, one JSON object
+    kind_sql = silver._lit(pk) if pk is not None else "NULL"
+    pos_sql = silver._lit(pos) if pos is not None else "NULL"
     ev = "NULL" if events is None else str(int(events))
     session.sql(f"INSERT INTO {schema}.{ROUNDS} SELECT coalesce(max(round), 0) + 1, {silver._lit(kind)}, "
                 f"timestamp_seconds({started:.3f}), {row['seconds']}, {kind_sql}, {pos_sql}, {int(tables)}, {ev}, "
@@ -148,16 +149,27 @@ def record_round(session, schema: str, kind: str, started: float, to, tables: in
 
 
 def counts(session, sources: dict) -> dict:
-    """{name: its change events in its log} (resolved marks left out), one grouped query a log."""
+    """{name: its change events in its log} (resolved marks left out; a table group's: every member's), one grouped
+    query a log."""
     by_log: dict = {}
     for n, s in sources.items():
-        by_log.setdefault(s.fq, {})[s.destination] = n
-    out = {}
+        for d, _ in silver._member_dests(s):
+            by_log.setdefault(s.fq, {})[d] = n
+    out: dict = {}
     for fq, dests in by_log.items():
         rows = session.sql(f"SELECT destination, count(*) FROM {fq} WHERE operation <> 'resolved' AND "
                            f"destination IN ({', '.join(silver._lit(d) for d in dests)}) GROUP BY destination").collect()
-        out.update({dests[r[0]]: int(r[1]) for r in rows})
+        for r in rows:
+            out[dests[r[0]]] = out.get(dests[r[0]], 0) + int(r[1])
     return out
+
+
+def _destination(src) -> dict:
+    """Where a table's events are, as its route record keeps it: its destination; a table group's every member's
+    (destinations) and, as destination, `*.<table>` (the dashboard's link: any member)."""
+    if hasattr(src, "members"):
+        return {"destination": f"*.{src.table}", "destinations": list(src.destinations)}
+    return {"destination": src.destination}
 
 
 def route_dict(r) -> dict:
@@ -312,7 +324,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
         _to_append(session, schema, {n: tables[n] for n in fresh}, prev, to, threads)
     ran = silver.run(session, tables, schema, to, threads, first=first, source_columns=source_columns)
     save(session, schema, {n: {**route_dict(r), "method": tables[n].method, "snapshot_table": tables[n].snapshot_table,
-                               "destination": sources[n].destination,
+                               **_destination(sources[n]),
                                **({"checkpoint": prev[n][0]["checkpoint"]} if prev.get(n, ({},))[0].get("checkpoint") else {})}
                            for n, r in routes.items()},
          got, now)   # snapshot_table, destination: where the dashboard's links go; a checkpoint stays
@@ -422,7 +434,9 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"
              and prev[n][0].get("method") != "append"]   # appended until step() rebuilds it by its whole row
     due: dict = {"compact": {}, "checkpoint": {}}
-    skipped = {}
+    skipped = {n: "a table group: its checkpoint isn't supported yet (docs/design-n1-silver.md, S6)"
+               for n in names if hasattr(sources[n], "members")}
+    names = [n for n in names if n not in skipped]
     # a table with a history table counts as history, whichever runner made it (planned's too)
     kept = {r[1].lower() for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():

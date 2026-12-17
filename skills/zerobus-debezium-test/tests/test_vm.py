@@ -1475,6 +1475,54 @@ class PlanSnapshots(unittest.TestCase):
         self.assertIn("--change-source-package", settings.check(parse("--engine", "sqlserver", "--snap", "jdbc")))
 
 
+class SilverByGroup(unittest.TestCase):
+    """SILVER_BY=group: one silver table a table group in the run's schema, every source a member."""
+
+    def test_merge_only_so_far(self):
+        ok = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2", "--silver-by", "group")
+        self.assertEqual(settings.check(ok), "")
+        for extra in (("--silver", "pipeline"), ("--pipes", "2", "--split"), ("--observe", "2")):
+            self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2",
+                                                            "--silver-by", "group", *extra)), extra)
+        self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver-by", "x")))
+
+    def fake(self):
+        from types import SimpleNamespace
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        v = SimpleNamespace(s=parse("--engine", "sqlserver", "--catalog", "c", "--silver", "merge", "--nsrc", "2",
+                                    "--silver-by", "group"),
+                            dbs=[SimpleNamespace(i=1), SimpleNamespace(i=2)], destp={1: "mssql1.d.s1", 2: "mssql1.d.s2"},
+                            T="`c`.run", n=SimpleNamespace(schema="run"), fk_mode=None,   # as Vm quotes T
+                            extra={i: {"t": {"snapshot_table": f"`c`.`snap{i}`.`t`", "position": Position("lsn", str(i))}}
+                                   for i in (1, 2)})
+        srcs = {i: {"t": CdcLog(v.destp[i], "`c`.`run`.`cdc_log`", "t", f"{v.destp[i]}.t", ["id"], {"id": "INT"},
+                                seq="lsn")} for i in (1, 2)}
+        return v, srcs
+
+    def test_each_table_a_group_of_every_source(self):
+        from unittest import mock
+        v, srcs = self.fake()
+        with mock.patch.object(vm, "sources", lambda v, i: srcs[i]):
+            g = vm.group_sources(v)
+        self.assertEqual(g["t"].members, {"mssql1.d.s1": "mssql1.d.s1.t", "mssql1.d.s2": "mssql1.d.s2.t"})
+        self.assertEqual(g["t"].keys, ["_source", "id"])
+        v.fk_mode = "apply"
+        with self.assertRaises(ValueError):
+            vm.group_sources(v)
+
+    def test_each_members_snapshot_and_position(self):
+        from lfc_change_source.contract import Position
+        v, _ = self.fake()
+        self.assertEqual(vm.group_extra(v), {"t": {
+            "snapshot_table": {"mssql1.d.s1": "`c`.`snap1`.`t`", "mssql1.d.s2": "`c`.`snap2`.`t`"},
+            "position": {"mssql1.d.s1": Position("lsn", "1"), "mssql1.d.s2": Position("lsn", "2")}}})
+
+    def test_silver_is_the_runs_own_schema(self):
+        v, _ = self.fake()
+        self.assertEqual((vm.silver_of(v, 1, "t"), vm.silver_schemas(v)), ("`c`.`run`", []))
+
+
 class OneDatabase(unittest.TestCase):
     """--one-database: one Debezium Server reads every source (a schema each of one SQL Server database)."""
 

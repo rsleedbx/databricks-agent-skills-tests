@@ -21,6 +21,18 @@ class CliSetupTest(unittest.TestCase):
             self.assertEqual(check_tools.main(["no-such-group"]), 0)
         self.assertEqual(out.getvalue(), "")
 
+    def test_java_is_java_homes_and_a_stub_without_a_version_is_missing(self):
+        with mock.patch.dict(os.environ, {"JAVA_HOME": "/j"}):
+            self.assertEqual(check_tools.java(), "/j/bin/java")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(check_tools.java(), "java")
+        out = io.StringIO()   # on PATH (macOS's /usr/bin/java), but no Java behind it
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(check_tools, "have", lambda c: True), \
+                mock.patch.object(check_tools, "version_line", lambda c, a: "" if c == "java" else "1.0"), \
+                mock.patch.object(check_tools.platform, "system", lambda: "Darwin"), contextlib.redirect_stdout(out):
+            self.assertEqual(check_tools.main(["local"]), 1)
+        self.assertIn("java        MISSING  brew install openjdk@17; then export JAVA_HOME=", out.getvalue())
+
     def test_az_missing_gives_the_login_fix(self):
         with mock.patch.dict(os.environ, {"PATH": "/nonexistent-dir"}):
             self.assertFalse(laptop.have("az"))

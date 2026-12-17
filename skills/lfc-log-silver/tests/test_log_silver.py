@@ -48,6 +48,122 @@ def session(seen, kept=(), newest=()):
     return types.SimpleNamespace(sql=sql)
 
 
+def group(snapshot=True):
+    """A table group of two members, each with its own snapshot table and position (S2: history a table group)."""
+    from lfc_change_source.cdc_log import CdcLog
+    from lfc_change_source.group_log import GroupLog
+    g = GroupLog.of({m: CdcLog(m, LOG, "t", f"{m}.t", ["id"], {"id": "INT", "v": "STRING"}, seq="lsn")
+                     for m in ("p1.d.s1", "p2.d.s2")})
+    snaps = {"p1.d.s1": "`c`.`snap1`.`t`", "p2.d.s2": "`c`.`snap2`.`t`"} if snapshot else None
+    at = {"p1.d.s1": Position("lsn", "5"), "p2.d.s2": Position("lsn", "4")} if snapshot else None
+    return silver.Table(g, "merge", snapshot_table=snaps, position=at, history=True)
+
+
+class TableGroup(unittest.TestCase):
+    """A table group's history: one statement for every member, each from its own snapshot and position."""
+
+    def test_the_snapshot_is_every_members_with_its_source(self):
+        t = group()
+        self.assertEqual(t.snapshot_sql, "SELECT 'p1.d.s1' AS `_source`, `id`, `v` FROM `c`.`snap1`.`t` UNION ALL "
+                                         "SELECT 'p2.d.s2' AS `_source`, `id`, `v` FROM `c`.`snap2`.`t`")
+        self.assertTrue(t.snapshot_from.startswith("(SELECT 'p1.d.s1'"))
+        lacks = replace(t, snapshot_columns={"p1.d.s1": ("id",), "p2.d.s2": ("id", "v")})   # v added since p1's
+        self.assertIn("CAST(NULL AS STRING) AS `v` FROM `c`.`snap1`.`t`", lacks.snapshot_sql)
+        self.assertEqual(silver.snapshot_text(t.snapshot_table),
+                         '{"p1.d.s1": "`c`.`snap1`.`t`", "p2.d.s2": "`c`.`snap2`.`t`"}')
+
+    def test_one_history_build_each_member_at_its_own_position(self):
+        from lfc_log_silver import history
+        q = history.build_sql(group(), "`c`.`s`.`t__history`", {"p1.d.s1": Position("lsn", "9"),
+                                                                "p2.d.s2": Position("lsn", "8")})
+        self.assertIn("named_struct('v', CASE `_source` WHEN 'p1.d.s1' THEN 5 WHEN 'p2.d.s2' THEN 4 END, 'o', 0)", q)
+        self.assertIn("PARTITION BY `_source`, `id`", q)   # a key's versions are its member's
+
+    def test_one_history_merge_a_round_from_member_positions(self):
+        from lfc_log_silver import history
+        kept = {"t__history": ("lsn", '{"p1.d.s1": "9", "p2.d.s2": "8"}')}
+        to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "10")}
+        stmts = history.statements(None, {"t": group()}, "`c`.`s`", to, kept=kept)
+        self.assertEqual(list(stmts), ["t__history"])
+        q = stmts["t__history"]
+        self.assertTrue(q.startswith("MERGE INTO `c`.`s`.`t__history` h"))
+        self.assertIn("(destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT <= 12)", q)
+        self.assertIn("(destination = 'p2.d.s2.t' AND value:source:lsn::BIGINT > 8 AND value:source:lsn::BIGINT <= 10)", q)
+        self.assertEqual(silver._at(to), ("lsn", '{"p1.d.s1": "12", "p2.d.s2": "10"}'))   # saved: one row
+
+    def test_a_replay_window_is_each_members_own(self):
+        from lfc_change_source.group_log import shifted
+        self.assertEqual(shifted({"a": Position("ts_ns", "100"), "b": None}, -10), {"a": Position("ts_ns", "90"), "b": None})
+
+    def test_a_group_counts_as_changed(self):   # no skip of a group yet (S7): its members' positions differ
+        t = replace(group(), only_changed=True)
+        session = types.SimpleNamespace(sql=lambda q: self.fail(f"no query for a group: {q}"))
+        self.assertEqual(silver.changed(session, {"t": t}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, kept={}),
+                         ["t"])
+        from lfc_change_source.cdc_log import CdcLog   # with a plain table: the group still counts
+        u = silver.Table(CdcLog("u", LOG, "u", "db.s.u", ["id"], {"id": "INT"}, seq="lsn"), "merge", only_changed=True)
+        seen = []
+        got = silver.changed(globals()["session"](seen, newest=[("db.s.u", 3)]), {"t": t, "u": u}, "`c`.`s`",
+                             Position("lsn", "12"), kept={"u": ("lsn", "5")})
+        self.assertEqual(got, ["t"])   # u: nothing past its kept 5
+
+    def test_no_checkpoint_of_a_group_yet(self):   # S6: a copy a member, member positions
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        with self.assertRaisesRegex(ValueError, "table group"):
+            silver.checkpoint(None, {"t": group()}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, "`c`.`s`")
+        prev = {"t": ({"silver": "merge"}, None, None)}
+
+        def sql(q):
+            rows = [] if q.startswith("SHOW TABLES") else self.fail(f"no query for a group's upkeep: {q}")
+            return types.SimpleNamespace(collect=lambda: rows)
+        with mock.patch.object(flowthrough, "load", lambda s, sch: prev):
+            got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", {"t": group().src}, None,
+                                     {"p1.d.s1": Position("lsn", "12")}, "`c`.`s`")
+        self.assertIn("table group", got["skipped"]["t"])
+        self.assertEqual(got["checkpoint"], {})
+
+
+class TableGroupShared(unittest.TestCase):
+    """A table group in the shared cell: one typed view a table group, one MERGE a round for every member."""
+
+    def test_one_view_a_table_group_with_its_source(self):
+        t = replace(group(), method="shared", group="0")
+        q = silver.shared_view_sql(t, "`c`.`s`", "`c`.`s`.`t`")
+        self.assertIn("CASE destination WHEN 'p1.d.s1.t' THEN 'p1.d.s1' WHEN 'p2.d.s2.t' THEN 'p2.d.s2' END AS `_source`",
+                      q)
+        self.assertIn("WHERE destination IN ('p1.d.s1.t', 'p2.d.s2.t')", q)
+        self.assertEqual(q.count("NOT EXISTS"), 2)   # each member's snapshot rows its own
+        self.assertNotIn("data:`_source`", q)
+
+    def test_a_round_is_one_merge_and_no_view(self):
+        seen = []
+        t = replace(group(), method="shared", group="0")
+        kept = silver.snapshot_text(t.snapshot_table)
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("_latest_merged_0", "lsn", '{"p1.d.s1": "9", "p2.d.s2": "8"}', None), ("t", "lsn", "", kept)]
+            elif q.startswith("SELECT count(*)"):
+                rows = [(0,)]
+            elif q.startswith("DESCRIBE"):
+                rows = [("destination",), ("k",), ("data",), ("deleted",)]
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "10")}
+        silver.apply_shared(types.SimpleNamespace(sql=sql), {"t": t}, "`c`.`s`", to, threads=1)
+        merges = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.`_latest_merged_0`")]
+        self.assertEqual(len(merges), 1)
+        self.assertIn("(destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT > 5 "
+                      "AND value:source:lsn::BIGINT <= 12)", merges[0])
+        self.assertFalse([q for q in seen if "CREATE OR REPLACE VIEW" in q])
+        save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
+        self.assertIn("""'{"p1.d.s1": "12", "p2.d.s2": "10"}'""", save)
+
+
 class SixCells(unittest.TestCase):
     def test_every_cell_reads_the_snapshot_and_the_changes(self):
         at = Position("gateway_cursor", "04")
@@ -596,7 +712,7 @@ class Round(unittest.TestCase):
                 if q.startswith("CREATE TABLE"):
                     self.made.add(name)
                 if "information_schema.columns" in q:   # aligned(): the snapshot schema's tables' columns at once
-                    return types.SimpleNamespace(collect=lambda: [("t", c) for c, _ in self.has])
+                    return types.SimpleNamespace(collect=lambda: [("snap", "t", c) for c, _ in self.has])
                 return types.SimpleNamespace(collect=lambda: self.has)
         pg = CdcLog("pg1", "`c`.s.cdc_log", "t", "pg1.s.t", ["id"], {"id": "INT", "v": "STRING"}, seq="lsn",
                     before=True)
@@ -715,13 +831,27 @@ class FewStatements(unittest.TestCase):
 
         def sql(q):
             seen.append(q)
-            rows = [("a", "id"), ("a", "v"), ("b", "id")] if "information_schema.columns" in q else []
+            rows = [("snap", "a", "id"), ("snap", "a", "v"), ("snap", "b", "id")] if "information_schema.columns" in q \
+                else []
             return types.SimpleNamespace(collect=lambda: rows)
         tables = {n: silver.Table(src(n), "merge", snapshot_table=f"`c`.`snap`.`{n}`") for n in ("a", "b", "c")}
         got = silver.aligned(types.SimpleNamespace(sql=sql), tables)
         self.assertEqual(len(seen), 1)
         self.assertEqual((got["a"].snapshot_columns, got["b"].snapshot_columns), (("id", "v"), ("id",)))
         self.assertEqual(got["c"].snapshot_columns, tables["c"].snapshot_columns)   # not there: as built
+
+    def test_a_table_groups_snapshots_one_query_for_every_member(self):   # each member its own snapshot schema
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            rows = [("snap1", "t", "id"), ("snap1", "t", "v"), ("snap2", "t", "id"), ("snap3", "t", "id")] \
+                if "information_schema.columns" in q else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        got = silver.aligned(types.SimpleNamespace(sql=sql), {"t": group()})
+        self.assertEqual(len(seen), 1)
+        self.assertIn("table_schema IN ('snap1', 'snap2')", seen[0])
+        self.assertEqual(got["t"].snapshot_columns, {"p1.d.s1": ("id", "v"), "p2.d.s2": ("id",)})   # snap3: no member
 
 
 if __name__ == "__main__":

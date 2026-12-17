@@ -83,6 +83,8 @@ the schema and the snapshot through a SQLSERVER connection (as sa), and its audi
 database joined after its fill and CDC; the changes made on the primary, Debezium (read committed, no
 applicationIntent: with it Debezium switches to snapshot isolation) and the UC connections on the readable secondary.
 --one-database: every source a schema of one database (the model's name), one Debezium Server reading them all.
+--silver-by group: one silver table and one history a table group in the run's own schema, every source a
+    member read from its own position (SILVER=merge); default source: a silver schema a source, n:1 views.
 --snap jdbc: Spark's jdbc read of each table through a TYPE JDBC connection, one job a source.
 
 Oracle (--snap remote_query or files, ROUNDS=3: LogMiner's online catalog doesn't follow a schema change): a user (schema) a
@@ -140,6 +142,7 @@ from lfc_change_source import comments, debezium, pipeline, tracing  # noqa: E40
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
+from lfc_change_source.group_log import GroupLog  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
@@ -1261,7 +1264,10 @@ def schema_tables(v: Vm) -> list:
 
 
 def silver_of(v: Vm, i: int, t: str | None = None) -> str:
-    """Source i's silver schema, quoted; with PIPES=K and SPLIT=1, table t's shard's (layout)."""
+    """Source i's silver schema, quoted; with PIPES=K and SPLIT=1, table t's shard's (layout); SILVER_BY=group: the
+    run's own schema, every source's (a table group's one silver table)."""
+    if v.s.silver_by == "group":
+        return destination.q(v.s.catalog, v.n.schema)   # both quoted, as silver splits it (v.T quotes the catalog)
     k = layout.silver_shards(v.s)
     return destination.q(v.s.catalog, v.n.silver_schema(i, None if k == 1 else layout.shard_of(t, k)))
 
@@ -1278,7 +1284,9 @@ def silver_parts(v: Vm) -> dict:
 
 def silver_schemas(v: Vm) -> list:
     """Every silver schema the run makes (unquoted): a source's, or each of its shards' (--cleanup: every shard
-    PIPES allows, as the tables aren't known)."""
+    PIPES allows, as the tables aren't known). SILVER_BY=group: none, silver is in the run's own schema."""
+    if v.s.silver_by == "group":
+        return []
     k = layout.silver_shards(v.s)
     if k == 1:
         return [v.n.silver_schema(i) for i in range(1, v.s.nsrc + 1)]
@@ -1467,9 +1475,10 @@ def dashboard_first(v: Vm, again: bool = False) -> None:
     if not v.s.dashboard:
         return
     had = v.n.schema in v.dashboards
-    try:
-        v.dashboards[v.n.schema] = dashboard.over(v.api, v.wh.id, v.s.catalog, v.n.schema, silver_schemas(v),
-                                                  v.log_table)
+    try:   # SILVER_BY=group: the silver state is in the run's schema itself, no views over the sources' to make
+        v.dashboards[v.n.schema] = (
+            dashboard.deploy(v.api, v.wh.id, v.s.catalog, v.n.schema, log=v.log_table) if v.s.silver_by == "group"
+            else dashboard.over(v.api, v.wh.id, v.s.catalog, v.n.schema, silver_schemas(v), v.log_table))
     except Exception as x:  # noqa: BLE001 -- said; the next call tries again
         v.log(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}")
         return
@@ -1593,6 +1602,50 @@ def source_columns(v: Vm, db) -> dict | None:
 SILVER_AT_ONCE = 8   # SILVER=merge: the sources' FlowThrough steps at once (each its own silver schema)
 
 
+def group_sources(v: Vm) -> dict:
+    """{table: its table group's change source} (SILVER_BY=group): every source's CdcLog of it (sources()), a member
+    each under its destination prefix (_source). MySQL's derived foreign key actions are refused: a group's changes
+    are the log's own."""
+    if getattr(v, "fk_mode", None) == "apply":
+        raise ValueError("SILVER_BY=group: MySQL's derived foreign key actions (fk_mode apply) need silver by source")
+    per = {db.i: sources(v, db.i) for db in v.dbs}
+    return {t: GroupLog.of({v.destp[db.i]: per[db.i][t] for db in v.dbs if t in per[db.i]}) for t in per[v.dbs[0].i]}
+
+
+def group_extra(v: Vm) -> dict:
+    """{table: {snapshot_table, position}} of a table group (SILVER_BY=group): each member's snapshot table and its
+    position, by _source (v.extra's, a source's)."""
+    out: dict = {}
+    for db in v.dbs:
+        for t, e in v.extra.get(db.i, {}).items():
+            x = out.setdefault(t, {"snapshot_table": {}, "position": {}})
+            x["snapshot_table"][v.destp[db.i]] = e.get("snapshot_table")
+            x["position"][v.destp[db.i]] = e.get("position")
+    return out
+
+
+def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
+    """SILVER_BY=group: one FlowThrough step for every source (lfc_log_silver flowthrough.step over table groups, in
+    the run's own schema): each table group's one silver table and history, every member from its own position up to
+    its newest event (tos: {source: position}); refresh: those tables built again from their snapshots and the log.
+    The step's result."""
+    srcs, extra = group_sources(v), group_extra(v)
+    to = {v.destp[db.i]: tos[db.i] for db in v.dbs}
+    routes = None if v.plan_now is None else routing.from_plan(v.plan_now.get("tables") or {},
+                                                               {t: x.fq for t, x in srcs.items()})
+    sch = silver_of(v, 0)
+    ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
+                           source_columns=source_columns(v, v.dbs[0]), routes=routes)
+    mine = [t for t in refresh or [] if t in srcs]
+    if mine:
+        prev = flowthrough.load(v.wh, sch)
+        silver.build(v.wh, {t: silver.Table(srcs[t], "merge", **flowthrough.snapshot_of(prev, t, extra))
+                            for t in mine}, sch, to)
+    for db in v.dbs:
+        v.last_to[db.i] = tos[db.i]
+    return ran
+
+
 @tracing.traced("silver")
 def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tuple[str, str]:
     """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
@@ -1608,6 +1661,8 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         todo = {}   # SILVER=pipeline: {(source, shard): (pipeline id, tables to fully refresh)}
         v.plan_now = decide(v)   # one routing round over every source: what this round carries out
         feed_moved(v, tos)
+        if v.s.silver_by == "group":   # one step: every source a member of each table group
+            group_round(v, tos, refresh)
 
         def one_source(db):   # a source's FlowThrough step (its shards' at once)
             every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
@@ -1641,7 +1696,9 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
             shards(v, part)
             v.last_to[db.i] = to
         at_once = min(SILVER_AT_ONCE, len(v.dbs)) if v.s.silver == "merge" else 1   # AUTO CDC: its deploy once
-        if at_once > 1:
+        if v.s.silver_by == "group":
+            pass
+        elif at_once > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(at_once) as ex:
                 futs = [ex.submit(tracing.child(one_source), db) for db in v.dbs]
@@ -1654,7 +1711,8 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
             st, err = silver_pipeline.run(v, todo, v.s.silver_wait)
             if st != "COMPLETED":
                 return st, err
-        union_views(v)
+        if v.s.silver_by != "group":   # by group: silver's tables are the run's n:1 tables, no views over sources
+            union_views(v)
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
@@ -2136,6 +2194,10 @@ def checkpoint(v: Vm) -> None:
         v.observe("checkpoint-5", "not taken: AUTO CDC tables keep their own state in their pipeline "
                                   "(lfc_log_silver checkpoints the tables it MERGEs)")
         return
+    if v.s.silver_by == "group":
+        v.observe("checkpoint-5", "not taken: a table group's checkpoint (each member's log trimmed to its own "
+                                  "position) isn't built yet (docs/design-n1-silver.md S6)")
+        return
     settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
     srcs1 = sources(v, 1)   # the tables flowthrough.checkpoint takes: a key, or keyed by the whole row; MERGEd
     keyed = [t for t in v.tables if (t in v.keyed or silver.keyed(srcs1[t]).keys) and not piped(v, t)]
@@ -2397,9 +2459,11 @@ def report(v: Vm) -> str:
                 f"by placement {os.path.basename(s.placement or '')}: AUTO CDC in a pipeline a schema for its pipeline "
                 f"groups ({' '.join(t for t in v.tables if piped(v, t)) or 'none'}), MERGE on the SQL warehouse for "
                 "the rest, own bronze cdc_log_<table> for its own groups" if s.silver == "composite" else
-                "MERGE on the SQL warehouse") + " (a schema a source"
-             + (f", split over {s.pipes} by crc32(name) % {s.pipes}, each its own step at once" if s.split else "")
-             + ", views with _source in the run's schema)" + (
+                "MERGE on the SQL warehouse")
+             + (" (--silver-by group: one table and history a table group, keyed by _source, in the run's schema)"
+                if s.silver_by == "group" else " (a schema a source"
+                + (f", split over {s.pipes} by crc32(name) % {s.pipes}, each its own step at once" if s.split else "")
+                + ", views with _source in the run's schema)") + (
                  "; none (--phase 1: bronze only)" if s.phase == 1 else
                  "; no changes (--rounds 0): every table at T, then a round with nothing new" if s.rounds == "0" else
                  "; rounds 1 and 2 (--phase 2: no gold)" if s.phase == 2 else
