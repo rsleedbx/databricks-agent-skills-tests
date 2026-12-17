@@ -119,3 +119,6 @@ zerobus_debezium.vm.same_all: every silver table against the source by checksum,
 zerobus_debezium.vm.offending: the rows a silver table differs from its source in, by checksum bisection | run, source [x] -> key rows
 zerobus_debezium.vm.dashboard_first: the run's one dashboard on its schema as soon as its first plan is there (the config pages), deployed again after the first silver round (its silver state's views) | run [x] -> dashboard
 zerobus_debezium.vm.chosen_cells: each table's silver cell where the run chose it (AUTO CDC, a placement's), none where the plan decides | run -> silver cell
+zerobus_debezium.vm.group_sources: each table's group change source over every source of the run (SILVER_BY=group) | run -> {table: group change source}
+zerobus_debezium.vm.group_extra: each table group's members' snapshot tables and positions, by _source | run -> {table: snapshot tables, member positions}
+zerobus_debezium.vm.group_round: one FlowThrough step for every source in the run's schema, each member from its own position up to its newest event | run, {source: position} [x] -> step result

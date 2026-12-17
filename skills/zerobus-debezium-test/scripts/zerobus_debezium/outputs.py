@@ -88,7 +88,7 @@ def record(v, cloud: str = "", region: str = "", today: str | None = None) -> di
             "config": {"source": s.engine, "source_version": getattr(v, "version", ""),
                        "host": "lima-podman" if s.lima else "vm-podman", "workspace": s.profile or "", "cloud": cloud,
                        "region": region, "compute": "serverless", "producer": producer(s), "bronze": s.bronze,
-                       "silver": s.silver, "model": s.app or s.model, "sf": str(s.sf), "empty": str(int(s.empty)),
+                       "silver": s.silver, "silver_by": s.silver_by, "model": s.app or s.model, "sf": str(s.sf), "empty": str(int(s.empty)),
                        "fks": s.fks, "rounds": s.rounds, "pipelines": str(s.pipes), "split_schemas": str(int(s.split)),
                        "sources": str(s.nsrc), "producers_per_source": str(s.dbz_shards), "harness": harness()},
             "metrics": {k: x for k, x in metrics.items() if x is not None}, "notes": claims(r)}

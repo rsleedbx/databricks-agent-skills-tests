@@ -126,6 +126,9 @@ class Settings:
     # run's --snap (qbc, jdbc); default routing's (1 GiB)
     small_max_bytes: int | None = None
     change_source_package: str | None = None
+    # silver by source (each source its own silver schema, the n:1 views over them) or by group (one silver table and
+    # one history a table group in the run's own schema, every source a member, each from its own position)
+    silver_by: str = "source"
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -242,6 +245,11 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
+    if s.silver_by not in ("source", "group"):
+        return "SILVER_BY: source or group"
+    if s.silver_by == "group" and (s.silver != "merge" or s.split or s.placement or s.observe):
+        return ("SILVER_BY=group: SILVER=merge, without SPLIT, PLACEMENT or OBSERVE (a table group's one silver table "
+                "is kept by the plan's cells) only so far")
     if s.ag and (s.engine != "sqlserver" or s.schema_via != "connection" or s.sink != "zerobus"):
         return ("AG: SQL Server with Debezium Server, its schema through the connection (the connection and Debezium "
                 "read the secondary) only")
