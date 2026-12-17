@@ -123,6 +123,26 @@ def latest(session, schema: str, source: str, run: int | None = None) -> tuple |
     return (json.loads(got[0]["schema_json"]), json.loads(got[0]["stats_json"])) if got else None
 
 
+def latest_each(session, schema: str, sources) -> dict:
+    """{source: (run, (schema, stats))}: each source's latest successful run and its documents, in one query, whatever
+    the number of sources; a source with none is left out. A schema document the same as an earlier source's (its md5)
+    is sent and parsed once: tenants' catalogs are mostly alike. The documents are read only, so they're shared."""
+    names = sorted(set(sources))
+    if not names:
+        return {}
+    q = (f"SELECT source, run, h, IF(ROW_NUMBER() OVER (PARTITION BY h ORDER BY source) = 1, schema_json, NULL) AS "
+         f"schema_json, stats_json FROM (SELECT source, run, schema_json, stats_json, md5(schema_json) AS h FROM "
+         f"{schema}.{RUNS} WHERE status = 'ok' AND source IN ({', '.join(_lit(s) for s in names)}) "
+         "QUALIFY ROW_NUMBER() OVER (PARTITION BY source ORDER BY run DESC) = 1)")
+    rows = sorted(_dicts(session.sql(q).collect()), key=lambda r: r["schema_json"] is None)   # each h's text first
+    docs, out = {}, {}
+    for r in rows:
+        if r["schema_json"] is not None:
+            docs[r["h"]] = json.loads(r["schema_json"])
+        out[r["source"]] = (int(r["run"]), (docs[r["h"]], json.loads(r["stats_json"])))
+    return out
+
+
 def record(session, schema: str, req: dict, docs: tuple | None, error: str | None = None) -> dict:
     """A run appended: its row in introspection_runs (with what changed since the source's previous run), its columns
     and its tables. Returns the run's row (without the documents)."""

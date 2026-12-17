@@ -80,6 +80,43 @@ def _dicts(rs) -> list:
     return [r.asDict() if hasattr(r, "asDict") else dict(r) for r in rs]
 
 
+STATEMENT_BYTES = 4_000_000   # a statement's VALUES at most this long: well under a SQL warehouse's 16 MiB
+
+
+def _inserts(head: str, vals: list, limit: int = STATEMENT_BYTES) -> list:
+    """`head` VALUES vals as few statements as fit `limit` bytes each (their rows grow with tables x sources)."""
+    out, part, size = [], [], 0
+    for v in vals:
+        if part and size + len(v) + 2 > limit:
+            out.append(head + ", ".join(part))
+            part, size = [], 0
+        part.append(v)
+        size += len(v) + 2
+    return out + ([head + ", ".join(part)] if part else [])
+
+
+def counts(session, sources: dict, docs: dict) -> tuple:
+    """({source.table: change events}, {source.table: its log}): one GROUP BY destination query a change log, whatever
+    the number of sources on it, each destination counted for the source whose prefix it starts with (any case: a
+    log can spell a table another way than the source's catalog, Oracle's upper case) under the introspected name,
+    which the groups key on. Every table in scope is there, 0 when its log has no event for it."""
+    got, logs, names, by_len = {}, {}, {}, {}
+    for src, s in sources.items():
+        for t in docs[src][0].get("tables") or []:
+            got[f"{src}.{t['name']}"], logs[f"{src}.{t['name']}"] = 0, s["log"]
+            names.setdefault(src, {})[t["name"].lower()] = t["name"]
+        by_len.setdefault(s["log"], {}).setdefault(len(s["prefix"]), {}).setdefault(s["prefix"].lower(), []).append(src)
+    for log, lens in by_len.items():
+        for r in _dicts(session.sql(f"SELECT destination, count(*) AS n FROM {log} GROUP BY destination").collect()):
+            d = r["destination"]
+            for n, pre in lens.items():
+                for src in pre.get(d[:n].lower(), ()):
+                    tbl = d[n:]
+                    k = f"{src}.{names.get(src, {}).get(tbl.lower(), tbl)}"
+                    got[k] = got.get(k, 0) + int(r["n"])
+    return got, logs
+
+
 def plan_check(plan: dict, tables, policy: dict | None = None) -> tuple:
     """A routing round's plan checked before anything is built on it: (its summary: how many tables planned for how
     many in scope, by snapshot method and by cell; the problems, [] when none). A problem: a table planned that isn't
@@ -147,37 +184,23 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
     """Round n (routing_iteration's latest when None) for {source: {"log": quoted log, "prefix": its destinations'
     prefix (pg1.tpch1.), "tables": the tables in scope (optional; default every table its introspection found)}}:
     returns the plan (with "groups" and "introspection_runs"). policy: routing.Policy fields for this round
-    (snapshot_small_bytes, ...), under the decisions'."""
+    (snapshot_small_bytes, ...), under the decisions'. Its reads are the same few queries at any number of sources
+    (history.latest_each, counts); its rows go in statements by size (docs/design-n1-silver.md S8)."""
     from lfc_source_catalog import history
     now = now or time.time()
     if n is None:
         n = tables.latest_round(_dicts(session.sql(f"SELECT n FROM {schema}.routing_iteration").collect()))
-    docs, runs = {}, {}
-    for src, spec in sources.items():
-        got = _dicts(session.sql(f"SELECT run FROM {schema}.{history.RUNS} WHERE source = {_lit(src)} AND status = 'ok' "
-                                 "ORDER BY run DESC LIMIT 1").collect())
-        if not got:
-            raise ValueError(f"{src}: no introspection run yet")
-        runs[src] = int(got[0]["run"])
-        docs[src] = in_scope(history.latest(session, schema, src, runs[src]), spec.get("tables"))
+    latest = history.latest_each(session, schema, sources)   # one query for every source
+    missing = [s for s in sources if s not in latest]
+    if missing:
+        raise ValueError(f"{', '.join(missing[:5])}: no introspection run yet")
+    runs = {src: latest[src][0] for src in sources}
+    docs = {src: in_scope(latest[src][1], spec.get("tables")) for src, spec in sources.items()}
     # what each log showed: events a table now, against the last round's counts
     prev_rows = _dicts(session.sql(f"SELECT o.source, o.tbl, o.events, o.at FROM {schema}.{OBSERVED} o WHERE o.round = "
                                    f"(SELECT max(round) FROM {schema}.{OBSERVED} WHERE round < {int(n)})").collect())
     prev = {f"{r['source']}.{r['tbl']}": ({}, int(r["events"]), float(r["at"])) for r in prev_rows}
-    got, logs = {}, {}
-    for src, s in sources.items():
-        # case-insensitive: a log's destinations can spell a table another way than the source's catalog (Oracle's
-        # are upper case); each count goes under the introspected name, which the groups key on
-        rows = _dicts(session.sql(f"SELECT destination, count(*) AS n FROM {s['log']} WHERE lower(destination) LIKE "
-                                  f"{_lit(s['prefix'].lower() + '%')} GROUP BY destination").collect())
-        names = {}
-        for t in docs[src][0].get("tables") or []:
-            got[f"{src}.{t['name']}"], logs[f"{src}.{t['name']}"] = 0, s["log"]
-            names[t["name"].lower()] = t["name"]
-        for r in rows:
-            tbl = r["destination"][len(s["prefix"]):]
-            k = f"{src}.{names.get(tbl.lower(), tbl)}"
-            got[k] = got.get(k, 0) + int(r["n"])
+    got, logs = counts(session, sources, docs)   # one query a change log
     obs = observed(prev, got, now, logs, round_=n)
     decisions = tables.decisions(_dicts(session.sql(f"SELECT * FROM {schema}.routing_decisions").collect()))
     if policy:
@@ -188,20 +211,20 @@ def run_round(session, schema: str, sources: dict, n: int | None = None, now: fl
     session.sql(f"DELETE FROM {schema}.{OBSERVED} WHERE round = {int(n)}").collect()   # a round run again counts again
     vals = [f"({int(n)}, {_lit(k.split('.', 1)[0])}, {_lit(k.split('.', 1)[1])}, {_lit(logs.get(k))}, {e}, {now:.3f})"
             for k, e in got.items()]
-    for i in range(0, len(vals), 500):
-        session.sql(f"INSERT INTO {schema}.{OBSERVED} VALUES " + ", ".join(vals[i:i + 500])).collect()
+    for q in _inserts(f"INSERT INTO {schema}.{OBSERVED} VALUES ", vals):
+        session.sql(q).collect()
     # every planned table a row in routing_decisions (all NULL: the plan's), so a person or Genie updates its row
     have = {r["tbl"] for r in _dicts(session.sql(f"SELECT tbl FROM {schema}.routing_decisions").collect())}
     new = [t for t in sorted(plan["tables"]) if t not in have]
-    if new:
-        session.sql(f"INSERT INTO {schema}.routing_decisions (tbl) VALUES " + ", ".join(f"({_lit(t)})" for t in new)).collect()
+    for q in _inserts(f"INSERT INTO {schema}.routing_decisions (tbl) VALUES ", [f"({_lit(t)})" for t in new]):
+        session.sql(q).collect()
     rows = tables.plan_rows(plan, round_=n)
     tables.migrate(session, schema)   # a routing_plan from before a column was added
     session.sql(f"DELETE FROM {schema}.routing_plan WHERE round = {int(n)}").collect()
     cols = tables.PLAN_COLUMNS
-    for i in range(0, len(rows), 200):
-        session.sql(f"INSERT INTO {schema}.routing_plan ({', '.join('`' + c + '`' for c in cols)}) VALUES " + ", ".join(
-            "(" + ", ".join(_sql(r[c]) for c in cols) + ")" for r in rows[i:i + 200])).collect()
+    for q in _inserts(f"INSERT INTO {schema}.routing_plan ({', '.join('`' + c + '`' for c in cols)}) VALUES ",
+                      ["(" + ", ".join(_sql(r[c]) for c in cols) + ")" for r in rows]):
+        session.sql(q).collect()
     return plan
 
 

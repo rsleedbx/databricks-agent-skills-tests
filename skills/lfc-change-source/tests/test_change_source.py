@@ -120,6 +120,9 @@ class CdcLog(unittest.TestCase):
         self.assertEqual(src.watermark(rows(42)), Position("lsn", "42"))
 
 
+SEQ = "value:source:lsn::BIGINT"
+
+
 class GroupLog(unittest.TestCase):
     """A table group's change source: every member in one scan, each from its own position, with _source."""
     LOG = "`c`.`s`.`cdc_log`"
@@ -138,12 +141,29 @@ class GroupLog(unittest.TestCase):
         q = g.changes_sql({"p1.d.s1": Position("lsn", "5"), "p2.d.s2": None},
                           {"p1.d.s1": Position("lsn", "9"), "p2.d.s2": Position("lsn", "7")})
         self.assertEqual(q.count(f"FROM {self.LOG}"), 1)
-        self.assertIn("((destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 5 AND value:source:lsn::BIGINT <= 9)"
-                      " OR (destination = 'p2.d.s2.t' AND value:source:lsn::BIGINT <= 7)) AND operation <> 'resolved'", q)
-        self.assertIn("CASE destination WHEN 'p1.d.s1.t' THEN 'p1.d.s1' WHEN 'p2.d.s2.t' THEN 'p2.d.s2' END AS "
-                      "`_source`", q)
+        lo, hi = ("try_element_at(map('p1.d.s1.t', 5, 'p2.d.s2.t', NULL), destination)",
+                  "try_element_at(map('p1.d.s1.t', 9, 'p2.d.s2.t', 7), destination)")
+        self.assertIn(f"destination IN ('p1.d.s1.t', 'p2.d.s2.t') AND ({lo} IS NULL OR {SEQ} > {lo}) AND "
+                      f"({hi} IS NULL OR {SEQ} <= {hi}) AND operation <> 'resolved'", q)   # p2 from the start
+        self.assertIn("substring(destination, 1, length(destination) - 2) AS `_source`", q)
         one = g.changes_sql(Position("lsn", "3"), None)   # one position: every member at it
-        self.assertEqual(one.count("> 3"), 2)
+        self.assertIn(f"destination IN ('p1.d.s1.t', 'p2.d.s2.t') AND {SEQ} > 3 AND operation", one)
+
+    def test_its_sql_grows_by_a_name_a_member_not_a_clause(self):
+        from lfc_change_source.cdc_log import CdcLog as Log
+        from lfc_change_source.group_log import GroupLog as G
+
+        def sql(k):
+            g = G.of({f"p{i}.d.s": Log(f"p{i}.d.s", self.LOG, "t", f"p{i}.d.s.t", ["id"], {"id": "INT"}, seq="lsn")
+                      for i in range(k)})
+            at = {s: Position("lsn", str(i)) for i, s in enumerate(g.members)}
+            return g.changes_sql(at, at)
+        self.assertEqual(sql(200).count(SEQ), sql(2).count(SEQ))   # the position's expression: as often for 200
+        self.assertNotIn(" OR ", sql(200).replace(" IS NULL OR ", ""))
+        odd = G.of({"a": Log("a", self.LOG, "t", "a.t", ["id"], {"id": "INT"}, seq="lsn"),
+                    "b": Log("b", self.LOG, "t", "other.b.t", ["id"], {"id": "INT"}, seq="lsn")})
+        self.assertIn("CASE destination WHEN 'a.t' THEN 'a' WHEN 'other.b.t' THEN 'b' END AS `_source`",
+                      odd.changes_sql(None, None))   # a destination not <_source>.<table>: named one by one
 
     def test_a_key_is_one_a_member(self):   # each member's last change of a key: partitioned by _source too
         from lfc_change_source.contract import last_change_sql
@@ -154,7 +174,8 @@ class GroupLog(unittest.TestCase):
         from lfc_change_source.group_log import kind_of, position_from, position_text
         g = self.group()
         at = {"p1.d.s1": Position("lsn", "5"), "p2.d.s2": None}
-        self.assertEqual(g.position_sql(at), "CASE `_source` WHEN 'p1.d.s1' THEN 5 WHEN 'p2.d.s2' THEN -1 END")
+        self.assertEqual(g.position_sql(at), "try_element_at(map('p1.d.s1', 5, 'p2.d.s2', -1), `_source`)")
+        self.assertEqual(g.position_sql({"p1.d.s1": None, "p2.d.s2": None}), "-1")   # none yet: before every change
         self.assertEqual(position_text(at), '{"p1.d.s1": "5", "p2.d.s2": null}')
         self.assertEqual(position_from("lsn", position_text(at)), at)
         self.assertEqual(position_from("lsn", "7"), Position("lsn", "7"))   # a table kept before groups

@@ -132,10 +132,36 @@ class GroupLog(CdcLog):
                    cast=one.cast, replays_ns=one.replays_ns, before=one.before,
                    members={s: m.destination for s, m in members.items()}, parts=dict(members), **merged)
 
+    def _cut(self) -> int | None:
+        """How many characters end every member's destination after its _source ('.' and the table as the log
+        spells it), when it's the same for all: _source is then the destination's text before them, one expression
+        for any number of members. None: a member named otherwise."""
+        ends = {len(d) - len(s) for s, d in self.members.items() if d.startswith(s + ".")}
+        return ends.pop() if len(ends) == 1 and all(d.startswith(s + ".") for s, d in self.members.items()) else None
+
+    def _by_member(self, p, key: str = "destination", none: str = "NULL") -> str | None:
+        """Member positions as one constant map, looked up by `key` (destination, or _source with key=_source):
+        `try_element_at(map(...), key)` (NULL, not an error, for an event of another destination before the IN list
+        drops it). A planner folds a constant map once, where an OR or CASE a member is planned member by member
+        (docs/design-n1-silver.md S9: 42 s to plan a history MERGE of 1,818 members, 3 s this way). A member with no
+        position maps to `none`; None when no member has one. One Position for every member: its literal."""
+        if not isinstance(p, dict):
+            return self._lit(p)
+        lits = {s: self._lit(member_at(p, s)) for s in self.members}
+        if all(v is None for v in lits.values()):
+            return None
+        names = self.members if key == "destination" else {s: s for s in self.members}
+        kv = ", ".join(f"'{names[s]}', {v if v is not None else none}" for s, v in lits.items())
+        return f"try_element_at(map({kv}), {key})"
+
     def column_exprs(self) -> list[str]:
         """_source from each event's destination, then each column as a CdcLog types it."""
-        case = " ".join(f"WHEN '{d}' THEN '{s}'" for s, d in self.members.items())
-        out = [f"CASE destination {case} END AS {quote(SOURCE)}"]
+        n = self._cut()
+        if n is not None:
+            out = [f"substring(destination, 1, length(destination) - {n}) AS {quote(SOURCE)}"]
+        else:
+            case = " ".join(f"WHEN '{d}' THEN '{s}'" for s, d in self.members.items())
+            out = [f"CASE destination {case} END AS {quote(SOURCE)}"]
         own = [c for c in self.columns if c != SOURCE]
         keys = [k for k in self.keys if k != SOURCE]
         from .cdc_log import column_sql
@@ -162,23 +188,24 @@ class GroupLog(CdcLog):
 
     def _where(self, after, to) -> str:
         """Each member's events after its own `after` up to its own `to` (member positions, or one Position for
-        every member; None: from the start, to the latest)."""
+        every member; None: from the start, to the latest): the members' destinations (an IN list: the log's files
+        skipped by destination), each event's bounds looked up by its destination (_by_member)."""
         seq = SEQUENCES[self.seq]
-        parts = []
-        for s, d in self.members.items():
-            lo, hi = self._lit(member_at(after, s)), self._lit(member_at(to, s))
-            parts.append(" AND ".join([f"destination = '{d}'"] + ([f"{seq} > {lo}"] if lo is not None else [])
-                                      + ([f"{seq} <= {hi}"] if hi is not None else [])))
-        return f"({' OR '.join(f'({x})' for x in parts)}) AND {EVENT}"
+        dests = ", ".join(f"'{d}'" for d in self.members.values())
+        out = [f"destination IN ({dests})"]
+        for b, op in ((self._by_member(after), ">"), (self._by_member(to), "<=")):
+            if b is not None:   # a member with none: no bound
+                out.append(f"{seq} {op} {b}" if not isinstance(after if op == ">" else to, dict)
+                           else f"({b} IS NULL OR {seq} {op} {b})")
+        return " AND ".join(out) + f" AND {EVENT}"
 
     def position_sql(self, p) -> str | None:
-        """A position as SQL over a row with _source: a Position's literal, or member positions as a CASE on _source
-        (a member with none: before every change)."""
+        """A position as SQL over a row with _source: a Position's literal, or member positions looked up by _source
+        (_by_member; a member with none: before every change)."""
         if not isinstance(p, dict):
             return self._lit(p)
         none = "''" if self.seq in TEXT else "-1"
-        whens = " ".join(f"WHEN '{s}' THEN {self._lit(member_at(p, s)) or none}" for s in self.members)
-        return f"CASE {quote(SOURCE)} {whens} END"
+        return self._by_member(p, quote(SOURCE), none) or none
 
     def drift_sql(self, after, to) -> str:
         """CdcLog.drift_sql over every member in one scan, each event checked against its own member's columns and

@@ -76,7 +76,7 @@ class TableGroup(unittest.TestCase):
         from lfc_log_silver import history
         q = history.build_sql(group(), "`c`.`s`.`t__history`", {"p1.d.s1": Position("lsn", "9"),
                                                                 "p2.d.s2": Position("lsn", "8")})
-        self.assertIn("named_struct('v', CASE `_source` WHEN 'p1.d.s1' THEN 5 WHEN 'p2.d.s2' THEN 4 END, 'o', 0)", q)
+        self.assertIn("named_struct('v', try_element_at(map('p1.d.s1', 5, 'p2.d.s2', 4), `_source`), 'o', 0)", q)
         self.assertIn("PARTITION BY `_source`, `id`", q)   # a key's versions are its member's
 
     def test_one_history_merge_a_round_from_member_positions(self):
@@ -87,8 +87,9 @@ class TableGroup(unittest.TestCase):
         self.assertEqual(list(stmts), ["t__history"])
         q = stmts["t__history"]
         self.assertTrue(q.startswith("MERGE INTO `c`.`s`.`t__history` h"))
-        self.assertIn("(destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT <= 12)", q)
-        self.assertIn("(destination = 'p2.d.s2.t' AND value:source:lsn::BIGINT > 8 AND value:source:lsn::BIGINT <= 10)", q)
+        self.assertIn("value:source:lsn::BIGINT > try_element_at(map('p1.d.s1.t', 9, 'p2.d.s2.t', 8), destination)", q)
+        self.assertIn("value:source:lsn::BIGINT <= try_element_at(map('p1.d.s1.t', 12, 'p2.d.s2.t', 10), destination)",
+                      q)
         self.assertEqual(silver._at(to), ("lsn", '{"p1.d.s1": "12", "p2.d.s2": "10"}'))   # saved: one row
 
     def test_a_replay_window_is_each_members_own(self):
@@ -157,11 +158,55 @@ class TableGroupShared(unittest.TestCase):
         silver.apply_shared(types.SimpleNamespace(sql=sql), {"t": t}, "`c`.`s`", to, threads=1)
         merges = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.`_latest_merged_0`")]
         self.assertEqual(len(merges), 1)
-        self.assertIn("(destination = 'p1.d.s1.t' AND value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT > 5 "
-                      "AND value:source:lsn::BIGINT <= 12)", merges[0])
+        m = "substring_index(destination, '.', 3)"   # the member: p1.d.s1 of p1.d.s1.t
+        lo, hi = f"try_element_at(map('p1.d.s1', 9, 'p2.d.s2', 8), {m})", f"try_element_at(map('p1.d.s1', 12, 'p2.d.s2', 10), {m})"
+        self.assertIn(f"WHERE {m} IN ('p1.d.s1', 'p2.d.s2') AND substring_index(destination, '.', -1) IN ('t') AND "
+                      "destination BETWEEN 'p1.d.s1.t' AND 'p2.d.s2.t' AND "
+                      f"({lo} IS NULL OR value:source:lsn::BIGINT > {lo}) AND "
+                      f"({hi} IS NULL OR value:source:lsn::BIGINT <= {hi})", merges[0])   # the snapshots (5, 4): behind
         self.assertFalse([q for q in seen if "CREATE OR REPLACE VIEW" in q])
         save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
         self.assertIn("""'{"p1.d.s1": "12", "p2.d.s2": "10"}'""", save)
+
+
+class SharedGroupRead(unittest.TestCase):
+    """shared_changes_sql over table groups: SQL by member, not by destination."""
+    SEQ = "value:source:lsn::BIGINT"
+
+    def groups(self, members=("p1.d.s1", "p2.d.s2"), tables=("t", "u"), dest=lambda m, t: f"{m}.{t}"):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.group_log import GroupLog
+        return [GroupLog.of({m: CdcLog(m, LOG, t, dest(m, t), ["id"], {"id": "INT"}, seq="lsn") for m in members})
+                for t in tables]
+
+    def test_a_snapshot_ahead_of_its_member_keeps_its_floor(self):
+        after = {"p1.d.s1": Position("lsn", "9"), "p2.d.s2": None}
+        floors = {"p1.d.s1.t": Position("lsn", "5"), "p2.d.s2.u": Position("lsn", "7")}   # p1's behind, p2's ahead
+        q = silver.shared_changes_sql(self.groups(), after, {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": None}, floors)
+        self.assertIn("greatest(try_element_at(map('p1.d.s1', 9, 'p2.d.s2', NULL), substring_index(destination, '.', 3)),"
+                      " try_element_at(map('p2.d.s2.u', 7), destination))", q)
+        self.assertNotIn("'p1.d.s1.t', 5", q)
+
+    def test_sql_grows_with_members_not_tables_times_members(self):
+        def size(k):
+            ms = tuple(f"p{i}.d.s" for i in range(k))
+            at = {m: Position("lsn", str(i)) for i, m in enumerate(ms)}
+            return len(silver.shared_changes_sql(self.groups(ms, tuple(f"t{j}" for j in range(30))), at, at))
+        self.assertLess(size(40) - size(20), 20 * 120)   # about a name and two positions a member added
+
+    def test_a_member_lacking_a_table_names_every_destination(self):
+        gs = self.groups()[:1] + self.groups(("p1.d.s1",), ("u",))   # p2 has no u here
+        at = {"p1.d.s1": Position("lsn", "1"), "p2.d.s2": Position("lsn", "2")}
+        q = silver.shared_changes_sql(gs, at, at)
+        self.assertIn("WHERE destination IN ('p1.d.s1.t', 'p2.d.s2.t', 'p1.d.s1.u')", q)   # not p2.d.s2.u
+        self.assertIn("substring_index(destination, '.', 3)", q)
+
+    def test_destinations_named_otherwise_map_by_destination(self):
+        gs = self.groups(dest=lambda m, t: f"x.{m}.{t}")
+        at = {"p1.d.s1": Position("lsn", "1"), "p2.d.s2": Position("lsn", "2")}
+        q = silver.shared_changes_sql(gs, at, at, {"x.p2.d.s2.u": Position("lsn", "5")})
+        self.assertIn("try_element_at(map('x.p1.d.s1.t', 1, 'x.p2.d.s2.t', 2, 'x.p1.d.s1.u', 1, 'x.p2.d.s2.u', 5), "
+                      "destination)", q)   # each destination's later of its member's and its floor
 
 
 class SixCells(unittest.TestCase):

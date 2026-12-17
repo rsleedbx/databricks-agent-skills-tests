@@ -590,9 +590,8 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
     group's size isn't bound by its SQL. floors: {destination: its snapshot's position}: a member's events at or
     before it are left out (its snapshot holds them; a log can hold older history with gaps, e.g. events of an earlier
     gateway whose later deletes never landed), as merge does."""
-    from lfc_change_source.cdc_log import EVENT, SEQUENCES, CdcLog
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES
     from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT
-    from lfc_change_source.group_log import member_at
     one = members[0]
     bad = [m.table for m in members if m.fq != one.fq or m.seq != one.seq or m.row_sql() != one.row_sql()
            or not m.keys]
@@ -602,17 +601,10 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
     seq = SEQUENCES[one.seq]
     dests = [x for m in members for x in _member_dests(m)]
     if isinstance(after, dict) or isinstance(to, dict):   # table groups: each member from its own range and floor
-        fl = floors or {}
-        parts = []
-        for d, sname in dests:
-            lo, hi, f = (CdcLog._kind(one, member_at(after, sname)), CdcLog._kind(one, member_at(to, sname)),
-                         CdcLog._kind(one, fl.get(d)))
-            parts.append(" AND ".join([f"destination = {_lit(d)}"] + [f"{seq} > {v}" for v in (lo, f) if v is not None]
-                                      + ([f"{seq} <= {hi}"] if hi is not None else [])))
         return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
                 f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
                 f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
-                f"FROM {one.fq} WHERE ({' OR '.join(f'({x})' for x in parts)}) AND {EVENT}")
+                f"FROM {one.fq} WHERE {_group_where(one, dests, after, to, floors or {})} AND {EVENT}")
     lo, hi = one.position_sql(after), one.position_sql(to)
     where = [f"destination IN ({', '.join(_lit(d) for d, _ in dests)})", EVENT] + \
         ([f"{seq} > {lo}"] if lo is not None else []) + ([f"{seq} <= {hi}"] if hi is not None else [])
@@ -627,6 +619,59 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
             f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
             f"FROM {one.fq} WHERE {' AND '.join(where)}")
 
+
+
+def _group_where(one, dests: list, after, to, floors: dict) -> str:
+    """shared_changes_sql's condition for table groups: each destination's events after its member's position and its
+    own snapshot's (floors), up to its member's `to`, in SQL that grows with the members, not tables x members
+    (docs/design-n1-silver.md S9: 33 tables x 200 members took 117 s to plan as a clause a destination, 0.8 s so).
+    With every destination <member>.<table> and the members alike in their dots: the member is the destination's
+    first parts, the bounds maps by member, a floor only where it's still ahead of its member's position, and the
+    destinations named as members x tables when that's all of them. Else the bounds are maps by destination."""
+    from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog
+    from lfc_change_source.group_log import member_at
+    seq, lit = SEQUENCES[one.seq], (lambda p: CdcLog._kind(one, p))
+
+    def later(a, b):   # positions of one kind: text compared as text
+        return (a.value > b.value) if one.seq in TEXT else int(a.value) > int(b.value)
+
+    def lookup(kv: dict, key: str) -> str | None:
+        if all(v is None for v in kv.values()):
+            return None
+        return "try_element_at(map(" + ", ".join(f"{_lit(k)}, {v if v is not None else 'NULL'}" for k, v in
+                                                 kv.items()) + f"), {key})"
+
+    def bound(x, op):
+        return f"({x} IS NULL OR {seq} {op} {x})" if x is not None else None
+
+    names = list(dict.fromkeys(s for _, s in dests))
+    dots = {s.count(".") for s in names}
+    cut = len(dots) == 1 and all(s is not None and d.startswith(s + ".") and "." not in d[len(s) + 1:] for d, s in dests)
+    if not cut:
+        lo = lookup({d: lit(_latest(member_at(after, s), floors.get(d), later)) for d, s in dests}, "destination")
+        hi = lookup({d: lit(member_at(to, s)) for d, s in dests}, "destination")
+        return " AND ".join([f"destination IN ({', '.join(_lit(d) for d, _ in dests)})"]
+                            + [b for b in (bound(lo, ">"), bound(hi, "<=")) if b])
+    member = f"substring_index(destination, '.', {dots.pop() + 1})"
+    lo = lookup({s: lit(member_at(after, s)) for s in names}, member)
+    ahead = {d: lit(floors[d]) for d, s in dests if floors.get(d) is not None
+             and (member_at(after, s) is None or later(floors[d], member_at(after, s)))}
+    if ahead:   # a member's snapshot past its position (its first rounds): its own floor
+        lo = f"greatest({lo or 'NULL'}, {lookup(ahead, 'destination')})"
+    hi = lookup({s: lit(member_at(to, s)) for s in names}, member)
+    tables = list(dict.fromkeys(d[len(s) + 1:] for d, s in dests))
+    if {(s, d[len(s) + 1:]) for d, s in dests} == {(s, t) for s in names for t in tables}:
+        where = [f"{member} IN ({', '.join(_lit(s) for s in names)})",
+                 f"substring_index(destination, '.', -1) IN ({', '.join(_lit(t) for t in tables)})",
+                 f"destination BETWEEN {_lit(min(d for d, _ in dests))} AND {_lit(max(d for d, _ in dests))}"]
+    else:   # a member lacks a table, or has one only in another group: every destination named
+        where = [f"destination IN ({', '.join(_lit(d) for d, _ in dests)})"]
+    return " AND ".join(where + [b for b in (bound(lo, ">"), bound(hi, "<=")) if b])
+
+
+def _latest(a, b, later):
+    """The later of two positions (None: none)."""
+    return b if a is None or (b is not None and later(b, a)) else a
 
 
 def missing_keys(session, members: list) -> int:
