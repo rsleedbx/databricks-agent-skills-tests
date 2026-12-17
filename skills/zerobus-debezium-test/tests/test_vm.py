@@ -1486,6 +1486,34 @@ class SilverByGroup(unittest.TestCase):
                                                             "--silver-by", "group", *extra)), extra)
         self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver-by", "x")))
 
+    def test_group_by_default_where_it_covers_the_run(self):
+        merge2 = ("--silver", "merge", "--nsrc", "2")
+        self.assertTrue(settings.by_group(parse("--engine", "sqlserver", *merge2)))   # ROUNDS=3
+        self.assertTrue(settings.by_group(parse("--engine", "postgres", *merge2, "--rounds", "3")))
+        for e, more in (("sqlserver", ("--nsrc", "1")), ("sqlserver", ("--silver", "pipeline")),
+                        ("sqlserver", ("--observe", "1")), ("postgres", ()),   # ROUNDS=5: schema change, checkpoint
+                        ("sqlserver", ("--pipes", "2", "--split"))):
+            self.assertFalse(settings.by_group(parse("--engine", e, *merge2, *more)), (e, more))
+        self.assertEqual(settings.check(parse("--engine", "sqlserver", *merge2)), "")   # not given: settled later
+
+    def test_the_tables_settle_the_default(self):
+        from unittest import mock
+        v, srcs = self.fake()
+        v.s, v.observe, v.r = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2"), mock.Mock(), mock.Mock()
+        with mock.patch.object(vm, "sources", lambda v, i: srcs[i]):
+            vm.settle_silver_by(v)
+        self.assertEqual((v.s.silver_by, v.r.s), ("group", v.s))
+        v.s = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2")
+        keyless = {i: {"t": vm.CdcLog(v.destp[i], "l", "t", f"{v.destp[i]}.t", [], {"id": "INT"}, seq="lsn")}
+                   for i in (1, 2)}
+        with mock.patch.object(vm, "sources", lambda v, i: keyless[i]):
+            vm.settle_silver_by(v)
+        self.assertEqual(v.s.silver_by, "source")   # a keyless table makes no group
+        self.assertIn("keyless", v.observe.call_args[0][1])
+        v.s = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2", "--silver-by", "group")
+        vm.settle_silver_by(v)   # given: kept
+        self.assertEqual(v.s.silver_by, "group")
+
     def fake(self):
         from types import SimpleNamespace
         from lfc_change_source.cdc_log import CdcLog

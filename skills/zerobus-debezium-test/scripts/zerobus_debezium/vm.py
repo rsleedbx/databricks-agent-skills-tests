@@ -84,7 +84,9 @@ database joined after its fill and CDC; the changes made on the primary, Debeziu
 applicationIntent: with it Debezium switches to snapshot isolation) and the UC connections on the readable secondary.
 --one-database: every source a schema of one database (the model's name), one Debezium Server reading them all.
 --silver-by group: one silver table and one history a table group in the run's own schema, every source a
-    member read from its own position (SILVER=merge); default source: a silver schema a source, n:1 views.
+    member read from its own position (SILVER=merge); source: a silver schema a source, n:1 views. Default group
+    where it's tested to cover the whole run (settings.by_group: several sources, SILVER=merge, ROUNDS 0 or 3; and
+    every table a group: keyed, its members alike, no derived foreign key actions), else source.
 --snap jdbc: Spark's jdbc read of each table through a TYPE JDBC connection, one job a source.
 
 Oracle (--snap remote_query or files, ROUNDS=3: LogMiner's online catalog doesn't follow a schema change): a user (schema) a
@@ -1612,6 +1614,23 @@ def group_sources(v: Vm) -> dict:
     return {t: GroupLog.of({v.destp[db.i]: per[db.i][t] for db in v.dbs if t in per[db.i]}) for t in per[v.dbs[0].i]}
 
 
+def settle_silver_by(v: Vm) -> None:
+    """--silver-by not given: group where settings.by_group holds and every table makes a group (group_sources: a
+    keyless table, members unalike or MySQL's derived foreign key actions don't), else source; said once."""
+    if v.s.silver_by:
+        return
+    why = "" if settings.by_group(v.s) else "the run's settings (settings.by_group)"
+    if not why:
+        try:
+            group_sources(v)
+        except ValueError as x:
+            why = str(x)[:200]
+    import dataclasses
+    v.s = dataclasses.replace(v.s, silver_by="source" if why else "group")
+    v.r.s = v.s
+    v.observe("silver-by", f"{v.s.silver_by}" + (f": by source for {why}" if why else ": every table a table group"))
+
+
 def group_extra(v: Vm) -> dict:
     """{table: {snapshot_table, position}} of a table group (SILVER_BY=group): each member's snapshot table and its
     position, by _source (v.extra's, a source's)."""
@@ -1653,6 +1672,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     then the run's views, and gold's refresh started in the background (with_gold; gold() checks it later):
     (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
     settle(v)
+    settle_silver_by(v)
     t0 = time.time()
     v.observed, v.left_out = set(), set()   # --observe: the tables observed this round, the keyless ones left out
     try:

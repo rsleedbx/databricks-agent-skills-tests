@@ -18,7 +18,7 @@
 RESULTS (default ~/.lfc-test/results/fanin): <source>-skill.md/.log/.json, <source>-rounds.jsonl, <source>-times.json;
 fanin_page.py writes the docs page from them. VM_USER (azureuser) and SSH_KEY: the VM's login, as for the skill.
 ARCHIVE: where the bundle installs lfc-change-source and lfc-fanin from (default: this repo's main). NSRC: source
-databases feeding the one log (default 1; more: each in its own silver schema, then the fan-in's n:1 views). Every process it
+databases feeding the one log (default 1; more: the skill's and the fan-in's silver by table group where by_group allows, else by source). Every process it
 starts gets no standard input, and arguments go as lists: nothing waits on a terminal or splits on a comma.
 """
 from __future__ import annotations

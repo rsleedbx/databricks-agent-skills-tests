@@ -127,8 +127,9 @@ class Settings:
     small_max_bytes: int | None = None
     change_source_package: str | None = None
     # silver by source (each source its own silver schema, the n:1 views over them) or by group (one silver table and
-    # one history a table group in the run's own schema, every source a member, each from its own position)
-    silver_by: str = "source"
+    # one history a table group in the run's own schema, every source a member, each from its own position); not
+    # given: settled at the first silver round (vm.settle_silver_by: by_group, and every table makes a group)
+    silver_by: str = ""
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -176,6 +177,15 @@ def parse(argv: list[str]) -> Settings:
     if s.placement:
         s = dataclasses.replace(s, silver="composite", move=False)   # the placement says each group's silver
     return s
+
+
+def by_group(s: Settings) -> bool:
+    """Silver by table group by default where a run tested it covers all the run's settings do: several sources,
+    SILVER=merge, no SPLIT, PLACEMENT or OBSERVE, no schema change or checkpoint (ROUNDS 0 or 3: rounds 4 and 5 change
+    the schema, round 5 ends with a checkpoint, docs/design-n1-silver.md S6). The tables decide the rest
+    (vm.settle_silver_by); lfc-fanin's by_group is the same rule."""
+    return (s.nsrc > 1 and s.silver == "merge" and not (s.split or s.placement or s.observe)
+            and s.rounds in ("0", "3"))
 
 
 def check(s: Settings) -> str:
@@ -245,7 +255,7 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
-    if s.silver_by not in ("source", "group"):
+    if s.silver_by not in ("", "source", "group"):
         return "SILVER_BY: source or group"
     if s.silver_by == "group" and (s.silver != "merge" or s.split or s.placement or s.observe):
         return ("SILVER_BY=group: SILVER=merge, without SPLIT, PLACEMENT or OBSERVE (a table group's one silver table "

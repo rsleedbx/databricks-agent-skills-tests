@@ -180,11 +180,77 @@ def _dbz_create(w, spark, p: dict, d: dict) -> None:
     p["parts"] = {"destinations": {r["destination"]: int(r["n"]) for r in rows}, "volume": vol, "source_type": st}
 
 
+def not_by_group(srcs: list, observe_rounds: int) -> str:
+    """Why several sources' silver can't be by table group (zerobus_debezium's rule, vm.settle_silver_by), or '':
+    observe rounds (a group's one table isn't observed yet), MySQL's derived foreign key actions (a group's changes
+    are the log's own), or a table that makes no group (lfc-change-source GroupLog.of: keyed, its members alike)."""
+    from lfc_change_source.group_log import GroupLog
+    if len(srcs) < 2:
+        return "one source"
+    if observe_rounds:
+        return "observe_rounds"
+    if any(s["edges"] for s in srcs):
+        return "MySQL's foreign key actions, derived by silver"
+    try:
+        for t in dict.fromkeys(t for s in srcs for t in s["sources"]):
+            GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]})
+    except ValueError as x:
+        return str(x)[:200]
+    return ""
+
+
+def by_group(srcs: list, observe_rounds: int) -> bool:
+    """Several sources' silver by table group: not_by_group finds no reason against it."""
+    return not not_by_group(srcs, observe_rounds)
+
+
+def silver_by(spark, p: dict, srcs: list) -> bool:
+    """Whether this fan-in's silver is by table group: as it was first landed (_fanin's silver_by; a fan-in whose
+    <schema>_<source> schemas exist landed by source, its n:1 views hold the tables' names), else by_group's answer,
+    kept in _fanin."""
+    rec, why = p["parts"].get("silver_by"), not_by_group(srcs, int(p["ingestion_definition"].get("observe_rounds") or 0))
+    if rec == "group" and why:   # its silver tables are the groups': by source would collide with them
+        raise ValueError(f"fanin_dbz_zbus: this fan-in's silver is by table group (_fanin's silver_by), and {why}: "
+                         "a new fan-in schema lands it by source")
+    if rec:
+        return rec == "group"
+    if len(srcs) < 2:   # one source: its silver in the schema itself, the layout decided once there are several
+        return False
+    from lfc_log_silver.flowthrough import STATE
+    if spark.sql(f"SHOW TABLES IN {_q(p['catalog'])}.{_q(p['schema'])} LIKE '{STATE}'").collect():
+        raise ValueError("fanin_dbz_zbus: this fan-in landed one source's silver in its schema; its tables hold the "
+                         "names several sources' silver needs: a new fan-in schema lands them")
+    old = any(spark.sql(f"SHOW SCHEMAS IN {_q(p['catalog'])} LIKE '{p['schema']}_{s['tag']}'").collect() for s in srcs)
+    p["parts"]["silver_by"] = "source" if old or why else "group"
+    save(spark, p)
+    return p["parts"]["silver_by"] == "group"
+
+
+def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
+    """One FlowThrough step for every source (by_group): each table a table group (lfc-change-source GroupLog), every
+    source a member under its prefix (_source), its one silver table and history in the fan-in's schema."""
+    from lfc_change_source.group_log import GroupLog
+    from lfc_log_silver import flowthrough
+    from lfc_routing import routing
+    tables = list(dict.fromkeys(t for s in srcs for t in s["sources"]))
+    groups = {t: GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]}) for t in tables}
+    extra = {t: {k: {s["label"]: s["extra"][t][k] for s in srcs if t in s["extra"]}
+                 for k in ("snapshot_table", "position")} for t in tables if any(t in s["extra"] for s in srcs)}
+    policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
+                            snapshot_method=srcs[0]["snapshot_method"])
+    got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(p['schema'])}", groups,
+                           {s["label"]: to for s in srcs}, policy, extra=extra)
+    if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
+        raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
+    return {"_groups": {k: got[k] for k in ("routes", "moves", "held", "silver") if k in got}}
+
+
 def _dbz_land(w, spark, p: dict) -> dict:
-    """One FlowThrough round a source (lfc-log-silver flowthrough.step): each table routed by its size and measured
-    rate (lfc-routing), its silver and its history (every keyed table) built or brought up to the log's newest
-    position. One source: in the fan-in's schema. Several: each in <schema>_<source>, then one n:1 view a table in the
-    fan-in's schema, with _source (lfc-medallion stack_sql)."""
+    """One FlowThrough round (lfc-log-silver flowthrough.step): each table routed by its size and measured rate
+    (lfc-routing), its silver and its history (every keyed table) built or brought up to the log's newest position.
+    One source: in the fan-in's schema. Several, by_group: one table and one history a table group in the fan-in's
+    schema, keyed by _source. Else each source in <schema>_<source>, then one n:1 view a table in the fan-in's
+    schema, with _source (lfc-medallion stack_sql)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT, position_of
     from lfc_change_source.contract import Position
     from lfc_log_silver import fk, flowthrough, history
@@ -196,7 +262,10 @@ def _dbz_land(w, spark, p: dict) -> dict:
     srcs = dbz_sources(w, p)
     many, out = len(srcs) > 1, {}
     waiting, observed = set(), set()   # observe_rounds: keyless tables with no silver yet; tables a source observed
-    for src in srcs:
+    group = silver_by(spark, p, srcs)
+    if group:
+        out = _dbz_group(spark, p, srcs, to)
+    for src in [] if group else srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
         snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
@@ -214,7 +283,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         waiting |= set(got.get("left_out", ()))
         observed |= set(sources) if "observing" in got else set()
     wh = p["ingestion_definition"].get("dashboard_warehouse")
-    every = [f"{p['schema']}_{s['tag']}" if many else p["schema"] for s in srcs]
+    every = [p["schema"]] if group or not many else [f"{p['schema']}_{s['tag']}" for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
     had = p["parts"].get("dashboards") or {}
     if wh and set(every) - set(had):   # silver's schemas and state are there now; each kept in _fanin once deployed
@@ -227,7 +296,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
             except Exception as x:  # noqa: BLE001
                 import sys
                 print(f"fanin: the dashboards weren't kept in _fanin: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
-    if many:   # n:1: one table a name, every source's rows with its _source
+    if many and not group:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
         for t, s0 in srcs[0]["sources"].items():
             if t in waiting:   # observed, keyless: no silver to stack yet
@@ -293,9 +362,10 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
     CONNECTORS[ct][0](w, spark, p, d)
-    had = load(spark, catalog, schema, name).get("dashboards")   # an earlier run's (land() deploys the missing ones)
-    if had:
-        p["parts"]["dashboards"] = had
+    before = load(spark, catalog, schema, name)
+    for k in ("dashboards", "silver_by"):   # an earlier run's: the dashboards land() deployed, silver's layout
+        if before.get(k):
+            p["parts"][k] = before[k]
     save(spark, p)
     return p
 
