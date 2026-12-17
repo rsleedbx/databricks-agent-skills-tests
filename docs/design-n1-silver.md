@@ -10,13 +10,16 @@ every statement a round runs is repeated once a source.
 Start at [the tested starting point](#the-tested-starting-point). The plan's groups, the shared cell's one scan over
 many destinations, the n:1 views and the checks already work across sources, and the table there says which code does
 each part. Then do the tasks [S1](#s1-a-group-change-source-each-member-from-its-own-range) to
-[S7](#s7-a-round-only-for-groups-with-new-events) in order. Each is one change with its own check. The rules:
+[S7](#s7-a-round-only-for-groups-with-new-events) in order, then S8 and S9: with silver a group, they're the costs
+that still grow with the number of sources ([what grows with what](#what-grows-with-what)). Each is one change with
+its own check. The rules:
 - the plan stays the one decider (lfc-routing `rounds.run_round`, `routing.from_plan`);
 - every entry point (vm, the routes, the bundle) takes the same path;
 - a run of one source is a group of one;
 - each source keeps its own position.
 
-[Background](#background) and [Not part of this work](#not-part-of-this-work) ask for no change. Measured numbers live in the run records, not here.
+[Experiments](#experiments) are ideas a run hasn't shown to pay yet. [Background](#background) and
+[Not part of this work](#not-part-of-this-work) ask for no change. Measured numbers live in the run records, not here.
 
 ## Architecture
 
@@ -144,7 +147,10 @@ it. A fan-in keeps the layout it first landed with (`_fanin`'s `silver_by`): an 
 
 **Found in testing** (statschema:TPC-E, 10 sources, SQL Server availability group, one Debezium Server): a steady
 round sent 38 MERGEs against 380 by source, 313 statement-seconds against 3,198, and silver took 107 s against 205 s;
-76 of 76 checks passed.
+76 of 76 checks passed. With 20 sources the default chose group, a steady round still sent 38 MERGEs, silver took
+146 s, and 76 of 76 passed. What grew, about 3.9 s a source added:
+- the routing round, before the shared MERGE: 30.8 s to 43.9 s (S8);
+- a history MERGE's compile time, 0.5 s to 1.0 s, and its execute time, 4.6 s to 6.9 s, with twice the changes (S9).
 
 #### S5. Checks by `_source`
 
@@ -179,6 +185,71 @@ log is trimmed per member up to its position.
 
 **Done when:** a round with one changed member sends that group's two MERGEs and nothing for idle groups.
 
+#### S8. The routing round in a fixed number of queries
+
+**Why:** the plan is made each round before silver, so its reads come before any MERGE. Read per source, they'd take
+most of a round at thousands of sources.
+
+**Effort:** Medium.
+
+**Change:** lfc-routing `rounds.run_round` reads, and writes, every source's rows at once:
+- Every source's latest good introspection run and its documents come from one query on `introspection_runs`, the
+  newest `ok` run of each source. They're read now with two queries a source, one after another (`history.latest`).
+  Sources whose documents are the same (the same `md5` of `schema_json` and `stats_json`) are fetched and parsed once.
+- Each log's change counts come from one `GROUP BY destination` query, not one query a source with its own `LIKE`
+  prefix. They're then split by prefix as now, so a table is still counted under its introspected name.
+- `routing_observed` and `routing_plan` rows are written in statements sized by their bytes, not a fixed row count.
+  Their row count grows with the tables times the sources.
+
+**Found in testing** (statschema:TPC-E, SQL Server availability group, one Debezium Server, silver a group): the
+routing round took 30.8 s with 10 sources and 43.9 s with 20. With 20, that was 15 s of introspection reads, 11 s of
+change counts (one query a source) and 17 s for the rest.
+
+**Done when:**
+- a round of 2 sources and a round of 20 send the same number of routing queries;
+- the plan rows are equal to the per-source reads' (offline, the same fake sources).
+
+#### S9. Members' positions as a joined table
+
+**Why:** a group statement now names every member in its SQL: each member's range in an `OR`, a `CASE` from
+destination to `_source`, and a `CASE` of positions. Its text, compile time and per-row work grow with the members.
+Joined to a small table instead, the statement's text stays the same size at any number of sources.
+
+**Effort:** Medium.
+
+**Change:**
+- A round writes one `_members` table in the run's silver schema, with a row a (group, member): `_source`,
+  `destination`, the position kept (`after`) and the round's (`to`), typed as the log's `seq`. It's written in one
+  statement, before the group MERGEs, from the positions `_log_silver` and `vm.upto` give now.
+- lfc-change-source `GroupLog._where`, `column_exprs` and `position_sql` join it on `destination`, in place of their
+  literals: `seq > m.after AND seq <= m.to`, `m._source`, the member's position.
+- Each history and shared MERGE (lfc-log-silver `history.merge_sql`, `silver.apply_shared`) reads its changes through
+  that join.
+
+**Found in testing:** see S4's 20 sources: compile time went from 0.5 s to 1.0 s, about 0.05 s a member. At 1,818
+sources that's about 90 s to compile each group MERGE, and about 200 KB of SQL.
+
+**Done when:**
+- a group statement's text is the same length for 2 members and for 20;
+- a group's rows and positions are the same as with the literals (offline, and S1's two-member checks);
+- in a run, the change log's files pruned are no fewer than with the literals.
+
+### Experiments
+
+#### S10. History and merged tables clustered by `_source` and key
+
+**Why:** a history MERGE reads its target twice: once for each touched key's open version, and once in the MERGE
+itself. Clustered by `_source` and key, a table with many files can skip the files no change touches.
+
+**Effort:** Easy: `CLUSTER BY (_source, <key>)` in `history.build_sql` and in the merged tables' build.
+
+**Found in testing:** with 20 sources, a history MERGE read about 107,000 rows (twice the 51,000 with 10) and pruned
+no files. But every history table was one or two files, at most 0.5 MB, and the change log was three files, 0.4 MB.
+So nothing could be pruned, and the data's size isn't what the MERGE's seconds go to at this size.
+
+**Try it when:** a run's history holds many files a table, from many rows kept, not from more sources. Then compare
+the files pruned and the seconds with and without the clustering.
+
 ## Background
 
 The plan has grouped tables across sources since lfc-routing's `classify_many`; silver stayed per source because
@@ -203,3 +274,20 @@ common position would skip an event of a member that lands below it after the ro
 | Shared cell | 1 × N | 1 |
 | Merged tables (when the plan picks them) | one a table × N | one a table group |
 | Drift and `_log_silver` | 3 × N | 2 |
+
+### What grows with what
+
+A round's costs grow with four things:
+- G, the distinct tables;
+- N, the sources (tenants: copies of the table set, each a schema, a database or a server);
+- C, the changes in a round;
+- R, the rows kept.
+
+| A round's cost | Grows with | Taken out by |
+|---|---|---|
+| MERGEs sent | G × N; then G | S1 to S4 |
+| Change rows read and merged | C | S7: none for idle groups |
+| Introspection reads, change counts | N queries | S8 |
+| `routing_observed` and `routing_plan` rows | G × N rows | S8: statements by size |
+| A group statement's text and compile time | N | S9 |
+| History rows a MERGE reads | R (every member's) | S10, an experiment |
