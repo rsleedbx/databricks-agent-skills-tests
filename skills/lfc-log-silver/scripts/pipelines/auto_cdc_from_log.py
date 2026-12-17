@@ -81,7 +81,9 @@ def define(t: dict) -> None:
         dp.view(name=hview)(lambda: changes(t, unreplayed=True))
         targets.append((t["history"], 2, hview))
     for target, scd, src in targets:
-        dp.create_streaming_table(name=target)
+        # timestampNtz on: a source's timestamp without a time zone (SQL Server's DATETIME2) is TIMESTAMP_NTZ, and
+        # a streaming table refuses that type until the feature is enabled (DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT)
+        dp.create_streaming_table(name=target, table_properties={"delta.feature.timestampNtz": "supported"})
         common = {"target": target, "keys": t["keys"], "sequence_by": SEQ, "apply_as_deletes": f"{OP} = '{DELETE}'",
                   "except_column_list": [OP, SEQ], "stored_as_scd_type": scd}
         dp.create_auto_cdc_flow(source=src, name=f"{target}_changes", **common)

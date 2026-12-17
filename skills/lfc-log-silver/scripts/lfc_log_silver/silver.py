@@ -126,16 +126,35 @@ class Table:
         return None if sql is None else self.snapshot_table if sql.startswith("SELECT * ") else f"({sql})"
 
 
+def _name_parts(name: str) -> list:
+    """catalog, schema, table of a qualified name, each unquoted (backticks, a doubled one inside)."""
+    import re
+    parts = re.findall(r"`((?:[^`]|``)*)`|([^.`]+)", name)
+    return [(a or b).replace("``", "`") for a, b in parts]
+
+
 def aligned(session, tables: dict) -> dict:
-    """The tables with their snapshot table's columns read (one DESCRIBE a snapshot table), for a build from the
-    snapshot after the source's columns changed: a column the snapshot lacks is its default (snapshot_sql)."""
+    """The tables with their snapshot table's columns read (one information_schema query a snapshot schema, for all
+    its tables), for a build from the snapshot after the source's columns changed: a column the snapshot lacks is its
+    default (snapshot_sql). A snapshot table that isn't there has no columns read (None: as built)."""
+    by: dict = {}
+    for t in tables.values():
+        if t.snapshot_table:
+            p = _name_parts(t.snapshot_table)
+            if len(p) == 3:
+                by.setdefault((p[0], p[1]), set()).add(p[2].lower())
     seen: dict = {}
+    for (cat, sch), names in by.items():
+        rows = session.sql(f"SELECT lower(table_name), lower(column_name) FROM {_q(cat)}.information_schema.columns "
+                           f"WHERE table_schema = {_lit(sch)} AND lower(table_name) IN "
+                           f"({', '.join(_lit(x) for x in sorted(names))}) ORDER BY table_name, ordinal_position").collect()
+        for r in rows:
+            seen.setdefault((cat, sch, r[0]), []).append(r[1])
     out = {}
     for n, t in tables.items():
-        if t.snapshot_table and t.snapshot_table not in seen:
-            seen[t.snapshot_table] = tuple(str(r[0]).lower() for r in session.sql(f"DESCRIBE TABLE {t.snapshot_table}")
-                                           .collect() if r[0] and not str(r[0]).startswith("#"))
-        out[n] = replace(t, snapshot_columns=seen[t.snapshot_table]) if t.snapshot_table else t
+        p = _name_parts(t.snapshot_table) if t.snapshot_table else []
+        cols = seen.get((p[0], p[1], p[2].lower())) if len(p) == 3 else None
+        out[n] = replace(t, snapshot_columns=tuple(cols)) if cols else t
     return out
 
 
@@ -900,34 +919,51 @@ def ensure_drift(session, schema: str) -> None:
                 "columns don''t, one row a table, source, kind and column'").collect()
 
 
-def drift_statements(session, tables: dict, schema: str, to, kept: dict | None = None,
-                     source_columns: dict | None = None) -> dict:
-    """record_drift()'s MERGEs, {name: SQL}, not run (kept: positions() read already); {} with no TRY_CAST table.
-    source_columns: {table: the source's columns now} (its schema read through the connection): a column the table
-    has and the source doesn't is recorded missing, as the source's schema says. Not from the events: a connector can
-    keep a dropped column in every event as null (Debezium's CockroachDB connector, 2026-12-15), which reads the same
-    as a column set to null."""
+def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None,
+                source_columns: dict | None = None) -> dict:
+    """{name: the query of its drift} (tbl, _source, kind, col, _seq, sample) after each TRY_CAST table's kept
+    position up to `to`, not recorded (drift_merge records them; kept: positions() read already); {} with no TRY_CAST
+    table. source_columns: {table: the source's columns now} (its schema read through the connection): a column the
+    table has and the source doesn't is recorded missing, as the source's schema says. Not from the events: a
+    connector can keep a dropped column in every event as null (Debezium's CockroachDB connector, 2026-12-15), which
+    reads the same as a column set to null."""
     from lfc_change_source.contract import Position
     mine = {n: t for n, t in tables.items() if getattr(t.src, "cast", "CAST") == "TRY_CAST"}
     if not mine:
         return {}
     kept = kept if kept is not None else positions(session, schema)
 
-    def stmt(n, t):
+    def found(n, t):
         kind, pos = kept.get(n, (to.kind, None))
         after = Position(kind, pos) if pos is not None else None
-        found = (f"SELECT {_lit(n)} AS tbl, {_lit(t.src.name)} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
-                 f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY kind, col")
+        q = (f"SELECT {_lit(n)} AS tbl, {_lit(t.src.name)} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
+             f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY kind, col")
         have = {c.lower() for c in (source_columns or {}).get(n, ())}
         gone = [c for c in t.src.columns if have and c.lower() not in have and c not in t.src.keys]
         if gone:   # the source's schema: dropped there (an event's null can't say so)
-            found = f"SELECT * FROM ({found}) WHERE NOT (kind = 'missing' AND col IN ({', '.join(_lit(c) for c in gone)}))" \
-                    + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name)}, 'missing', {_lit(c)}, {_lit(str(to.value))}, "
-                              f"{_lit('not in the source schema')} " for c in gone)
-        return (f"MERGE INTO {schema}.{DRIFT} d USING ({found}) f ON d.tbl = f.tbl AND d._source = f._source AND "
-                "d.kind = f.kind AND d.col = f.col WHEN MATCHED THEN UPDATE SET d._seq = f._seq, d.sample = f.sample "
-                "WHEN NOT MATCHED THEN INSERT *")
-    return {n: stmt(n, t) for n, t in mine.items()}
+            q = f"SELECT * FROM ({q}) WHERE NOT (kind = 'missing' AND col IN ({', '.join(_lit(c) for c in gone)}))" \
+                + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name)}, 'missing', {_lit(c)}, {_lit(str(to.value))}, "
+                          f"{_lit('not in the source schema')} " for c in gone)
+        return q
+    return {n: found(n, t) for n, t in mine.items()}
+
+
+def drift_merge(schema: str, found: list) -> str:
+    """One MERGE recording many tables' drift (drift_found's queries) in <schema>.schema_drift: a statement a schema
+    a round instead of one a table."""
+    return (f"MERGE INTO {schema}.{DRIFT} d USING ({' UNION ALL '.join(f'SELECT * FROM ({q})' for q in found)}) f "
+            "ON d.tbl = f.tbl AND d._source = f._source AND d.kind = f.kind AND d.col = f.col "
+            "WHEN MATCHED THEN UPDATE SET d._seq = f._seq, d.sample = f.sample WHEN NOT MATCHED THEN INSERT *")
+
+
+def drift_statements(session, tables: dict, schema: str, to, kept: dict | None = None,
+                     source_columns: dict | None = None) -> dict:
+    """record_drift()'s MERGEs, {name: SQL}, one a table, not run (drift_found's, each by drift_merge)."""
+    return {n: drift_merge(schema, [q]) for n, q in drift_found(session, tables, schema, to, kept,
+                                                                source_columns).items()}
+
+
+DRIFT_CHUNK = 50   # tables one drift MERGE takes
 
 
 def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False,
@@ -945,16 +981,17 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     mine = {n: t for n, t in tables.items() if t.method != "auto_cdc"}
     # every table's drift, AUTO CDC's too (its pipeline applies it, this records it): an AUTO CDC table keeps no
     # position here, so its drift is read from the log's start each round (the MERGE leaves what it has as it was)
-    drift = drift_statements(session, tables, schema, to, kept, source_columns)   # kept positions: before this round's
-    if drift and DRIFT not in objs:
+    found = drift_found(session, tables, schema, to, kept, source_columns)   # kept positions: before this round's
+    if found and DRIFT not in objs:
         ensure_drift(session, schema)
-    # drift reads from its table's kept position (none of its own), so it runs before that position is saved: a
-    # merged table's in the round's batch (its save held back when its drift fails), every other table's here, first
-    early = drift if first else {n: q for n, q in drift.items() if tables[n].method != "merge"}
-    if early:
-        with tracing.span("drift"):
-            _each(session, early, threads)
-        drift = {n: q for n, q in drift.items() if n not in early}
+    # drift reads from its table's kept position (none of its own), so it runs before any position is saved: every
+    # table's here, first, DRIFT_CHUNK tables a MERGE (a failure fails the round before anything is saved)
+    if found:
+        qs = list(found.values())
+        with tracing.span("drift", tables=len(qs)):
+            _each(session, {("drift", k): drift_merge(schema, qs[k:k + DRIFT_CHUNK])
+                            for k in range(0, len(qs), DRIFT_CHUNK)}, threads)
+    drift: dict = {}
     by = {m: {n: t for n, t in tables.items() if t.method == m} for m in METHODS}
     moved = [] if first else schema_changed(session, mine, schema, objs)
     reshaped = list(moved)   # their history too is rebuilt: its MERGE would name columns the table lacks
