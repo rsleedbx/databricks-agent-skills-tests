@@ -80,23 +80,86 @@ def _dicts(rs) -> list:
     return [r.asDict() if hasattr(r, "asDict") else dict(r) for r in rs]
 
 
+def plan_check(plan: dict, tables, policy: dict | None = None) -> tuple:
+    """A routing round's plan checked before anything is built on it: (its summary: how many tables planned for how
+    many in scope, by snapshot method and by cell; the problems, [] when none). A problem: a table planned that isn't
+    in scope (a variant, <name>~<hash>, counts as its name's), one in scope not planned, one with no route, a silver
+    method the run chose (policy's silver_chosen) not kept, or the run's one snapshot method (policy's snapshot_method
+    with snapshot_small off: an export) not every table's."""
+    pol = policy or {}
+    planned = {str(k).lower(): v for k, v in (plan.get("tables") or {}).items()}
+    scope = {str(t).lower() for t in tables or ()}
+    base = {k: k.split("~", 1)[0] for k in planned}
+    out = []
+    extra = sorted(k for k, b in base.items() if scope and b not in scope)
+    missing = sorted(scope - set(base.values()))
+    if extra:
+        out.append(f"planned, not in scope: {', '.join(extra[:10])}")
+    if missing:
+        out.append(f"in scope, not planned: {', '.join(missing[:10])}")
+    routes = {k: v.get("route") or {} for k, v in planned.items()}
+    none = sorted(k for k, r in routes.items() if not r)
+    if none:
+        out.append(f"no route: {', '.join(none[:10])}")
+    chosen = {str(t).lower(): m for t, m in (pol.get("silver_chosen") or {}).items()}
+    lost = sorted(f"{k} {routes[k].get('silver')} (chosen {chosen[base[k]]})" for k in routes
+                  if routes[k] and base[k] in chosen and routes[k].get("silver") != chosen[base[k]])
+    if lost:
+        out.append(f"silver method not the run's: {', '.join(lost[:10])}")
+    if pol.get("snapshot_small") == "" and pol.get("snapshot_method"):
+        off = sorted(k for k, r in routes.items() if r and r.get("snapshot_by") != pol["snapshot_method"])
+        if off:
+            out.append(f"snapshot not the run's {pol['snapshot_method']}: {', '.join(off[:10])}")
+
+    def by(field):
+        c: dict = {}
+        for r in routes.values():
+            c[str(r.get(field))] = c.get(str(r.get(field)), 0) + 1
+        return ", ".join(f"{k} {n}" for k, n in sorted(c.items()))
+    summary = (f"{len(planned)} table(s) planned for {len(scope) or len(planned)} in scope; snapshot by: "
+               f"{by('snapshot_by')}; cell: {by('silver')}")
+    return summary, out
+
+
+def in_scope(docs: tuple, tables) -> tuple:
+    """(schema, stats), statschema's documents as an introspection stored them, with only the tables in scope (names
+    matched case-insensitively); tables None: all of them. A foreign key (fk_constraints) or load order (load_after)
+    to a table out of scope is left out with it."""
+    if not tables:
+        return docs
+    keep = {str(t).lower() for t in tables}
+    schema, stats = docs
+
+    def kept(t: dict) -> dict:
+        t = dict(t)
+        if "fk_constraints" in t:
+            t["fk_constraints"] = [f for f in t["fk_constraints"] or [] if str(f.get("parent_table")).lower() in keep]
+        if "load_after" in t:
+            t["load_after"] = [x for x in t["load_after"] or [] if str(x).lower() in keep]
+        return t
+    ts = [kept(t) for t in schema.get("tables") or [] if t["name"].lower() in keep]
+    st = [t for t in (stats or {}).get("tables") or [] if str(t.get("name", "")).lower() in keep]
+    return {**schema, "tables": ts}, {**(stats or {}), "tables": st}
+
+
 def run_round(session, schema: str, sources: dict, n: int | None = None, now: float | None = None,
               policy: dict | None = None) -> dict:
     """Round n (routing_iteration's latest when None) for {source: {"log": quoted log, "prefix": its destinations'
-    prefix (pg1.tpch1.)}}: returns the plan (with "groups" and "introspection_runs"). policy: routing.Policy fields
-    for this round (snapshot_small_bytes, ...), under the decisions'."""
+    prefix (pg1.tpch1.), "tables": the tables in scope (optional; default every table its introspection found)}}:
+    returns the plan (with "groups" and "introspection_runs"). policy: routing.Policy fields for this round
+    (snapshot_small_bytes, ...), under the decisions'."""
     from lfc_source_catalog import history
     now = now or time.time()
     if n is None:
         n = tables.latest_round(_dicts(session.sql(f"SELECT n FROM {schema}.routing_iteration").collect()))
     docs, runs = {}, {}
-    for src in sources:
+    for src, spec in sources.items():
         got = _dicts(session.sql(f"SELECT run FROM {schema}.{history.RUNS} WHERE source = {_lit(src)} AND status = 'ok' "
                                  "ORDER BY run DESC LIMIT 1").collect())
         if not got:
             raise ValueError(f"{src}: no introspection run yet")
         runs[src] = int(got[0]["run"])
-        docs[src] = history.latest(session, schema, src, runs[src])
+        docs[src] = in_scope(history.latest(session, schema, src, runs[src]), spec.get("tables"))
     # what each log showed: events a table now, against the last round's counts
     prev_rows = _dicts(session.sql(f"SELECT o.source, o.tbl, o.events, o.at FROM {schema}.{OBSERVED} o WHERE o.round = "
                                    f"(SELECT max(round) FROM {schema}.{OBSERVED} WHERE round < {int(n)})").collect())

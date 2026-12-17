@@ -61,7 +61,8 @@ RENDER = {
         "time": "(EXTRACT(EPOCH FROM ({c})::time) * 1000000)::bigint::text",
         "bool": "CASE WHEN {c} THEN '1' ELSE '0' END", "text": "({c})::text",
         "null": "COALESCE({x}, chr(1))", "join": " || '|' || ",
-        "digest": "('x' || substr(md5({t}), 1, 8))::bit(32)::bigint", "q": '"{n}"',
+        "digest": "('x' || substr(md5({t}), 1, 8))::bit(32)::bigint", "q": '"{n}"', "hex": "md5({t})",
+        "prefix": "substr({h}, 1, {d})",
         "sum": "COALESCE(SUM({d}), 0)::bigint"},   # SUM of bigint is numeric in PostgreSQL
     "databricks": {
         "int": "CAST({c} AS STRING)", "dec": "CAST(CAST({c} AS DECIMAL(38,{s})) AS STRING)",
@@ -72,7 +73,8 @@ RENDER = {
         "time": "CAST(unix_micros(CAST({c} AS TIMESTAMP)) - unix_micros(date_trunc('DAY', CAST({c} AS TIMESTAMP))) AS STRING)",
         "bool": "CASE WHEN {c} THEN '1' ELSE '0' END", "text": "CAST({c} AS STRING)",
         "null": "COALESCE({x}, chr(1))", "join": " || '|' || ",
-        "digest": "CAST(conv(substr(md5({t}), 1, 8), 16, 10) AS BIGINT)", "q": "`{n}`",
+        "digest": "CAST(conv(substr(md5({t}), 1, 8), 16, 10) AS BIGINT)", "q": "`{n}`", "hex": "md5({t})",
+        "prefix": "substr({h}, 1, {d})",
         "sum": "COALESCE(SUM({d}), 0)"},
     # SQL Server (through remote_query on a SQLSERVER connection): MD5's first 4 bytes as an unsigned number, as
     # Databricks' conv(substr(md5), 16, 10); text as varchar (ASCII the same bytes as UTF-8; an nvarchar would hash
@@ -86,6 +88,7 @@ RENDER = {
         "bool": "CASE WHEN {c} = 1 THEN '1' ELSE '0' END", "text": "CAST({c} AS varchar(max))",
         "null": "COALESCE({x}, CHAR(1))", "join": " + '|' + ",
         "digest": "CAST(CAST(SUBSTRING(HASHBYTES('MD5', {t}), 1, 4) AS binary(4)) AS bigint)", "q": "[{n}]",
+        "hex": "LOWER(CONVERT(varchar(32), HASHBYTES('MD5', {t}), 2))", "prefix": "SUBSTRING({h}, 1, {d})",
         "sum": "COALESCE(SUM({d}), 0)", "group": "GROUP BY {by}"},
 }
 
@@ -110,6 +113,78 @@ def query(columns: list[dict], engine: str, relation: str, where: str = "", labe
     g = f"'{label}' AS g, " if label is not None else f"{by} AS g, " if by else ""
     return (f"SELECT {g}COUNT(*) AS n_rows, {r['sum'].format(d=d)} AS digest FROM {relation}"
             + (f" WHERE {where}" if where else "") + (" " + r.get("group", "GROUP BY 1").format(by=by) if by else ""))
+
+
+def bucket(keys: list[dict], engine: str, depth: int) -> str:
+    """The row's checksum bucket at `depth`: the first depth hex digits (lower case) of the MD5 of its key columns'
+    canonical text (row_text), the same characters on every engine. keys: the key columns (a keyless table: all of
+    its columns, its whole row the key)."""
+    r = RENDER[engine]
+    return r["prefix"].format(h=r["hex"].format(t=f"({row_text(keys, engine)})"), d=int(depth))
+
+
+def _in(expr: str, values) -> str:
+    return f"{expr} IN ({', '.join(chr(39) + v + chr(39) for v in sorted(values))})"
+
+
+def _where(*parts) -> str:
+    return " AND ".join(f"({p})" for p in parts if p)
+
+
+def bisect(columns: list[dict], keys: list[dict], a: tuple, b: tuple, leaf_rows: int = 50, max_depth: int = 12,
+           most: int = 256) -> dict:
+    """The checksum buckets where two tables' rows differ, found by narrowing: at depth 1 each side's checksum by
+    bucket (16 of them), then one hex digit deeper only inside the buckets that differ, until every differing bucket
+    holds at most leaf_rows rows on both sides (a million rows: about 5 levels, 2 queries each), or max_depth, or more
+    than `most` buckets differ (a difference in every part of the table: its type or a column, not some rows; the
+    buckets so far are returned). a, b: (engine, relation, where, run(query) -> rows of (bucket, rows, digest)).
+    {"depth", "buckets": [prefix], "queries", "rows": {prefix: (rows on a, rows on b)}}."""
+    prefixes, depth, queries, rows = None, 0, 0, {}
+    while True:
+        depth += 1
+        got = []
+        for engine, rel, where, run in (a, b):
+            within = _in(bucket(keys, engine, depth - 1), prefixes) if prefixes else ""
+            q = query(columns, engine, rel, where=_where(where, within), by=bucket(keys, engine, depth))
+            got.append({str(r[0]): (int(r[1]), int(r[2] or 0)) for r in run(q)})
+            queries += 1
+        bad = sorted(g for g in set(got[0]) | set(got[1]) if got[0].get(g) != got[1].get(g))
+        rows = {g: (got[0].get(g, (0, 0))[0], got[1].get(g, (0, 0))[0]) for g in bad}
+        if not bad or depth >= max_depth or len(bad) > most or all(max(n) <= leaf_rows for n in rows.values()):
+            return {"depth": depth, "buckets": bad, "queries": queries, "rows": rows}
+        prefixes = bad
+
+
+def rows_in(columns: list[dict], keys: list[dict], engine: str, relation: str, depth: int, buckets, where: str = "",
+            limit: int = 1000) -> str:
+    """SELECT k, d FROM relation: each row's key as canonical text and its digest, in the checksum buckets (at
+    depth): the rows a diff compares (a digest, not the whole text: a client can cut a long value)."""
+    r = RENDER[engine]
+    d = r["digest"].format(t=f"({row_text(columns, engine)})")
+    w = _where(where, _in(bucket(keys, engine, depth), buckets))
+    top = f"TOP ({int(limit)}) " if engine == "sqlserver" else ""
+    tail = "" if engine == "sqlserver" else f" LIMIT {int(limit)}"
+    return f"SELECT {top}({row_text(keys, engine)}) AS k, {d} AS d FROM {relation} WHERE {w}{tail}"
+
+
+def diff(columns: list[dict], keys: list[dict], a: tuple, b: tuple, leaf_rows: int = 50, show: int = 20) -> dict:
+    """Which rows two tables differ in: bisect() to the few buckets that differ, then rows_in() of those on both
+    sides. a, b: (engine, relation, where, run(query) -> rows). {"missing": keys on a only, "extra": keys on b only,
+    "changed": keys on both whose rows differ (each list at most `show` long), "counts" (each list's length),
+    "buckets", "depth", "queries"}. A keyless table (keys its columns): missing and extra are whole rows, counted."""
+    from collections import Counter
+    found = bisect(columns, keys, a, b, leaf_rows)
+    if not found["buckets"]:
+        return {"missing": [], "extra": [], "changed": [], "counts": {}, **found}
+    side = []
+    for engine, rel, where, run in (a, b):
+        side.append(Counter((str(r[0]), int(r[1] or 0)) for r in run(
+            rows_in(columns, keys, engine, rel, found["depth"], found["buckets"], where))))
+    only_a, only_b = side[0] - side[1], side[1] - side[0]
+    ka, kb = {k for k, _ in only_a}, {k for k, _ in only_b}
+    out = {"missing": sorted(ka - kb), "extra": sorted(kb - ka), "changed": sorted(ka & kb)}
+    counts = {k: len(v) for k, v in out.items()}
+    return {**{k: v[:show] for k, v in out.items()}, "counts": counts, **found, "queries": found["queries"] + 2}
 
 
 def from_databricks(types: dict) -> list[dict]:

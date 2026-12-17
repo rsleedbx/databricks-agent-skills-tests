@@ -10,3 +10,7 @@ lfc_medallion.evidence.recorded_keys: the primary key Lakeflow Connect records o
 lfc_medallion.evidence.bronze_schema: a bronze schema's tables, keys, row counts and activity | session, bronze -> schema document, activity, note
 lfc_medallion.evidence.apply_hints: the hints applied over a plan | plan, hints -> plan
 lfc_medallion.evidence.table_plan: each table's role, silver and route from the source or bronze, then the hints | session, connection, connection type, bronze, hints, route -> plan
+lfc_medallion.checksum.bucket: a row's checksum bucket at a depth, the same characters on every engine | key columns, engine, depth -> sql text
+lfc_medallion.checksum.bisect: the checksum buckets where two tables' rows differ, narrowed one hex digit a level inside the differing ones until each holds few rows | columns, key columns, engine, run(query) [x] -> checksum bucket
+lfc_medallion.checksum.rows_in: each row's key and canonical text in some checksum buckets, for a row diff | columns, key columns, engine, checksum bucket -> sql text
+lfc_medallion.checksum.diff: which rows two tables differ in: bisect() then rows_in() on both sides, each key missing, extra or changed | columns, key columns, engine, run(query) [x] -> key rows

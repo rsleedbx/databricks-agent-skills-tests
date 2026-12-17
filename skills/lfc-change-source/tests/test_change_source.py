@@ -384,5 +384,28 @@ class Intake(unittest.TestCase):
                         and q.endswith(" LOCATION 's3://b/snap/t'") for q in seen))
 
 
+class IntakeTables(unittest.TestCase):
+    """intake.tables: many snapshot tables there already, their rows counted a few queries, not one a table."""
+
+    def test_rows_counted_together(self):
+        import types
+
+        from lfc_change_source import intake
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            return types.SimpleNamespace(collect=lambda: [(t, 7) for t in __import__("re").findall(r"SELECT '([^']+)' AS t", q)])
+        old = intake.COUNT_CHUNK
+        intake.COUNT_CHUNK = 2
+        try:
+            got = intake.tables(types.SimpleNamespace(sql=sql), ["c.s.a", "c.s.b", "c.s.c"])
+        finally:
+            intake.COUNT_CHUNK = old
+        self.assertEqual(len(seen), 2)   # 3 tables, 2 a query
+        self.assertEqual([(g["table"], g["rows"], g["how"]) for g in got],
+                         [("`c`.`s`.`a`", 7, "table"), ("`c`.`s`.`b`", 7, "table"), ("`c`.`s`.`c`", 7, "table")])
+
+
 if __name__ == "__main__":
     unittest.main()
