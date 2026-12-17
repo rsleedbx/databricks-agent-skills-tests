@@ -261,7 +261,7 @@ class OneDatabase(unittest.TestCase):
 class FillsAtOnce(unittest.TestCase):
     """Every source's tables, then the fills at once (FILL_AT_ONCE), then each one's audit, capture and T."""
 
-    def test_every_fill_before_any_capture_and_the_image_once(self):
+    def test_every_fill_before_any_capture_and_the_image_checked_each_fill(self):
         _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
         fills = [vm.index(rf"fill\.py sqlserver dbo .*--database shop{i} ") for i in (1, 2, 3)]
         self.assertLess(vm.index(r"sq.sh shop3\n[\s\S]*CREATE TABLE customers"), min(fills))   # tables first
