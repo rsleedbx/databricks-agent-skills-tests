@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .cdc_log import EVENT, SEQUENCES, TEXT, CdcLog
+from .cdc_log import EVENT, RESOLVED, SEQUENCES, TEXT, CdcLog
 from .contract import Position, Stats, quote
 
 SOURCE = "_source"   # the member a row is of: its destination's prefix (the n:1 views' _source)
@@ -64,6 +64,7 @@ class GroupLog(CdcLog):
     """A table group's members on one change log: columns {_source: STRING, then the members' columns}, keys
     [_source, then the table's key]. members: {_source: destination}. Made with of()."""
     members: dict = field(default_factory=dict)
+    parts: dict = field(default_factory=dict)   # {_source: the member's own CdcLog}: its columns and defaults (drift_sql)
 
     def __repr__(self) -> str:
         return f"GroupLog({self.table!r}, {len(self.members)} members: {list(self.members)[:3]})"
@@ -98,6 +99,9 @@ class GroupLog(CdcLog):
         if not members:
             raise ValueError("a group needs members")
         one = next(iter(members.values()))
+        other = sorted({type(m).__name__ for m in members.values() if type(m) is not CdcLog})
+        if other:   # their rows and keys are stored another way (GatewayLog: value:data, keys as arrays)
+            raise ValueError(f"{one.table}: a group's members are CdcLog sources, not {', '.join(other)}")
         same = ("fq", "seq", "binhex", "replays_ns", "before", "cast")
         bad = [s for s, m in members.items()
                if any(getattr(m, a) != getattr(one, a) for a in same) or list(m.keys) != list(one.keys)
@@ -115,13 +119,15 @@ class GroupLog(CdcLog):
                                      "(their union schema)")
             for a, d in merged.items():
                 for c, v in getattr(m, a).items():
-                    d.setdefault(c, v)
+                    if d.setdefault(c, v) != v and a != "defaults":   # a column read one way for every member
+                        raise ValueError(f"{one.table}.{c}: its {a} is {d[c]!r} in one member, {v!r} in {s}: "
+                                         "every member reads a column alike")
         if SOURCE in cols:
             raise ValueError(f"{one.table}: a column named {SOURCE} would be the group's own")
         return cls(name="", fq=one.fq, table=one.table, destination="", keys=[SOURCE, *one.keys],
                    columns={SOURCE: "STRING", **cols}, seq=one.seq, shared=one.shared, binhex=one.binhex,
                    cast=one.cast, replays_ns=one.replays_ns, before=one.before,
-                   members={s: m.destination for s, m in members.items()}, **merged)
+                   members={s: m.destination for s, m in members.items()}, parts=dict(members), **merged)
 
     def column_exprs(self) -> list[str]:
         """_source from each event's destination, then each column as a CdcLog types it."""
@@ -171,14 +177,50 @@ class GroupLog(CdcLog):
         whens = " ".join(f"WHEN '{s}' THEN {self._lit(member_at(p, s)) or none}" for s in self.members)
         return f"CASE {quote(SOURCE)} {whens} END"
 
+    def drift_sql(self, after, to) -> str:
+        """CdcLog.drift_sql over every member in one scan, each event checked against its own member's columns and
+        defaults (a column another member has is no drift: "missing" only where the member knows the column and has no
+        default for it, "new" where the member doesn't know it), each from its own range. Without parts (a group not
+        made by of()): every member against the group's columns."""
+        if not self.parts:
+            return super().drift_sql(after, to)
+        from . import debezium
+        seq, own = SEQUENCES[self.seq], [c for c in self.columns if c not in self.keys]
+
+        def where(dests):   # every member: no condition
+            return "" if len(dests) == len(self.members) else f"destination IN ({', '.join(repr(d) for d in dests)}) AND "
+        items = []
+        for c in own:
+            v, t = f"value:after:{c}", self.columns[c]
+            have = [m.destination for m in self.parts.values() if c in m.columns]
+            items.append(f"IF({where(have)}{v} IS NOT NULL AND NOT is_variant_null({v}) AND "
+                         f"{debezium.typed(v, t, self.kinds.get(c), self.precision.get(c), 'TRY_CAST', self.binhex)} "
+                         f"IS NULL, named_struct('kind', 'type', 'col', '{c}'), NULL)")
+            bare = [m.destination for m in self.parts.values() if c in m.columns and not m.defaults.get(c)]
+            if bare:
+                items.append(f"IF({where(bare)}{v} IS NULL, named_struct('kind', 'missing', 'col', '{c}'), NULL)")
+        knows = {m.destination: ", ".join(f"'{c}'" for c in m.columns) for m in self.parts.values()}
+        known = (f"array({next(iter(knows.values()))})" if len(set(knows.values())) == 1 else
+                 "CASE destination " + " ".join(f"WHEN '{d}' THEN array({k})" for d, k in knows.items()) + " END")
+        new = (f"transform(array_except(json_object_keys(to_json(value:after)), {known}), "
+               "x -> named_struct('kind', 'new', 'col', x))")
+        none = "CAST(NULL AS STRUCT<kind: STRING, col: STRING>)"
+        found = f"filter(concat(array({', '.join(items) or none}), {new}), x -> x IS NOT NULL)"
+        return (f"SELECT destination, d.kind AS kind, d.col AS col, {seq} AS seq, substr(to_json(value:after), 1, 500) "
+                f"AS sample FROM {self.fq} LATERAL VIEW explode({found}) e AS d WHERE {self._where(after, to)} AND "
+                "value:after IS NOT NULL AND NOT is_variant_null(value:after)")
+
     def inserts_sql(self, after, to) -> str:
         raise TypeError(f"{self.table}: a keyless table's group isn't supported")
 
     def watermark(self, session, kind: str | None = None) -> dict:
-        """Member positions: each member's newest event (one query); None for a member with none yet."""
+        """Member positions: each member's newest event, or for a kind with RESOLVED its newest resolved mark (as
+        CdcLog.watermark: events can still land below the newest one), one query; None for a member with none yet."""
         dests = ", ".join(f"'{d}'" for d in self.members.values())
-        rows = session.sql(f"SELECT destination, max({SEQUENCES[self.seq]}) AS v FROM {self.fq} "
-                           f"WHERE destination IN ({dests}) AND {EVENT} GROUP BY destination").collect()
+        v, which = ((RESOLVED[self.seq], "operation = 'resolved'") if self.seq in RESOLVED else
+                    (SEQUENCES[self.seq], EVENT))
+        rows = session.sql(f"SELECT destination, max({v}) AS v FROM {self.fq} "
+                           f"WHERE destination IN ({dests}) AND {which} GROUP BY destination").collect()
         got = {r[0]: r[1] for r in rows}
         return {s: Position(self.seq, str(got[d])) if got.get(d) is not None else None for s, d in self.members.items()}
 

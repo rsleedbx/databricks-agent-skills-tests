@@ -191,6 +191,38 @@ class GroupLog(unittest.TestCase):
         session = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: [("p1.d.s1.t", 12)]))
         self.assertEqual(g.watermark(session), {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": None})
 
+    def test_a_changefeeds_watermark_is_each_members_resolved_mark(self):   # events can land below the newest
+        from lfc_change_source.cdc_log import CdcLog as Log
+        from lfc_change_source.group_log import GroupLog as G
+        g = G.of({s: Log(s, self.LOG, "t", f"{s}.t", ["id"], {"id": "INT"}, seq="hlc") for s in ("a", "b")})
+        seen = []
+        session = types.SimpleNamespace(sql=lambda q: seen.append(q) or types.SimpleNamespace(collect=lambda: []))
+        self.assertEqual(g.watermark(session), {"a": None, "b": None})
+        self.assertIn("max(value:resolved::STRING)", seen[0])
+        self.assertIn("operation = 'resolved'", seen[0])
+
+    def test_members_read_a_column_alike_and_are_cdc_logs(self):
+        from lfc_change_source.cdc_log import CdcLog as Log
+        from lfc_change_source.gateway_log import GatewayLog
+        from lfc_change_source.group_log import GroupLog as G
+        a = Log("a", self.LOG, "t", "a.t", ["id"], {"id": "INT", "x": "DECIMAL(10,2)"}, seq="lsn", precision={"x": 2})
+        b = Log("b", self.LOG, "t", "b.t", ["id"], {"id": "INT", "x": "DECIMAL(10,2)"}, seq="lsn", precision={"x": 3})
+        with self.assertRaisesRegex(ValueError, "precision"):
+            G.of({"a": a, "b": b})
+        gw = GatewayLog("b", self.LOG, "t", "b.t", ["id"], {"id": "INT"}, seq="lsn")
+        with self.assertRaisesRegex(ValueError, "GatewayLog"):
+            G.of({"a": Log("a", self.LOG, "t", "a.t", ["id"], {"id": "INT"}, seq="lsn"), "b": gw})
+
+    def test_drift_checks_each_member_against_its_own_columns(self):
+        g = self.group({"id": "INT", "v": "STRING", "w": "INT"})   # only p2 has w (and a default for it)
+        q = g.drift_sql(None, None)
+        self.assertEqual(q.count(f"FROM {self.LOG}"), 1)
+        self.assertIn("IF(destination IN ('p2.d.s2.t') AND value:after:w IS NOT NULL", q)   # its type: p2's only
+        self.assertNotIn("'missing', 'col', 'w'", q)   # p1 doesn't know it, p2 has a default
+        self.assertIn("IF(value:after:v IS NULL, named_struct('kind', 'missing', 'col', 'v')", q)   # every member
+        self.assertIn("CASE destination WHEN 'p1.d.s1.t' THEN array('id', 'v') WHEN 'p2.d.s2.t' THEN "
+                      "array('id', 'v', 'w') END", q)   # a column new to p1 only is p1's drift
+
 
 class GatewayStaging(unittest.TestCase):
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "gateway")
