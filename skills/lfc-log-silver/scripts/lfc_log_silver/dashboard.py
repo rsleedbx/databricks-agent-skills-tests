@@ -1,7 +1,8 @@
 """dashboard: the FlowThrough dashboard on one silver schema, one dashboard whatever ran: CDC coming in, each table's
 snapshot and route, with links to its raw CDC, raw snapshot and silver (lvdash/flowthrough.lvdash.json), and the
 routing plan, decisions, rounds and runs (lvdash/routing.lvdash.json). A page whose tables aren't there is left out:
-a run without lfc-routing's tables has the FlowThrough pages only. Every run can deploy it (each(), after its first
+a run without lfc-routing's tables has the FlowThrough pages only. An n:1 run gets one for all its sources (over():
+each source's silver state as views in its n:1 schema). Every run can deploy it (each(), after its first
 silver round): zerobus_debezium vm, run and stream with --dashboard, a fan-in with dashboard_warehouse. A query
 can't know the workspace's address, so the files hold __HOST__, __WSID__ and __DASHBOARD__
 (its own id, for the Raw CDC page's link), filled in by lfc-rest's dashboard.deploy.
@@ -92,6 +93,100 @@ def each(api, warehouse: str, catalog: str, schemas, log: str | None = None, rou
         except Exception as x:  # noqa: BLE001 -- said, the run goes on
             print(f"dashboard {catalog}.{sch} skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
     return out
+
+
+# _rounds in an n:1 schema: one row a round over every source's silver schema, its columns in _rounds' order
+ROUNDS = ("round", "kind", "started_at", "seconds", "position_kind", "position", "tables", "events", "methods")
+METHODS = "map<string,struct<tables:int,done:int,seconds:double>>"   # _rounds.methods' JSON
+
+
+def _rounds_sql(union: str) -> str:
+    """_rounds over every source: a round's seconds from its first start to its last end (the sources' silver run
+    at once or one after another), its tables, events and each silver method's tables and seconds summed."""
+    return (f"WITH r AS ({union}), m AS (SELECT round, k, SUM(v.tables) AS t, SUM(v.done) AS d, SUM(v.seconds) AS s "
+            f"FROM r LATERAL VIEW explode(from_json(methods, '{METHODS}')) e AS k, v GROUP BY round, k), "
+            "ms AS (SELECT round, to_json(map_from_entries(collect_list(struct(k, named_struct('tables', t, 'done', "
+            "d, 'seconds', ROUND(s, 1)))))) AS methods FROM m GROUP BY round) "
+            "SELECT r.round, first(r.kind) AS kind, MIN(r.started_at) AS started_at, "
+            "ROUND(MAX(unix_micros(r.started_at) / 1e6 + r.seconds) - MIN(unix_micros(r.started_at) / 1e6), 3) "
+            "AS seconds, first(r.position_kind) AS position_kind, MAX(r.position) AS position, "
+            "CAST(SUM(r.tables) AS INT) AS tables, SUM(r.events) AS events, first(ms.methods) AS methods "
+            "FROM r LEFT JOIN ms ON ms.round = r.round GROUP BY r.round")
+
+
+def state_views(session, catalog: str, into: str, schemas) -> list:
+    """Each table of silver state the dashboard reads (its FILES' tables but the change log), in every one of the
+    silver schemas (unquoted names), made a view in the n:1 schema `into` over all of them: UNION ALL of their rows
+    (_rounds: one row a round, _rounds_sql), its table's comment and its columns' (comments.describe of the first
+    schema's, in the CREATE: a view's comments go with it). A table some schema lacks is left out (its page too).
+    The statements run."""
+    from lfc_change_source import comments
+    _, d = _rest()
+    wanted = set()
+    for f in FILES:
+        with open(f) as fh:
+            wanted |= {t for ds in json.load(fh)["datasets"] for t in d.reads(ds)} - {LOG}
+    have = None
+    for s in schemas:
+        try:
+            got = {r[1] for r in session.sql(f"SHOW TABLES IN {d.quoted(catalog)}.{d.quoted(s)}").collect()}
+        except Exception as x:   # before the first silver round: no silver schema, no state yet
+            if "SCHEMA_NOT_FOUND" not in str(x):
+                raise
+            got = set()
+        have = got if have is None else have & got
+    out = []
+    for t in sorted(wanted & (have or set())):
+        parts = [f"{d.quoted(catalog)}.{d.quoted(s)}.`{t}`" for s in schemas]
+        union = " UNION ALL ".join(f"SELECT * FROM {p}" for p in parts)
+        about = comments.describe(session, parts[0]) or {"comment": None, "columns": {}}
+        cols = list(about["columns"])
+        body = _rounds_sql(union) if t == "_rounds" and tuple(cols) == ROUNDS else union
+        what = ("one row a round over every source: its seconds from the first start to the last end, its tables, "
+                "events and each method's seconds summed" if body != union else "every source's rows")
+        note = f"{about['comment'] or t} (n:1: {what}, from {len(schemas)} silver schemas: {', '.join(schemas)})"
+        col_list = ", ".join(f"`{c}`" + (f" COMMENT '{comments.sq(about['columns'][c])}'" if about["columns"][c]
+                                          else "") for c in cols)
+        q = (f"CREATE OR REPLACE VIEW {d.quoted(catalog)}.{d.quoted(into)}.`{t}` ({col_list}) "
+             f"COMMENT '{comments.sq(note)}' AS {body}")
+        session.sql(q).collect()
+        out.append(q)
+    return out
+
+
+def over(api, warehouse: str, catalog: str, into: str, schemas, log: str | None = None, routing: str | None = None,
+         host: str | None = None, folder: str | None = None) -> str:
+    """One dashboard for every source of an n:1 run, on its n:1 schema `into` (unquoted; the run's own, holding its
+    n:1 views): each source's silver schema given its comments (commented), their silver state as views in `into`
+    (state_views), then the dashboard deployed there over the run's change log (log: its full name, when it isn't
+    <into>.cdc_log; routing: as where() takes it). Its URL."""
+    import sys
+
+    from lfc_change_source.engine import Warehouse
+    _, d = _rest()
+    session = Warehouse(warehouse, api)
+    try:   # what Genie and a person read: the change log and the routing tables once, on the n:1 schema
+        from lfc_change_source import cdc_log
+        from lfc_routing import tables
+        q = f"{d.quoted(catalog)}.{d.quoted(into)}"
+        cdc_log.ensure_comments(session, d.quoted(log) if log else f"{q}.`{LOG}`")
+        tables.ensure_comments(session, d.quoted(routing) if routing else q)
+    except Exception as x:  # noqa: BLE001
+        print(f"dashboard comments on {into} skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
+    for s in schemas:
+        try:   # each silver schema's state tables (the views copy their comments); its silver tables were made with
+            # theirs (silver's CREATE), not described again here: a DESCRIBE a table, every source, was most of it
+            from . import flowthrough, silver
+            q = f"{d.quoted(catalog)}.{d.quoted(s)}"
+            silver.ensure_state(session, q)
+            flowthrough.ensure_comments(session, q)
+            silver.ensure_shared_comments(session, q)
+        except Exception as x:  # noqa: BLE001
+            if "SCHEMA_NOT_FOUND" not in str(x):   # before the first silver round: no silver schema yet, nothing to say
+                print(f"dashboard comments on {s} skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
+    state_views(session, catalog, into, list(schemas))
+    return d.deploy(api, warehouse, catalog, into, FILES, title="FlowThrough", host=host, folder=folder,
+                    subfolder="flowthrough", where=where(log, routing))
 
 
 def deployed(api, catalog: str, me: str) -> dict:

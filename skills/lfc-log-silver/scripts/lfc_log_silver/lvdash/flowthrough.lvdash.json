@@ -104,6 +104,13 @@
    "queryLines": [
     "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ ORDER BY round"
    ]
+  },
+  {
+   "name": "rounds_last",
+   "displayName": "Silver rounds: the last 10",
+   "queryLines": [
+    "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ WHERE round > (SELECT max(round) - 10 FROM __TABLE__rounds__) ORDER BY round"
+   ]
   }
  ],
  "pages": [
@@ -1517,7 +1524,7 @@
        {
         "name": "main_query",
         "query": {
-         "datasetName": "rounds",
+         "datasetName": "rounds_last",
          "fields": [
           {
            "name": "round_label",
@@ -1564,14 +1571,79 @@
        },
        "frame": {
         "showTitle": true,
-        "title": "Seconds a round: build vs incremental"
+        "title": "Seconds a round, the last 10: build vs incremental"
        }
       }
      },
      "position": {
       "x": 0,
       "y": 2,
-      "width": 6,
+      "width": 3,
+      "height": 5
+     }
+    },
+    {
+     "widget": {
+      "name": "rounds-line",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "rounds",
+         "fields": [
+          {
+           "name": "round",
+           "expression": "`round`"
+          },
+          {
+           "name": "sum(seconds)",
+           "expression": "SUM(`seconds`)"
+          },
+          {
+           "name": "kind",
+           "expression": "`kind`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "line",
+       "encodings": {
+        "x": {
+         "fieldName": "round",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Round"
+        },
+        "y": {
+         "fieldName": "sum(seconds)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Seconds"
+        },
+        "color": {
+         "fieldName": "kind",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Kind"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Seconds a round, every round (a line: thousands of rounds stay readable)"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 2,
+      "width": 3,
       "height": 5
      }
     },

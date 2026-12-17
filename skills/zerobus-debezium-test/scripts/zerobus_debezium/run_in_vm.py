@@ -59,6 +59,7 @@ def host_of(a) -> str:
 
 
 def main(argv=None) -> int:
+    sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     route.add_args(ap)
     ap.add_argument("--vm-ip", required=True, help="the host Debezium Server runs on (Podman, over ssh)")

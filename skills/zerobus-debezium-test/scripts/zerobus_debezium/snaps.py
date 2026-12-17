@@ -31,7 +31,8 @@ SNAP_METHOD = {"files": "volume", "object_store": "object_store", "remote_query"
 # these). vm: python -m zerobus_debezium.vm (and run_all, matrix, fan-in through it); workspace: zerobus_debezium.run
 # and stream, Debezium Server in a notebook
 ALL = registry.ENGINES
-WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb",), "qbc": ALL},
+WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb",), "qbc": ALL,
+                "jdbc": tuple(e for e in ALL if e != "informix")},   # vm's jdbc: one job a source, after round 1
          # jdbc: qbc's positions (run: none, the snapshot read after the capture landed a change; stream: the log's
          # newest event, read just before it), not the source's (intake.POSITION_NOW). Not Informix: jdbc.url has no
          # form for it, and its rounds run through stream on existing tables, not tried with jdbc

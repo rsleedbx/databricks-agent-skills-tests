@@ -55,9 +55,10 @@ class Diagram(unittest.TestCase):
 
 
 class Dashboard(unittest.TestCase):
-    def test_off_by_default(self):
-        self.assertFalse(parse().dashboard)
-        self.assertTrue(parse("--dashboard").dashboard)
+    def test_on_by_default_for_every_engine(self):   # each run's silver gets its dashboard; --no-dashboard: none
+        for e in ("cockroachdb", "sqlserver", "mysql", "postgres", "oracle"):
+            self.assertTrue(parse("--engine", e).dashboard)
+        self.assertFalse(parse("--no-dashboard").dashboard)
 
 
 class PerfRecord(unittest.TestCase):
@@ -106,3 +107,4 @@ class Flags(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

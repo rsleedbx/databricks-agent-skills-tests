@@ -193,6 +193,7 @@ def table(rows: list, labels: list) -> str:
 
 
 def main(argv=None) -> int:
+    sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     argv = list(sys.argv[1:] if argv is None else argv)
     extra = argv[argv.index("--") + 1:] if "--" in argv else []
     argv = argv[:argv.index("--")] if "--" in argv else argv

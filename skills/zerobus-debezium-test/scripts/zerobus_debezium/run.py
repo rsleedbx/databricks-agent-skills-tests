@@ -112,6 +112,7 @@ def rows(wh, table: str, ids: range) -> dict:
 
 
 def main(argv=None) -> int:
+    sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--profile", required=True)
     ap.add_argument("--catalog", required=True)
@@ -140,8 +141,9 @@ def main(argv=None) -> int:
     ap.add_argument("--connection-prefix", default="dbz", help="the UC connection's name: <prefix>-<engine>-<slot>, -jdbc after it for jdbc's")
     ap.add_argument("--snap", choices=tuple(snaps.WIRED["workspace"]), help="the snapshot method (lfc_change_source.snapshot): qbc, a "
                     "query-based pipeline; jdbc, Spark's jdbc read in a job; default: the engine's (qbc, else jdbc)")
-    ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
-                                                             "the first silver round (lfc_log_silver.dashboard)")
+    ap.add_argument("--dashboard", action=argparse.BooleanOptionalAction, default=True,
+                    help="the FlowThrough dashboard on the silver schema, after the first silver round (lfc_log_silver.dashboard; "
+                         "on by default, every engine: --no-dashboard for none)")
     ap.add_argument("--observe", type=int, default=0, help=snaps.OBSERVE)
     ap.add_argument("--change-source-package", help="the jdbc snapshot: what its notebook pip-installs for "
                                                      "lfc_change_source (its wheel in a Volume, or the repo archive)")

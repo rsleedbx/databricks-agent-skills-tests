@@ -43,6 +43,8 @@ lfc_log_silver.silver.at_snapshot: the specs with a replay snapshot's copy as of
 lfc_log_silver.silver.auto_cdc_refresh: the targets (and versions tables) to fully refresh when the auto cdc lists change from old to new | auto cdc lists -> silver table
 lfc_log_silver.silver.record_drift: each TRY_CAST spec's drift after its kept position up to `to` merged into schema_drift | session, silver spec, silver schema, position, source columns, [change log] -> [drift]
 lfc_log_silver.silver.ensure_drift: the schema_drift table made when missing | session, silver schema -> [drift]
+lfc_log_silver.silver.drift_found: each table's drift after its kept position as a query, not recorded | session, silver schema, change source, position -> sql text
+lfc_log_silver.silver.drift_merge: many tables' drift recorded in schema_drift by one MERGE | silver schema, sql text -> sql text
 lfc_log_silver.silver.drift_statements: record_drift()'s MERGEs, not run, a column the source dropped recorded missing from its source columns | session, silver spec, silver schema, position, source columns, [silver state] -> sql text
 lfc_log_silver.silver.run: one silver round for every spec by its silver method: built on the first round, merged, appended or rebuilt after it, versions and drift too | session, silver spec, silver schema, position, source columns, [change log], [silver state] -> [silver table], [shared group], [versions table], [drift], [silver state], round summary
 lfc_log_silver.history.unreplayed: change events without a producer's replays (a source whose positions are send times, replays_ns > 0) | silver spec, sql text -> sql text
@@ -81,6 +83,8 @@ lfc_log_silver.planned.run_families: one silver round a cursor family, each up t
 lfc_log_silver.dashboard.where: the bare names the dashboard reads mapped to their full names: the change log and the routing tables | change log, routing tables -> -
 lfc_log_silver.dashboard.deploy: the dashboard on a silver schema deployed (comments given first), its URL | workspace, warehouse, silver schema, change log, routing tables, [silver schema] -> [dashboard], dashboard
 lfc_log_silver.dashboard.commented: every table the dashboard reads given its table and column comments when it lacks them | session, silver schema, change log, routing tables, [change log], [silver state], [flowthrough state], [routing tables] -> sql text, comment
+lfc_log_silver.dashboard.state_views: each table of silver state the dashboard reads made a view in the n:1 schema over every source's silver schema (rounds: one row a round), with its comments | session, n:1 schema, silver schema, [silver state], [flowthrough state] -> sql text
+lfc_log_silver.dashboard.over: one dashboard for every source of an n:1 run: their silver state as views in the n:1 schema, the dashboard deployed there | workspace, warehouse, n:1 schema, silver schema, change log, routing tables, [silver schema] -> [n:1 schema], [dashboard], dashboard
 lfc_log_silver.dashboard.each: the dashboard on each silver schema not deployed yet, one that fails said and left out | workspace, warehouse, silver schema, change log, routing tables, dashboard -> [dashboard], dashboard
 lfc_log_silver.dashboard.deployed: the dashboards deploy() made on a catalog's silver schemas, from the user's flowthrough folder | workspace, [workspace] -> dashboard
 lfc_log_silver.dashboard.main: deploys the dashboard on one silver schema and prints its URL | argv, [workspace] -> dashboard

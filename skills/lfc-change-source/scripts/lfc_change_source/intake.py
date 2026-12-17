@@ -85,6 +85,23 @@ def table(session, name: str) -> dict:
     return _done(session, quoted(name), t0, "table")
 
 
+COUNT_CHUNK = 100   # tables one count query takes
+
+
+def tables(session, names: list) -> list:
+    """Delta tables already (QBC's, jdbc's, remote_query's, the customer's), each used as it is: table()'s result for
+    every one, their rows counted COUNT_CHUNK tables a query (a UNION ALL of counts), not a query a table."""
+    t0, out = time.time(), {}
+    q = [quoted(n) for n in names]
+    for k in range(0, len(q), COUNT_CHUNK):
+        part = q[k:k + COUNT_CHUNK]
+        sql = " UNION ALL ".join(f"SELECT {_lit(t)} AS t, count(*) AS n FROM {t}" for t in part)
+        for r in session.sql(sql).collect():
+            out[r[0]] = int(r[1])
+    took = round(time.time() - t0, 1)
+    return [{"table": t, "rows": out.get(t), "seconds": took, "how": "table"} for t in q]
+
+
 def _reader(path: str, fmt: str, options: dict | None) -> str:
     """read_files over the files; CSV and JSON as text (no type inference: digit strings like '0000001' would turn
     into numbers), typed afterwards by the source's columns (value_sql)."""

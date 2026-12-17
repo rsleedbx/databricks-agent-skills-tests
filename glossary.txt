@@ -13,6 +13,8 @@ route: where a table is built: pipeline or merge (lfc-medallion) (not: via)
 catalog query: a SQL file that reads a source's catalog, never its rows: columns, keys, size, activity, version
 size rows: a size query's rows: per table its row estimates (rows_est, rows_alt, rows_size) and bytes
 column rows: a columns catalog query's rows: per column its table, position, name and type pieces
+checksum: a table's COUNT(*) and the sum of its rows' MD5 digests, the same on any engine (lfc_medallion.checksum)
+checksum bucket: the rows whose key's MD5 starts with a hex prefix: the part of a table bisect() compares at one depth
 key rows: a keys catalog query's rows: per primary or foreign key column, its constraint and the referenced table
 raw document: a collector's output before conversion: tables with native types, keys, row counts
 schema document: statschema's schema.yaml: tables, columns with canonical types, keys, row_count
@@ -78,7 +80,9 @@ ingestion request: a row of ingestion_start: a person's confirmation that a plan
 ingestion run: a row of ingestion_runs: one real ingestion carried out, its change logs and snapshot verdicts
 snapshot run: a row of snapshot_runs: one snapshot of a source table taken, its snapshot table and position
 snapshot verdict: whether a table's snapshot is kept or a new one taken, with why
-dashboard: the FlowThrough Lakeview dashboard on one silver schema, and its URL
+dashboard: the FlowThrough Lakeview dashboard on one silver schema, or on an n:1 schema over every source's, and its URL
+n:1 schema: a quoted catalog.schema holding a view a table over every source's silver schema (the n:1 tables), and the dashboard's views of their silver state
 workspace: a Databricks workspace, reached through an lfc_rest Rest (generic)
 warehouse: a SQL warehouse's id (generic)
 argv: a script's command-line arguments (generic)
+claim: one PASS, FAIL or OBSERVED line a test run makes about what it checked (zerobus_debezium vm, the routes)

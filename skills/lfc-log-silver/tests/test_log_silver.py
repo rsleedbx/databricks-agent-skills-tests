@@ -595,6 +595,8 @@ class Round(unittest.TestCase):
                     raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND")
                 if q.startswith("CREATE TABLE"):
                     self.made.add(name)
+                if "information_schema.columns" in q:   # aligned(): the snapshot schema's tables' columns at once
+                    return types.SimpleNamespace(collect=lambda: [("t", c) for c, _ in self.has])
                 return types.SimpleNamespace(collect=lambda: self.has)
         pg = CdcLog("pg1", "`c`.s.cdc_log", "t", "pg1.s.t", ["id"], {"id": "INT", "v": "STRING"}, seq="lsn",
                     before=True)
@@ -679,6 +681,47 @@ class TableComments(unittest.TestCase):
         def sql(q):
             raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] _flowthrough")
         self.assertEqual(silver.ensure_table_comments(types.SimpleNamespace(sql=sql), "`c`.`s`"), [])
+
+
+class FewStatements(unittest.TestCase):
+    """A round's statements grow with what changed, not with bookkeeping a table: drift recorded by one MERGE a
+    schema (DRIFT_CHUNK tables), and the snapshots' columns read by one query a snapshot schema (aligned)."""
+
+    def test_drift_of_many_tables_is_one_merge(self):
+        from lfc_change_source.cdc_log import CdcLog
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = []
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED"), ("schema_drift", "tbl", "string",
+                                                                                "MANAGED")]
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        tables = {f"t{i}": silver.Table(CdcLog("pg1", LOG, f"t{i}", f"pg1.s.t{i}", ["id"], {"id": "INT"}, seq="lsn",
+                                               cast="TRY_CAST"), "merge") for i in range(7)}
+        import contextlib
+        with contextlib.suppress(Exception):   # the fake answers only what this test reads
+            silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
+        drift = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift")]
+        self.assertEqual(len(drift), 1)
+        self.assertEqual(drift[0].count("AS tbl"), 7)   # every table's drift in it
+
+    def test_snapshot_columns_one_query_a_snapshot_schema(self):
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            rows = [("a", "id"), ("a", "v"), ("b", "id")] if "information_schema.columns" in q else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        tables = {n: silver.Table(src(n), "merge", snapshot_table=f"`c`.`snap`.`{n}`") for n in ("a", "b", "c")}
+        got = silver.aligned(types.SimpleNamespace(sql=sql), tables)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual((got["a"].snapshot_columns, got["b"].snapshot_columns), (("id", "v"), ("id",)))
+        self.assertEqual(got["c"].snapshot_columns, tables["c"].snapshot_columns)   # not there: as built
 
 
 if __name__ == "__main__":
@@ -789,8 +832,35 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             silver.run(types.SimpleNamespace(sql=sql), {"t": silver.Table(src, "merge")}, "`c`.`s`",
                        Position("lsn", "9"), threads=1)
-        self.assertTrue(any(q.startswith("MERGE INTO `c`.`s`.`t` ") for q in seen))   # its merge ran
+        # its drift first: its chunk failed, then its own MERGE: held back, its position not saved
         self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "'t'" in q])
+
+    def test_one_tables_drift_failure_holds_back_only_that_table(self):   # review: a chunk's failure, then each alone
+        from lfc_change_source.cdc_log import CdcLog
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = [("t", "lsn", "5", None), ("u", "lsn", "5", None)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED"), ("schema_drift", "tbl", "string",
+                                                                                "MANAGED")]
+            elif q.startswith("MERGE INTO `c`.`s`.schema_drift") and "pg1.s.t'" in q:
+                raise RuntimeError("DELTA_CONCURRENT_APPEND: drift")
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        tables = {n: silver.Table(CdcLog("pg1", LOG, n, f"pg1.s.{n}", ["id"], {"id": "INT"}, seq="lsn",
+                                         cast="TRY_CAST"), "merge") for n in ("t", "u")}
+        with self.assertRaises(RuntimeError):
+            silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("lsn", "9"), threads=1)
+        drift = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift")]
+        self.assertEqual(len(drift), 3)   # the chunk, then each table's alone
+        save = [q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")]
+        self.assertEqual(len(save), 1)
+        self.assertIn("('u', 'lsn', '9'", save[0])   # the other table advances
+        self.assertNotIn("('t', ", save[0])           # the failed one stays where it was
 
     def test_an_appended_tables_drift_runs_before_its_position_is_saved(self):   # review: not only merged tables
         from lfc_change_source.cdc_log import CdcLog

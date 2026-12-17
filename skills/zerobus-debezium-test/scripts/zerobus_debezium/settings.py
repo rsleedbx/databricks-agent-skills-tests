@@ -34,7 +34,7 @@ IFX_JDBC, IFX_CS = "15.0.1.4", "1.1.3"
 SNAPS = tuple(snaps.WIRED["vm"])   # --snap's names (zerobus_debezium.snaps)
 # the snapshots read after the change capture starts (a replay read: each key's last change wins over it), so before
 # images are on by default and the schema comes through the connection they read through
-REPLAY_SNAPS = ("remote_query", "qbc")
+REPLAY_SNAPS = ("remote_query", "qbc", "jdbc")
 # the engines with SNAP=remote_query and before images (BEFORE): the registry's remote_query engines
 VM_ENGINES = snaps.registry.engines("remote_query")
 # the engines python -m zerobus_debezium.vm runs (Informix and Db2: SNAP=files, the schema from the model)
@@ -89,7 +89,8 @@ class Settings:
     # MySQL's foreign key actions: apply (silver derives them) or logged (in the binlog); default by its version
     fk_actions: str | None = None
     diagram: bool = True
-    dashboard: bool = False   # the FlowThrough dashboard on each silver schema, after the first silver round
+    dashboard: bool = True   # the FlowThrough dashboard on each silver schema, after the first silver round (every
+    # engine; --no-dashboard: none)
     # the first silver rounds (that many: 1 or 2, ROUNDS=3 or 5; round 3's checks and the move need the pinned plan) by
     # flowthrough.observe: each keyed table a view, its proposed route recorded; round <observe>+1 pins the plan
     observe: int = 0
@@ -112,6 +113,19 @@ class Settings:
     snap_location: str | None = None
     on_drift: str = "record"
     fks: str = "1"
+    # SQL Server: the source an Always On availability group of two nodes (CLUSTER_TYPE NONE, synchronous commit); the
+    # changes made on the primary, Debezium and the UC connection (schema, snapshot) on the readable secondary
+    ag: bool = False
+    # SQL Server: every source a schema of one database (the model's name; source i's schema <model><i>), one Debezium
+    # Server reading them all, CDC's one capture job; else a database a source, a Debezium Server each
+    one_database: bool = False
+    # --snap jdbc: the notebook the snapshot job runs (default /Users/<me>/jdbc_snapshot) and the lfc_change_source
+    # wheel or archive it installs
+    jdbc_notebook: str | None = None
+    # the routing plan's small tables' size (Policy.snapshot_small_bytes): this size or less, remote_query; bigger, the
+    # run's --snap (qbc, jdbc); default routing's (1 GiB)
+    small_max_bytes: int | None = None
+    change_source_package: str | None = None
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -224,6 +238,13 @@ def check(s: Settings) -> str:
                     "reads it, under a UC external location the run's user can make an external volume on")
     elif s.snap_store_file or s.snap_location:
         return "--snap-store-file, --snap-location: with SNAP=object_store"
+    if s.snap == "jdbc" and not s.change_source_package:
+        return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
+    if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
+        return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
+    if s.ag and (s.engine != "sqlserver" or s.schema_via != "connection" or s.sink != "zerobus"):
+        return ("AG: SQL Server with Debezium Server, its schema through the connection (the connection and Debezium "
+                "read the secondary) only")
     if s.sp_client_id and not (s.sp_secret_file and os.access(os.path.expanduser(s.sp_secret_file), os.R_OK)):
         return "SP_CLIENT_ID needs SP_SECRET_FILE, a readable file with the OAuth secret"
     return ""

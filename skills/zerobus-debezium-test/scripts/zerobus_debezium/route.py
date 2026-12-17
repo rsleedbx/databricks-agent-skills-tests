@@ -11,6 +11,7 @@ streams: each table's first change in the log, the snapshot, FlowThrough's CDC l
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import signal
@@ -27,7 +28,7 @@ from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_log_silver import combine, dashboard  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
-from lfc_routing import routing  # noqa: E402
+from lfc_routing import rounds, routing  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
@@ -86,8 +87,9 @@ def add_args(ap) -> None:
     ap.add_argument("--max-lag-s", type=int, default=60, help="before each round: the producer's newest events at most "
                                                                 "this far behind their commit at the source (caught up)")
     ap.add_argument("--catch-up-s", type=int, default=900, help="how long a round waits for that, then claims it failed")
-    ap.add_argument("--dashboard", action="store_true", help="the FlowThrough dashboard on the silver schema, after "
-                                                             "the first round (lfc_log_silver.dashboard)")
+    ap.add_argument("--dashboard", action=argparse.BooleanOptionalAction, default=True,
+                    help="the FlowThrough dashboard on the silver schema, after the first round (lfc_log_silver.dashboard; "
+                         "on by default, every engine: --no-dashboard for none)")
 
 
 def connection_refused(conn: dict, how: str, engine: str) -> str:
@@ -331,8 +333,13 @@ class Route:
     def replan(self) -> dict:
         """The next routing round (control.plan): the source's latest introspection and the events its log showed
         since the last round, under the run's policy (plan_policy). The plan in force, the one silver carries out."""
-        return control.plan(self.wh, self.control, self.a.connection, self.log,
-                            f"{self.names['prefix']}.{self.a.source_schema}.", policy=self.plan_policy() or None)
+        pol = self.plan_policy() or None
+        plan = control.plan(self.wh, self.control, self.a.connection, self.log,
+                            f"{self.names['prefix']}.{self.a.source_schema}.", policy=pol,
+                            tables=list(self.tables))   # the run's tables in scope, not every one in the schema
+        summary, problems = rounds.plan_check(plan, self.tables, pol)   # checked before anything is built on it
+        self.claim(f"plan-{plan.get('round')}", not problems, summary + "".join(f"; {p}" for p in problems))
+        return plan
 
     def plan_policy(self) -> dict:
         """The routing policy's settings the run decides: its engine (what a method can take, and its export's

@@ -110,5 +110,46 @@ class PlanRow(unittest.TestCase):
         self.assertIn("proposed_cell", tables.PLAN_COMMENTS)
 
 
+class InScope(unittest.TestCase):
+    """rounds.in_scope: a round plans only the run's tables, not every table its introspection found (the run's own
+    audit table, a replication table)."""
+
+    def test_only_the_tables_in_scope_and_their_keys_to_each_other(self):
+        schema = {"tables": [{"name": "Trade", "fk_constraints": [{"parent_table": "broker"}, {"parent_table": "audit"}],
+                              "load_after": ["broker", "audit"]}, {"name": "broker"}, {"name": "audit"}]}
+        stats = {"tables": [{"name": "Trade", "row_count": 3}, {"name": "audit", "row_count": 9}]}
+        sc, st = rounds.in_scope((schema, stats), ["trade", "BROKER"])
+        self.assertEqual([t["name"] for t in sc["tables"]], ["Trade", "broker"])
+        self.assertEqual((sc["tables"][0]["fk_constraints"], sc["tables"][0]["load_after"]),
+                         ([{"parent_table": "broker"}], ["broker"]))
+        self.assertEqual([t["name"] for t in st["tables"]], ["Trade"])
+        self.assertEqual(rounds.in_scope((schema, stats), None), (schema, stats))   # no scope: every table
+
+
+class PlanCheck(unittest.TestCase):
+    """rounds.plan_check: each routing round's plan checked before anything is built on it."""
+
+    def plan(self, **routes):
+        return {"tables": {t: {"route": r} for t, r in routes.items()}}
+
+    def test_a_plan_that_keeps_the_runs_choices_passes_with_its_counts(self):
+        p = self.plan(trade={"silver": "merge_round", "snapshot_by": "qbc"},
+                      broker={"silver": "merge_round", "snapshot_by": "remote_query"})
+        summary, problems = rounds.plan_check(p, ["Trade", "broker"], {"silver_chosen": {"trade": "merge_round"}})
+        self.assertEqual(problems, [])
+        self.assertIn("snapshot by: qbc 1, remote_query 1; cell: merge_round 2", summary)
+
+    def test_extra_missing_and_choices_not_kept_are_problems(self):
+        p = self.plan(trade={"silver": "shared", "snapshot_by": "qbc"}, audit={"silver": "shared", "snapshot_by": "qbc"},
+                      x={})
+        _, problems = rounds.plan_check(p, ["trade", "broker"], {"silver_chosen": {"trade": "merge_round"},
+                                                                  "snapshot_small": "", "snapshot_method": "volume"})
+        text = "; ".join(problems)
+        for want in ("planned, not in scope: audit, x", "in scope, not planned: broker", "no route: x",
+                     "silver method not the run's: trade shared (chosen merge_round)",
+                     "snapshot not the run's volume: audit, trade"):
+            self.assertIn(want, text)
+
+
 if __name__ == "__main__":
     unittest.main()
