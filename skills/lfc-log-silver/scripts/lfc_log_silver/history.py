@@ -116,7 +116,8 @@ def build_sql(t, target: str, to) -> str:
 def merge_sql(t, target: str, after, to) -> str:
     """A round: the changes after `after` up to `to`, with each touched key's open version, into the history (with
     replays_ns, the touched keys' deletes in that window before `after` too, to tell a replayed delete)."""
-    from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT, Position
+    from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT
+    from lfc_change_source.group_log import shifted
     keys = [_q(k) for k in t.src.keys]
     cols = ", ".join(_q(c) for c in t.src.columns)
     new = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(after, to)})"
@@ -127,8 +128,8 @@ def merge_sql(t, target: str, after, to) -> str:
               f"{' AND '.join(f'h.{k} <=> k.{k}' for k in keys)} WHERE h.__END_AT IS NULL")
     w = int(getattr(t.src, "replays_ns", 0) or 0)
     prior = ""
-    if w and after is not None:
-        lo = Position(after.kind, str(int(after.value) - w))
+    if w and after is not None:   # each member's window before its own position, for a group
+        lo = shifted(after, -w)
         prior = (f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(lo, after)}) c LEFT SEMI JOIN ({touched}) k ON "
                  f"{' AND '.join(f'c.{k} <=> k.{k}' for k in keys)}")
     s = _ended(t, _points(t, unreplayed(t, new, prior, opened)))
@@ -145,15 +146,13 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     the snapshot once the log is trimmed. {name: (rows, seconds)}."""
     from . import silver
     done = silver._each(session, statements(session, tables, schema, to, first, rebuild), threads)
-    silver._save(session, schema, [(n, to.kind, to.value, r, s) for n, (r, s) in done.items()])
+    silver._save(session, schema, [(n, *silver._at(to), r, s) for n, (r, s) in done.items()])
     return done
 
 
 def statements(session, tables: dict, schema: str, to, first: bool = False, rebuild=(), kept: dict | None = None) -> dict:
     """run()'s statements, {target name: SQL}, not run (kept: silver.positions() read already): silver.run runs them
     with the round's others."""
-    from lfc_change_source.contract import Position
-
     from . import silver
     kept = kept if kept is not None else silver.positions(session, schema)
     stmts = {}
@@ -161,7 +160,7 @@ def statements(session, tables: dict, schema: str, to, first: bool = False, rebu
     tables = {**tables, **silver.aligned(session, {n: tables[n] for n in built})}
     for n, t in tables.items():
         target = silver._target(schema, n + SUFFIX)
-        kind, pos = kept.get(n + SUFFIX, (to.kind, None))
-        stmts[n + SUFFIX] = (build_sql(t, target, to) if first or pos is None or n in rebuild else
-                             merge_sql(t, target, Position(kind, pos), to))
+        after = silver._after(kept, n + SUFFIX, to)   # a group's: its member positions
+        stmts[n + SUFFIX] = (build_sql(t, target, to) if first or after is None or n in rebuild else
+                             merge_sql(t, target, after, to))
     return stmts
