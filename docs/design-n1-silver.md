@@ -203,7 +203,8 @@ most of a round at thousands of sources.
 
 **Found in testing** (statschema:TPC-E, SQL Server availability group, one Debezium Server, silver a group): the
 routing round took 30.8 s with 10 sources and 43.9 s with 20. With 20, that was 15 s of introspection reads, 11 s of
-change counts (one query a source) and 17 s for the rest.
+change counts (one query a source) and 17 s for the rest. With S8, the same run's routing round sent 17 queries
+before the shared MERGE and took 13.5 s.
 
 **Done when:**
 - a round of 2 sources and a round of 20 send the same number of routing queries;
@@ -253,6 +254,13 @@ The joined form plans fastest, but it turns each read into a join, and the log's
 depends on the join's pruning. The map keeps a plain `WHERE`, and only `GroupLog` changes, not its callers. Over the
 N=20 log, the map form's rows for trade and settlement equal each member's own read, `UNION ALL`, with their
 `_source` (some members from the start, some with no upper bound).
+
+In a run (20 sources, the same workload, S8 and S9 against main), 76 of 76 checks passed and a steady round's
+silver took 57 s against 132 s, by query history from its first statement to its last `_log_silver` write:
+- the shared MERGE took 7.6 s against 18.7 s;
+- a history MERGE averaged 0.4 s to compile against 1.0 s, and 4.0 s to execute against 6.9 s, reading the same
+  rows: each row was tested against every member's clause, so the clauses cost at run time as well;
+- the 37 history, drift and state MERGEs took 30.5 s against 63.3 s, and the first build about 133 s against 212 s.
 
 **Done when:**
 - a group statement's position expression appears as often for 200 members as for 2, and it has no `OR` a member;
