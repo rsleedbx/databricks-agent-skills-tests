@@ -14,7 +14,7 @@ zerobus_debezium.names.epoch_of: the run's epoch a name holds, for sweep to tell
 zerobus_debezium.audit.triggers: the history check's truth in a source: an audit table and a trigger per table writing every row change, in commit order, as JSON | engine, tables, schema -> SQL
 zerobus_debezium.audit.main: prints the audit triggers for an engine's source | argv -> SQL
 zerobus_debezium.source.model_ddl: the model at the run's scale and its DDL in the engine's dialect, with the rows each table should get | model, scale, engine, empty -> shaped model, expected rows, DDL
-zerobus_debezium.source.start: the run's own source on the VM: its network and container, a database per source with the model's tables filled, the audit triggers, change capture and T | settings, names, shaped model, DDL, run -> source
+zerobus_debezium.source.start: the run's own source on the VM: its network and container (an availability group's two with ag), a database per source (or a schema each of one database) with the model's tables filled, the audit triggers, change capture and T | settings, names, shaped model, DDL, run -> source
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
 zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
@@ -51,6 +51,7 @@ zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind
 zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard, the log's comments given first so the view takes them | warehouse, silver schema, log, prefix [x] -> -
 zerobus_debezium.control.ddl: every control table the dashboard's config pages read, in the route's schema | schema -> SQL
 zerobus_debezium.control.introspect: an introspection of the source asked for and run on the warehouse through its UC connection | warehouse, schema, source, engine, database, source schema [x] -> introspection runs
+zerobus_debezium.control.introspect_all: every source's introspection asked for at once and run together (several sources at a time) through one connection | warehouse, schema, source, engine, database, source schema [x] -> introspection run
 zerobus_debezium.control.plan: the next routing round asked for and run, the plan from the latest introspection and the change log | warehouse, schema, source, log, prefix [x] -> plan
 zerobus_debezium.control.capture_run: the producer's start recorded in cdc_runs | warehouse, schema, source, log, tables, action, status [x] -> -
 zerobus_debezium.control.snapshot_runs: each table's snapshot recorded with the position the log applies after | warehouse, schema, source, snapshot method, snapshot, positions [x] -> -
@@ -105,3 +106,16 @@ zerobus_debezium.perf.write: a run's performance record piped to the perf store'
 zerobus_debezium.run_cdf.copy_text: a relay copy cost as text, files, MB, seconds and MB/s each way | copy cost -> text
 zerobus_debezium.run_cdf.record_copy: the relay's copy times and sizes, the export apart from the changes, as a performance record | route, settings, copy costs [x] -> -
 zerobus_debezium.compare_routes.workload_line: what a comparison ran on, the schema and where its model came from, the workload and its load | settings, workload -> text
+zerobus_debezium.source.db_names: a source of the run as the source names it: its own database and the engine's schema in it, or (one database) the shared database and a schema of its own | settings, names -> database, schema
+zerobus_debezium.vm.jdbc_connection: the run's TYPE JDBC connection to the source (read-only on an availability group's secondary), deleted at the end | run [x] -> connection
+zerobus_debezium.control.plan_sources: the next routing round over every source of a run (each its change log and destination prefix), its plan | warehouse, schema, source, change log [x] -> plan
+zerobus_debezium.vm.plan_policy: the routing policy's settings the run decides (its engine, snapshot method, history and each table's silver method), for the routing round | run -> routing policy
+zerobus_debezium.vm.decide: one decider for the run: its control tables, each source introspected once through the connection, then a routing round over every source, the plan each silver round carries out (none without a connection) | run, connection [x] -> plan
+zerobus_debezium.vm.planned_method: a table's snapshot method in the plan in force, else the run's | run, plan -> snapshot method
+zerobus_debezium.vm.plan_snapshots: every source table's snapshot table by the plan's snapshot method, one call a method a source (the routes' workspace.snapshot), each recorded for the Runs page | run, plan, connection [x] -> snapshot table
+zerobus_debezium.vm.source_label: a source's name in the control tables, no dot in it | run -> source
+zerobus_debezium.vm.digests: every table's checksum at each source and in its silver, one query a few dozen tables on each side | run [x] -> checksum
+zerobus_debezium.vm.same_all: every silver table against the source by checksum, a table that differs named with its offending rows, one the checksum can't take compared row by row | run [x] -> claim
+zerobus_debezium.vm.offending: the rows a silver table differs from its source in, by checksum bisection | run, source [x] -> key rows
+zerobus_debezium.vm.dashboard_first: the run's one dashboard on its schema as soon as its first plan is there (the config pages), deployed again after the first silver round (its silver state's views) | run [x] -> dashboard
+zerobus_debezium.vm.chosen_cells: each table's silver cell where the run chose it (AUTO CDC, a placement's), none where the plan decides | run -> silver cell

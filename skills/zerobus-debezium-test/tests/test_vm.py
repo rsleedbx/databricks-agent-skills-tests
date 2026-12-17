@@ -185,18 +185,18 @@ class HostModes(unittest.TestCase):
     def test_a_qbc_pipeline_that_fails_its_run_is_still_deleted(self):
         from types import SimpleNamespace
         from unittest import mock
-        from zerobus_debezium import names
+        from zerobus_debezium import names, workspace
         claims = []
         v = SimpleNamespace(s=parse("--engine", "postgres", "--silver", "merge", "--snap", "qbc"), api=object(),
                             n=names.of("rlee", "postgres", "shop", 1764400000), conn="c", qbc=[], log=lambda m: None,
                             dbs=[SimpleNamespace(i=1, database="shop1", schema="shop1")], file=lambda n: n,
-                            claim=lambda *a: claims.append(a))
+                            claim=lambda *a: claims.append(a), tables=["orders"], plan_now=None, me="me", wh=None)
         from lfc_change_source import qbc
-        with mock.patch.object(qbc, "snapshot", side_effect=RuntimeError("run failed")), \
+        with mock.patch.object(workspace, "snapshot", side_effect=RuntimeError("run failed")), \
                 mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
                 mock.patch.object(vm.pipeline, "find", return_value=["p1"]):
             with self.assertRaises(vm.Stop):
-                vm.qbc_pipelines(v)
+                vm.plan_snapshots(v)
         self.assertEqual((v.qbc, claims[0][:2]), (["p1"], ("snapshot-contract", False)))
 
     def test_postgres_copy_lands_in_silvers_layout(self):
@@ -347,7 +347,7 @@ class ExportPy(unittest.TestCase):
         self.assertTrue(my.startswith("rm -rf /h/snap/1 && mkdir -p /h/snap/1 && "))
         ms = run_of("sqlserver").export_command(db, ["a"], "/o")
         self.assertIn(f"{source.MSSQL_PY} sh -c", ms)   # mssql-python's ODBC needs fill's image
-        self.assertIn("export.py sqlserver dbo --host mssql --port 1433 --user sa --database d1 --password-file /pw "
+        self.assertIn("export.py sqlserver S1 --host mssql --port 1433 --user sa --database d1 --password-file /pw "
                       "--trust-server-certificate --tables a", ms)
         self.assertIn("export.py oracle S1 --host oracle --user d1 --database FREEPDB1 --password-file /pw",
                       run_of("oracle").export_command(db, ["A"], "/o"))
@@ -800,7 +800,7 @@ class Pipeline(unittest.TestCase):
             p = vm.policy(v, {"customers": None, "notes": None})
             self.assertEqual((p.silver_chosen, p.history), ({"customers": "auto_cdc", "notes": "auto_cdc"}, "all"))
             v, _ = fake_vm(w)
-            self.assertEqual(vm.policy(v, {"customers": None}).silver_chosen, {"customers": "merge_round"})
+            self.assertEqual(vm.policy(v, {"customers": None}).silver_chosen, {})   # merge: the plan's cell
 
     def test_lists_written_pipeline_made_once_and_changed_entries_refreshed(self):
         from types import SimpleNamespace
@@ -962,7 +962,7 @@ class Cleanup(unittest.TestCase):
             vm.cleanup(v)
         finally:
             vm.uc.delete_schema = old
-        self.assertIn(f"rm -f --ignore p1 {n.source} {n.client} ", cmds[0])
+        self.assertIn(f"rm -f --ignore p1 {n.source} {n.secondary} {n.client} ", cmds[0])
         self.assertIn(f"network rm {n.network}", cmds[0])
         self.assertIn(n.client, cmds[1])
         self.assertIn("rm -rf -- /h 2>/dev/null || sudo -n rm -rf -- /h", cmds[0])   # a producer's data/ isn't ours
@@ -1403,3 +1403,147 @@ class Observe(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanSnapshots(unittest.TestCase):
+    """vm takes each table's snapshot by the plan's method (the one planner's size rule): a big table by the run's
+    --snap, a small one by remote_query, each method once a source through workspace.snapshot."""
+
+    def test_each_table_by_its_plan_method_one_call_a_method_a_source(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from lfc_change_source import qbc
+        from zerobus_debezium import names, workspace
+        made, calls = [], []
+        s = parse("--engine", "sqlserver", "--ag", "--nsrc", "2", "--snap", "jdbc", "--change-source-package", "pkg")
+        self.assertEqual(settings.check(s), "")
+        plan = {"tables": {"trade": {"route": {"snapshot_by": "jdbc"}}, "broker": {"route": {"snapshot_by": "remote_query"}}}}
+        v = SimpleNamespace(s=s, n=names.of("rlee", "sqlserver", "tpce", 1764400000), api=SimpleNamespace(host="h"),
+                            dbs=[SimpleNamespace(i=i, database=f"tpce{i}", schema="dbo") for i in (1, 2)],
+                            tables=["Trade", "broker"], rd="/r", me="me@x", go=lambda c, i=None: "pw\n", conn="ms-conn",
+                            link=lambda *a: None, log=lambda m: None, claim=lambda *a: True, qbc=[], plan_now=plan,
+                            file=lambda n: n, wh=None, T="`c`.`s`")
+
+        def snap(api, wh, engine, how, conn, cat, sch, name, tables, keys, nb, pkg):
+            calls.append((how, conn, sch, tables, nb, pkg))
+            return {"state": "COMPLETED", "seconds": 1, "tables": {t: t for t in tables}}
+        with mock.patch.object(vm.uc, "create_connection", side_effect=lambda api, body: made.append(body)), \
+                mock.patch.object(workspace, "snapshot", side_effect=snap), \
+                mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
+                mock.patch.object(vm.control, "snapshot_runs", return_value=None):
+            vm.plan_snapshots(v)
+        self.assertEqual(len(made), 1)   # one TYPE JDBC connection, read-only on the secondary
+        self.assertTrue(made[0]["options"]["url"].endswith(";applicationIntent=ReadOnly"))
+        calls.sort(key=lambda c: (c[2], c[0] != "jdbc"))   # the sources at once: in any order
+        self.assertEqual([(c[0], c[1], c[2]) for c in calls], [
+            ("jdbc", made[0]["name"], "rlee_mssql_tpce_dbz_1764400000_snap1"),
+            ("remote_query", "ms-conn", "rlee_mssql_tpce_dbz_1764400000_snap1"),
+            ("jdbc", made[0]["name"], "rlee_mssql_tpce_dbz_1764400000_snap2"),
+            ("remote_query", "ms-conn", "rlee_mssql_tpce_dbz_1764400000_snap2")])
+        self.assertEqual(calls[0][3], {"Trade": ("tpce1", "tpce1.dbo", "Trade")})   # on master: database.schema.table
+        self.assertEqual(calls[1][3], {"broker": ("tpce1", "dbo", "broker")})
+        self.assertEqual((calls[0][4], calls[0][5]), ("/Users/me@x/jdbc_snapshot", "pkg"))
+
+    def test_the_size_rule_stays_on_but_an_export_takes_every_table(self):
+        from types import SimpleNamespace
+        v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "qbc", "--small-max-bytes", "300000"),
+                            tables=["trade"], hist=None)
+        pol = vm.plan_policy(v)
+        self.assertEqual((pol["snapshot_method"], pol["snapshot_small_bytes"]), ("qbc", 300000))
+        self.assertNotIn("snapshot_small", pol)   # the planner's own: small tables remote_query
+        v.s = parse("--engine", "sqlserver", "--snap", "files")
+        self.assertEqual(vm.plan_policy(v)["snapshot_small"], "")
+
+    def test_jdbc_needs_the_package(self):
+        self.assertIn("--change-source-package", settings.check(parse("--engine", "sqlserver", "--snap", "jdbc")))
+
+
+class OneDatabase(unittest.TestCase):
+    """--one-database: one Debezium Server reads every source (a schema each of one SQL Server database)."""
+
+    def test_one_server_every_sources_schema(self):
+        from types import SimpleNamespace
+
+        from zerobus_debezium import engines, names, source
+        s = parse("--engine", "sqlserver", "--one-database", "--ag", "--nsrc", "3")
+        n = names.of("rlee", "sqlserver", "tpce", 1764400000)
+        r = source.Run(lambda c, i=None: "", s, n)
+        dbs = [SimpleNamespace(i=i, database="tpce", schema=f"tpce{i}") for i in (1, 2, 3)]
+        v = SimpleNamespace(s=s, n=n, e=engines.get("sqlserver"), r=r, dbs=dbs, tables=["trade", "broker"],
+                            api=None, go=None, rd="/r", P="podman", producers=[])
+        started = []
+
+        class Server:
+            def __init__(self, *a, **k):
+                started.append((a[3], a[4]))   # its properties' text, its name
+
+            def start(self):
+                pass
+        old = vm.run_in_vm.host_producer, vm.run_in_vm.zerobus_sink
+        vm.run_in_vm.host_producer = Server
+        vm.run_in_vm.zerobus_sink = lambda *a: {}
+        try:
+            vm.start_producers(v, "app")
+        finally:
+            vm.run_in_vm.host_producer, vm.run_in_vm.zerobus_sink = old
+        self.assertEqual([x[1] for x in started], [n.producer(1)])
+        text = started[0][0]
+        self.assertIn("debezium.source.table.include.list=tpce1.trade,tpce1.broker,tpce2.trade,tpce2.broker,"
+                      "tpce3.trade,tpce3.broker", text)
+        self.assertIn("debezium.source.database.names=tpce", text)
+        self.assertIn("debezium.source.database.hostname=mssqls", text)   # the secondary
+        self.assertEqual(source.db_names(s, n, 2), ("tpce", "tpce2"))
+
+
+class OneDecider(unittest.TestCase):
+    """vm runs the routes' one decider: every source introspected through the run's connection once, then a routing
+    round over every source each silver round, the plan carried out (and on the dashboard's config pages)."""
+
+    def test_every_source_introspected_once_then_one_round_over_them_all(self):
+        from types import SimpleNamespace
+
+        from zerobus_debezium import names
+        s = parse("--engine", "sqlserver", "--one-database", "--nsrc", "2", "--silver", "merge", "--snap", "qbc")
+        n = names.of("rlee", "sqlserver", "tpce", 1764400000)
+        v = SimpleNamespace(s=s, n=n, conn="conn-1", T="`c`.`sch`", log_table="`c`.`sch`.cdc_log", me="me",
+                            dbs=[SimpleNamespace(i=i, database="tpce", schema=f"tpce{i}") for i in (1, 2)],
+                            destp={1: "mssql1.tpce.tpce1", 2: "mssql1.tpce.tpce2"}, tables=["trade", "Broker"],
+                            wh=SimpleNamespace(sql=lambda q: None), decided=False, dashboards={},
+                            claim=lambda *a: seen["claims"].append(a), log=lambda m: None)
+        seen = {"introspect": [], "plan": [], "capture": [], "ingest": [], "claims": []}
+
+        def introspect_all(wh, sch, sources, e, by="", connection=None):
+            seen["introspect"] += [(label, d, ss, connection) for label, d, ss, _ in sources]
+            return [{"status": "ok", "run": k, "source": x[0]} for k, x in enumerate(sources)]
+
+        def plan_sources(wh, sch, srcs, by="", policy=None):
+            seen["plan"].append((srcs, policy))
+            return {"round": len(seen["plan"]), "tables": {}}
+        fakes = {"ddl": lambda sch: [], "introspect_all": introspect_all, "plan_sources": plan_sources,
+                 "capture_run": lambda wh, sch, label, *a: seen["capture"].append(label),
+                 "ingestion_run": lambda wh, sch, label, rnd, *a: seen["ingest"].append((label, rnd))}
+        old = {k: getattr(vm.control, k) for k in fakes}
+        for k, f in fakes.items():
+            setattr(vm.control, k, f)
+        try:
+            vm.decide(v)
+            vm.decide(v)
+        finally:
+            for k, f in old.items():
+                setattr(vm.control, k, f)
+        self.assertEqual(seen["introspect"], [("tpce1", "tpce", "tpce1", "conn-1"), ("tpce2", "tpce", "tpce2", "conn-1")])
+        self.assertEqual(seen["capture"], ["tpce1", "tpce2"])
+        self.assertEqual([c[:2] for c in seen["claims"]], [("plan-1", False), ("plan-2", False)])   # nothing planned
+        self.assertEqual(seen["ingest"], [("tpce1", 1), ("tpce2", 1)])   # once, at the first round
+        srcs, pol = seen["plan"][1]
+        self.assertEqual(srcs, {"tpce1": {"log": "`c`.`sch`.cdc_log", "prefix": "mssql1.tpce.tpce1.",
+                                          "tables": ["trade", "Broker"]},   # the run's tables in scope
+                                "tpce2": {"log": "`c`.`sch`.cdc_log", "prefix": "mssql1.tpce.tpce2.",
+                                          "tables": ["trade", "Broker"]}})
+        self.assertEqual((pol["engine"], pol["snapshot_method"], pol["silver_chosen"]),
+                         ("sqlserver", "qbc", {}))   # SILVER=merge: the planner's own cell
+
+    def test_no_connection_no_plan(self):   # an engine no UC connection reads: silver plans by its policy
+        from types import SimpleNamespace
+        self.assertIsNone(vm.decide(SimpleNamespace(conn=None)))

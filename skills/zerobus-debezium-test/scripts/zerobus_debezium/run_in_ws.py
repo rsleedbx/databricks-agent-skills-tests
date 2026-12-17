@@ -46,6 +46,7 @@ connection_refused = route.connection_refused   # (its callers' name for it)
 
 
 def main(argv=None) -> int:
+    sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     route.add_args(ap)
     ap.add_argument("--scope", required=True, help="the secret scope with zb-client-secret; the db password goes there")

@@ -43,21 +43,43 @@ def _next(wh, table: str, col: str = "n") -> int:
 
 
 def introspect(wh, schema: str, source: str, engine: str, database: str, src_schema: str, service: str = "",
-               by: str = "route") -> list:
-    """An introspection of the source (its UC connection's name) asked for and run on the warehouse (remote_query):
-    the runs' rows (introspection_runs)."""
+               by: str = "route", connection: str | None = None) -> list:
+    """An introspection of the source asked for and run on the warehouse (remote_query): the runs' rows
+    (introspection_runs). source: its UC connection's name, or (connection given) a name of its own, no dot in it,
+    read through that connection (an n:1 run's sources, one connection reaching them all)."""
     n = _next(wh, f"{schema}.{history.REQUEST}")
     wh.sql(f"INSERT INTO {schema}.{history.REQUEST} VALUES ({n}, {_lit(source)}, {_lit(engine)}, {_lit(database)}, "
            f"{_lit(src_schema)}, {_lit(by)}, current_timestamp(), 'the route''s start', {_lit(service or None)})")
-    return history.run_pending(wh, schema, via="remote_query")
+    return history.run_pending(wh, schema, via="remote_query",
+                               connection_for=(lambda s: connection) if connection else None)
 
 
-def plan(wh, schema: str, source: str, log: str, prefix: str, by: str = "route", policy: dict | None = None) -> dict:
+def introspect_all(wh, schema: str, sources: list, engine: str, by: str = "route", connection: str | None = None) -> list:
+    """Every source's introspection asked for, then run together (history.run_pending: several sources at a time):
+    sources [(source, database, source schema, service)], each its own name (no dot) read through `connection`. The
+    runs' rows (introspection_runs)."""
+    n = _next(wh, f"{schema}.{history.REQUEST}")
+    vals = ", ".join(f"({n + k}, {_lit(src)}, {_lit(engine)}, {_lit(db)}, {_lit(sch)}, {_lit(by)}, current_timestamp(), "
+                     f"'the run''s start', {_lit(svc or None)})" for k, (src, db, sch, svc) in enumerate(sources))
+    wh.sql(f"INSERT INTO {schema}.{history.REQUEST} VALUES {vals}")
+    return history.run_pending(wh, schema, via="remote_query",
+                               connection_for=(lambda s: connection) if connection else None)
+
+
+def plan(wh, schema: str, source: str, log: str, prefix: str, by: str = "route", policy: dict | None = None,
+         tables: list | None = None) -> dict:
     """The next routing round asked for and run: the plan from the source's latest introspection and what its
     destinations (prefix: schema-qualified, "dbz_x.public.") showed in log (routing_plan, routing_decisions)."""
+    return plan_sources(wh, schema, {source: {"log": log, "prefix": prefix, "tables": tables}}, by, policy)
+
+
+def plan_sources(wh, schema: str, sources: dict, by: str = "route", policy: dict | None = None) -> dict:
+    """The next routing round over every source of a run ({source: {"log": its change log, "prefix": its
+    destinations' prefix, "tables": the tables in scope}}, each source introspected): one plan, each table a group of
+    every source's copy (lfc_routing.shapes.classify_many)."""
     n = _next(wh, f"{schema}.routing_iteration")
-    wh.sql(f"INSERT INTO {schema}.routing_iteration VALUES ({n}, {_lit(by)}, current_timestamp(), 'the route''s start')")
-    return rounds.run_round(wh, schema, {source: {"log": log, "prefix": prefix}}, n=n, policy=policy)
+    wh.sql(f"INSERT INTO {schema}.routing_iteration VALUES ({n}, {_lit(by)}, current_timestamp(), 'the run''s round')")
+    return rounds.run_round(wh, schema, sources, n=n, policy=policy)
 
 
 def capture_run(wh, schema: str, source: str, log: str, tables_n: int, action: str, status: str,

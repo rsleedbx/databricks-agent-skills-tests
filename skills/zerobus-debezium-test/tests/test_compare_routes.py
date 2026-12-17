@@ -35,6 +35,19 @@ class Rate(unittest.TestCase):
                          {"events": 1000, "per_s": 100, "over_s": 10, "drain_s": 5})
 
 
+class RouteDashboard(unittest.TestCase):
+    def test_the_routes_deploy_it_unless_told_not_to(self):   # run_in_vm, run_in_ws, run_cdf: route.add_args
+        import argparse
+
+        from zerobus_debezium import route
+        ap = argparse.ArgumentParser()
+        route.add_args(ap)
+        flag = next(a for a in ap._actions if a.dest == "dashboard")
+        self.assertIs(flag.default, True)
+        self.assertIn("--no-dashboard", flag.option_strings)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -79,6 +79,11 @@ SQL Server (--snap remote_query or files, ROUNDS=3: a schema change needs a new 
 T the log's last LSN (fn_dblog) before the producer starts, the events ordered by source.change_lsn (the same limit:
 the change's LSN, not its commit's), its update and delete rows the before images, its rows at T read before round 1,
 the schema and the snapshot through a SQLSERVER connection (as sa), and its audit table the history check's truth.
+--ag: the source an Always On availability group of two containers (CLUSTER_TYPE NONE, synchronous commit), each
+database joined after its fill and CDC; the changes made on the primary, Debezium (read committed, no
+applicationIntent: with it Debezium switches to snapshot isolation) and the UC connections on the readable secondary.
+--one-database: every source a schema of one database (the model's name), one Debezium Server reading them all.
+--snap jdbc: Spark's jdbc read of each table through a TYPE JDBC connection, one job a source.
 
 Oracle (--snap remote_query or files, ROUNDS=3: LogMiner's online catalog doesn't follow a schema change): a user (schema) a
 source in FREEPDB1, names in upper case, LogMiner with every column logged (its events carry the row before), ordered
@@ -139,13 +144,15 @@ from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
+from lfc_routing import rounds, routing  # noqa: E402 (plan_check; from_plan: a round carries out the plan)
 from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy builds)
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
     CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
-    app, audit, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings, silver_pipeline,
+    app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
+    silver_pipeline,
     remote_schema, run_in_vm, snaps, source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
@@ -319,10 +326,13 @@ class Vm:
         self.nodedup = next((t["name"] for t in self.model_tables
                              if any(c.get("primary_key") for c in t["columns"])), "")
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
-        self.destp = {i: f"{names.SHORT[s.engine]}{i}.{n.database(i) + '.' if s.engine == 'sqlserver' else ''}"
-                         f"{source._schema(s.engine, n.database(i))}"
-                      for i in range(1, s.nsrc + 1)}   # Debezium's topic: <prefix>.<schema> (SQL Server's .<db>.<schema>)
+        self.destp = {i: f"{names.SHORT[s.engine]}{1 if s.one_database else i}."
+                         f"{source.db_names(s, n, i)[0] + '.' if s.engine == 'sqlserver' else ''}"
+                         f"{source.db_names(s, n, i)[1]}"
+                      for i in range(1, s.nsrc + 1)}   # Debezium's topic: <prefix>.<schema> (SQL Server's .<db>.<schema>;
+        # one_database: the one server's prefix, every source's schema)
         self.sp_id = self.conn = self.view_cols = None
+        self.plan_now, self.decided = None, False   # decide: the routing round in force; control tables made
         self.precision = {}   # {source: {(table, column): digits of fraction}} where the schema says (MySQL's DATETIME)
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
@@ -455,11 +465,12 @@ def make_source(v: Vm) -> None:
             model = {x["name"].upper(): x["name"] for x in v.model_tables}   # Oracle's: the model's, folded
             for t in v.tables:
                 v.write(f"snapT-{db.i}-{t}.tsv", v.src(v.msql("select", model.get(t.upper(), t), "--side", "source")))
-        filled.append(f"{db.database}: " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
+        filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
                                              f"{nt} tables, {sum(k for _, k in c)} rows"))
     v.use(1)
     v.claim("model-fill", True, f"{s.model} at SF {s.sf} (shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}), "
-                                f"{s.nsrc} database(s): {'; '.join(filled)}")
+                                f"{s.nsrc} {'schemas of one database' if s.one_database else 'database(s)'}: "
+                                f"{'; '.join(filled)}")
     v.nodedup = next((t for t in v.tables if t.upper() == v.nodedup.upper()), v.nodedup)   # as the source names it
     v.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them
 
@@ -619,10 +630,11 @@ def make_destination(v: Vm) -> str:
     return app
 
 
-def source_props(v: Vm, db, part: list | None = None, pk: str = "") -> tuple[str, dict]:
+def source_props(v: Vm, db, part: list | None = None, pk: str = "", include: str | None = None) -> tuple[str, dict]:
     """Source db's connector settings, as Debezium Server's debezium.source.* (and the slim transform): (its
     table.include.list, the properties). Both producers run the same: Debezium Server, or Kafka Connect (SINK=kafka).
-    part, pk: DBZ_SHARDS' server's tables (default every table) and its name's suffix."""
+    part, pk: DBZ_SHARDS' server's tables (default every table) and its name's suffix; include: the table.include.list
+    itself (one_database: every source's schema's tables)."""
     s, e = v.s, v.e
     pre = names.SHORT[s.engine]
     if s.engine == "cockroachdb":
@@ -638,9 +650,11 @@ def source_props(v: Vm, db, part: list | None = None, pk: str = "") -> tuple[str
                 "owner": db.schema}
     else:
         user, port = LOGIN[s.engine]
-        conn = {**v.r.conn(db), "host": v.r.box.alias, "port": port, "user": user, "password": "@SRC_PW@",
+        conn = {**v.r.conn(db), "host": v.r.SECONDARY if s.ag else v.r.box.alias, "port": port, "user": user,
+                "password": "@SRC_PW@",   # --ag: Debezium on the readable secondary
                 **({"sslmode": "require"} if s.engine == "yugabytedb" else {})}   # YugabyteDB runs --secure
-    tables = e.include(db.schema, v.tables if part is None else part, db.database)   # Informix: database.owner.table
+    tables = include or e.include(db.schema, v.tables if part is None else part, db.database)   # Informix:
+    # database.owner.table
     folder = "/data" if s.sink == "kafka" else "/debezium/data"
     props = e.source_properties(conn, folder, f"{pre}{db.i}-zerobus{pk}", heartbeat_ms=None, tables=tables,
                                 topic_prefix=f"{pre}{db.i}")
@@ -674,10 +688,11 @@ def start_producers(v: Vm, client_id: str) -> None:
         informix_image(v)
     parts = layout.servers(s, v.tables)   # DBZ_SHARDS' shards or a placement's servers (layout)
     one = s.dbz_shards == 1 and not s.placement
-    for db, k, part in ((db, k, part) for db in v.dbs for k, part in parts.items()):
-        pk = "" if one else f"-s{k}"   # server k, its tables
+    every = ",".join(e.include(db.schema, v.tables) for db in v.dbs) if s.one_database else None
+    for db, k, part in ((db, k, part) for db in (v.dbs[:1] if every else v.dbs) for k, part in parts.items()):
+        pk = "" if one else f"-s{k}"   # server k, its tables (one_database: one server, every source)
         name = n.producer(db.i, None if one else k)
-        tables, props = source_props(v, db, part, pk)
+        tables, props = source_props(v, db, part, pk, include=every)
         props.update(run_in_vm.zerobus_sink(v.api, client_id, f"{s.catalog}.{n.schema}.cdc_log"))
         text = engines.render(props) + "".join(x + "\n" for x in s.dbz_extra.splitlines() if x.strip())
         d = run_in_vm.host_producer(v.go, v.rd, f"{v.rd}/src{db.i}{pk}.template.properties", text, name,
@@ -1046,9 +1061,12 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
         if rq and s.snap == "remote_query":   # Oracle's database: the PDB (remote_query's service_name)
             args[-1] += f"={PDB if s.engine == 'oracle' else db.database}.{db.schema}"
-    if s.snap == "qbc":
-        qbc_pipelines(v)
-    how = (("--mode", "table") if s.snap == "qbc" else
+    planned = s.snap in PLANNED_SNAPS and v.conn
+    if planned:   # one decider: the plan (made now when none is yet) says each table's method
+        if v.plan_now is None:
+            v.plan_now = decide(v)
+        plan_snapshots(v)
+    how = (("--mode", "table") if planned else
            ("--mode", "remote_query", "--connection", v.conn,
             *(("--quote", "backtick") if s.engine == "mysql" else ()),
             *(("--db-option", "service_name") if s.engine == "oracle" else ())) if s.snap == "remote_query" else
@@ -1072,34 +1090,98 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
                                        f"reads tables only")
 
 
-def qbc_pipelines(v: Vm) -> None:
-    """--snap qbc: a Lakeflow Connect query-based pipeline a source (lfc_change_source.qbc) through the run's UC
-    connection, each table SCD type 1 on its key, run once into <schema>_snap<i> (after round 1: a replay read, as
-    remote_query); each its link, deleted at the end. A run that doesn't complete stops the run: snapshot-contract."""
+def jdbc_connection(v: Vm) -> str:
+    """--snap jdbc's TYPE JDBC connection (snaps.apart: beside the run's own, whose type is fixed), on master: each
+    table named database.schema.table, so one connection reads every source. --ag: a read-only session on the
+    secondary. Its name; deleted at the end."""
+    from lfc_source_contract import jdbc
+    s = v.s
+    name = snaps.apart(v.n.connection, "jdbc", "-")
+    url = jdbc.url(s.engine, s.vm_ip, s.src_port, "master" if s.engine == "sqlserver" else v.dbs[0].database)
+    if s.ag:
+        url += ";applicationIntent=ReadOnly"
+    user = "root" if s.engine == "mysql" else LOGIN[s.engine][0]
+    uc.create_connection(v.api, jdbc.connection_body(name, s.engine, url, user, v.go(f"cat {v.rd}/src.pw").strip(),
+                                                     comment=f"zerobus_debezium.vm run {v.n.epoch}: jdbc snapshot"))
+    v.link(f"connection {name}", f"{v.api.host}/explore/connections/{name}")
+    return name
+
+
+def planned_method(v: Vm, t: str) -> str:
+    """Table t's snapshot method in the plan in force (its group's route; the plan keys groups by the lower-case
+    name), else the run's --snap."""
+    route = ((v.plan_now or {}).get("tables", {}).get(t.lower()) or {}).get("route") or {}
+    return route.get("snapshot_by") or snaps.SNAP_METHOD.get(v.s.snap, v.s.snap)
+
+
+def plan_snapshots(v: Vm) -> None:
+    """Every source's snapshot, each table by the plan's method (planned_method: small ones remote_query, big ones the
+    run's qbc or jdbc), through workspace.snapshot (the routes' own): a query-based pipeline a source for its qbc
+    tables (lfc_change_source.qbc), a jdbc job a source for its jdbc ones (on the TYPE JDBC connection,
+    jdbc_connection), each remote_query table read on the warehouse; into <schema>_snap<i> after round 1 (a replay
+    read; SNAPSHOT_AT_ONCE sources at once), each recorded in snapshot_runs (the Runs page). A method that doesn't
+    complete stops the run:
+    snapshot-contract (a failed pipeline found by name first, so cleanup deletes it)."""
     from lfc_change_source import qbc
-    for db in v.dbs:
-        name = v.n.snapshot_pipeline(db.i)
-        database = PDB if v.s.engine == "oracle" else db.database   # Oracle's: the PDB (the connection's service_name)
-        nm = qbc.source_names(v.s.engine, database, db.schema, "")
-        keys = {qbc.source_names(v.s.engine, database, db.schema, t)["table"]: k
-                for t, k in qbc.keys_from_tsv(v.file(f"schema-{db.i}.tsv")).items()}   # as the source names them
-        try:
-            got = qbc.snapshot(v.api, name, v.conn, v.s.catalog, v.n.snapshot_schema(db.i), nm["catalog"],
-                               nm["schema"], keys)
-        except Exception as x:  # noqa: BLE001 -- the pipeline's create or run: the claim says which
-            try:   # made before its run failed: found by name, so cleanup deletes it
-                v.qbc += [p for p in pipeline.find(v.api, name) if p not in v.qbc]
-            except Exception as y:  # noqa: BLE001 -- said; the stop goes on (--cleanup <epoch> finds it later)
-                v.log(f"the query-based pipeline {name}: not found after its failure: {str(y)[:200]}")
-            v.claim("snapshot-contract", False, f"the query-based pipeline {name}: {str(x)[:300]}")
-            raise Stop("snapshot-contract", 1) from None
-        v.qbc.append(got["pipeline_id"])
-        v.link(f"query-based snapshot pipeline {name}", f"{v.api.host}/pipelines/{got['pipeline_id']}")
-        if got["state"] != "COMPLETED":
-            v.claim("snapshot-contract", False, f"the query-based pipeline {name}: {got['state']} after "
-                                                f"{got['seconds']}s")
-            raise Stop("snapshot-contract", 1)
-        v.log(f"query-based snapshot of {db.database}: {got['state']} in {got['seconds']}s")
+
+    from zerobus_debezium import workspace
+    s = v.s
+    by: dict = {}
+    for t in v.tables:
+        by.setdefault(planned_method(v, t), []).append(t)
+    jconn = jdbc_connection(v) if "jdbc" in by else None   # once, before the sources at once
+
+    def one_source(db):
+        database = PDB if s.engine == "oracle" else db.database   # Oracle's: the PDB (the connection's service_name)
+        keys = qbc.keys_from_tsv(v.file(f"schema-{db.i}.tsv"))
+        for how, group in sorted(by.items()):
+            conn = v.conn
+            src = {t: (database, db.schema, t) for t in group}
+            if how == "jdbc":
+                conn = jconn
+                if s.engine == "sqlserver":   # the connection is on master: each table database.schema.table
+                    src = {t: (database, f"{db.database}.{db.schema}", t) for t in group}
+            name = v.n.snapshot_pipeline(db.i)
+            try:
+                got = workspace.snapshot(v.api, v.wh, s.engine, how, conn, s.catalog, v.n.snapshot_schema(db.i), name,
+                                         src, {t: keys.get(t, []) for t in group},
+                                         s.jdbc_notebook or f"/Users/{v.me}/jdbc_snapshot", s.change_source_package)
+            except Exception as x:  # noqa: BLE001 -- the method's create or run: the claim says which
+                if how == "qbc":
+                    try:   # made before its run failed: found by name, so cleanup deletes it
+                        v.qbc += [p for p in pipeline.find(v.api, name) if p not in v.qbc]
+                    except Exception as y:  # noqa: BLE001 -- said; the stop goes on (--cleanup <epoch> finds it)
+                        v.log(f"the query-based pipeline {name}: not found after its failure: {str(y)[:200]}")
+                v.claim("snapshot-contract", False, f"{db.database}.{db.schema}: {how} snapshot of {len(group)} "
+                                                    f"table(s): {str(x)[:300]}")
+                raise Stop("snapshot-contract", 1) from None
+            if got.get("pipeline_id") and got["pipeline_id"] not in v.qbc:
+                v.qbc.append(got["pipeline_id"])
+            if got.get("link"):
+                v.link(f"{how} snapshot of {db.database}.{db.schema}", got["link"])
+            if got.get("state") != "COMPLETED":
+                v.claim("snapshot-contract", False, f"{db.database}.{db.schema}: {how} snapshot {got.get('state')} "
+                                                    f"after {got.get('seconds')}s: {str(got.get('error'))[:300]}")
+                raise Stop("snapshot-contract", 1)
+            try:   # the Runs page
+                control.snapshot_runs(v.wh, v.T, source_label(v, db.i), how, got, {})
+            except Exception as x:  # noqa: BLE001 -- a record, never the run's end
+                v.log(f"snapshot_runs: {str(x)[:200]}")
+            v.log(f"{how} snapshot of {db.database}.{db.schema}: {len(group)} table(s) {got['state']} in "
+                  f"{got.get('seconds')}s")
+    at_once = min(SNAPSHOT_AT_ONCE, len(v.dbs))
+    if at_once > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(at_once) as ex:
+            futs = [ex.submit(tracing.child(one_source), db) for db in v.dbs]
+        for f in futs:
+            f.result()   # the first failure (its claim made) raised once all have ended
+    else:
+        for db in v.dbs:
+            one_source(db)
+
+
+SNAPSHOT_AT_ONCE = 8   # the sources' snapshots at once (each its own pipeline or job, or reads on the warehouse)
 
 
 # --- silver by lfc_log_silver on the warehouse, gold by SQL ---------------------------------------------------------
@@ -1309,11 +1391,98 @@ def snapshots(v: Vm, i: int) -> dict:
 
 
 def policy(v: Vm, srcs: dict) -> Policy:
-    """Every table by MERGE (SILVER=merge) or AUTO CDC (pipeline), every keyed one's history kept (--plan: its
-    scd2 tables'), through routing."""
+    """AUTO CDC where the run chose it (SILVER=pipeline, a placement's), else the plan's cell (SILVER=merge), every
+    keyed table's history kept (--plan: its scd2 tables'), through routing."""
     return snaps.policy(v.s.engine, v.s.snap, v.log_table,
                            history="all" if getattr(v, "hist", None) is None else sorted(v.hist),
-                           silver_chosen={t: "auto_cdc" if piped(v, t) else "merge_round" for t in srcs})
+                           silver_chosen=chosen_cells(v, srcs))
+
+
+def plan_policy(v: Vm) -> dict:
+    """The routing policy's settings the run decides, for its routing round (control.plan_sources), as the routes'
+    plan_policy: its engine; its snapshot method for the big tables (--snap: qbc, jdbc), the small ones (at most
+    --small-max-bytes) by the planner's size rule (remote_query), and an export (files, object_store) every table's;
+    whether a keyless table's changes carry before images; the tables whose history is kept; each table's silver
+    method where the run chose it (SILVER=pipeline, a placement's: auto_cdc; SILVER=merge: none, the planner's
+    cell: shared, view, merge_round, merge_changed), so the plan, and the dashboard, say what the run does."""
+    s = v.s
+    out = {"engine": s.engine, "snapshot_method": snaps.SNAP_METHOD.get(s.snap, s.snap),
+           "keyless_whole_row": bool(s.before),
+           "history": "all" if getattr(v, "hist", None) is None else sorted(v.hist),
+           "silver_chosen": {t.lower(): m for t, m in chosen_cells(v, v.tables).items()}}
+    if s.small_max_bytes:
+        out["snapshot_small_bytes"] = s.small_max_bytes
+    if s.snap not in PLANNED_SNAPS:   # the source's export: one for every table
+        out["snapshot_small"] = ""
+    return out
+
+
+PLANNED_SNAPS = ("qbc", "jdbc", "remote_query")   # taken table by table as the plan says (plan_snapshots)
+
+
+def source_label(v: Vm, i: int) -> str:
+    """Source i's name in the control tables: its database's (one_database: its schema's), no dot in it (the plan keys
+    a table <source>.<table>)."""
+    return v.n.database(i)
+
+
+def decide(v: Vm) -> dict | None:
+    """One decider, as the routes have it: at the first call the control tables in the run's schema (control.ddl,
+    what the dashboard's Plan, Decisions, Introspection and Runs pages read), each source introspected once through
+    the run's UC connection and its producer's start recorded; then every call a routing round over every source
+    (control.plan_sources), whose plan the silver round carries out (routing.from_plan). None without a connection
+    (an engine no UC connection reads): silver plans by its policy, as before."""
+    if not v.conn:
+        return None
+    s, first = v.s, not getattr(v, "decided", False)
+    if first:
+        for q in control.ddl(v.T):
+            v.wh.sql(q)
+        runs = control.introspect_all(   # every source's at once (several at a time), not one after another
+            v.wh, v.T, [(source_label(v, db.i), PDB if s.engine == "oracle" else db.database, db.schema,
+                         PDB if s.engine == "oracle" else "") for db in v.dbs], s.engine, by=v.me, connection=v.conn)
+        bad = [r for r in runs if r.get("status") != "ok"]
+        if bad:
+            raise RuntimeError(f"introspection of {bad[0].get('source')}: {bad[0].get('error')}")
+        for db in v.dbs:
+            control.capture_run(v.wh, v.T, source_label(v, db.i), v.log_table, len(v.tables), "start", "ok")
+        v.decided = True
+    pol = plan_policy(v)
+    plan = control.plan_sources(v.wh, v.T, {source_label(v, db.i): {"log": v.log_table, "prefix": f"{v.destp[db.i]}.",
+                                                                     "tables": list(v.tables)}
+                                            for db in v.dbs}, by=v.me, policy=pol)
+    summary, problems = rounds.plan_check(plan, v.tables, pol)   # the plan checked before anything is built on it
+    v.claim(f"plan-{plan.get('round')}", not problems, summary + "".join(f"; {p}" for p in problems))
+    if first:
+        for db in v.dbs:
+            control.ingestion_run(v.wh, v.T, source_label(v, db.i), int(plan.get("round") or 0), v.log_table, {})
+        dashboard_first(v)
+    return plan
+
+
+def dashboard_first(v: Vm, again: bool = False) -> None:
+    """The run's one dashboard on its schema (lfc_log_silver.dashboard.over: its routing tables, its n:1 views, each
+    source's silver state as views once they're there) as soon as its first plan is there, so the plan is seen
+    before the snapshot; again: after the first silver round, for the silver state's views. Never fails the run."""
+    if not v.s.dashboard:
+        return
+    had = v.n.schema in v.dashboards
+    try:
+        v.dashboards[v.n.schema] = dashboard.over(v.api, v.wh.id, v.s.catalog, v.n.schema, silver_schemas(v),
+                                                  v.log_table)
+    except Exception as x:  # noqa: BLE001 -- said; the next call tries again
+        v.log(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}")
+        return
+    if not had:
+        v.link(f"dashboard {v.s.catalog}.{v.n.schema}", v.dashboards[v.n.schema])
+
+
+def chosen_cells(v: Vm, tables) -> dict:
+    """{table: its silver cell} where the run chose it: SILVER=pipeline every table auto_cdc; a placement each group's
+    (auto_cdc or merge_round); SILVER=merge none: the planner's cell (shared, view, merge_round, merge_changed)."""
+    if v.s.silver == "composite":
+        return {t: "auto_cdc" if piped(v, t) else "merge_round" for t in tables}
+    return {t: "auto_cdc" for t in tables} if v.s.silver == "pipeline" else {}
 
 
 def piped(v: Vm, t: str) -> bool:
@@ -1421,10 +1590,13 @@ def source_columns(v: Vm, db) -> dict | None:
         return None
 
 
+SILVER_AT_ONCE = 8   # SILVER=merge: the sources' FlowThrough steps at once (each its own silver schema)
+
+
 @tracing.traced("silver")
 def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tuple[str, str]:
     """One FlowThrough round a source (lfc_log_silver flowthrough.step, MERGE on the warehouse, up to its newest
-    event); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
+    event; SILVER=merge: SILVER_AT_ONCE sources at once); refresh: those tables built again from their snapshot (a checkpoint's, once there is one) and the log;
     then the run's views, and gold's refresh started in the background (with_gold; gold() checks it later):
     (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
     settle(v)
@@ -1434,8 +1606,10 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         own_logs(v)   # a placement's own bronze, before the round's copy into it
         tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
         todo = {}   # SILVER=pipeline: {(source, shard): (pipeline id, tables to fully refresh)}
+        v.plan_now = decide(v)   # one routing round over every source: what this round carries out
         feed_moved(v, tos)
-        for db in v.dbs:
+
+        def one_source(db):   # a source's FlowThrough step (its shards' at once)
             every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
             cols = source_columns(v, db)   # once a source a round: a drop its schema shows
 
@@ -1445,8 +1619,10 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                     v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {sch} COMMENT 'Silver of source {db.i}"
                              f"{'' if len(silver_parts(v)) == 1 else f', shard {k}'} (lfc_log_silver; "
                              f"zerobus_debezium.vm run {v.n.epoch})'")
+                routes = None if v.plan_now is None else routing.from_plan(
+                    v.plan_now.get("tables") or {}, {t: x.fq for t, x in srcs.items()})   # each table's group's route
                 ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
-                                       observe_rounds=v.s.observe, source_columns=cols)
+                                       observe_rounds=v.s.observe, source_columns=cols, routes=routes)
                 if "observing" in ran:   # decided a schema: another (pinned, or keyless only) takes its route
                     v.observed |= set(srcs)
                     v.left_out |= set(ran["left_out"])
@@ -1462,8 +1638,18 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                     todo[key] = silver_pipeline.keep(v, key, sch.replace("`", "").split(".", 1)[1], ran["auto_cdc"],
                                                      mine)
                 return ran
-            v.ran = shards(v, part)
+            shards(v, part)
             v.last_to[db.i] = to
+        at_once = min(SILVER_AT_ONCE, len(v.dbs)) if v.s.silver == "merge" else 1   # AUTO CDC: its deploy once
+        if at_once > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(at_once) as ex:
+                futs = [ex.submit(tracing.child(one_source), db) for db in v.dbs]
+            for f in futs:
+                f.result()   # the first error raised once all have ended
+        else:
+            for db in v.dbs:
+                one_source(db)
         if todo:
             st, err = silver_pipeline.run(v, todo, v.s.silver_wait)
             if st != "COMPLETED":
@@ -1472,14 +1658,9 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     except (RuntimeError, OSError, ValueError) as x:
         return "FAILED", str(x)[:400]
     v.update_s = int(time.time() - t0)
-    if v.s.dashboard:   # after the round's timing; a schema whose deploy failed is tried again next round
-        had = v.dashboards
-        try:   # never fails the round
-            v.dashboards = dashboard.each(v.api, v.wh.id, v.s.catalog, silver_schemas(v), v.log_table, have=had)
-        except Exception as x:  # noqa: BLE001
-            v.log(f"dashboard skipped: {type(x).__name__}: {str(x)[:300]}")
-        for sch in set(v.dashboards) - set(had):
-            v.link(f"dashboard {v.s.catalog}.{sch}", v.dashboards[sch])
+    if v.s.dashboard and not getattr(v, "dash_state", False):   # after the first silver round: its state's views
+        dashboard_first(v, again=True)
+        v.dash_state = v.n.schema in v.dashboards
     if v.gold and with_gold and not v.left_out:   # observed: a keyless table has no silver to read yet
         def refresh_gold(rname):   # a trace of its own: it can outlast its round's
             with tracing.root("gold-refresh", session=[rname]):
@@ -1531,6 +1712,95 @@ def each(v: Vm, name: str, what: str, fn, *args) -> None:
 def cmp_rows(v: Vm, t: str, frm: str | None = None, where: str = "") -> tuple[bool, str]:
     a, b = rows_src(v, t), rows_dbx(v, t, frm, where)
     return (True, f"{len(a)} rows") if a == b else (False, differ(a, b))
+
+
+# lfc_medallion.checksum's form a source's rows are digested in (its RENDER), by engine; an engine not here, or a table
+# with a time of day (silver keeps it as text), is compared row by row (cmp_rows)
+DIGEST = {"sqlserver": "sqlserver", "postgres": "postgres", "cockroachdb": "postgres", "yugabytedb": "postgres"}
+DIGEST_CHUNK = 50   # tables a UNION ALL query
+
+
+def digests(v: Vm, tables: list) -> dict:
+    """{(table, destination prefix): ((rows, digest) at the source, (rows, digest) in silver)} for every table of every
+    source, by lfc_medallion.checksum (COUNT(*) and the sum of each row's MD5 digest, the same on both engines): on
+    Databricks a UNION ALL over the run's n:1 views, each grouped by _source; on each source one UNION ALL over its
+    tables through its client. Only tables DIGEST can render (no time of day column)."""
+    from lfc_medallion import checksum
+    cols = {t["name"]: t["columns"] for t in schema_tables(v)}
+    q = QUOTE.get(v.s.engine, '"')
+    open_, close = ("[", "]") if v.s.engine == "sqlserver" else (q, q)
+    spec = {t: checksum.from_databricks({c["name"]: db_type(c) for c in cols[t]}) for t in tables}
+    out: dict = {}
+    for k in range(0, len(tables), DIGEST_CHUNK):
+        part = tables[k:k + DIGEST_CHUNK]
+        dbx = " UNION ALL ".join(f"SELECT '{t}' AS tbl, g, n_rows, digest FROM ("
+                                 f"{checksum.query(spec[t], 'databricks', f'{v.T}.`{t}`', by='_source')})" for t in part)
+        for r in v.q(dbx):
+            out.setdefault((r[0], r[1]), [None, (int(r[2]), int(r[3] or 0))])
+        for db in v.dbs:
+            v.use(db.i)
+            src = " UNION ALL ".join(checksum.query(spec[t], DIGEST[v.s.engine], f"{open_}{t}{close}", label=t)
+                                     for t in part)
+            for line in v.src(src + ";\n", srcq=True).splitlines()[1:]:
+                x = line.split("\t")
+                if len(x) == 3 and x[1].strip().isdigit():
+                    got = out.setdefault((x[0], v.destp[db.i]), [None, (0, 0)])
+                    got[0] = (int(x[1]), int(x[2] or 0))
+    v.use(1)
+    return {k: (a, b) for k, (a, b) in out.items()}
+
+
+def same_all(v: Vm, rnd, tables: list | None = None) -> None:
+    """Every table's silver against the source (same()'s claims, silver-<table>-<round>): by digests() where it can,
+    a table whose rows and digest match on every source passing at once, one that doesn't (or a table digests can't
+    take, or digests failing) checked row by row (same), which says which rows differ."""
+    tables = list(v.tables if tables is None else tables)
+    times = {t["name"] for t in schema_tables(v) if any(c.get("type") in TIMES for c in t["columns"])}
+    fast = [t for t in tables if v.s.engine in DIGEST and t not in times and t not in getattr(v, "left_out", ())
+            and t not in getattr(v, "appended", ())]
+    got: dict = {}
+    if fast:
+        try:
+            got = digests(v, fast)
+        except (RuntimeError, OSError, ValueError) as x:
+            v.log(f"digests: {str(x)[:300]}; row by row instead")
+            got, fast = {}, []
+    for t in tables:
+        pairs = [got.get((t, v.destp[db.i])) for db in v.dbs]
+        if t not in fast:
+            same(v, t, rnd)
+        elif all(p and p[0] == p[1] for p in pairs):
+            v.claim(f"silver-{t}-{rnd}", True, f"silver {t} equals the source (rows and MD5 digest sum): "
+                                               + ", ".join(f"{db.database} {p[0][0]} rows" for db, p in zip(v.dbs, pairs)))
+        else:   # the first source that differs: its offending rows by bisection
+            db = next(db for db, p in zip(v.dbs, pairs) if not (p and p[0] == p[1]))
+            v.claim(f"silver-{t}-{rnd}", False, f"{db.database}.{db.schema}: {offending(v, db, t)}")
+
+
+def offending(v: Vm, db, t: str) -> str:
+    """Which rows of table t differ between source db and its silver (lfc_medallion.checksum.diff: bisection by the
+    key's MD5 prefix, then the few buckets' rows), said in a line: keys missing from silver, extra, changed."""
+    from lfc_medallion import checksum
+    cols = {x["name"]: x["columns"] for x in schema_tables(v)}[t]
+    spec = checksum.from_databricks({c["name"]: db_type(c) for c in cols})
+    keyed = [c["name"] for c in cols if c.get("primary_key")]
+    keys = [c for c in spec if c["name"] in keyed] or spec   # keyless: the whole row is its key
+    qt = ("[", "]") if v.s.engine == "sqlserver" else (QUOTE.get(v.s.engine, '"'),) * 2
+    v.use(db.i)
+
+    def src(q: str) -> list:
+        return [x.split("\t") for x in v.src(q + ";\n", srcq=True).splitlines()[1:] if x.strip()]
+    try:
+        d = checksum.diff(spec, keys, (DIGEST[v.s.engine], f"{qt[0]}{t}{qt[1]}", "", src),
+                          ("databricks", f"{v.T}.`{t}`", f"_source = '{v.destp[db.i]}'", v.q))
+    except (RuntimeError, OSError, ValueError) as x:
+        return f"the digests differ; the bisection's query failed: {str(x)[:300]}"
+    finally:
+        v.use(1)
+    c = d.get("counts") or {}
+    return (f"rows and digest differ: {c.get('missing', 0)} missing from silver {d['missing'][:5]}, "
+            f"{c.get('extra', 0)} extra {d['extra'][:5]}, {c.get('changed', 0)} changed {d['changed'][:5]} "
+            f"(bisection: {len(d['buckets'])} bucket(s) at depth {d['depth']}, {d['queries']} queries)")
 
 
 def same(v: Vm, t: str, rnd) -> None:
@@ -1624,7 +1894,7 @@ def feeds(v: Vm) -> None:
         if v.s.engine == "sqlserver":   # as JSON text, NVARCHAR(4000): sqlcmd shows 256 characters of a MAX value
             v.write(f"feed-{db.i}.tsv", v.r.sql(
                 "SELECT tbl, '', CAST(CONCAT('{\"after\":', COALESCE(row_data, 'null'), ',\"updated\":\"', seq, "
-                "'\"}') AS NVARCHAR(4000)) FROM dbo.audit ORDER BY seq;\n", db.database, db.schema))
+                f"'\"}}') AS NVARCHAR(4000)) FROM {db.schema}.audit ORDER BY seq;\n", db.database, db.schema))
             continue
         if v.s.engine in ("informix", "oracle", "db2"):   # lfc_audit, as JSON text, on its thread too
             v.write(f"feed-{db.i}.tsv", v.r.sql(   # (Oracle: SQL*Plus takes a statement a line, so it ends one)
@@ -1772,8 +2042,7 @@ def silver_round1(v: Vm) -> None:
     v.u1_s = int(time.time() - t0)
     if st != "COMPLETED":
         v.claim("silver-update-1", False, f"merge job: {st} {err[:300]}")
-    for t in v.tables:
-        same(v, t, 1)
+    same_all(v, 1)
     gold(v, 1, observe=True)
 
 
@@ -1786,8 +2055,7 @@ def silver_round2(v: Vm) -> None:
     v.u2_s = int(time.time() - t0)
     if st != "COMPLETED":
         v.claim("silver-update-2", False, f"merge job: {st}")
-    for t in v.tables:
-        same(v, t, 2)
+    same_all(v, 2)
     gold(v, 2, observe=True)
 
 
@@ -1822,8 +2090,7 @@ def silver_round3(v: Vm) -> None:
     st, _ = run_silver(v)
     if st != "COMPLETED":
         v.claim("silver-update-3", False, f"merge job: {st}")
-    for t in v.tables:
-        same(v, t, 3)
+    same_all(v, 3)
     gold(v, 3)
     fed.result()
     for t in v.tables:
@@ -1854,8 +2121,7 @@ def move(v: Vm) -> None:
             f"rebuilt from it, that table only" if st == "COMPLETED" and a == b
             else f"round {st}; events in cdc_log {a}, in cdc_log_{mv} {b}; {err[:200]}")
     v.link(f"moved table's bronze cdc_log_{mv}", f"{v.api.host}/explore/data/{v.s.catalog}/{v.n.schema}/cdc_log_{mv}")
-    for t in v.tables:
-        same(v, t, "move")
+    same_all(v, "move")
     same_hist(v, mv, "move")
     gold(v, "move")
 
@@ -1903,16 +2169,15 @@ def checkpoint(v: Vm) -> None:
     st, err = run_silver(v)
     if st != "COMPLETED":
         v.claim("silver-update-6", False, f"round after the checkpoint: {st} {err[:300]}")
+    same_all(v, 6)
     for t in v.tables:
-        same(v, t, 6)
         same_hist(v, t, 6)
     gold(v, 6)
     st, err = run_silver(v, keyed)
     v.claim("silver-full-refresh-checkpoint", st == "COMPLETED",
             f"{' '.join(keyed)} built again from the checkpoint and the log after it (the log before it is gone)"
             if st == "COMPLETED" else f"{st} {err[:300]}")
-    for t in v.tables:
-        same(v, t, "refresh")
+    same_all(v, "refresh")
     gold(v, "refresh")
 
 
@@ -1991,8 +2256,8 @@ def round4(v: Vm) -> None:
                                                 f"those rows: " + str(v.one(
                                                     f"SELECT CONCAT_WS(',', COLLECT_SET(CAST({c} AS STRING))) FROM "
                                                     f"{v.T}.{t} WHERE _source = '{v.destp[2]}'")))
+    same_all(v, 4)
     for x in v.tables:
-        same(v, x, 4)
         same_hist(v, x, 4)
     gold(v, 4)
 
@@ -2035,8 +2300,8 @@ def round5(v: Vm) -> None:
                                               (None, "") else [])
     evolve(v, 5, t, i, kinds)
     v.use(1)
+    same_all(v, 5)
     for x in v.tables:
-        same(v, x, 5)
         same_hist(v, x, 5)
     gold(v, 5)
     v.round5_done = True   # the checkpoint follows only a whole round 5
@@ -2067,10 +2332,10 @@ def cleanup(v: Vm) -> None:
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"
     try:
-        v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.client} >/dev/null 2>&1; "
+        v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.secondary} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
              f"true")   # a producer's data/ is its container user's: sudo where azureuser can't
-        mine = "|".join([n.source, n.client, *v.producers, *getattr(v, "apps", [])])   # the client: Db2's and Informix's sq.py
+        mine = "|".join([n.source, n.secondary, n.client, *v.producers, *getattr(v, "apps", [])])   # the client: Db2's and Informix's sq.py
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()
     except (RuntimeError, OSError) as x:
@@ -2080,6 +2345,8 @@ def cleanup(v: Vm) -> None:
                      ("query-based pipelines", lambda: [pipeline.delete(v.api, p) for p in v.qbc]),
                      ("snapshot files", lambda: v.exported and store_files(v)),
                      ("connection", lambda: v.conn and uc.delete_connection(v.api, v.conn)),
+                     ("jdbc connection", lambda: v.s.snap == "jdbc" and uc.delete_connection(
+                         v.api, snaps.apart(n.connection, "jdbc", "-"))),
                      *((f"dashboard {u}", lambda u=u: trash_dashboard(v.api, u)) for u in getattr(v, "dashboards", {}).values()),
                      *((f"schema {x}", lambda x=x: uc.delete_schema(v.api, f"{v.s.catalog}.{x}")) for x in
                        [n.schema, *v.snap_schemas, *silver_schemas(v)])):   # each its own: one missing, the rest go
@@ -2206,7 +2473,7 @@ def leftovers(v: Vm) -> None:
     v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
         if v.s.snap == "qbc" else []
     try:   # --dashboard's on its silver schemas, with the flag given again or not
-        mine = set(silver_schemas(v))
+        mine = {*silver_schemas(v), n.schema}   # an n:1 run's one is on its own schema
         v.dashboards = {s: d for s, d in dashboard.deployed(v.api, v.s.catalog, v.me).items() if s in mine}
     except Exception as x:  # noqa: BLE001 -- the rest is still cleaned up
         print(f"cleanup: the run's dashboards weren't looked up: {str(x)[:200]}", file=sys.stderr)
@@ -2214,6 +2481,7 @@ def leftovers(v: Vm) -> None:
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:
     """round_hook: a function (round, catalog, run schema) called after rounds 1 to 3 (hook)."""
+    sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     argv = list(sys.argv[1:] if argv is None else argv)
     epoch = None
     if "--cleanup" in argv:   # --cleanup <epoch>: remove what that run left (a run stopped without its cleanup)

@@ -163,6 +163,7 @@ def record_copy(r, a, exp: dict, chg: dict, lanes: int) -> None:
 
 
 def main(argv=None) -> int:
+    sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     route.add_args(ap)
     ap.add_argument("--resolved-s", type=int, default=10, help="each changefeed's RESOLVED mark every this many s")
