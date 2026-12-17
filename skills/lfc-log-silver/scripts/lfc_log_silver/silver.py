@@ -985,12 +985,18 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     if found and DRIFT not in objs:
         ensure_drift(session, schema)
     # drift reads from its table's kept position (none of its own), so it runs before any position is saved: every
-    # table's here, first, DRIFT_CHUNK tables a MERGE (a failure fails the round before anything is saved)
+    # table's here, first, DRIFT_CHUNK tables a MERGE; a chunk that fails, its tables one MERGE each, so only a table
+    # whose own drift fails is held back (its position not saved, the round raises after the others are saved)
+    held: list = []
     if found:
-        qs = list(found.values())
-        with tracing.span("drift", tables=len(qs)):
-            _each(session, {("drift", k): drift_merge(schema, qs[k:k + DRIFT_CHUNK])
-                            for k in range(0, len(qs), DRIFT_CHUNK)}, threads)
+        names = list(found)
+        chunks = {("drift", k): names[k:k + DRIFT_CHUNK] for k in range(0, len(names), DRIFT_CHUNK)}
+        with tracing.span("drift", tables=len(names)):
+            bad: list = []
+            _each(session, {c: drift_merge(schema, [found[n] for n in ns]) for c, ns in chunks.items()}, threads, bad)
+            alone = [n for c, _ in bad for n in chunks[c]]
+            if alone:
+                _each(session, {("drift", n): drift_merge(schema, [found[n]]) for n in alone}, threads, held)
     drift: dict = {}
     by = {m: {n: t for n, t in tables.items() if t.method == m} for m in METHODS}
     moved = [] if first else schema_changed(session, mine, schema, objs)
@@ -1000,6 +1006,10 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
         raise ValueError(f"tables with no method here: {bad[:5]} (one of {', '.join(METHODS)})")
     out = {}
     changed = {} if first else method_changed(session, tables, schema, objs)
+    # only the merged tables' batch, after the first round, can hold a table back: a failed drift of any other table
+    # (saved before that batch) fails the round here, before anything is saved
+    if held and (first or any(n not in by["merge"] or n in changed.get("merge", []) for (_, n), _ in held)):
+        raise held[0][1]
     if changed.get("merge") or changed.get("append"):   # were views: dropped, built as tables below
         _drop_kind(session, schema, changed.get("merge", []) + changed.get("append", []), view=True)
     if changed.get("view") or changed.get("shared"):     # were tables (dropped) or the other kind of view: made below
@@ -1060,6 +1070,7 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
         done = _each(session, stmts, threads, failed) if stmts else {}
         # drift reads from its table's kept position (none of its own): a table whose drift failed stays where it was,
         # so the next round records that range again
+        failed += held
         redo = {n for (k, n), _ in failed if k == "drift"}
         _save(session, schema, [(n, to.kind, to.value, r, s, merged[n].snapshot_table)
                                 for (k, n), (r, s) in done.items() if k == "merge" and n not in redo]

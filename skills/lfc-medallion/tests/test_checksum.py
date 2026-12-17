@@ -71,6 +71,20 @@ class Bisect(unittest.TestCase):
         self.assertLessEqual(got["queries"], 12)   # 20,000 rows: 3 levels of 2 queries, then the rows of 4 buckets
         self.assertTrue(all(max(n) <= 50 for n in got["rows"].values()))
 
+    def test_a_capped_read_reports_only_what_is_sure(self):   # review: each side's capped read is a different part
+        src = [(i, f"row {i}") for i in range(3000)]
+        dst = [(i, "changed" if i == 42 else v) for i, v in src[1:]]   # every bucket differs a little
+        a, b = self.side(src), self.side(dst, "databricks")
+        capped = []
+        for engine, rel, where, run in (a, b):
+            def cut(q, run=run, keep=(0 if engine == "databricks" else 1)):
+                got = run(q)
+                return [r for k, r in enumerate(got) if k % 2 == keep] if " AS k, " in q else got
+            capped.append((engine, rel, where, cut))
+        got = checksum.diff(BISECT_COLS, BISECT_KEYS, *capped, leaf_rows=5000, limit=10)
+        self.assertTrue(got["truncated"])
+        self.assertEqual((got["missing"], got["extra"]), ([], []))   # not sure: the other side may hold them
+
     def test_equal_tables_find_nothing(self):
         rows = [(i, "x") for i in range(500)]
         got = checksum.diff(BISECT_COLS, BISECT_KEYS, self.side(rows), self.side(list(reversed(rows))))

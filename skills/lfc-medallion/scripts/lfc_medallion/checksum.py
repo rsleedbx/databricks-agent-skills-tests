@@ -167,24 +167,30 @@ def rows_in(columns: list[dict], keys: list[dict], engine: str, relation: str, d
     return f"SELECT {top}({row_text(keys, engine)}) AS k, {d} AS d FROM {relation} WHERE {w}{tail}"
 
 
-def diff(columns: list[dict], keys: list[dict], a: tuple, b: tuple, leaf_rows: int = 50, show: int = 20) -> dict:
+def diff(columns: list[dict], keys: list[dict], a: tuple, b: tuple, leaf_rows: int = 50, show: int = 20,
+         limit: int = 1000) -> dict:
     """Which rows two tables differ in: bisect() to the few buckets that differ, then rows_in() of those on both
-    sides. a, b: (engine, relation, where, run(query) -> rows). {"missing": keys on a only, "extra": keys on b only,
-    "changed": keys on both whose rows differ (each list at most `show` long), "counts" (each list's length),
-    "buckets", "depth", "queries"}. A keyless table (keys its columns): missing and extra are whole rows, counted."""
+    sides, at most `limit` rows a side. a, b: (engine, relation, where, run(query) -> rows). {"missing": keys on a
+    only, "extra": keys on b only, "changed": keys on both whose rows differ (each list at most `show` long), "counts"
+    (each list's length), "truncated", "buckets", "depth", "queries"}. A keyless table (keys its columns): missing and
+    extra are whole rows, counted. truncated: a side had more than `limit` rows there, so each side read a different
+    unordered part: only "changed" (keys read on both) is sure; missing and extra are left empty."""
     from collections import Counter
     found = bisect(columns, keys, a, b, leaf_rows)
     if not found["buckets"]:
-        return {"missing": [], "extra": [], "changed": [], "counts": {}, **found}
-    side = []
+        return {"missing": [], "extra": [], "changed": [], "counts": {}, "truncated": False, **found}
+    side, truncated = [], False
     for engine, rel, where, run in (a, b):
-        side.append(Counter((str(r[0]), int(r[1] or 0)) for r in run(
-            rows_in(columns, keys, engine, rel, found["depth"], found["buckets"], where))))
+        got = list(run(rows_in(columns, keys, engine, rel, found["depth"], found["buckets"], where, limit + 1)))
+        truncated |= len(got) > limit
+        side.append(Counter((str(r[0]), int(r[1] or 0)) for r in got))
     only_a, only_b = side[0] - side[1], side[1] - side[0]
     ka, kb = {k for k, _ in only_a}, {k for k, _ in only_b}
-    out = {"missing": sorted(ka - kb), "extra": sorted(kb - ka), "changed": sorted(ka & kb)}
+    out = {"missing": [] if truncated else sorted(ka - kb), "extra": [] if truncated else sorted(kb - ka),
+           "changed": sorted(ka & kb)}
     counts = {k: len(v) for k, v in out.items()}
-    return {**{k: v[:show] for k, v in out.items()}, "counts": counts, **found, "queries": found["queries"] + 2}
+    return {**{k: v[:show] for k, v in out.items()}, "counts": counts, "truncated": truncated, **found,
+            "queries": found["queries"] + 2}
 
 
 def from_databricks(types: dict) -> list[dict]:

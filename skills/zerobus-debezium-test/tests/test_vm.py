@@ -352,6 +352,22 @@ class ExportPy(unittest.TestCase):
         self.assertIn("export.py oracle S1 --host oracle --user d1 --database FREEPDB1 --password-file /pw",
                       run_of("oracle").export_command(db, ["A"], "/o"))
 
+    def test_a_planned_remote_query_names_no_database_in_its_source(self):   # review: table mode can't parse it
+        import contextlib
+        from types import SimpleNamespace
+        from unittest import mock
+        got = []
+        v = SimpleNamespace(s=parse("--engine", "sqlserver", "--silver", "merge", "--snap", "remote_query"),
+                            n=SimpleNamespace(snapshot_schema=lambda i: f"x_snap{i}", epoch=1), vol="/Volumes/c/s/v",
+                            dbs=[SimpleNamespace(i=1, database="d1", schema="s1")], destp={1: "p1.s1"}, conn="conn",
+                            wh=SimpleNamespace(sql=lambda q: None, id="w"), snap_schemas=[], plan_now={},
+                            file=lambda n: f"/tmp/{n}", claim=lambda *a: None,
+                            py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"))
+        with mock.patch.object(vm, "plan_snapshots"), contextlib.suppress(vm.Stop):
+            vm.snapshot_contract(v, True)
+        self.assertEqual(got[got.index("--mode") + 1], "table")
+        self.assertEqual(got[got.index("--source") + 1].count("="), 2)   # prefix=target=schema.yaml
+
     def test_intake_reads_binary_as_hex(self):   # export.py writes binary as hex; PostgreSQL's COPY as \\x...
         for e, binhex in (("mysql", True), ("db2", True), ("postgres", False)):
             self.assertEqual("--binhex" in intake_args(e), binhex, e)

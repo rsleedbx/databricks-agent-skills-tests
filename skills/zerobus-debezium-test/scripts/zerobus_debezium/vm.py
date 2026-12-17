@@ -1053,15 +1053,15 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
     # the snapshot contract: every source's files copied once into <schema>_snap<i>, typed by its schema (rq: each
     # table read through the connection instead)
     t0, args = time.time(), []
+    planned = s.snap in PLANNED_SNAPS and v.conn   # the plan reads each table (--mode table): no db.schema to name
     for db in v.dbs:
         sch = n.snapshot_schema(db.i)
         v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of source {db.i} "
                  f"(zerobus_debezium.vm run {n.epoch})'")
         v.snap_schemas.append(sch)
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
-        if rq and s.snap == "remote_query":   # Oracle's database: the PDB (remote_query's service_name)
+        if rq and s.snap == "remote_query" and not planned:   # Oracle's database: the PDB (remote_query's service_name)
             args[-1] += f"={PDB if s.engine == 'oracle' else db.database}.{db.schema}"
-    planned = s.snap in PLANNED_SNAPS and v.conn
     if planned:   # one decider: the plan (made now when none is yet) says each table's method
         if v.plan_now is None:
             v.plan_now = decide(v)
@@ -1800,7 +1800,8 @@ def offending(v: Vm, db, t: str) -> str:
     c = d.get("counts") or {}
     return (f"rows and digest differ: {c.get('missing', 0)} missing from silver {d['missing'][:5]}, "
             f"{c.get('extra', 0)} extra {d['extra'][:5]}, {c.get('changed', 0)} changed {d['changed'][:5]} "
-            f"(bisection: {len(d['buckets'])} bucket(s) at depth {d['depth']}, {d['queries']} queries)")
+            f"(bisection: {len(d['buckets'])} bucket(s) at depth {d['depth']}, {d['queries']} queries"
+            f"{'; more rows differ than one read holds: only changed keys are sure' if d.get('truncated') else ''})")
 
 
 def same(v: Vm, t: str, rnd) -> None:
