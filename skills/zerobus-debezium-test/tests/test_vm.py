@@ -1486,6 +1486,20 @@ class SilverByGroup(unittest.TestCase):
                                                             "--silver-by", "group", *extra)), extra)
         self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver-by", "x")))
 
+    def test_group_by_default_where_it_covers_the_run(self):
+        merge2 = ("--silver", "merge", "--nsrc", "2")
+        self.assertEqual(parse("--engine", "sqlserver", *merge2).silver_by, "group")   # ROUNDS=3
+        self.assertEqual(parse("--engine", "postgres", *merge2, "--rounds", "3").silver_by, "group")
+        self.assertEqual(parse("--engine", "mysql", *merge2, "--rounds", "3", "--fk-actions", "logged").silver_by,
+                         "group")
+        for e, more in (("sqlserver", ("--nsrc", "1")), ("sqlserver", ("--silver", "pipeline")),
+                        ("sqlserver", ("--observe", "1")), ("postgres", ()),   # ROUNDS=5: schema change, checkpoint
+                        ("mysql", ("--rounds", "3")),   # its foreign key actions may be silver's to derive
+                        ("sqlserver", ("--pipes", "2", "--split"))):
+            self.assertEqual(parse("--engine", e, *merge2, *more).silver_by, "source", (e, more))
+        self.assertEqual(parse("--engine", "postgres", *merge2, "--silver-by", "group").silver_by, "group")   # given
+        self.assertEqual(parse("--engine", "sqlserver", *merge2, "--silver-by", "source").silver_by, "source")
+
     def fake(self):
         from types import SimpleNamespace
         from lfc_change_source.cdc_log import CdcLog

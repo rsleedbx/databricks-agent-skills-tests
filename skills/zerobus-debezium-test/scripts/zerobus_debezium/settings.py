@@ -127,8 +127,9 @@ class Settings:
     small_max_bytes: int | None = None
     change_source_package: str | None = None
     # silver by source (each source its own silver schema, the n:1 views over them) or by group (one silver table and
-    # one history a table group in the run's own schema, every source a member, each from its own position)
-    silver_by: str = "source"
+    # one history a table group in the run's own schema, every source a member, each from its own position); default
+    # by_group's rule
+    silver_by: str = ""
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -175,7 +176,18 @@ def parse(argv: list[str]) -> Settings:
         s = dataclasses.replace(s, phase=2)   # no rounds: nothing for gold to follow
     if s.placement:
         s = dataclasses.replace(s, silver="composite", move=False)   # the placement says each group's silver
+    if not s.silver_by:
+        s = dataclasses.replace(s, silver_by="group" if by_group(s) else "source")
     return s
+
+
+def by_group(s: Settings) -> bool:
+    """Silver by table group by default where a run tested it covers all the run does: several sources, SILVER=merge,
+    no SPLIT, PLACEMENT or OBSERVE, no schema change or checkpoint (ROUNDS 0 or 3: rounds 4 and 5 change the schema,
+    round 5 ends with a checkpoint, docs/design-n1-silver.md S6), and MySQL only with --fk-actions logged (a group's
+    changes are the log's own, not the foreign key actions silver derives). lfc-fanin's by_group is the same rule."""
+    return (s.nsrc > 1 and s.silver == "merge" and not (s.split or s.placement or s.observe)
+            and s.rounds in ("0", "3") and (s.engine != "mysql" or s.fk_actions == "logged"))
 
 
 def check(s: Settings) -> str:

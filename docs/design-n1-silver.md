@@ -136,6 +136,15 @@ group) and one silver schema; `union_views` goes; `dashboard.over` becomes `dash
 
 **Done when:** an n:1 run makes one silver schema and no `CREATE VIEW` of n:1 views.
 
+**Default:** by group wherever a tested run covers what the run does: several sources, SILVER=merge, no split,
+placement or observe rounds, no schema change or checkpoint (S6), and no foreign key actions silver derives (MySQL's,
+which a group doesn't read). Else by source. zerobus_debezium `settings.by_group` and lfc-fanin `by_group` are that one
+rule; `--silver-by` overrides it.
+
+**Found in testing** (statschema:TPC-E, 10 sources, SQL Server availability group, one Debezium Server): a steady
+round sent 38 MERGEs against 380 by source, 313 statement-seconds against 3,198, and silver took 107 s against 205 s;
+76 of 76 checks passed.
+
 #### S5. Checks by `_source`
 
 **Why:** the equal-to-source check stays two queries a round.
