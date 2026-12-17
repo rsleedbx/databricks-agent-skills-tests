@@ -25,6 +25,9 @@ CHECKS = [
     ("base", "duckdb", "duckdb", "the binary from https://github.com/duckdb/duckdb/releases", ["--version"], False),
     ("local", "podman", "podman", "apt install podman (or dnf install podman)", ["--version"], False),
     ("local", "limactl", "lima", "", ["--version"], True),
+    # local Spark in the unit tests (pyspark 4.x: Java 17 or 21); Homebrew's is keg-only: export JAVA_HOME after it
+    ("local", "java", "openjdk@17", "apt install openjdk-17-jre-headless (or dnf install java-17-openjdk-headless)",
+     ["-version"], False),
     # keg-only: add $(brew --prefix libpq)/bin to PATH
     ("clients", "psql", "libpq", "apt install postgresql-client", ["--version"], False),
     # keg-only: add $(brew --prefix mysql-client)/bin to PATH
@@ -39,6 +42,9 @@ CHECKS = [
 ]
 
 
+HOMEBREW_JDK = "$(brew --prefix)/opt/openjdk@17"
+
+
 def version_line(cmd: str, args: list[str]) -> str:
     """The first line with a version number in the tool's output (warnings left out), cut to 70 characters."""
     _, out, err = run([cmd, *args], timeout=30)
@@ -48,6 +54,13 @@ def version_line(cmd: str, args: list[str]) -> str:
         if re.search(r"[0-9]+\.[0-9]+", line):
             return line[:70]
     return ""
+
+
+def java() -> str:
+    """The java that local Spark starts: $JAVA_HOME/bin/java, else java on PATH (macOS's /usr/bin/java is a stub
+    that is there with no Java installed: only a version from it counts)."""
+    home = os.environ.get("JAVA_HOME")
+    return os.path.join(home, "bin", "java") if home else "java"
 
 
 def main(argv: list[str]) -> int:
@@ -60,10 +73,13 @@ def main(argv: list[str]) -> int:
             continue
         if mac_only and not darwin:
             continue
-        if have(cmd):
-            print(f"{cmd:<11} {'ok':<8} {version_line(cmd, ver)}")
+        exe = java() if cmd == "java" else cmd
+        line = version_line(exe, ver) if cmd == "java" and have(exe) else ""
+        if (line if cmd == "java" else have(cmd)):
+            print(f"{cmd:<11} {'ok':<8} {line or version_line(cmd, ver)}")
         elif darwin:
-            print(f"{cmd:<11} {'MISSING':<8} brew install {pkg}")
+            then = (f"; then export JAVA_HOME={HOMEBREW_JDK}" if cmd == "java" else "")
+            print(f"{cmd:<11} {'MISSING':<8} brew install {pkg}{then}")
             missing.append(pkg)
         else:
             print(f"{cmd:<11} {'MISSING':<8} {lin}")
