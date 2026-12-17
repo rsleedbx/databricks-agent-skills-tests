@@ -100,6 +100,12 @@ class TableGroup(unittest.TestCase):
         session = types.SimpleNamespace(sql=lambda q: self.fail(f"no query for a group: {q}"))
         self.assertEqual(silver.changed(session, {"t": t}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, kept={}),
                          ["t"])
+        from lfc_change_source.cdc_log import CdcLog   # with a plain table: the group still counts
+        u = silver.Table(CdcLog("u", LOG, "u", "db.s.u", ["id"], {"id": "INT"}, seq="lsn"), "merge", only_changed=True)
+        seen = []
+        got = silver.changed(globals()["session"](seen, newest=[("db.s.u", 3)]), {"t": t, "u": u}, "`c`.`s`",
+                             Position("lsn", "12"), kept={"u": ("lsn", "5")})
+        self.assertEqual(got, ["t"])   # u: nothing past its kept 5
 
     def test_no_checkpoint_of_a_group_yet(self):   # S6: a copy a member, member positions
         from unittest import mock

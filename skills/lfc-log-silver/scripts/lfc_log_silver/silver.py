@@ -551,8 +551,8 @@ def changed(session, tables: dict, schema: str, to, kept: dict | None = None) ->
 
     def order(n, v):
         return str(v) if tables[n].src.seq in TEXT else int(v)
-    return [n for n in tables if n not in kept or kept[n][1] is None
-            or (n in newest and order(n, newest[n]) > order(n, kept[n][1]))]
+    return groups + [n for n in tables if n not in kept or kept[n][1] is None
+                     or (n in newest and order(n, newest[n]) > order(n, kept[n][1]))]
 
 
 def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_schema: list | None = None) -> dict:
