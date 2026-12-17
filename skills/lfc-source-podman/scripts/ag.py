@@ -4,7 +4,10 @@
     ag.podman("ps")            # the container CLI (podman or docker), a CompletedProcess
     ag.env()                   # {"SA_PW": ..., "LFC_PW": ..., "CERT_PW": ...} from <AG_DIR>/ag.env, never printed
 
-Standard library only; ag-up.py makes ag.env, the others read it.
+    ag.cert_sql("CERT_PW")     # the availability group's T-SQL, by the name of the sqlcmd variable with the password
+
+Standard library only; ag-up.py makes ag.env, the others read it. The T-SQL here is also what zerobus_debezium.source
+runs for its --ag source (a primary and a readable secondary for Debezium), so both make an availability group alike.
 """
 from __future__ import annotations
 
@@ -52,3 +55,70 @@ class Ag:
             if eq:
                 out[k] = v
         return out
+
+
+# --- the availability group's T-SQL (sqlcmd; pw: the scripting variable holding the certificate's password) ----------
+CERTS = "/var/opt/mssql/certs"   # the folder both nodes mount: the primary writes the certificate, the secondary reads it
+
+
+def cert_sql(pw: str) -> str:
+    """The primary's database master key and the endpoints' certificate, backed up to CERTS for the secondary."""
+    return f"""IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
+  CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$({pw})';
+IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'ag_cert') BEGIN
+  CREATE CERTIFICATE ag_cert WITH SUBJECT = 'lfc ag endpoint';
+  BACKUP CERTIFICATE ag_cert TO FILE = '{CERTS}/ag_cert.cer'
+    WITH PRIVATE KEY (FILE = '{CERTS}/ag_cert.pvk', ENCRYPTION BY PASSWORD = '$({pw})'); END
+"""
+
+
+def cert_secondary_sql(pw: str) -> str:
+    """The secondary's master key and the primary's certificate, from CERTS."""
+    return f"""IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
+  CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$({pw})';
+IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'ag_cert')
+  CREATE CERTIFICATE ag_cert FROM FILE = '{CERTS}/ag_cert.cer'
+    WITH PRIVATE KEY (FILE = '{CERTS}/ag_cert.pvk', DECRYPTION BY PASSWORD = '$({pw})');
+"""
+
+
+ENDPOINT_SQL = """IF NOT EXISTS (SELECT 1 FROM sys.endpoints WHERE name = 'hadr_endpoint')
+  CREATE ENDPOINT hadr_endpoint STATE = STARTED AS TCP (LISTENER_PORT = 5022)
+    FOR DATABASE_MIRRORING (ROLE = ALL, AUTHENTICATION = CERTIFICATE ag_cert, ENCRYPTION = REQUIRED ALGORITHM AES);
+"""
+
+
+def ag_primary_sql(n: str, db: str, hp: str, hs: str) -> str:
+    """The availability group on the primary: two replicas (hosts hp, hs), synchronous commit, automatic seeding, the
+    secondary readable; db: its first database ("": none yet, each added later by add_database_sql)."""
+    on = f"FOR DATABASE [{db}] " if db else "FOR "
+    return f"""IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = '{n}')
+  CREATE AVAILABILITY GROUP [{n}] WITH (CLUSTER_TYPE = NONE) {on}REPLICA ON
+    N'{hp}' WITH (ENDPOINT_URL = N'tcp://{hp}:5022', AVAILABILITY_MODE = SYNCHRONOUS_COMMIT, FAILOVER_MODE = MANUAL,
+      SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL)),
+    N'{hs}' WITH (ENDPOINT_URL = N'tcp://{hs}:5022', AVAILABILITY_MODE = SYNCHRONOUS_COMMIT, FAILOVER_MODE = MANUAL,
+      SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL));
+"""
+
+
+def ag_secondary_sql(n: str) -> str:
+    """The secondary joins the group and may create its databases (automatic seeding)."""
+    return f"""IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = '{n}') BEGIN
+  ALTER AVAILABILITY GROUP [{n}] JOIN WITH (CLUSTER_TYPE = NONE);
+  ALTER AVAILABILITY GROUP [{n}] GRANT CREATE ANY DATABASE; END
+"""
+
+
+def add_database_sql(n: str, db: str) -> str:
+    """db into the group on the primary: full recovery and a full backup first (seeding needs the log chain)."""
+    return f"""IF NOT EXISTS (SELECT 1 FROM sys.availability_databases_cluster WHERE database_name = N'{db}') BEGIN
+  ALTER DATABASE [{db}] SET RECOVERY FULL;
+  BACKUP DATABASE [{db}] TO DISK = N'/var/opt/mssql/data/{db}.bak' WITH INIT, FORMAT;
+  ALTER AVAILABILITY GROUP [{n}] ADD DATABASE [{db}]; END
+"""
+
+
+def state_sql(db: str) -> str:
+    """On the secondary: its copy of db's synchronization state (SYNCHRONIZED once seeded and caught up)."""
+    return ("SET NOCOUNT ON; SELECT synchronization_state_desc FROM sys.dm_hadr_database_replica_states "
+            f"WHERE is_local = 1 AND database_id = DB_ID('{db}')\n")

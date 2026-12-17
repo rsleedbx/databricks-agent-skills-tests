@@ -28,7 +28,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from ag import Ag, valid_name
+from ag import (
+    ENDPOINT_SQL,
+    Ag,
+    ag_primary_sql,
+    ag_secondary_sql,
+    cert_secondary_sql,
+    cert_sql,
+    state_sql,
+    valid_name,
+)
 from podman_host import Fail
 
 sys.path.append(str(HERE.parent.parent / "lfc-source-contract" / "scripts"))
@@ -212,8 +221,7 @@ class Setup:
 
     def wait_synchronized(self) -> None:
         end = time.monotonic() + 600
-        q = ("SET NOCOUNT ON; SELECT synchronization_state_desc FROM sys.dm_hadr_database_replica_states "
-             f"WHERE is_local = 1 AND database_id = DB_ID('{self.db}')\n")
+        q = state_sql(self.db)
         while "".join(self.sq("s", q, check=False, echo_err=False).stdout.split()) != "SYNCHRONIZED":
             if time.monotonic() >= end:
                 raise Fail("secondary not SYNCHRONIZED after 600 s", 1)
@@ -225,40 +233,7 @@ def env_get(name: str, default: str) -> str:
     return os.environ.get(name) or default
 
 
-CERT_SQL = """CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$(CERT_PW)';
-CREATE CERTIFICATE ag_cert WITH SUBJECT = 'lfc ag endpoint';
-BACKUP CERTIFICATE ag_cert TO FILE = '/var/opt/mssql/certs/ag_cert.cer'
-  WITH PRIVATE KEY (FILE = '/var/opt/mssql/certs/ag_cert.pvk', ENCRYPTION BY PASSWORD = '$(CERT_PW)');
-"""
-
-CERT_SECONDARY_SQL = """IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##')
-  CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$(CERT_PW)';
-IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = 'ag_cert')
-  CREATE CERTIFICATE ag_cert FROM FILE = '/var/opt/mssql/certs/ag_cert.cer'
-    WITH PRIVATE KEY (FILE = '/var/opt/mssql/certs/ag_cert.pvk', DECRYPTION BY PASSWORD = '$(CERT_PW)');
-"""
-
-ENDPOINT_SQL = """IF NOT EXISTS (SELECT 1 FROM sys.endpoints WHERE name = 'hadr_endpoint')
-  CREATE ENDPOINT hadr_endpoint STATE = STARTED AS TCP (LISTENER_PORT = 5022)
-    FOR DATABASE_MIRRORING (ROLE = ALL, AUTHENTICATION = CERTIFICATE ag_cert, ENCRYPTION = REQUIRED ALGORITHM AES);
-"""
-
-
-def ag_primary_sql(n: str, db: str, hp: str, hs: str) -> str:
-    return f"""IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = '{n}')
-  CREATE AVAILABILITY GROUP [{n}] WITH (CLUSTER_TYPE = NONE) FOR DATABASE [{db}] REPLICA ON
-    N'{hp}' WITH (ENDPOINT_URL = N'tcp://{hp}:5022', AVAILABILITY_MODE = SYNCHRONOUS_COMMIT, FAILOVER_MODE = MANUAL,
-      SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL)),
-    N'{hs}' WITH (ENDPOINT_URL = N'tcp://{hs}:5022', AVAILABILITY_MODE = SYNCHRONOUS_COMMIT, FAILOVER_MODE = MANUAL,
-      SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL));
-"""
-
-
-def ag_secondary_sql(n: str) -> str:
-    return f"""IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = '{n}') BEGIN
-  ALTER AVAILABILITY GROUP [{n}] JOIN WITH (CLUSTER_TYPE = NONE);
-  ALTER AVAILABILITY GROUP [{n}] GRANT CREATE ANY DATABASE; END
-"""
+CERT_SQL, CERT_SECONDARY_SQL = cert_sql("CERT_PW"), cert_secondary_sql("CERT_PW")
 
 
 def login_sid_sql(user: str) -> str:
