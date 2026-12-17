@@ -42,6 +42,11 @@ class Names:
         return f"{self.prefix}-{self.src}-{self.epoch}"
 
     @property
+    def secondary(self) -> str:
+        """SQL Server --ag: the availability group's readable secondary (the source container is its primary)."""
+        return f"{self.source}-r"
+
+    @property
     def client(self) -> str:
         """Db2's and Informix's client container (their drivers aren't in the database's image)."""
         return f"{self.prefix}-sq-{self.epoch}"
@@ -123,7 +128,7 @@ def patterns(prefix: str) -> dict[str, re.Pattern]:
     """kind -> the pattern every such name a run with this prefix makes matches (each with the epoch in it)."""
     p, src = re.escape(prefix), "(" + "|".join(SHORT.values()) + ")"
     rx = {
-        "container": rf"{p}-({src}|debezium[0-9]*|sq|[a-z]+-web[0-9]+)-{E}(-s[0-9]+)?",
+        "container": rf"{p}-({src}|debezium[0-9]*|sq|[a-z]+-web[0-9]+)-{E}(-s[0-9]+|-r)?",
         "network": rf"{p}-{src}-dbz-{E}",   # (the prefix in each: a shared VM has other users' runs)
         "host_dir": rf"/tmp/dbz-{p}-{src}-{E}",
         "schema": rf"{p}_{src}_[a-z0-9]+_dbz_{E}(_snap[0-9]+|_s[0-9]+|_silver[0-9]+(_s[0-9]+)?)?",

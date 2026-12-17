@@ -141,6 +141,11 @@ def _mssql_setup(conn):
                     f"IF OBJECT_ID('dbo.{TABLE}') IS NULL {_ddl('dbo')};\nGO\n")] + _mssql_capture(conn, "dbo", [TABLE], False)
 
 
+# an Always On readable secondary (conn's "replica", reached at its own address: ALLOW_CONNECTIONS = ALL takes any
+# session): read committed, which the replica runs under row versioning on its own. No applicationIntent=ReadOnly:
+# with it Debezium switches snapshot.isolation.mode to snapshot (its log says so; 3.x, tested 2026-12-16), which needs
+# ALLOW_SNAPSHOT_ISOLATION set on the primary. snapshot.mode no_data reads only the schema
+REPLICA = {"snapshot.isolation.mode": "read_committed"}
 CAPTURE_LOCK = "lfc_capture"   # the lock a capture setup holds in its database: two setups at once take turns
 
 
@@ -175,7 +180,7 @@ SQLSERVER = Engine(
     "sqlserver", "io.debezium.connector.sqlserver.SqlServerConnector", "dbo", f"dbo.{TABLE}", "id",
     "change_lsn",
     lambda c: {"database.names": c.get("database", "dbz"), "database.encrypt": "true",
-               "database.trustServerCertificate": "true"},
+               "database.trustServerCertificate": "true", **(REPLICA if c.get("replica") else {})},
     _mssql_setup, _mssql_capture, _mssql_dml,
     source=lambda c: {"database": c.get("database", "dbz"), "schema": "dbo", "table": TABLE, "login": c["user"]},
     position_sql=lambda c: (f"USE [{c.get('database', 'dbz')}];\n"   # fn_dblog reads the current database's log

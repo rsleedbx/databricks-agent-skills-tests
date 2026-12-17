@@ -35,9 +35,10 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
-for dep in ("lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema"):   # a checkout
+for dep in ("lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema", "lfc-source-podman"):   # a checkout
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
+import ag as always_on  # noqa: E402  (lfc-source-podman's availability group T-SQL)
 from lfc_source_contract import slot  # noqa: E402
 from lfc_vm import engines as vm_engines  # noqa: E402
 
@@ -49,6 +50,12 @@ DIALECT = {"cockroachdb": "cockroachdb", "sqlserver": "tsql", "oracle": "oracle"
            "informix": "informix", "postgres": "postgres", "yugabytedb": "postgres"}
 PY = "docker.io/library/python:3.12-slim"
 MSSQL_PY = "localhost/lfc-datagen-mssql:3.12-2"   # mssql-python's ODBC driver needs libltdl and Kerberos too
+# the fills at once (each its own datagen container and connection): the engines whose fills don't share a session or a
+# client container (Informix's needs one session: it doesn't wait for a lock; Db2's and Oracle's go through one client
+# or user setup); the rest one after another
+FILL_TOGETHER = ("sqlserver", "postgres", "mysql", "cockroachdb", "yugabytedb")
+FILL_AT_ONCE = 8
+AG_MEM_MB = 4096   # SQL Server --ag: each node's memory (a node takes most of the host's by default)
 GEN = "P=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
 GEN_AN = "P=P$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"   # letters and digits (Oracle, Db2)
 
@@ -113,7 +120,7 @@ BOXES = {
     "sqlserver": Box("mssql", "echo $P > {rd}/src.pw && printf 'ACCEPT_EULA=Y\\nMSSQL_PID=Developer\\n"
                               "MSSQL_AGENT_ENABLED=true\\nMSSQL_SA_PASSWORD=%s\\n' $P > {rd}/src.env",
                      gen="P=Aa1!$(head -c 18 /dev/urandom | base64 | tr -d '/+=')", sq="mssql-sq.sh",
-                     fill="fill.py sqlserver dbo --host mssql --port 1433 --user sa --database {db} "
+                     fill="fill.py sqlserver {schema} --host mssql --port 1433 --user sa --database {db} "
                           "--password-file /pw --trust-server-certificate", pip="mssql-python",
                      version="SELECT CONCAT('SQL Server ', CAST(SERVERPROPERTY('ProductVersion') AS VARCHAR(32)), ' ', "
                              "CAST(SERVERPROPERTY('Edition') AS VARCHAR(64)));\n"),
@@ -176,6 +183,18 @@ def _bundle():
     return mod
 
 
+def db_names(s: settings.Settings, n: names.Names, i: int) -> tuple:
+    """Source i's (database, schema) as the source names them: a database of its own (n.database(i)) and the engine's
+    schema in it, or with s.one_database (SQL Server) the one database every source shares, the model's name, and a
+    schema of its own, <model><i>."""
+    if s.one_database:
+        return n.model, n.database(i)
+    return n.database(i), _schema(s.engine, n.database(i))
+
+
+SRCQ_USER = "lfc_{}"   # SQL Server one_database: a user without login whose default schema is a source's
+
+
 def _schema(engine: str, db: str) -> str:
     return {"cockroachdb": "public", "sqlserver": "dbo", "informix": "informix",
             "oracle": db.upper(), "db2": db.upper()}.get(engine, db)
@@ -226,6 +245,8 @@ class Run:
             text += "\n"
         if how == "srcq" and self.e in ("postgres", "yugabytedb"):
             text = f"SET search_path TO {db};\n" + text
+        elif how == "srcq" and self.e == "sqlserver" and schema and schema != "dbo":   # unqualified names: its schema
+            text = f"EXECUTE AS USER = N'{SRCQ_USER.format(schema)}';\n" + text
         return self.vm("set -o pipefail; " + self.client(db, schema, how), text)   # psql's status, not tr's
 
     def last(self, text: str, db: str = "", schema: str = "", how: str = "src") -> str:
@@ -240,16 +261,82 @@ class Run:
     def start_command(self) -> str:
         b, s, rd = self.box, self.s, self.rd
         port = f"-p {s.src_port}:{vm_engines.get(self.e).cport} " if s.schema_via == "connection" else ""
+        if s.ag:   # the primary unpublished, the secondary at src_port (ag_command)
+            return self._start(b, rd, "") + " && " + self.ag_command(port)
+        return self._start(b, rd, port)
+
+    def _start(self, b: Box, rd: str, port: str) -> str:
+        s = self.s
+        ag = (f"--hostname {b.alias} -v {rd}/certs:{always_on.CERTS}:z " if s.ag else "")
         env = f"--env-file {rd}/src.env " if b.secret and self.e != "informix" else ""
         lfc = f"-v {rd}/lfc:/lfc:ro,Z " if b.sq else ""
         opts = b.opts.format(rd=rd) + " " if b.opts else ""
         secret = f" && {b.gen} && {b.secret.format(rd=rd)}" if b.secret else ""
         mount = (f" && cat > {rd}/lfc/sq.sh && chmod 755 {rd}/lfc && chmod 644 {rd}/lfc/sq.sh" if b.sq else "")
+        hadr = (f" && mkdir -p {rd}/certs && chmod 777 {rd}/certs && printf 'MSSQL_ENABLE_HADR=1\\nMSSQL_MEMORY_LIMIT_MB={AG_MEM_MB}\\n' >> {rd}/src.env"
+                if s.ag else "")
         return (f"umask 077; mkdir -p {rd} {b.dirs.format(rd=rd)}{' ' + rd + '/lfc' if b.sq else ''}".rstrip()
-                + (f" && chmod 777 {rd}/snap" if self.e == "mysql" else "") + mount + secret
+                + (f" && chmod 777 {rd}/snap" if self.e == "mysql" else "") + mount + secret + hadr
                 + f" && {self.P} network create {self.n.network} >/dev/null && {self.P} run -d --name {self.C} "
-                f"--network {self.n.network} --network-alias {b.alias} {env}{lfc}{opts}{port}{s.src_image} "
+                f"--network {self.n.network} --network-alias {b.alias} {ag}{env}{lfc}{opts}{port}{s.src_image} "
                 + b.args.format(slots=s.nsrc + 4) + " >/dev/null")
+
+    # --- SQL Server --ag: an availability group, the source container its primary ---------------------------------
+    SECONDARY = "mssqls"   # the secondary's alias and host name on the run's network (the replica's name)
+
+    def ag_command(self, port: str) -> str:
+        """The secondary: the primary's image, env file and certificate folder, published at port."""
+        rd = self.rd
+        return (f"{self.P} run -d --name {self.n.secondary} --network {self.n.network} --network-alias {self.SECONDARY} "
+                f"--hostname {self.SECONDARY} -v {rd}/certs:{always_on.CERTS}:z --env-file {rd}/src.env "
+                f"-v {rd}/lfc:/lfc:ro,z {port}{self.s.src_image} >/dev/null")
+
+    def on_secondary(self, text: str, db: str = "") -> str:
+        """SQL on the secondary (its sq.sh, sa's password the container's own), its TSV."""
+        return self.vm(f"set -o pipefail; {self.P} exec -i {self.n.secondary} sh /lfc/sq.sh {db or 'master'}",
+                       text if text.endswith("\n") else text + "\n")
+
+    def ag_group(self) -> None:
+        """The group with no database yet: the certificate (sa's password, the containers' MSSQL_SA_PASSWORD,
+        protects it), an endpoint on each node, the group on the primary, the secondary joined."""
+        pw, name = "MSSQL_SA_PASSWORD", self.ag_name
+        for _ in range(self.box.tries[0]):   # the secondary answers
+            try:
+                self.on_secondary("SELECT 1;")
+                break
+            except RuntimeError:
+                self.sleep(self.box.tries[1])
+        else:
+            raise Failed("the secondary doesn't answer")
+        try:
+            self.sql(always_on.cert_sql(pw) + always_on.ENDPOINT_SQL)
+            self.on_secondary(always_on.cert_secondary_sql(pw) + always_on.ENDPOINT_SQL)
+            self.sql(always_on.ag_primary_sql(name, "", self.box.alias, self.SECONDARY))
+            self.on_secondary(always_on.ag_secondary_sql(name))
+        except RuntimeError as x:
+            raise Failed(f"availability group {name}: {x}") from None
+        self.log(f"availability group {name}: {self.box.alias} primary, {self.SECONDARY} readable secondary")
+
+    @property
+    def ag_name(self) -> str:
+        return f"ag{self.n.epoch}"
+
+    def ag_join(self, db: Db, tries: int = 120, every: int = 5) -> int:
+        """db into the group (after its fill and CDC: seeding copies them), then until the secondary's copy is
+        SYNCHRONIZED: the seconds it took."""
+        t0 = time.time()
+        try:
+            self.sql(always_on.add_database_sql(self.ag_name, db.database))
+        except RuntimeError as x:
+            raise Failed(f"{db.database} into the availability group: {x}") from None
+        for _ in range(tries):
+            try:
+                if "SYNCHRONIZED" in self.on_secondary(always_on.state_sql(db.database)).split():
+                    return int(time.time() - t0)
+            except RuntimeError:
+                pass
+            self.sleep(every)
+        raise Failed(f"{db.database}: the secondary not SYNCHRONIZED after {tries * every} s")
 
     def start_container(self) -> None:
         sq = None
@@ -298,13 +385,18 @@ class Run:
         return (f"C=$HOME/.cache/dbz-zerobus; mkdir -p $C/pip; {self.P} run {{how}} --network {self.n.network} {env}"
                 f"-v {self.rd}/datagen:/dg:ro,Z -v {self.rd}/datagen.pw:/pw:ro,Z -v $C/pip:/root/.cache/pip:Z")
 
-    def fill(self, db: Db) -> None:
+    def fill_image(self) -> str:
+        """The fill's image, built once on the host where it isn't there (SQL Server's: mssql-python's ODBC needs)."""
         img = MSSQL_PY if self.e == "sqlserver" else PY
         if img == MSSQL_PY:
             self.vm(f"{self.P} image exists {img} || printf 'FROM {PY}\\nRUN apt-get update -qq "
                     "&& apt-get install -y -qq libltdl7 libkrb5-3 libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*\\n' "
                     f"| {self.P} build -q -t {img} "
                     "-f - >/dev/null")
+        return img
+
+    def fill(self, db: Db) -> None:
+        img = self.fill_image()
         args = self.box.fill.format(db=db.database, schema=db.schema)
         try:
             self.vm(self._cache().format(how="--rm") + f" {img} sh -c 'pip install -q --disable-pip-version-check "
@@ -371,6 +463,11 @@ class Run:
             for k in range(3):
                 try:
                     self.sql(f"IF DB_ID(N'{d}') IS NULL CREATE DATABASE [{d}];\n")
+                    if self.s.one_database:   # its schema, and the user srcq runs as there (default schema it)
+                        u = SRCQ_USER.format(db.schema)
+                        self.sql(f"IF SCHEMA_ID(N'{db.schema}') IS NULL EXEC(N'CREATE SCHEMA [{db.schema}]');\n"
+                                 f"IF USER_ID(N'{u}') IS NULL CREATE USER [{u}] WITHOUT LOGIN WITH DEFAULT_SCHEMA = "
+                                 f"[{db.schema}];\nALTER ROLE db_owner ADD MEMBER [{u}];\n", d)
                     break
                 except RuntimeError:
                     if k == 2:
@@ -406,7 +503,7 @@ class Run:
     def conn(self, db: Db) -> dict:
         return {"postgres": {"database": db.database, "publication": "dbz_pub", "slot": f"dbz_slot_{db.i}",
                              "make_slot": True, "full": self.s.before},
-                "sqlserver": {"database": db.database}, "mysql": {"database": db.database},
+                "sqlserver": {"database": db.database, "replica": self.s.ag}, "mysql": {"database": db.database},
                 "informix": {"database": db.database}, "oracle": {"password": getattr(self, "opw", "")},
                 "db2": {"user": "db2inst1", "database": "LFCDB"}}.get(
             "postgres" if self.e == "yugabytedb" else self.e, {})
@@ -463,18 +560,20 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
     if install is None:
         with open(model_yaml) as f:
             model_tables = yaml.safe_load(f)["tables"]
-    src = Source(e, [Db(i, n.database(i), _schema(e, n.database(i))) for i in range(1, s.nsrc + 1)])
+    src = Source(e, [Db(i, *db_names(s, n, i)) for i in range(1, s.nsrc + 1)])
     r.start_container()
     if e == "informix":   # it answers through its client, so the client starts before the wait
         r.datagen_copy()
         r.start_client()
     r.wait_ready()
     r.prepare(src.dbs[0])
+    if s.ag:
+        r.ag_group()
     if e != "informix":   # the fill's scripts (and Db2's client, after its database exists)
         r.datagen_copy()
     if e == "db2":
         r.start_client()
-    for db in src.dbs:
+    for db in src.dbs:   # every source's tables first, one after another (each a few statements)
         t0 = time.time()
         try:
             r.create(db)
@@ -486,8 +585,20 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
             raise Failed(f"{e} setup of {db.database} failed: {x}") from None
         if not install:
             log(f"{db.database}: {len(model_tables)} tables created in {int(time.time() - t0)}s")
-        if not s.empty and not install:
-            r.fill(db)
+    if not s.empty and not install:   # then the fills, FILL_AT_ONCE at a time where the engine takes it
+        t0 = time.time()
+        at_once = FILL_AT_ONCE if e in FILL_TOGETHER else 1
+        r.fill_image()   # once, before the fills at once would each build it
+        if at_once > 1 and len(src.dbs) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(min(at_once, len(src.dbs))) as pool:
+                for f in [pool.submit(r.fill, db) for db in src.dbs]:
+                    f.result()   # the first failure raises (Failed: which source)
+        else:
+            for db in src.dbs:
+                r.fill(db)
+        log(f"{len(src.dbs)} source(s) filled in {int(time.time() - t0)}s, {min(at_once, len(src.dbs))} at a time")
+    for db in src.dbs:   # then each one's audit triggers, change capture, availability group and T
         if e != "cockroachdb" and not install:
             try:
                 r.sql(audit.triggers(e, model_tables, schema=db.schema), db.database, db.schema)
@@ -504,12 +615,19 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
                         "cdb" if e == "oracle" else "src")
             except RuntimeError as x:
                 raise Failed(f"{e} change capture in {db.database} failed: {x}") from None
+        if s.ag:   # T after the join: the primary's log, which the secondary's copy replays
+            took = r.ag_join(db)   # one_database: joined with its first schema, the others' changes replayed
+            if db.i == 1 or not s.one_database:
+                log(f"{db.database}: in the availability group, SYNCHRONIZED on the secondary in {took}s")
         if e not in ("cockroachdb", "db2", "mysql"):
             r.position(db)
     if e == "cockroachdb":   # one cluster time for every database: each changefeed starts there
         r.position(src.dbs[0])
         for db in src.dbs[1:]:
             db.t_ns, db.t_hlc = src.dbs[0].t_ns, src.dbs[0].t_hlc
+    elif s.one_database:   # one database, one T: its log's after every source's setup, where Debezium starts
+        for db in src.dbs[:-1]:
+            db.t_ns, db.t_hlc = src.dbs[-1].t_ns, src.dbs[-1].t_hlc
     elif e == "db2":
         v = r.moved_position(src.dbs[0])
         for db in src.dbs:

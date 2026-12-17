@@ -178,8 +178,9 @@ def triggers(engine: str, tables: list | None = None, schema: str = "", only: st
         if not schema:
             raise ValueError(f"audit {engine}: the schema")
         return _postgres(schema)
-    if engine == "sqlserver":
-        return SQLSERVER
+    if engine == "sqlserver":   # dbo unless a schema of its own (one database, a schema a source)
+        return SQLSERVER if schema in ("", "dbo") else SQLSERVER.replace("dbo.", f"{schema}.").replace(
+            "'dbo'", f"'{schema}'")
     if engine == "oracle":
         return ORACLE
     if engine not in ("mysql", "db2", "informix"):

@@ -182,6 +182,96 @@ class Review(unittest.TestCase):
         self.assertEqual((rc, seen), (2, {"model": "tpch", "prefix": "rlee", "source": "rlee-pg-1"}))
 
 
+class AvailabilityGroup(unittest.TestCase):
+    """--ag: SQL Server's source is an availability group: changes on the primary, Debezium and the UC connection on
+    the readable secondary."""
+
+    SYNC = (r"synchronization_state_desc", "synchronization_state_desc\nSYNCHRONIZED\n")
+    LSN = (r"fn_dblog", "lsn\n0000002a:00000110:0003\n")
+
+    def test_the_secondary_is_published_and_each_database_joins_after_its_capture(self):
+        src, vm = run("sqlserver", "--ag", "--nsrc", "2",
+                      answers=[self.SYNC, (r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        start = vm.calls[0][0]
+        primary, secondary = start.split(f"--name rlee-mssql-{E}-r ")
+        self.assertNotIn("-p 30026:1433", primary)                               # the primary isn't published
+        self.assertIn("--hostname mssqls ", secondary)
+        self.assertIn("-p 30026:1433 ", secondary)
+        self.assertIn("MSSQL_ENABLE_HADR=1", primary)
+        self.assertTrue(vm.has(r"CREATE AVAILABILITY GROUP \[ag1764400000\] WITH \(CLUSTER_TYPE = NONE\) FOR REPLICA"))
+        self.assertTrue(vm.has(rf"exec -i rlee-mssql-{E}-r sh /lfc/sq.sh master\n[\s\S]*JOIN WITH"))
+        for d in ("shop1", "shop2"):   # CDC, then the join, then T
+            order = [vm.index(p) for p in (rf"USE \[{d}\];[\s\S]*sp_cdc_enable_table",
+                                           rf"ADD DATABASE \[{d}\]", rf"USE \[{d}\];\nSELECT MAX\(\[Current LSN\]\)")]
+            self.assertEqual(order, sorted(order))
+        self.assertLess(vm.index(r"CREATE AVAILABILITY GROUP"), vm.index(r"ADD DATABASE \[shop1\]"))
+        self.assertEqual(src.dbs[1].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
+
+    def test_the_password_stays_in_the_containers(self):   # the certificate's: sqlcmd's $(MSSQL_SA_PASSWORD)
+        _, vm = run("sqlserver", "--ag", answers=[self.SYNC, self.LSN])
+        self.assertTrue(vm.has(r"ENCRYPTION BY PASSWORD = '\$\(MSSQL_SA_PASSWORD\)'"))
+
+    def test_a_secondary_that_never_synchronizes_stops_the_run(self):
+        with self.assertRaisesRegex(source.Failed, "not SYNCHRONIZED"):
+            run("sqlserver", "--ag", answers=[(r"synchronization_state_desc", "x\nSYNCHRONIZING\n")])
+
+    def test_debezium_reads_the_secondary_read_committed(self):
+        from zerobus_debezium import engines
+        e = engines.get("sqlserver")
+        p = e.source_properties({"host": "mssqls", "port": 1433, "user": "sa", "password": "x", "database": "d",
+                                 "replica": True}, "/f", "n")
+        self.assertEqual(p["debezium.source.snapshot.isolation.mode"], "read_committed")
+        self.assertNotIn("debezium.source.database.applicationIntent", p)   # it would switch Debezium to snapshot
+        self.assertNotIn("debezium.source.snapshot.isolation.mode",
+                         e.source_properties({"host": "h", "port": 1, "user": "u", "password": "x"}, "/f", "n"))
+
+    def test_only_sqlserver_through_the_connection(self):
+        for args in (["--engine", "mysql", "--ag"], ["--engine", "sqlserver", "--ag", "--schema-via", "volume"]):
+            self.assertTrue(settings.check(settings.parse(["--vm-ip", "x", *args])).startswith("AG:"))
+        self.assertEqual(names.patterns("rlee")["container"].fullmatch(f"rlee-mssql-{E}-r") is not None, True)
+
+
+class OneDatabase(unittest.TestCase):
+    """--one-database: SQL Server's sources are schemas of one database (the model's name), so one Debezium Server and
+    one capture job serve them all."""
+
+    def test_a_schema_a_source_in_one_database_one_t(self):
+        lsns = iter(["lsn\n0000002a:00000110:0003\n", "lsn\n0000002a:00000200:0001\n"])
+        src, vm = run("sqlserver", "--one-database", "--ag", "--nsrc", "2",
+                      answers=[AvailabilityGroup.SYNC, (r"fn_dblog", lambda: next(lsns))])
+        self.assertEqual([(d.database, d.schema) for d in src.dbs], [("shop", "shop1"), ("shop", "shop2")])
+        self.assertTrue(vm.has(r"CREATE SCHEMA \[shop2\]"))
+        self.assertTrue(vm.has(r"CREATE USER \[lfc_shop2\] WITHOUT LOGIN WITH DEFAULT_SCHEMA = \[shop2\]"))
+        ddl = vm.calls[vm.index(r"CREATE TABLE customers")]
+        self.assertIn("sq.sh shop", ddl[0])                                   # in the one database
+        self.assertTrue(ddl[1].startswith("EXECUTE AS USER = N'lfc_shop1';"))  # unqualified names: its schema
+        self.assertTrue(vm.has(r"fill\.py sqlserver shop2 .*--database shop "))
+        self.assertTrue(vm.has(r"CREATE TABLE shop2\.audit"))
+        self.assertTrue(vm.has(r"@source_schema = N'shop2', @source_name = N'orders'"))
+        self.assertEqual(sum("ADD DATABASE [shop]" in (i or "") for _, i in vm.calls), 2)   # the second: already in
+        self.assertEqual({d.t_ns for d in src.dbs}, {0x2a * 281474976710656 + 0x200 * 65536 + 1})   # one T, the last
+
+    def test_only_sqlserver_one_server(self):
+        why = settings.check(settings.parse(["--vm-ip", "x", "--engine", "mysql", "--one-database"]))
+        self.assertTrue(why.startswith("ONE_DATABASE"))
+        self.assertTrue(settings.check(settings.parse(["--vm-ip", "x", "--engine", "sqlserver", "--one-database",
+                                                       "--dbz-shards", "2"])))   # refused (by DBZ_SHARDS first)
+
+
+class FillsAtOnce(unittest.TestCase):
+    """Every source's tables, then the fills at once (FILL_AT_ONCE), then each one's audit, capture and T."""
+
+    def test_every_fill_before_any_capture_and_the_image_once(self):
+        _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        fills = [vm.index(rf"fill\.py sqlserver dbo .*--database shop{i} ") for i in (1, 2, 3)]
+        self.assertLess(vm.index(r"sq.sh shop3\n[\s\S]*CREATE TABLE customers"), min(fills))   # tables first
+        self.assertLess(max(fills), vm.index(r"sp_cdc_enable_table"))                      # then every fill
+        self.assertEqual(sum(1 for c, _ in vm.calls if "image exists" in c), 4)   # once before, then each fill's check
+
+    def test_informix_fills_one_at_a_time(self):
+        self.assertNotIn("informix", source.FILL_TOGETHER)
+
+
 class ModelDdl(unittest.TestCase):
     def test_empty_drops_the_datagen_tags(self):
         try:

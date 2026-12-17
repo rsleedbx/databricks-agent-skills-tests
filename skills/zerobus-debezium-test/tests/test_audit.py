@@ -20,8 +20,13 @@ TABLES = [{"name": "orders", "columns": [{"name": "id", "type": "integer", "prim
 class Triggers(unittest.TestCase):
     def test_each_engine_writes_its_audit_table(self):
         for engine, table in audit.TABLE.items():
-            owner = {"postgres": "shop1.", "yugabytedb": "shop1.", "sqlserver": "dbo."}.get(engine, "")
+            owner = {"postgres": "shop1.", "yugabytedb": "shop1.", "sqlserver": "shop1."}.get(engine, "")
             self.assertIn(f"CREATE TABLE {owner}{table}", audit.triggers(engine, TABLES, schema="shop1"), engine)
+        for schema in ("dbo", ""):   # SQL Server: dbo, a source's own database's
+            self.assertIn("CREATE TABLE dbo.audit", audit.triggers("sqlserver", TABLES, schema=schema))
+        one = audit.triggers("sqlserver", TABLES, schema="tpce2")   # one database, a schema a source
+        self.assertIn("WHERE table_schema = 'tpce2'", one)
+        self.assertNotIn("dbo", one)
 
     def test_model_engines_get_three_triggers_per_table(self):
         for engine in ("mysql", "db2", "informix"):

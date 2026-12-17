@@ -73,6 +73,16 @@ def main(argv=None) -> None:
     wh = Warehouse(a.warehouse, WorkspaceClient(profile=a.profile))
     opts = {"header": "true", **json.loads(a.csv)} if a.format == "csv" else json.loads(a.csv)
     lines = []
+    if a.mode == "table":   # every source's tables there already: their rows counted together (intake.tables)
+        specs = []
+        for spec in a.source:
+            prefix, target, schema_yaml, _ = source_of(spec, rq)
+            with open(schema_yaml) as f:
+                specs += [(prefix, t, f"{target}.{t}") for t in (x["name"] for x in yaml.safe_load(f)["tables"])]
+        for (prefix, t, _), got in zip(specs, intake.tables(wh, [n for _, _, n in specs])):
+            print(json.dumps({"source": prefix, **got}), flush=True)
+            lines.append(f"{t}\t{prefix}\ttable\t{got['rows']}\n")
+        a.source = []
     for spec in a.source:
         prefix, target, schema_yaml, src = source_of(spec, rq)
         database, src_schema = src or ("", "")
