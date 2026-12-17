@@ -56,8 +56,10 @@ its size and measured rate (lfc-routing) and keeps its silver by that cell (lfc-
 MERGE), with every keyed table's history (SCD type 2), a keyless table appended, a value that doesn't fit recorded in
 `schema_drift`, and, for MySQL, the foreign keys' ON DELETE actions the binlog lacks. Several sources: one silver
 table and one history a table (a table group, keyed by `_source`) in the fan-in's schema, each source from its own
-position; with MySQL's derived foreign key actions or `observe_rounds`, each source in `<schema>_<source>`, then one
-n:1 view a table with `_source` (lfc-medallion). A table routed to AUTO CDC fails the run: this job doesn't run that
+position; with MySQL's derived foreign key actions, `observe_rounds` or a table that makes no group (keyless, or
+its sources' copies unalike), each source in `<schema>_<source>`, then one n:1 view a table with `_source`
+(lfc-medallion). The first run's choice is kept in `_fanin` (`silver_by`); a fan-in that landed by source before keeps
+doing so. A table routed to AUTO CDC fails the run: this job doesn't run that
 pipeline yet.
 
 Code: [scripts/lfc_fanin/fanin.py](scripts/lfc_fanin/fanin.py), installed as the package `lfc-fanin`

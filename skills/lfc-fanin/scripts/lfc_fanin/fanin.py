@@ -181,9 +181,33 @@ def _dbz_create(w, spark, p: dict, d: dict) -> None:
 
 
 def by_group(srcs: list, observe_rounds: int) -> bool:
-    """Several sources' silver by table group (zerobus_debezium settings' rule): not with MySQL's derived foreign key
-    actions (a group's changes are the log's own) or observe rounds (a group's one table isn't observed yet)."""
-    return len(srcs) > 1 and not observe_rounds and not any(s["edges"] for s in srcs)
+    """Several sources' silver by table group (zerobus_debezium's rule, vm.settle_silver_by): not with observe rounds
+    (a group's one table isn't observed yet) or MySQL's derived foreign key actions (a group's changes are the log's
+    own), and only when every table makes a group (lfc-change-source GroupLog.of: keyed, its members alike)."""
+    from lfc_change_source.group_log import GroupLog
+    if len(srcs) < 2 or observe_rounds or any(s["edges"] for s in srcs):
+        return False
+    try:
+        for t in dict.fromkeys(t for s in srcs for t in s["sources"]):
+            GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]})
+    except ValueError:
+        return False
+    return True
+
+
+def silver_by(spark, p: dict, srcs: list) -> bool:
+    """Whether this fan-in's silver is by table group: as it was first landed (_fanin's silver_by; a fan-in whose
+    <schema>_<source> schemas exist landed by source, its n:1 views hold the tables' names), else by_group's answer,
+    kept in _fanin."""
+    rec = p["parts"].get("silver_by")
+    if rec:
+        return rec == "group"
+    old = any(spark.sql(f"SHOW SCHEMAS IN {_q(p['catalog'])} LIKE '{p['schema']}_{s['tag']}'").collect()
+              for s in srcs) if len(srcs) > 1 else False
+    group = not old and by_group(srcs, int(p["ingestion_definition"].get("observe_rounds") or 0))
+    p["parts"]["silver_by"] = "group" if group else "source"
+    save(spark, p)
+    return group
 
 
 def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
@@ -222,7 +246,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
     srcs = dbz_sources(w, p)
     many, out = len(srcs) > 1, {}
     waiting, observed = set(), set()   # observe_rounds: keyless tables with no silver yet; tables a source observed
-    group = by_group(srcs, int(p["ingestion_definition"].get("observe_rounds") or 0))
+    group = silver_by(spark, p, srcs)
     if group:
         out = _dbz_group(spark, p, srcs, to)
     for src in [] if group else srcs:
@@ -322,9 +346,10 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
     CONNECTORS[ct][0](w, spark, p, d)
-    had = load(spark, catalog, schema, name).get("dashboards")   # an earlier run's (land() deploys the missing ones)
-    if had:
-        p["parts"]["dashboards"] = had
+    before = load(spark, catalog, schema, name)
+    for k in ("dashboards", "silver_by"):   # an earlier run's: the dashboards land() deployed, silver's layout
+        if before.get(k):
+            p["parts"][k] = before[k]
     save(spark, p)
     return p
 

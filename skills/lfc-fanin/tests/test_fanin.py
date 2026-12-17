@@ -37,7 +37,8 @@ class Dashboard(unittest.TestCase):
         spark = types.SimpleNamespace(sql=lambda *a, **k: types.SimpleNamespace(collect=lambda: [[None]]))
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
              "ingestion_definition": {"dashboard_warehouse": "wh"},
-             "parts": {"source_type": "MYSQL", "dashboards": {"s": "a schema of one source, before there were two"}}}
+             "parts": {"source_type": "MYSQL", "silver_by": "source",
+                       "dashboards": {"s": "a schema of one source, before there were two"}}}
         seen, saved = [], []
 
         def each(w, wh, c, schemas, log, have):   # s_b fails the first time
@@ -66,8 +67,15 @@ class Dashboard(unittest.TestCase):
         srcs = [{"tag": t, "label": f"{t}.dbz", "sources": {"t": log(f"{t}.dbz")}, "edges": {}, "snapshot_method": "",
                  "extra": {"t": {"snapshot_table": f"`c`.`snap_{t}`.`t`", "position": Position("lsn", t)}}}
                 for t in "ab"]
-        made, calls, deployed = [], [], []
-        spark = types.SimpleNamespace(sql=lambda q, **k: made.append(q) or types.SimpleNamespace(collect=lambda: [["9"]]))
+        made, calls, deployed, saved = [], [], [], []
+        old = set()   # the <schema>_<source> schemas there are
+
+        def sql(q, **k):
+            made.append(q)
+            rows = [["x"]] if q.startswith("SHOW SCHEMAS") and q.split("'")[1] in old else [] \
+                if q.startswith("SHOW SCHEMAS") else [["9"]]
+            return types.SimpleNamespace(collect=lambda: rows)
+        spark = types.SimpleNamespace(sql=sql)
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
              "ingestion_definition": {"dashboard_warehouse": "wh"}, "parts": {"source_type": "SQLSERVER"}}
 
@@ -75,8 +83,15 @@ class Dashboard(unittest.TestCase):
             calls.append((schema, sources, to, k["extra"]))
             return {"routes": {"merge": 1}, "moves": [], "held": [], "silver": {}, "auto_cdc": []}
         with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), mock.patch.object(flowthrough, "step", step), \
-                mock.patch.object(dashboard, "each", lambda w, wh, c, sch, log, have: deployed.append(sch) or {}):
+                mock.patch.object(dashboard, "each", lambda w, wh, c, sch, log, have: deployed.append(sch) or {}), \
+                mock.patch.object(fanin, "save", lambda spark, p: saved.append(dict(p["parts"]))):
             got = fanin.land(None, spark, p)
+            self.assertEqual(saved[0]["silver_by"], "group")   # kept: later runs land the same way
+            old.add("s_a")   # a fan-in that landed by source before: its n:1 views hold the names
+            q = {**p, "parts": {"source_type": "SQLSERVER"}}
+            self.assertFalse(fanin.silver_by(spark, q, srcs))
+            self.assertEqual(q["parts"]["silver_by"], "source")
+            self.assertTrue(fanin.silver_by(spark, p, srcs))   # as recorded, whatever is there now
         (schema, groups, to, extra), = calls   # one step for every source
         self.assertEqual((schema, list(groups), list(groups["t"].members)), ("`c`.`s`", ["t"], ["a.dbz", "b.dbz"]))
         self.assertEqual({m: x.value for m, x in to.items()}, {"a.dbz": "9", "b.dbz": "9"})
@@ -86,6 +101,9 @@ class Dashboard(unittest.TestCase):
         self.assertFalse([q for q in made if q.startswith(("CREATE SCHEMA", "CREATE OR REPLACE VIEW"))])   # no n:1 views
         self.assertFalse(fanin.by_group(srcs, 1))   # observe rounds: by source
         self.assertFalse(fanin.by_group(srcs[:1], 0))
+        keyless = [{**s, "sources": {"t": CdcLog(s["label"], "`c`.`d`.`cdc_log`", "t", f"{s['label']}.t", [],
+                                                 {"id": "INT"}, seq="lsn")}} for s in srcs]
+        self.assertFalse(fanin.by_group(keyless, 0))   # a table that makes no group: by source
 
     def test_create_refuses_observe_rounds_that_are_not_a_count(self):
         with self.assertRaisesRegex(ValueError, "observe_rounds 'two'"):
