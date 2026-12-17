@@ -15,6 +15,8 @@ into one table each, whatever cell each was built in (lfc-medallion).
 | n:1 merge | each source's changes | a table a table across sources, with a source column | a MERGE a table of the changed sources; the fan-in planner picks the engine and how many MERGEs | lfc-medallion merge route (`paths.py`) |
 | n:1 pipeline | each source's bronze | a streaming table a table | an AUTO CDC flow a source into one target | lfc-medallion `flows` |
 
+When every source comes through one change log, silver itself can be one table a table group: [design-n1-silver.md](design-n1-silver.md).
+
 What limits it: sources per table (a MERGE plans each changed source's changes in turn), tables per pipeline and
 per schema, and the n:1 table's commits (its MERGEs commit one after another).
 
