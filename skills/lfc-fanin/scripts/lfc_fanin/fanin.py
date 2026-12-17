@@ -216,6 +216,10 @@ def silver_by(spark, p: dict, srcs: list) -> bool:
         return rec == "group"
     if len(srcs) < 2:   # one source: its silver in the schema itself, the layout decided once there are several
         return False
+    from lfc_log_silver.flowthrough import STATE
+    if spark.sql(f"SHOW TABLES IN {_q(p['catalog'])}.{_q(p['schema'])} LIKE '{STATE}'").collect():
+        raise ValueError("fanin_dbz_zbus: this fan-in landed one source's silver in its schema; its tables hold the "
+                         "names several sources' silver needs: a new fan-in schema lands them")
     old = any(spark.sql(f"SHOW SCHEMAS IN {_q(p['catalog'])} LIKE '{p['schema']}_{s['tag']}'").collect() for s in srcs)
     p["parts"]["silver_by"] = "source" if old or why else "group"
     save(spark, p)

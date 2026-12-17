@@ -72,8 +72,8 @@ class Dashboard(unittest.TestCase):
 
         def sql(q, **k):
             made.append(q)
-            rows = [["x"]] if q.startswith("SHOW SCHEMAS") and q.split("'")[1] in old else [] \
-                if q.startswith("SHOW SCHEMAS") else [["9"]]
+            rows = ([["x"]] if q.split("'")[1] in old else []) if q.startswith(("SHOW SCHEMAS", "SHOW TABLES")) \
+                else [["9"]]
             return types.SimpleNamespace(collect=lambda: rows)
         spark = types.SimpleNamespace(sql=sql)
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
@@ -95,6 +95,9 @@ class Dashboard(unittest.TestCase):
             one = {**p, "parts": {"source_type": "SQLSERVER"}}
             self.assertFalse(fanin.silver_by(spark, one, srcs[:1]))
             self.assertNotIn("silver_by", one["parts"])   # one source: decided once there are several
+            old.add("_flowthrough")   # one source's silver in the schema, then a second source: refused, said
+            with self.assertRaisesRegex(ValueError, "one source's silver"):
+                fanin.silver_by(spark, {**p, "parts": {"source_type": "SQLSERVER"}}, srcs)
         (schema, groups, to, extra), = calls   # one step for every source
         self.assertEqual((schema, list(groups), list(groups["t"].members)), ("`c`.`s`", ["t"], ["a.dbz", "b.dbz"]))
         self.assertEqual({m: x.value for m, x in to.items()}, {"a.dbz": "9", "b.dbz": "9"})
@@ -142,7 +145,8 @@ class Dashboard(unittest.TestCase):
         srcs = [{"tag": t, "label": t, "sources": {"c": one(["id"]), "k": one([])}, "edges": {}, "extra": {},
                  "snapshot_method": ""} for t in "ab"]
         made = []
-        spark = types.SimpleNamespace(sql=lambda q, **k: made.append(q) or types.SimpleNamespace(collect=lambda: [[None]]))
+        spark = types.SimpleNamespace(sql=lambda q, **k: made.append(q) or types.SimpleNamespace(  # a new fan-in
+            collect=lambda: [] if q.startswith("SHOW") else [[None]]))
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
              "ingestion_definition": {"observe_rounds": "1"}, "parts": {"source_type": "MYSQL"}}
         step = lambda *a, **k: {"routes": {"view": 1}, "moves": [], "held": [], "silver": {}, "auto_cdc": [],  # noqa: E731

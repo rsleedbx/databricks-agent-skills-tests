@@ -59,7 +59,8 @@ table and one history a table (a table group, keyed by `_source`) in the fan-in'
 position; with MySQL's derived foreign key actions, `observe_rounds` or a table that makes no group (keyless, or
 its sources' copies unalike), each source in `<schema>_<source>`, then one n:1 view a table with `_source`
 (lfc-medallion). The first run's choice is kept in `_fanin` (`silver_by`); a fan-in that landed by source before keeps
-doing so. A table routed to AUTO CDC fails the run: this job doesn't run that
+doing so; one that landed one source in its schema refuses a second (a new
+fan-in schema lands several). A table routed to AUTO CDC fails the run: this job doesn't run that
 pipeline yet.
 
 Code: [scripts/lfc_fanin/fanin.py](scripts/lfc_fanin/fanin.py), installed as the package `lfc-fanin`
