@@ -18,6 +18,8 @@ from .cdc_log import EVENT, RESOLVED, SEQUENCES, TEXT, CdcLog
 from .contract import Position, Stats, quote
 
 SOURCE = "_source"   # the member a row is of: its destination's prefix (the n:1 views' _source)
+# how a CdcLog reads its rows, keys and ranges: a member class overriding one is read another way (GatewayLog)
+READS = ("ROW", "row_sql", "column_exprs", "stored_values", "stored_key_values", "changes_sql", "_where", "_kind")
 
 
 def member_at(p, source: str):
@@ -99,9 +101,10 @@ class GroupLog(CdcLog):
         if not members:
             raise ValueError("a group needs members")
         one = next(iter(members.values()))
-        other = sorted({type(m).__name__ for m in members.values() if type(m) is not CdcLog})
+        other = sorted({type(m).__name__ for m in members.values()
+                        if any(getattr(type(m), a) is not getattr(CdcLog, a) for a in READS)})
         if other:   # their rows and keys are stored another way (GatewayLog: value:data, keys as arrays)
-            raise ValueError(f"{one.table}: a group's members are CdcLog sources, not {', '.join(other)}")
+            raise ValueError(f"{one.table}: a group's members are read as a CdcLog reads, not as {', '.join(other)}")
         same = ("fq", "seq", "binhex", "replays_ns", "before", "cast")
         bad = [s for s, m in members.items()
                if any(getattr(m, a) != getattr(one, a) for a in same) or list(m.keys) != list(one.keys)

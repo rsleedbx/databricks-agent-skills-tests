@@ -212,6 +212,9 @@ class GroupLog(unittest.TestCase):
         gw = GatewayLog("b", self.LOG, "t", "b.t", ["id"], {"id": "INT"}, seq="lsn")
         with self.assertRaisesRegex(ValueError, "GatewayLog"):
             G.of({"a": Log("a", self.LOG, "t", "a.t", ["id"], {"id": "INT"}, seq="lsn"), "b": gw})
+        from lfc_change_source.changefeed_log import from_changefeed   # read as a CdcLog reads: a member
+        g = G.of({s: from_changefeed(s, self.LOG, f"{s}.d.t", ["id"], {"id": "INT"}) for s in ("a", "b")})
+        self.assertEqual((g.seq, list(g.members)), ("hlc", ["a", "b"]))
 
     def test_drift_checks_each_member_against_its_own_columns(self):
         g = self.group({"id": "INT", "v": "STRING", "w": "INT"})   # only p2 has w (and a default for it)
