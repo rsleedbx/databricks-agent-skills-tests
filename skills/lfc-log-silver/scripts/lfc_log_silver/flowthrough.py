@@ -434,7 +434,9 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"
              and prev[n][0].get("method") != "append"]   # appended until step() rebuilds it by its whole row
     due: dict = {"compact": {}, "checkpoint": {}}
-    skipped = {}
+    skipped = {n: "a table group: its checkpoint isn't supported yet (docs/design-n1-silver.md, S6)"
+               for n in names if hasattr(sources[n], "members")}
+    names = [n for n in names if n not in skipped]
     # a table with a history table counts as history, whichever runner made it (planned's too)
     kept = {r[1].lower() for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():

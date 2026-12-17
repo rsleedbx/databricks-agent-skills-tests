@@ -530,10 +530,13 @@ def renewed(tables: dict, kept_snap: dict) -> list:
 def changed(session, tables: dict, schema: str, to, kept: dict | None = None) -> list:
     """The tables with a change event after their kept position, up to `to`: one grouped query a log (each table's
     newest position against its kept one), so a table on a log of its own is seen too. A table never built counts as
-    changed."""
+    changed. A table group counts as changed (its members' positions differ: a skip a group is task S7 of
+    docs/design-n1-silver.md)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT
+    groups = [n for n, t in tables.items() if hasattr(t.src, "members")]
+    tables = {n: t for n, t in tables.items() if n not in groups}
     if not tables:
-        return []
+        return groups
     kept = kept if kept is not None else positions(session, schema)
     by_log: dict = {}
     for n, t in tables.items():
@@ -908,6 +911,9 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
     (findings.md#deep-clone-copies-touched-files), recorded so it isn't rebuilt; a view's or a shared member's is its
     rows in a new table, and its view is recreated over it; an AUTO CDC table's is its rows, for its pipeline's next
     start. {name: {"snapshot_table", "kind", "position"}}."""
+    groups = sorted(n for n, t in tables.items() if hasattr(t.src, "members"))
+    if groups:   # a copy a member and member positions: task S6 of docs/design-n1-silver.md
+        raise ValueError(f"a table group's checkpoint isn't supported yet: {', '.join(groups[:5])}")
     stamp = stamp or time.strftime("%Y%m%d%H%M%S", time.gmtime())
     merges = {n: t for n, t in tables.items() if t.method == "merge"}
     if merges:   # each MERGE table up to `to` first: its copy is then the table as of `to`, and the trim loses nothing

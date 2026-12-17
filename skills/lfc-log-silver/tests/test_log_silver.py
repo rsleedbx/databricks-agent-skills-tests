@@ -95,6 +95,29 @@ class TableGroup(unittest.TestCase):
         from lfc_change_source.group_log import shifted
         self.assertEqual(shifted({"a": Position("ts_ns", "100"), "b": None}, -10), {"a": Position("ts_ns", "90"), "b": None})
 
+    def test_a_group_counts_as_changed(self):   # no skip of a group yet (S7): its members' positions differ
+        t = replace(group(), only_changed=True)
+        session = types.SimpleNamespace(sql=lambda q: self.fail(f"no query for a group: {q}"))
+        self.assertEqual(silver.changed(session, {"t": t}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, kept={}),
+                         ["t"])
+
+    def test_no_checkpoint_of_a_group_yet(self):   # S6: a copy a member, member positions
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        with self.assertRaisesRegex(ValueError, "table group"):
+            silver.checkpoint(None, {"t": group()}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, "`c`.`s`")
+        prev = {"t": ({"silver": "merge"}, None, None)}
+
+        def sql(q):
+            rows = [] if q.startswith("SHOW TABLES") else self.fail(f"no query for a group's upkeep: {q}")
+            return types.SimpleNamespace(collect=lambda: rows)
+        with mock.patch.object(flowthrough, "load", lambda s, sch: prev):
+            got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", {"t": group().src}, None,
+                                     {"p1.d.s1": Position("lsn", "12")}, "`c`.`s`")
+        self.assertIn("table group", got["skipped"]["t"])
+        self.assertEqual(got["checkpoint"], {})
+
 
 class TableGroupShared(unittest.TestCase):
     """A table group in the shared cell: one typed view a table group, one MERGE a round for every member."""
