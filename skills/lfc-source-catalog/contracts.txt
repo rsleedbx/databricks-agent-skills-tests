@@ -17,6 +17,7 @@ lfc_source_catalog.history.rows: the history tables' rows for one run's document
 lfc_source_catalog.history.changes: what differs between two runs' documents | schema document, stats document -> changes
 lfc_source_catalog.history.pending: the requests with no run yet | request, run -> request
 lfc_source_catalog.history.latest: a source's latest run's documents | session, [history tables] -> schema document, stats document
+lfc_source_catalog.history.latest_each: every source's latest run and its documents in one query, a schema document alike in several sent once | session, [history tables] -> run, schema document, stats document
 lfc_source_catalog.history.record: a run appended to the history tables | session, request, schema document, stats document -> [history tables], run
 lfc_source_catalog.history.ensure: the history tables created when missing | session -> [history tables]
 lfc_source_catalog.history.per_source: a function run per request, one source's in order, sources at once | request -> run
