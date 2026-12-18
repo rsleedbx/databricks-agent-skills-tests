@@ -79,6 +79,7 @@ zerobus_debezium.compare_routes.main: both routes side by side on one source, th
 zerobus_debezium.run_in_vm.zerobus_sink: Debezium Server's Zerobus sink settings into the change log, its secret a placeholder the host fills | workspace, principal, log [x] -> settings
 zerobus_debezium.run_in_vm.host_producer: a Debezium Server in a container on the host, its settings template written there, not started | host runner, settings, names, image, network, secrets [x] -> producer
 zerobus_debezium.vm.schema_jobs_done: on CockroachDB, waits for a round's ALTERs' schema-change jobs before its changes and checks | run, round [x] -> -
+zerobus_debezium.vm.new_capture: on SQL Server, after a round's ALTERs, the altered table's next capture instance, so its changes carry the new columns | run, round [x] -> -
 zerobus_debezium.route.Route.source_columns: each table's columns now, read through the source's UC connection, for the drift its schema shows | route [x] -> {table: columns}
 zerobus_debezium.vm.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
 zerobus_debezium.vm.group_columns: each table group member's source columns now, one query a source database, for the drift each member's schema shows | run [x] -> {table: {member: columns}}
@@ -125,4 +126,4 @@ zerobus_debezium.vm.chosen_cells: each table's silver cell where the run chose i
 zerobus_debezium.vm.group_sources: each table's group change source over every source of the run (SILVER_BY=group) | run -> {table: group change source}
 zerobus_debezium.vm.group_extra: each table group's members' snapshot tables and positions, by _source | run -> {table: snapshot tables, member positions}
 zerobus_debezium.vm.settle_silver_by: --silver-by not given: group when the settings allow it and every table makes a group, else source, said once | run -> run's settings
-zerobus_debezium.vm.group_round: one FlowThrough step for every source in the run's schema, each member from its own position up to its newest event | run, {source: position} [x] -> step result
+zerobus_debezium.vm.group_round: one FlowThrough step for every source in the run's schema, each member from its own position up to its newest event, its work recorded | run, {source: position} [x] -> step result

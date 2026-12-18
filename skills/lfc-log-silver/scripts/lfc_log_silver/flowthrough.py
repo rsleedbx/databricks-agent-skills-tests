@@ -420,18 +420,16 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     return {"tables": len(got), "seconds": round(time.time() - t0, 1), "trimmed": trimmed}
 
 
-def _by_log(sources: dict, names, to=None) -> dict:
-    """{log: [destination]} for `names`: one trim or compaction statement a log; with `to` (a checkpoint's trim),
-    {log: {destination: the position it is trimmed up to}}, a table group's each member's own (member positions)."""
+def _by_log(sources: dict, names, to) -> dict:
+    """{log: {destination: the position it is trimmed or compacted up to}} for `names` at `to`: one statement a log, a
+    table group's each member up to its own (member positions; a member with none left out)."""
     from lfc_change_source.group_log import member_at
     out: dict = {}
     for n in names:
         src = sources[n]
         dests = src.members.items() if hasattr(src, "members") else [(None, src.destination)]
         for m, d in dests:
-            if to is None:
-                out.setdefault(src.fq, []).append(d)
-            elif (p := member_at(to, m) if m is not None else to) is not None:
+            if (p := member_at(to, m) if m is not None else to) is not None:
                 out.setdefault(src.fq, {})[d] = p.value
     return out
 
@@ -439,13 +437,17 @@ def _by_log(sources: dict, names, to=None) -> dict:
 def since(session, sources: dict, prev: dict, names: list, threads: int = 16, extra: dict | None = None) -> dict:
     """{name: (rows, events, keys)}: its snapshot table's rows (0: none, built from the log alone) and its log's change
     events and distinct changed keys after that snapshot's position (snapshot_of, extra as step()'s), from the source's
-    stats (keys None: a source that doesn't count them), `threads` at once."""
+    stats (keys None: a source that doesn't count them), `threads` at once. A table group's: every member's snapshot
+    rows (each table once, one query), its events after each member's own position, its keys by member."""
     from concurrent.futures import ThreadPoolExecutor
 
     def one(n):
         snap = snapshot_of(prev, n, extra)
-        rows = int(session.sql(f"SELECT count(*) FROM {snap['snapshot_table']}").collect()[0][0]) \
-            if snap.get("snapshot_table") else 0
+        st = snap.get("snapshot_table")
+        tables = sorted({t for t in (st.values() if isinstance(st, dict) else [st]) if t})
+        rows = int(session.sql("SELECT " + " + ".join(f"(SELECT count(*) FROM {t})" for t in tables)).collect()[0][0]
+                   if len(tables) > 1 else
+                   session.sql(f"SELECT count(*) FROM {tables[0]}").collect()[0][0]) if tables else 0
         st = sources[n].stats(session, snap.get("position"))
         return n, (rows, st.change_rows or 0, st.changed_keys)
     from lfc_change_source import tracing
@@ -461,8 +463,10 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     (checkpoint(), the log trimmed). No source read (docs/design-no-full-refresh.md, what a checkpoint costs). extra:
     step()'s. {"compact": {name: why}, "checkpoint": {name: why}, "skipped": {name: why} (a source that counts no
     changed keys; a compaction due on a table read across logs, routing.history_fq), "compacted": rows deleted,
-    "checkpointed": checkpoint()'s}."""
+    "checkpointed": checkpoint()'s}. A table group's: by since()'s numbers over its members, compacted and trimmed
+    each member up to its own position (`to` member positions)."""
     from lfc_change_source import land
+    from lfc_change_source.group_log import kind_of
     from lfc_routing import routing
 
     from .history import SUFFIX
@@ -472,9 +476,7 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"
              and prev[n][0].get("method") != "append"]   # appended until step() rebuilds it by its whole row
     due: dict = {"compact": {}, "checkpoint": {}}
-    skipped = {n: "a table group: its upkeep isn't due-checked yet (checkpoint() takes it: docs/design-n1-silver.md, S6)"
-               for n in names if hasattr(sources[n], "members")}
-    names = [n for n in names if n not in skipped]
+    skipped: dict = {}
     # a table with a history table counts as history, whichever runner made it (planned's too)
     kept = {r[1].lower() for r in session.sql(f"SHOW TABLES IN {schema} LIKE '*{SUFFIX}'").collect()}
     for n, (rows, events, keys) in since(session, sources, prev, names, threads, extra).items():
@@ -492,8 +494,8 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         elif what:
             due[what][n] = why
     compacted = 0
-    for fq, dests in _by_log(sources, due["compact"]).items():
-        compacted += land.compact(session, fq, dests, to.kind, to.value) or 0
+    for fq, dests in _by_log(sources, due["compact"], to).items():
+        compacted += land.compact(session, fq, dests, kind_of(to), None) or 0
     if due["compact"]:   # the counts after the compaction, so the next round's rate isn't read as zero
         state = load(session, schema)
         save(session, schema, {n: state[n][0] for n in due["compact"]}, counts(session, {n: sources[n] for n in

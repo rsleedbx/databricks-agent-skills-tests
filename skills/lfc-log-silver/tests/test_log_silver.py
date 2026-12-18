@@ -204,20 +204,49 @@ class TableGroup(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertIn("try_element_at(map('p1.d.s1.t', 12, 'p2.d.s2.t', 9), destination)", seen[0])
 
-    def test_no_upkeep_due_check_of_a_group_yet(self):
+    def _group_upkeep(self, rows, events, keys):
+        """flowthrough.upkeep over group(): its numbers from since() (both members' snapshot tables, events after each
+        member's own position); checkpoint() caught. (result, queries, checkpoint()'s names)."""
         from unittest import mock
 
         from lfc_log_silver import flowthrough
-        prev = {"t": ({"silver": "merge"}, None, None)}
+        prev = {"t": ({"silver": "merge", "snapshot_table": group().snapshot_table}, 0, 0.0)}
+        extra = {"t": {"position": group().position}}
+        seen, cked = [], []
 
         def sql(q):
-            rows = [] if q.startswith("SHOW TABLES") else self.fail(f"no query for a group's upkeep: {q}")
-            return types.SimpleNamespace(collect=lambda: rows)
-        with mock.patch.object(flowthrough, "load", lambda s, sch: prev):
-            got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", {"t": group().src}, None,
-                                     {"p1.d.s1": Position("lsn", "12")}, "`c`.`s`")
-        self.assertIn("table group", got["skipped"]["t"])
-        self.assertEqual(got["checkpoint"], {})
+            seen.append(q)
+            if q.startswith("SELECT (SELECT count(*) FROM `c`.`snap1`.`t`) + (SELECT count(*) FROM `c`.`snap2`.`t`)"):
+                got = [(rows,)]
+            elif q.startswith("SELECT count(*), count(DISTINCT destination, to_json(key))"):
+                got = [(events, keys)]
+            else:
+                got = []
+            return types.SimpleNamespace(collect=lambda: got)
+
+        def checkpoint(session, schema, sources, to, into, names, **kw):
+            cked.extend(names)
+            return {"tables": len(names), "seconds": 0.0, "trimmed": 0}
+        to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "9")}
+        with mock.patch.object(flowthrough, "load", lambda s, sch: prev), \
+                mock.patch.object(flowthrough, "checkpoint", checkpoint):
+            got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", {"t": group().src},
+                                     routing.Policy(shared_log=LOG), to, "`c`.`s`", threads=1, extra=extra)
+        return got, seen, cked
+
+    def test_a_groups_upkeep_is_due_checked_by_its_members(self):
+        got, seen, cked = self._group_upkeep(1_000_000, 500_000, 1_000)   # 500 events a key: a compaction
+        self.assertEqual((list(got["compact"]), got["checkpoint"], got["skipped"], cked), (["t"], {}, {}, []))
+        stats = next(q for q in seen if q.startswith("SELECT count(*), count(DISTINCT"))
+        self.assertIn("destination IN ('p1.d.s1.t', 'p2.d.s2.t')", stats)   # each member after its own position
+        self.assertIn("map('p1.d.s1.t', 5, 'p2.d.s2.t', 4)", stats)
+        compact, = [q for q in seen if q.startswith(f"MERGE INTO {LOG} t")]   # one MERGE, each member up to its own
+        self.assertIn("<= try_element_at(map('p1.d.s1.t', 12, 'p2.d.s2.t', 9), destination) GROUP BY", compact)
+
+    def test_a_group_due_a_checkpoint_is_checkpointed(self):
+        got, _, cked = self._group_upkeep(1_000_000, 900_000, 800_000)      # 80% of its rows changed
+        self.assertEqual((list(got["checkpoint"]), got["compact"], cked), (["t"], {}, ["t"]))
+        self.assertIn("of 1,000,000 rows", got["checkpoint"]["t"])          # both members' snapshot rows
 
 
 class TableGroupShared(unittest.TestCase):
