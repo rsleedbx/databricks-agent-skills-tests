@@ -157,3 +157,7 @@ zerobus_debezium.vm.group_sources: each table's group change source over every s
 zerobus_debezium.vm.group_extra: each table group's members' snapshot tables and positions, by _source | run -> {table: snapshot tables, member positions}
 zerobus_debezium.vm.settle_silver_by: --silver-by not given: group when the settings allow it and every table makes a group, else source, said once | run -> run's settings
 zerobus_debezium.vm.group_round: one FlowThrough step for every source in the run's schema, each member from its own position up to its newest event | run, {source: position} [x] -> step result
+zerobus_debezium.slopes.markers: a run's claim markers and when each came, its sources and its epoch | run output -> markers
+zerobus_debezium.slopes.phases: a run's phases, each the time between two of its claim markers | run output -> phases
+zerobus_debezium.slopes.fit: a phase's slope in seconds per added source, each step's slope and its class over runs | points -> slope
+zerobus_debezium.slopes.main: each phase's slope and class over runs' outputs, and a JSON line a phase a run | run outputs [x] -> slopes
