@@ -301,6 +301,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
             if t.method == "merge" and silver.FROM_ROUTE[routes[n].silver][0] != "merge":
                 routes[n] = replace(routes[n], silver="merge_changed" if t.only_changed else "merge_round", group="")
                 tables[n] = replace(t, group="")
+    one_log_a_group(tables, routes)
     first = not prev
     moves, held, fresh = [], [], []
     if not first:
@@ -342,6 +343,29 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
             "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc"
                                     and (o or {}).get("method") != "append" for _, o, w in moves)}   # appended: no pipeline
 
+
+
+def one_log_a_group(tables: dict, routes: dict) -> list:
+    """A shared group scans one log: a table of the group whose events are in another (moved to its own log after
+    the plan) is kept by MERGE instead, its route saying so, as a moved source is (silver.method_of); the group keeps
+    the log most of its tables are in (the first by name on a tie). Changes tables and routes in place; the names."""
+    by: dict = {}
+    for n, t in sorted(tables.items()):
+        if t.method == "shared":
+            by.setdefault(t.group or "0", {}).setdefault(t.src.fq, []).append(n)
+    out = []
+    for logs in by.values():
+        keep = max(logs, key=lambda fq: (len(logs[fq]), -sorted(logs).index(fq)))
+        for fq, names in logs.items():
+            if fq == keep:
+                continue
+            for n in names:
+                why = "its events are in another log than its group's (a group scans one)"
+                routes[n] = replace(routes[n], silver="merge_round", group="",
+                                    why="; ".join(x for x in (routes[n].why, why) if x))
+                tables[n] = replace(tables[n], method="merge", only_changed=False, group="")
+                out.append(n)
+    return out
 
 
 def snapshot_of(prev: dict, name: str, extra: dict | None = None) -> dict:
@@ -464,6 +488,13 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         if due["checkpoint"] else {"tables": 0, "seconds": 0.0, "trimmed": 0}
     return {**due, "skipped": skipped, "compacted": compacted, "checkpointed": ck}
 
+def _its_rows(src) -> str:
+    """A table's rows in a shared group's table, as a WHERE: its destination, a table group's every member's."""
+    dests = src.destinations if hasattr(src, "members") else [src.destination]
+    return f"destination = {silver._lit(dests[0])}" if len(dests) == 1 else \
+        f"destination IN ({', '.join(silver._lit(d) for d in dests)})"
+
+
 def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int) -> None:
     """Keyless tables on their first round as append (after observe's view, or a route's object from before): the
     view or table of the name dropped, its rows out of a group it was in, then built from its snapshot and the log."""
@@ -474,6 +505,7 @@ def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int)
         if old.get("silver") == "shared":
             g = silver._target(schema, silver.SHARED.format(group=old.get("group") or "0"))
             session.sql(f"DELETE FROM {g} WHERE destination = {silver._lit(t.src.destination)}").collect()
+            session.sql(f"DELETE FROM {g} WHERE {_its_rows(t.src)}").collect()
     _drop(session, schema, list(tables), "VIEW")
     silver._drop_tables(session, schema, list(tables))
     silver.appended(session, tables, schema, to, threads, first=True)
@@ -491,6 +523,7 @@ def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threa
                 and old.get("method") != "append":   # out of its group (an appended table was never in one)
             g = silver._target(schema, silver.SHARED.format(group=old.get("group") or "0"))
             session.sql(f"DELETE FROM {g} WHERE destination = {silver._lit(tables[n].src.destination)}").collect()
+            session.sql(f"DELETE FROM {g} WHERE {_its_rows(tables[n].src)}").collect()
     views = by_new.get("view", [])
     merges = by_new.get("merge_round", []) + by_new.get("merge_changed", [])
     autos = by_new.get("auto_cdc", [])

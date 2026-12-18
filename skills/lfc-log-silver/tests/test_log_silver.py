@@ -816,6 +816,27 @@ class SourceSchemaDrift(unittest.TestCase):
 
 
 
+class OneLogAGroup(unittest.TestCase):
+    """A shared group scans one log: a table moved to its own log after the plan is kept by MERGE, its route says so."""
+
+    def test_the_moved_table_leaves_its_group(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import flowthrough
+        from lfc_routing.routing import Route
+        log = lambda t, fq: CdcLog("p1.d.s1", fq, t, f"p1.d.s1.{t}", ["id"], {"id": "INT"}, seq="lsn")
+        fqs = {"a": "`c`.`s`.`cdc_log`", "b": "`c`.`s`.`cdc_log`", "x": "`c`.`s`.`cdc_log_x`"}
+        routes = {n: Route(n, "small", fq, 1, "shared", "0") for n, fq in fqs.items()}
+        tables = {n: silver.from_route(log(n, fq), routes[n]) for n, fq in fqs.items()}
+        self.assertEqual(flowthrough.one_log_a_group(tables, routes), ["x"])
+        self.assertEqual((tables["x"].method, tables["x"].group, routes["x"].silver), ("merge", "", "merge_round"))
+        self.assertIn("another log", routes["x"].why)
+        self.assertEqual({tables[n].method for n in "ab"}, {"shared"})
+
+    def test_a_table_groups_rows_leave_by_every_member(self):   # _move's DELETE out of the shared table
+        from lfc_log_silver import flowthrough
+        self.assertEqual(flowthrough._its_rows(group().src), "destination IN ('p1.d.s1.t', 'p2.d.s2.t')")
+
+
 class TableComments(unittest.TestCase):
     """Each silver table, view and history carries a comment saying its cell (comments are the docs: Genie reads them),
     given in its CREATE, which drops any comment a REPLACE would otherwise lose."""
