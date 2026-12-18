@@ -1490,8 +1490,9 @@ class SilverByGroup(unittest.TestCase):
         merge2 = ("--silver", "merge", "--nsrc", "2")
         self.assertTrue(settings.by_group(parse("--engine", "sqlserver", *merge2)))   # ROUNDS=3
         self.assertTrue(settings.by_group(parse("--engine", "postgres", *merge2, "--rounds", "3")))
+        self.assertTrue(settings.by_group(parse("--engine", "postgres", *merge2)))   # ROUNDS=5: schema change, checkpoint
         for e, more in (("sqlserver", ("--nsrc", "1")), ("sqlserver", ("--silver", "pipeline")),
-                        ("sqlserver", ("--observe", "1")), ("postgres", ()),   # ROUNDS=5: schema change, checkpoint
+                        ("sqlserver", ("--observe", "1")),
                         ("sqlserver", ("--pipes", "2", "--split"))):
             self.assertFalse(settings.by_group(parse("--engine", e, *merge2, *more)), (e, more))
         self.assertEqual(settings.check(parse("--engine", "sqlserver", *merge2)), "")   # not given: settled later
@@ -1639,6 +1640,8 @@ class OneDecider(unittest.TestCase):
     def test_no_connection_no_plan(self):   # an engine no UC connection reads: silver plans by its policy
         from types import SimpleNamespace
         self.assertIsNone(vm.decide(SimpleNamespace(conn=None)))
+
+
 class GroupColumns(unittest.TestCase):
     """SILVER_BY=group: each member's source columns, for the drop it alone made; one query a source database."""
 

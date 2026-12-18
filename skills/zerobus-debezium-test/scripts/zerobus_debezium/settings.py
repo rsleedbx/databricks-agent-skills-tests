@@ -181,11 +181,11 @@ def parse(argv: list[str]) -> Settings:
 
 def by_group(s: Settings) -> bool:
     """Silver by table group by default where a run tested it covers all the run's settings do: several sources,
-    SILVER=merge, no SPLIT, PLACEMENT or OBSERVE, no schema change or checkpoint (ROUNDS 0 or 3: rounds 4 and 5 change
-    the schema, round 5 ends with a checkpoint, docs/design-n1-silver.md S6). The tables decide the rest
+    SILVER=merge, no SPLIT, PLACEMENT or OBSERVE; ROUNDS 0, 3 or 5 (the schema changes and the checkpoint too:
+    docs/design-n1-silver.md S6). The tables decide the rest
     (vm.settle_silver_by); lfc-fanin's by_group is the same rule."""
     return (s.nsrc > 1 and s.silver == "merge" and not (s.split or s.placement or s.observe)
-            and s.rounds in ("0", "3"))
+            and s.rounds in ("0", "3", "5"))
 
 
 def check(s: Settings) -> str:

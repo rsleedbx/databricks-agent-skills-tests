@@ -85,7 +85,7 @@ applicationIntent: with it Debezium switches to snapshot isolation) and the UC c
 --one-database: every source a schema of one database (the model's name), one Debezium Server reading them all.
 --silver-by group: one silver table and one history a table group in the run's own schema, every source a
     member read from its own position (SILVER=merge); source: a silver schema a source, n:1 views. Default group
-    where it's tested to cover the whole run (settings.by_group: several sources, SILVER=merge, ROUNDS 0 or 3; and
+    where it's tested to cover the whole run (settings.by_group: several sources, SILVER=merge, ROUNDS 0, 3 or 5; and
     every table a group: keyed, its members alike, no derived foreign key actions), else source.
 --snap jdbc: Spark's jdbc read of each table through a TYPE JDBC connection, one job a source.
 
