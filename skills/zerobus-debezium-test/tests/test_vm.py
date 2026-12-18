@@ -1490,8 +1490,9 @@ class SilverByGroup(unittest.TestCase):
         merge2 = ("--silver", "merge", "--nsrc", "2")
         self.assertTrue(settings.by_group(parse("--engine", "sqlserver", *merge2)))   # ROUNDS=3
         self.assertTrue(settings.by_group(parse("--engine", "postgres", *merge2, "--rounds", "3")))
+        self.assertTrue(settings.by_group(parse("--engine", "postgres", *merge2)))   # ROUNDS=5: schema change, checkpoint
         for e, more in (("sqlserver", ("--nsrc", "1")), ("sqlserver", ("--silver", "pipeline")),
-                        ("sqlserver", ("--observe", "1")), ("postgres", ()),   # ROUNDS=5: schema change, checkpoint
+                        ("sqlserver", ("--observe", "1")),
                         ("sqlserver", ("--pipes", "2", "--split"))):
             self.assertFalse(settings.by_group(parse("--engine", e, *merge2, *more)), (e, more))
         self.assertEqual(settings.check(parse("--engine", "sqlserver", *merge2)), "")   # not given: settled later
@@ -1639,3 +1640,31 @@ class OneDecider(unittest.TestCase):
     def test_no_connection_no_plan(self):   # an engine no UC connection reads: silver plans by its policy
         from types import SimpleNamespace
         self.assertIsNone(vm.decide(SimpleNamespace(conn=None)))
+
+
+class GroupColumns(unittest.TestCase):
+    """SILVER_BY=group: each member's source columns, for the drop it alone made; one query a source database."""
+
+    def v(self, dbs):
+        from types import SimpleNamespace
+        sent = []
+        rows = [("s1", "branch", "b_id"), ("s1", "branch", "b_filler"), ("s2", "branch", "b_id")]   # s2 dropped one
+
+        class Wh:
+            def sql(self, q):
+                sent.append(q)
+                return SimpleNamespace(collect=lambda: [r for r in rows if f"'{r[0]}'" in q])
+        dbs = [SimpleNamespace(i=i, database=d, schema=s) for i, (d, s) in enumerate(dbs, 1)]
+        return SimpleNamespace(conn="c", wh=Wh(), s=SimpleNamespace(engine="sqlserver"), dbs=dbs,
+                               destp={1: "m1", 2: "m2"}, observe=lambda *a: None), sent
+
+    def test_one_database_one_query_each_member_its_own(self):
+        v, sent = self.v([("shop", "s1"), ("shop", "s2")])
+        self.assertEqual(vm.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
+        self.assertEqual(len(sent), 1)
+        self.assertIn("table_schema IN ('s1', 's2')", sent[0])
+
+    def test_a_database_a_source_a_query_each(self):
+        v, sent = self.v([("shop1", "s1"), ("shop2", "s2")])
+        self.assertEqual(vm.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
+        self.assertEqual(len(sent), 2)

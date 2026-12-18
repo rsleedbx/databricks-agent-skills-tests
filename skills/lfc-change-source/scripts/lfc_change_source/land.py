@@ -146,17 +146,25 @@ def changefeeds(session, root: str, log: str, tables: dict, name: str) -> int | 
 
 
 
-def trim(session, log: str, destinations: list, kind: str, upto: str) -> int | None:
+def trim(session, log: str, destinations, kind: str, upto: str | None) -> int | None:
     """The log's change events of `destinations` at or before position `upto` (a position kind of cdc_log
     SEQUENCES) deleted: safe once each of those tables has a checkpoint at `upto` or later (lfc_log_silver
     silver.checkpoint) and every reader of them keeps a position at or after it. One statement for every table
-    checkpointed at that position; resolved marks stay. The rows deleted."""
+    checkpointed at that position; destinations {destination: its position} (upto None): each up to its own, still one
+    statement (a table group's members). Resolved marks stay. The rows deleted."""
     from .cdc_log import SEQUENCES, TEXT
     if not destinations:
         return 0
-    lit = _lit(upto) if kind in TEXT else str(int(upto))
+    lit = (lambda v: _lit(v)) if kind in TEXT else (lambda v: str(int(v)))
+    if isinstance(destinations, dict):
+        ups = set(destinations.values())
+        upto = next(iter(ups)) if len(ups) == 1 else None
+        cut = lit(upto) if upto is not None else ("try_element_at(map(" + ", ".join(
+            f"{_lit(d)}, {lit(v)}" for d, v in destinations.items()) + "), destination)")
+    else:
+        cut = lit(upto)
     rows = session.sql(f"DELETE FROM {log} WHERE destination IN ({', '.join(_lit(d) for d in destinations)}) "
-                       f"AND operation <> 'resolved' AND {SEQUENCES[kind]} <= {lit}").collect()
+                       f"AND operation <> 'resolved' AND {SEQUENCES[kind]} <= {cut}").collect()
     return _inserted(rows, "num_affected_rows") if rows else None
 
 

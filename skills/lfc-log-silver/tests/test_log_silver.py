@@ -108,12 +108,25 @@ class TableGroup(unittest.TestCase):
                              Position("lsn", "12"), kept={"u": ("lsn", "5")})
         self.assertEqual(got, ["t"])   # u: nothing past its kept 5
 
-    def test_no_checkpoint_of_a_group_yet(self):   # S6: a copy a member, member positions
+    def test_a_checkpoint_is_the_groups_one_table_each_member_at_its_own(self):   # S6
+        from lfc_change_source import land
+        seen = []
+        to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "9")}
+        got = silver.checkpoint(session(seen), {"t": group()}, "`c`.`s`", to, "`c`.`s`")["t"]
+        self.assertIn("CREATE OR REPLACE TABLE `c`.`s`.`t__ck` DEEP CLONE `c`.`s`.`t`", seen)
+        self.assertEqual(got["snapshot_table"], {"p1.d.s1": "`c`.`s`.`t__ck`", "p2.d.s2": "`c`.`s`.`t__ck`"})
+        self.assertEqual((got["kind"], got["position"]), ("lsn", '{"p1.d.s1": "12", "p2.d.s2": "9"}'))
+        t = replace(group(), snapshot_table=got["snapshot_table"], position=to)   # the next build reads each its own
+        self.assertIn("FROM `c`.`s`.`t__ck` WHERE `_source` = 'p2.d.s2'", t.snapshot_sql)
+        seen.clear()
+        land.trim(session(seen), LOG, {"p1.d.s1.t": "12", "p2.d.s2.t": "9"}, "lsn", None)   # one DELETE
+        self.assertEqual(len(seen), 1)
+        self.assertIn("try_element_at(map('p1.d.s1.t', 12, 'p2.d.s2.t', 9), destination)", seen[0])
+
+    def test_no_upkeep_due_check_of_a_group_yet(self):
         from unittest import mock
 
         from lfc_log_silver import flowthrough
-        with self.assertRaisesRegex(ValueError, "table group"):
-            silver.checkpoint(None, {"t": group()}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, "`c`.`s`")
         prev = {"t": ({"silver": "merge"}, None, None)}
 
         def sql(q):
@@ -802,6 +815,64 @@ class SourceSchemaDrift(unittest.TestCase):
         from lfc_log_silver import silver
         q = silver.drift_statements(None, self.table(), "`c`.`s`", Position("ts_ns", "99"), kept={})["branch"]
         self.assertNotIn("UNION ALL", q)
+
+    def test_a_group_records_a_drop_for_the_member_that_made_it(self):
+        from lfc_log_silver import silver
+        t = self.table()["branch"]
+        t.src.members = {"crdb1.public": "crdb1.public.branch", "crdb3.public": "crdb3.public.branch"}
+        to = {"crdb1.public": Position("ts_ns", "90"), "crdb3.public": Position("ts_ns", "99")}
+        q = silver.drift_statements(None, {"branch": t}, "`c`.`s`", to, kept={}, source_columns={"branch": {
+            "crdb1.public": ["b_id", "b_filler", "b_balance"], "crdb3.public": ["b_id", "b_balance"]}})["branch"]
+        self.assertIn("UNION ALL SELECT 'branch', 'crdb3.public', 'missing', 'b_filler', '99', ", q)
+        self.assertNotIn("'crdb1.public', 'missing'", q)   # it still has the column
+        self.assertIn("WHERE NOT (kind = 'missing' AND (_source = 'crdb3.public' AND col IN ('b_filler')))", q)
+
+
+
+class OneLogAGroup(unittest.TestCase):
+    """A shared group scans one log: a table moved to its own log after the plan is kept by MERGE, its route says so."""
+
+    def test_the_moved_table_leaves_its_group(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import flowthrough
+        from lfc_routing.routing import Route
+        log = lambda t, fq: CdcLog("p1.d.s1", fq, t, f"p1.d.s1.{t}", ["id"], {"id": "INT"}, seq="lsn")
+        fqs = {"a": "`c`.`s`.`cdc_log`", "b": "`c`.`s`.`cdc_log`", "x": "`c`.`s`.`cdc_log_x`"}
+        routes = {n: Route(n, "small", fq, 1, "shared", "0") for n, fq in fqs.items()}
+        tables = {n: silver.from_route(log(n, fq), routes[n]) for n, fq in fqs.items()}
+        self.assertEqual(flowthrough.one_log_a_group(tables, routes), ["x"])
+        self.assertEqual((tables["x"].method, tables["x"].group, routes["x"].silver), ("merge", "", "merge_round"))
+        self.assertIn("another log", routes["x"].why)
+        self.assertEqual({tables[n].method for n in "ab"}, {"shared"})
+
+    def test_the_state_keeps_a_groups_checkpoint_position_as_json(self):   # a literal reads a backslash as an escape
+        from lfc_log_silver import flowthrough
+        seen = []
+        ck = {"kind": "lsn", "position": '{"p1.d.s1": "12"}'}
+        flowthrough.save(session(seen), "`c`.`s`", {"t": {"silver": "merge", "checkpoint": ck}}, {}, 0.0)
+        self.assertIn(r'"{\\"p1.d.s1\\": \\"12\\"}"', seen[0])
+
+    def test_a_rebuild_goes_by_each_tables_route(self):   # a checkpoint's rebuild: a shared one's group, not a MERGE
+        from unittest import mock
+
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import flowthrough
+        srcs = {n: CdcLog("p1.d.s1", LOG, n, f"p1.d.s1.{n}", ["id"], {"id": "INT"}, seq="lsn") for n in "abm"}
+        prev = {n: ({"silver": "shared" if n in "ab" else "merge_round", "group": "0" if n in "ab" else ""}, 0, 0.0)
+                for n in srcs}
+        seen = []
+        with mock.patch.object(flowthrough, "load", lambda s, sch: prev):
+            got = flowthrough.rebuild(session(seen), "`c`.`s`", srcs, ["a", "m"], Position("lsn", "12"))
+        self.assertEqual(got, ["a", "m"])
+        made = [q for q in seen if q.startswith("CREATE OR REPLACE TABLE")]
+        self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`") for q in made), made)
+        self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`m`") for q in made), made)
+        self.assertFalse(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`a`") for q in made), made)   # its view's
+
+    def test_a_table_groups_rows_leave_by_every_member(self):   # _move's DELETE out of the shared table
+        from lfc_log_silver import flowthrough
+        self.assertEqual(flowthrough._its_rows(group().src), "destination IN ('p1.d.s1.t', 'p2.d.s2.t')")
+
 
 class TableComments(unittest.TestCase):
     """Each silver table, view and history carries a comment saying its cell (comments are the docs: Genie reads them),
