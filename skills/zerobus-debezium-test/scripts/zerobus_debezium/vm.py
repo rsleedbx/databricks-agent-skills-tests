@@ -118,6 +118,7 @@ each batch of statements one span, a statement of 1 s or more its own; kept afte
 """
 from __future__ import annotations
 
+import base64
 import decimal
 import io
 import json
@@ -158,7 +159,7 @@ from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through 
 from zerobus_debezium import (  # noqa: E402
     app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
     silver_pipeline,
-    remote_schema, run_in_vm, snaps, source)
+    remote_schema, run_in_vm, snaps, source, source_master)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -208,7 +209,7 @@ class Stop(Exception):
 
 def refuse(s: settings.Settings) -> str:
     """Why this route doesn't run s (not supported yet), or ""."""
-    why = settings.check(s)
+    why = settings.check(s) or source_master.refused(s)
     if why:
         return why
     if s.engine not in settings.VM_RUNS:
@@ -454,9 +455,16 @@ def make_source(v: Vm) -> None:
     except source.Failed as x:
         raise Stop(str(x)) from None
     v.dbs, v.tables, v.version = src.dbs, src.tables, src.version
+    if src.cloned:   # the master's read-backs: its data is the same as when they were read
+        master_files(v, src)
     filled, nt = [], len(v.model_tables)
     for db in v.dbs:
         v.use(db.i)
+        if src.cloned:
+            c = [(x.split("\t")[0], int(x.split("\t")[1])) for x in v.read(f"counts-{db.i}.tsv").splitlines() if x]
+            filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (
+                " ".join(f"{t}={k}" for t, k in c) if nt <= 20 else f"{nt} tables, {sum(k for _, k in c)} rows"))
+            continue
         c = counts(v)
         v.write(f"counts-{db.i}.tsv", "".join(f"{t}\t{k}\n" for t, k in c))
         if len(c) != nt:
@@ -473,11 +481,39 @@ def make_source(v: Vm) -> None:
         filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
                                              f"{nt} tables, {sum(k for _, k in c)} rows"))
     v.use(1)
-    v.claim("model-fill", True, f"{s.model} at SF {s.sf} (shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}), "
+    if src.master and not src.cloned:   # a build: the read-backs into the master, then master.json (it's done)
+        master_save(v, src)
+    how = (f"cloned from source master {s.source_master}" if src.cloned else
+           f"shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}")
+    v.claim("model-fill", True, f"{s.model} at SF {s.sf} ({how}), "
                                 f"{s.nsrc} {'schemas of one database' if s.one_database else 'database(s)'}: "
                                 f"{'; '.join(filled)}")
     v.nodedup = next((t for t in v.tables if t.upper() == v.nodedup.upper()), v.nodedup)   # as the source names it
     v.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them
+
+
+def master_files(v: Vm, src) -> None:
+    """--source-master, cloned: the master's read-backs (counts-, state-, snapT-<i>) into the run's work folder."""
+    raw = v.go(source_master.read_files(src.master))
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(raw)), mode="r") as tar:
+        for m in tar.getmembers():
+            name = os.path.basename(m.name)
+            if m.isfile() and source_master.FILES.match(name):
+                v.write(name, tar.extractfile(m).read().decode())
+
+
+def master_save(v: Vm, src) -> None:
+    """--source-master, built: the read-backs into the master's files/, then master.json, which marks it done."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in sorted(os.listdir(v.w)):
+            if source_master.FILES.match(name):
+                tar.add(v.file(name), arcname=name)
+    v.go(source_master.save_files(src.master), base64.b64encode(buf.getvalue()).decode())
+    cmd, text = source_master.save_meta(src.master, src.meta)
+    v.go(cmd, text)
+    v.observe("source-master", f"built {v.s.source_master} ({src.master['master']}): each node's data, the passwords, "
+                               "the read-backs; a run with --source-master " + v.s.source_master + " clones it")
 
 
 # --- the snapshot as of T: EXPORT INTO PARQUET, AS OF SYSTEM TIME, copied off the VM ----------------------------------
@@ -2444,7 +2480,8 @@ def cleanup(v: Vm) -> None:
     try:
         v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.secondary} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
-             f"true")   # a producer's data/ is its container user's: sudo where azureuser can't
+             + source_master.remove_run(source_master.paths("", n.source)) + "; "   # its clones (masters stay)
+             "true")   # a producer's data/ is its container user's: sudo where azureuser can't
         mine = "|".join([n.source, n.secondary, n.client, *v.producers, *getattr(v, "apps", [])])   # the client: Db2's and Informix's sq.py
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()

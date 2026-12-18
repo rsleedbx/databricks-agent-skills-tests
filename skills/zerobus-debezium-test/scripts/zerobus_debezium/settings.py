@@ -130,6 +130,10 @@ class Settings:
     # one history a table group in the run's own schema, every source a member, each from its own position); not
     # given: settled at the first silver round (vm.settle_silver_by: by_group, and every table makes a group)
     silver_by: str = ""
+    # SQL Server: a source master on the VM's JuiceFS (/mnt/jfs/masters/vm/<name>): the source set up once (each
+    # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
+    # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run
+    source_master: str = ""
 
 
 def _flag(f: dataclasses.Field) -> str:
