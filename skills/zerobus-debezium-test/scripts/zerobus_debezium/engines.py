@@ -167,7 +167,7 @@ def _mssql_capture(conn, schema, tables, restart):
 
 
 def _mssql_lsn(v: str) -> int:
-    """fn_dblog's LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
+    """A log LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
     a, b, c = (int(x, 16) for x in v.strip().split(":"))
     return a * 281474976710656 + b * 65536 + c
 
@@ -183,8 +183,10 @@ SQLSERVER = Engine(
                "database.trustServerCertificate": "true", **(REPLICA if c.get("replica") else {})},
     _mssql_setup, _mssql_capture, _mssql_dml,
     source=lambda c: {"database": c.get("database", "dbz"), "schema": "dbo", "table": TABLE, "login": c["user"]},
-    position_sql=lambda c: (f"USE [{c.get('database', 'dbz')}];\n"   # fn_dblog reads the current database's log
-                            "SELECT MAX([Current LSN]) AS lsn FROM sys.fn_dblog(NULL, NULL);\n"),
+    # the log's end, from its statistics: fn_dblog's MAX([Current LSN]) scans the whole active log, which in an
+    # availability group (FULL recovery, no log backups) never shrinks: 16 s at N=20, once a schema (2026-12-18)
+    position_sql=lambda c: (f"USE [{c.get('database', 'dbz')}];\n"
+                            "SELECT log_end_lsn AS lsn FROM sys.dm_db_log_stats(DB_ID());\n"),
     position_of=lambda v: (_mssql_lsn(v), f"log LSN {v}"))
 
 

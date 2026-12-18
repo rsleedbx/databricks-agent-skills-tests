@@ -76,7 +76,7 @@ the schema and the read through a MYSQL connection, its audit table the history 
 again after each schema change.
 
 SQL Server (--snap remote_query or files, ROUNDS=3: a schema change needs a new CDC capture instance): CDC on every table,
-T the log's last LSN (fn_dblog) before the producer starts, the events ordered by source.change_lsn (the same limit:
+T the log's end LSN (sys.dm_db_log_stats) before the producer starts, the events ordered by source.change_lsn (the same limit:
 the change's LSN, not its commit's), its update and delete rows the before images, its rows at T read before round 1,
 the schema and the snapshot through a SQLSERVER connection (as sa), and its audit table the history check's truth.
 --ag: the source an Always On availability group of two containers (CLUSTER_TYPE NONE, synchronous commit), each
