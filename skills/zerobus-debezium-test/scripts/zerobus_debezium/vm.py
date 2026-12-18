@@ -1680,10 +1680,8 @@ def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
     ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
                            source_columns=group_columns(v), routes=routes)
     mine = [t for t in refresh or [] if t in srcs]
-    if mine:
-        prev = flowthrough.load(v.wh, sch)
-        silver.build(v.wh, {t: silver.Table(srcs[t], "merge", **flowthrough.snapshot_of(prev, t, extra))
-                            for t in mine}, sch, to)
+    if mine:   # each by its route: a shared one's group rebuilt, a view made again
+        flowthrough.rebuild(v.wh, sch, srcs, mine, to, extra=extra)
     for db in v.dbs:
         v.last_to[db.i] = tos[db.i]
     return ran
@@ -1726,12 +1724,8 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                     v.observed |= set(srcs)
                     v.left_out |= set(ran["left_out"])
                 mine = [] if "observing" in ran else [t for t in refresh or [] if t in srcs]   # views: none built
-                if mine:
-                    prev = flowthrough.load(v.wh, sch)
-                    keyed = {t: silver.keyed(srcs[t]) for t in mine}   # a keyless one by its whole row (--before)
-                    silver.build(v.wh, {t: silver.Table(x, "merge", **flowthrough.snapshot_of(prev, t, v.extra[db.i]))
-                                        for t, x in keyed.items() if x.keys and   # an AUTO CDC one: its pipeline's
-                                        (not piped(v, t) or getattr(x, "whole_row", False))}, sch, to)
+                if mine:   # each by its route (an AUTO CDC one: its pipeline's; keyed by its whole row: MERGE)
+                    flowthrough.rebuild(v.wh, sch, srcs, mine, to, extra=v.extra[db.i])
                 if ran["auto_cdc"] or key_of(v, db.i, k) in v.pipes:   # its pipeline on the lists now, what it refreshes
                     key = key_of(v, db.i, k)
                     todo[key] = silver_pipeline.keep(v, key, sch.replace("`", "").split(".", 1)[1], ran["auto_cdc"],
@@ -2233,24 +2227,31 @@ def move(v: Vm) -> None:
 def checkpoint(v: Vm) -> None:
     """Round 5's end: every keyed table (a keyless one too with --before: keyed by its whole row) checkpointed at its last round's position (lfc_log_silver flowthrough.checkpoint:
     a DEEP CLONE of each silver table, from silver, never the source) and the log trimmed up to it; one more change
-    (round 6); the checks; then every table built again from its checkpoint and the log after it."""
+    (round 6); the checks; then every table built again from its checkpoint and the log after it. SILVER_BY=group:
+    each table group's one table, every member's rows, at the member positions, the log trimmed each member up to its
+    own."""
     if v.s.silver == "pipeline":
         v.observe("checkpoint-5", "not taken: AUTO CDC tables keep their own state in their pipeline "
                                   "(lfc_log_silver checkpoints the tables it MERGEs)")
         return
-    if v.s.silver_by == "group":
-        v.observe("checkpoint-5", "not taken: a table group's checkpoint (each member's log trimmed to its own "
-                                  "position) isn't built yet (docs/design-n1-silver.md S6)")
-        return
     settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
-    srcs1 = sources(v, 1)   # the tables flowthrough.checkpoint takes: a key, or keyed by the whole row; MERGEd
-    keyed = [t for t in v.tables if (t in v.keyed or silver.keyed(srcs1[t]).keys) and not piped(v, t)]
+    srcs1 = group_sources(v) if v.s.silver_by == "group" else sources(v, 1)   # the tables flowthrough.checkpoint
+    keyed = [t for t in v.tables if (t in v.keyed or silver.keyed(srcs1[t]).keys) and not piped(v, t)]  # takes
     if len(keyed) < len([t for t in v.tables if t in v.keyed]):
         v.observe("checkpoint-auto-cdc", "not taken of the AUTO CDC tables (their pipeline keeps their state): "
                                          + " ".join(t for t in v.tables if piped(v, t)))
     left, made, trimmed = 0, 0, 0
     try:
-        for db in v.dbs:
+        if v.s.silver_by == "group":   # one step: every table group, each member at its own position
+            to = {v.destp[db.i]: v.last_to[db.i] for db in v.dbs}
+            got = flowthrough.checkpoint(v.wh, silver_of(v, 0), srcs1, to, silver_of(v, 0), keyed, trim=True,
+                                         extra=group_extra(v))
+            made, trimmed = got["tables"], got["trimmed"]
+            for t in keyed:
+                left += int(v.one(f"SELECT COUNT(*) FROM {srcs1[t].fq} WHERE operation <> 'resolved' AND (" + " OR ".join(
+                    f"destination = '{d}' AND {v.seqx} <= {lit(v, to[m].value)}" for m, d in srcs1[t].members.items())
+                    + ")") or 0)
+        for db in ([] if v.s.silver_by == "group" else v.dbs):
             srcs, to = sources(v, db.i), v.last_to[db.i]
 
             def part(k, names, db=db, srcs=srcs, to=to):   # a shard's tables, from its own schema
@@ -2265,10 +2266,11 @@ def checkpoint(v: Vm) -> None:
     except (RuntimeError, OSError, ValueError) as x:
         v.claim("checkpoint-5", False, f"the checkpoint failed: {str(x)[:300]}")
         return
-    want = len(keyed) * v.s.nsrc
+    want = len(keyed) * (1 if v.s.silver_by == "group" else v.s.nsrc)   # a table group's: one, every member's rows
     v.claim("checkpoint-5", made == want and left == 0 and trimmed > 0,
             f"{made} table(s) checkpointed from silver (DEEP CLONE into <table>__ck, no source read), the log trimmed "
-            f"up to each checkpoint: {trimmed} events deleted, {left} left at or before it")
+            f"up to each checkpoint{' (each member up to its own position)' if v.s.silver_by == 'group' else ''}: "
+            f"{trimmed} events deleted, {left} left at or before it")
     round_(v, 6)
     ok = probes(v, "6before")
     v.claim("changes-6", ok, "the change after the checkpoint reached bronze from every source" if ok else

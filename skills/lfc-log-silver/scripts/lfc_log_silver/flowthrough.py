@@ -91,7 +91,10 @@ def load(session, schema: str) -> dict:
 def save(session, schema: str, routes: dict, counts: dict, at: float) -> None:
     if not routes:
         return
-    vals = ", ".join(f"({silver._lit(n)}, {silver._lit(json.dumps(r))}, {int(counts.get(n, 0))}, {at:.3f})"
+    # a backslash doubled: a SQL string literal reads one as an escape, and the JSON has them (a group checkpoint's
+    # member positions are JSON text inside it)
+    vals = ", ".join(f"({silver._lit(n)}, {silver._lit(json.dumps(r).replace(chr(92), chr(92) * 2))}, "
+                     f"{int(counts.get(n, 0))}, {at:.3f})"
                      for n, r in routes.items())
     session.sql(f"MERGE INTO {schema}.{STATE} s USING (SELECT * FROM VALUES {vals} AS n(name, route, events, at)) n "
                 "ON s.name = n.name WHEN MATCHED THEN UPDATE SET s.route = n.route, s.events = n.events, s.at = n.at "
@@ -376,19 +379,22 @@ def snapshot_of(prev: dict, name: str, extra: dict | None = None) -> dict:
 
 
 def checkpointed(prev: dict, name: str) -> dict:
-    """A table's checkpoint from the last round's state, as from_route's snapshot_table and position ({}: none)."""
-    from lfc_change_source.contract import Position
+    """A table's checkpoint from the last round's state, as from_route's snapshot_table and position ({}: none; a
+    table group's: member positions)."""
+    from lfc_change_source.group_log import position_from
     ck = prev.get(name, ({},))[0].get("checkpoint")
-    return {"snapshot_table": ck["snapshot_table"], "position": Position(ck["kind"], ck["position"])} if ck else {}
+    return {"snapshot_table": ck["snapshot_table"], "position": position_from(ck["kind"], ck["position"])} if ck else {}
 
 
 def checkpoint(session, schema: str, sources: dict, to, into: str, names: list | None = None, trim: bool = True,
                threads: int = 16, extra: dict | None = None) -> dict:
     """An internal resnapshot of `names` (default: every table) at `to` (silver.checkpoint), recorded in
     <schema>._flowthrough so every later round starts from it, then (trim) the log's changes up to `to` for those
-    tables deleted (lfc_change_source land.trim; their silver keeps a position at or after `to`). No source read.
+    tables deleted (lfc_change_source land.trim; their silver keeps a position at or after `to`; a table group's each
+    member's up to its own position, `to` member positions). No source read.
     extra: step()'s, for a table whose snapshot only the caller knows. {"tables": n, "seconds": s, "trimmed": rows}."""
     from lfc_change_source import land
+    from lfc_change_source.group_log import kind_of
     t0 = time.time()
     sources = _keyed(sources)
     prev = load(session, schema)
@@ -405,8 +411,8 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
                            for n in got}, {n: prev[n][1] for n in got}, prev[names[0]][2] if names else time.time())
     trimmed = 0
     if trim:
-        for fq, dests in _by_log(sources, got).items():
-            trimmed += land.trim(session, fq, dests, to.kind, to.value) or 0
+        for fq, dests in _by_log(sources, got, to).items():
+            trimmed += land.trim(session, fq, dests, kind_of(to), None) or 0
     if trim:   # the counts after the trim, so the next round's rate isn't read as zero
         after = counts(session, {n: sources[n] for n in got})
         save(session, schema, {n: {**prev[n][0], "snapshot_table": got[n]["snapshot_table"], "checkpoint": got[n]}
@@ -414,11 +420,19 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     return {"tables": len(got), "seconds": round(time.time() - t0, 1), "trimmed": trimmed}
 
 
-def _by_log(sources: dict, names) -> dict:
-    """{log: [destination]} for `names`: one trim or compaction statement a log."""
+def _by_log(sources: dict, names, to=None) -> dict:
+    """{log: [destination]} for `names`: one trim or compaction statement a log; with `to` (a checkpoint's trim),
+    {log: {destination: the position it is trimmed up to}}, a table group's each member's own (member positions)."""
+    from lfc_change_source.group_log import member_at
     out: dict = {}
     for n in names:
-        out.setdefault(sources[n].fq, []).append(sources[n].destination)
+        src = sources[n]
+        dests = src.members.items() if hasattr(src, "members") else [(None, src.destination)]
+        for m, d in dests:
+            if to is None:
+                out.setdefault(src.fq, []).append(d)
+            elif (p := member_at(to, m) if m is not None else to) is not None:
+                out.setdefault(src.fq, {})[d] = p.value
     return out
 
 
@@ -458,7 +472,7 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     names = [n for n in sources if n in prev and sources[n].keys and prev[n][0].get("why") != "observing"
              and prev[n][0].get("method") != "append"]   # appended until step() rebuilds it by its whole row
     due: dict = {"compact": {}, "checkpoint": {}}
-    skipped = {n: "a table group: its checkpoint isn't supported yet (docs/design-n1-silver.md, S6)"
+    skipped = {n: "a table group: its upkeep isn't due-checked yet (checkpoint() takes it: docs/design-n1-silver.md, S6)"
                for n in names if hasattr(sources[n], "members")}
     names = [n for n in names if n not in skipped]
     # a table with a history table counts as history, whichever runner made it (planned's too)
@@ -488,6 +502,27 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
         if due["checkpoint"] else {"tables": 0, "seconds": 0.0, "trimmed": 0}
     return {**due, "skipped": skipped, "compacted": compacted, "checkpointed": ck}
 
+def rebuild(session, schema: str, sources: dict, names: list, to, threads: int = 16,
+            extra: dict | None = None) -> list:
+    """`names` built again by the route each keeps (the last round's state): from its snapshot (a checkpoint's, once
+    there is one) and the log up to `to`; a MERGE table built, a view made again, a shared table's group rebuilt with
+    every member (_move's builds). An AUTO CDC table is its pipeline's and an appended one has no snapshot to start
+    from: left out. Run after step() with the same `to`. The names built."""
+    sources = _keyed(sources)
+    prev = load(session, schema)
+    tables = {}
+    for n, s in sources.items():
+        r = prev.get(n, ({},))[0]
+        if r.get("silver"):
+            method, only = silver.method_of(s, r["silver"])
+            tables[n] = silver.Table(s, method, only, group=r.get("group") or "",
+                                     history=bool(r.get("history")) and silver.has_history(s),
+                                     **snapshot_of(prev, n, extra))
+    mine = [n for n in names if n in tables and tables[n].method not in ("auto_cdc", "append")]
+    _move(session, schema, tables, [(n, None, {"silver": prev[n][0]["silver"]}) for n in mine], prev, to, threads)
+    return mine
+
+
 def _its_rows(src) -> str:
     """A table's rows in a shared group's table, as a WHERE: its destination, a table group's every member's."""
     dests = src.destinations if hasattr(src, "members") else [src.destination]
@@ -504,7 +539,6 @@ def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int)
         old = prev.get(n, ({},))[0]
         if old.get("silver") == "shared":
             g = silver._target(schema, silver.SHARED.format(group=old.get("group") or "0"))
-            session.sql(f"DELETE FROM {g} WHERE destination = {silver._lit(t.src.destination)}").collect()
             session.sql(f"DELETE FROM {g} WHERE {_its_rows(t.src)}").collect()
     _drop(session, schema, list(tables), "VIEW")
     silver._drop_tables(session, schema, list(tables))
@@ -522,7 +556,6 @@ def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threa
         if old and old.get("silver") == "shared" and new["silver"] != "shared" \
                 and old.get("method") != "append":   # out of its group (an appended table was never in one)
             g = silver._target(schema, silver.SHARED.format(group=old.get("group") or "0"))
-            session.sql(f"DELETE FROM {g} WHERE destination = {silver._lit(tables[n].src.destination)}").collect()
             session.sql(f"DELETE FROM {g} WHERE {_its_rows(tables[n].src)}").collect()
     views = by_new.get("view", [])
     merges = by_new.get("merge_round", []) + by_new.get("merge_changed", [])
