@@ -60,6 +60,7 @@ shared group: small tables kept in one table, _latest_merged_<group> (destinatio
 versions table: a keyed silver table's every version (SCD type 2), <table>__history with __START_AT and __END_AT
 drift: what a change log holds that a silver table's columns don't (schema_drift's rows): a column missing, extra or failing its cast
 source columns: per table the source's columns now, read through its connection
+source master: a test run's source as its setup left it (each node's data, passwords, the checks' read-backs), kept on the VM's JuiceFS and cloned for later runs (not: template, golden copy)
 auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination, target, keys, column SQL, logs and snapshot
 fk edges: per child table its foreign keys whose ON DELETE acts (CASCADE, SET NULL), from a schema document's fk_constraints
 flowthrough state: _flowthrough's rows: per table its saved table route, its change events when last counted, and when
