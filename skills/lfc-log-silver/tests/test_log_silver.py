@@ -96,17 +96,98 @@ class TableGroup(unittest.TestCase):
         from lfc_change_source.group_log import shifted
         self.assertEqual(shifted({"a": Position("ts_ns", "100"), "b": None}, -10), {"a": Position("ts_ns", "90"), "b": None})
 
-    def test_a_group_counts_as_changed(self):   # no skip of a group yet (S7): its members' positions differ
+    def test_a_group_is_changed_when_one_member_has_an_event_past_its_own_position(self):   # S7
         t = replace(group(), only_changed=True)
-        session = types.SimpleNamespace(sql=lambda q: self.fail(f"no query for a group: {q}"))
-        self.assertEqual(silver.changed(session, {"t": t}, "`c`.`s`", {"p1.d.s1": Position("lsn", "12")}, kept={}),
-                         ["t"])
-        from lfc_change_source.cdc_log import CdcLog   # with a plain table: the group still counts
+        to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "10")}
+        kept = {"t": ("lsn", '{"p1.d.s1": "9", "p2.d.s2": "8"}')}
+        self.assertEqual(silver.changed(types.SimpleNamespace(sql=lambda q: self.fail(q)), {"t": t}, "`c`.`s`", to,
+                                        kept={}), ["t"])   # never built: changed, nothing read
+        for newest, want in (([("p2.d.s2.t", 9)], ["t"]), ([("p1.d.s1.t", 9)], []), ([], [])):
+            seen = []   # p2's 9 is past its 8; p1's 9 is its kept position
+            self.assertEqual(silver.changed(session(seen, newest=newest), {"t": t}, "`c`.`s`", to, kept=kept), want)
+            self.assertEqual(len(seen), 1)   # one grouped query, each member from its own position up to its own to
+            self.assertIn("try_element_at(map('p1.d.s1', 9, 'p2.d.s2', 8), substring_index(destination, '.', 3))",
+                          seen[0])
+            self.assertIn("try_element_at(map('p1.d.s1', 12, 'p2.d.s2', 10)", seen[0])
+            self.assertTrue(seen[0].endswith("GROUP BY destination"))
+        one = {"t": ("lsn", '{"p1.d.s1": "9", "p2.d.s2": null}')}   # a member with no position: changed
+        self.assertEqual(silver.changed(session([]), {"t": t}, "`c`.`s`", to, kept=one), ["t"])
+
+    def test_one_query_a_log_reads_every_target_from_its_members_earliest_position(self):
+        from lfc_change_source.cdc_log import CdcLog
         u = silver.Table(CdcLog("u", LOG, "u", "db.s.u", ["id"], {"id": "INT"}, seq="lsn"), "merge", only_changed=True)
         seen = []
-        got = silver.changed(globals()["session"](seen, newest=[("db.s.u", 3)]), {"t": t, "u": u}, "`c`.`s`",
-                             Position("lsn", "12"), kept={"u": ("lsn", "5")})
-        self.assertEqual(got, ["t"])   # u: nothing past its kept 5
+        kept = {"a": ("lsn", '{"p1.d.s1": "9", "p2.d.s2": "8"}'), "b": ("lsn", '{"p1.d.s1": "7", "p2.d.s2": "8"}'),
+                "u": ("lsn", "5")}
+        got = silver.idle(session(seen, newest=[("p1.d.s1.t", 8)]), {"a": [group().src], "b": [group().src],
+                                                                   "u": [u.src]}, Position("lsn", "12"), kept)
+        self.assertEqual(got, {"a", "u"})   # b: p1's 8 is past its 7; a: not past its 9; u: nothing
+        self.assertEqual(len(seen), 2)      # the log's table groups, then its single table
+        self.assertIn("map('p1.d.s1', 7, 'p2.d.s2', 8)", seen[0])   # p1 from the earlier of 9 and 7
+
+    def test_a_moved_table_kept_before_its_cut_is_never_idle(self):   # its old log isn't read here
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.moved import Moved
+        old, new = (CdcLog("pg1", fq, "t", "pg1.s.t", ["id"], {"id": "INT"}, seq="lsn") for fq in ("`o`", "`n`"))
+        m = Moved(old, new, Position("lsn", "40"))
+        no_query = types.SimpleNamespace(sql=lambda q: self.fail(q))
+        self.assertEqual(silver.idle(no_query, {"t": [m]}, Position("lsn", "50"), {"t": ("lsn", "40")}), set())
+        self.assertEqual(silver.idle(session([]), {"t": [m]}, Position("lsn", "50"), {"t": ("lsn", "45")}), {"t"})
+        from lfc_change_source.by_row import ByRow   # review: through a wrapper too
+        kless = [CdcLog("pg1", fq, "t", "pg1.s.t", [], {"id": "INT"}, seq="lsn") for fq in ("`o`", "`n`")]
+        wrapped = ByRow(Moved(*kless, Position("lsn", "40")))
+        self.assertEqual(silver.idle(no_query, {"t": [wrapped]}, Position("lsn", "50"), {"t": ("lsn", "40")}), set())
+
+    def test_a_table_with_foreign_key_actions_is_never_idle(self):   # review: its parents' deletes change it
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import fk
+        child = CdcLog("pg1", LOG, "c", "pg1.s.c", ["id"], {"id": "INT", "p": "INT"}, seq="lsn")
+        parent = CdcLog("pg1", LOG, "p", "pg1.s.p", ["id"], {"id": "INT"}, seq="lsn")
+        got = fk.with_actions({"c": child, "p": parent},
+                              {"c": [{"cols": ["p"], "parent": "p", "parent_cols": ["id"], "on_delete": "CASCADE"}]})
+        no_query = types.SimpleNamespace(sql=lambda q: self.fail(q))
+        self.assertEqual(silver.idle(no_query, {"c__history": [got["c"]]}, Position("lsn", "50"),
+                                     {"c__history": ("lsn", "45")}), set())
+
+    def test_a_round_with_one_changed_member_merges_only_its_group(self):   # S7's check: two MERGEs, none for idle
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.group_log import GroupLog
+
+        def grp(name, cell):
+            g = GroupLog.of({m: CdcLog(m, LOG, name, f"{m}.{name}", ["id"], {"id": "INT", "v": "STRING"}, seq="lsn")
+                             for m in ("p1.d.s1", "p2.d.s2")})
+            return silver.Table(g, "shared", group=cell, history=True)
+        tables = {"t": grp("t", "0"), "u": grp("u", "1")}
+        at = '{"p1.d.s1": "9", "p2.d.s2": "8"}'
+        kept = [(n, "lsn", at, None) for n in ("_latest_merged_0", "_latest_merged_1", "t__history", "u__history")]
+        kept += [(n, "lsn", "", None) for n in ("t", "u")]
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT target"):
+                rows = kept
+            elif q.startswith("SELECT destination, max("):   # only p2's t has an event past its position
+                rows = [("p2.d.s2.t", 10)]
+            elif "information_schema" in q:
+                rows = [("_log_silver", "snapshot_table", "string", "MANAGED")]
+            elif q.startswith("SELECT count(*)"):
+                rows = [(0,)]
+            elif q.startswith("DESCRIBE"):
+                rows = [("destination",), ("k",), ("data",), ("deleted",)]
+            else:
+                rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
+            return types.SimpleNamespace(collect=lambda: rows)
+        to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "10")}
+        got = silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", to, threads=1)
+        merges = sorted(q.split()[2] for q in seen if q.startswith("MERGE INTO") and "_log_silver" not in q
+                        and "schema_drift" not in q)
+        self.assertEqual(merges, ["`c`.`s`.`_latest_merged_0`", "`c`.`s`.`t__history`"])
+        self.assertEqual(sum(q.startswith("SELECT destination, max(") for q in seen), 1)   # one check for all four
+        self.assertFalse([q for q in seen if "_latest_merged_1" in q])   # no DESCRIBE or key check for the idle cell
+        save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
+        self.assertNotIn("u__history", save)   # an idle one's position stays where it was
+        self.assertEqual((got["shared"]["done"], got["history"]["done"]), (1, 1))
 
     def test_a_checkpoint_is_the_groups_one_table_each_member_at_its_own(self):   # S6
         from lfc_change_source import land
@@ -160,6 +241,8 @@ class TableGroupShared(unittest.TestCase):
             seen.append(q)
             if q.startswith("SELECT target"):
                 rows = [("_latest_merged_0", "lsn", '{"p1.d.s1": "9", "p2.d.s2": "8"}', None), ("t", "lsn", "", kept)]
+            elif q.startswith("SELECT destination, max("):   # p1's newest event, past its kept 9
+                rows = [("p1.d.s1.t", 11)]
             elif q.startswith("SELECT count(*)"):
                 rows = [(0,)]
             elif q.startswith("DESCRIBE"):
@@ -282,8 +365,8 @@ class Shared(unittest.TestCase):
         self.assertEqual(sum(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`") for q in seen), 1)
         self.assertEqual(sum(q.startswith("CREATE OR REPLACE VIEW") for q in seen), 2)
         seen.clear()
-        got = silver.run(session(seen, kept=[("_latest_merged_0", "gateway_cursor", "05")]), tables, "`c`.`s`",
-                         Position("gateway_cursor", "12"), threads=1)
+        got = silver.run(session(seen, kept=[("_latest_merged_0", "gateway_cursor", "05")], newest=[("db.s.a", "07")]),
+                         tables, "`c`.`s`", Position("gateway_cursor", "12"), threads=1)
         merges = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.`_latest_merged_0`")]
         self.assertEqual((len(merges), got["shared"]["groups"], got["shared"]["done"]), (1, 1, 1))  # one MERGE
         self.assertIn("ON t.destination = c.destination AND t.k = c.k", merges[0])
@@ -1002,6 +1085,8 @@ class FewerCalls(unittest.TestCase):
             seen.append(q)
             if q.startswith("SELECT target"):
                 rows = kept
+            elif q.startswith("SELECT destination, max("):
+                rows = [("db.s.a", "07")]
             elif "information_schema" in q:   # the state table is there, with its snapshot_table column
                 rows = [("_log_silver", "target", "string", "MANAGED"), ("_log_silver", "snapshot_table", "string",
                                                                           "MANAGED")]
@@ -1044,6 +1129,8 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
             seen.append(q)
             if q.startswith("SELECT target"):
                 rows = [("a", "gateway_cursor", "05", None), ("a__history", "gateway_cursor", "05", None)]
+            elif q.startswith("SELECT destination, max("):
+                rows = [("db.s.a", "07")]
             elif "information_schema" in q:
                 rows = [("_log_silver", "snapshot_table", "string", "MANAGED")]
             elif q.startswith("MERGE INTO `c`.`s`.`a__history` "):

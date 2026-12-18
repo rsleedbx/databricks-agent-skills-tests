@@ -209,8 +209,29 @@ was checked offline only.
 
 **Effort:** Easy.
 
-**Change:** a group's MERGE and its history's run only when the round's change counts (routing's observed events,
-`routing_observed`) show new events for one of its members.
+**Change:** a group's MERGE and its history's run only when one of its members has an event past its own kept
+position:
+- lfc-log-silver `silver.idle` finds the targets with none: the shared cell's group tables, the `merge_changed`
+  tables and every history. It sends one grouped query a log, `SELECT destination, max(<seq>) ... GROUP BY
+  destination`, under the group read's condition (`_group_where`). Each member is read from the earliest position
+  any target keeps for it, up to its own `to`. Each target's newest event is then compared with its own position.
+- `silver.run` finds them once a round, before any MERGE, from the positions kept before it. `apply_shared` skips an
+  idle group, with its column and key checks, unless a member is renewed or joining. `apply_statements` skips an
+  idle `merge_changed` table, and `history.statements` an idle history. A build or rebuild still runs.
+- An idle target's position stays where it was; the next round reads from there. A target with no kept position, a
+  member with none, and a moved table kept at or before its cut are never idle.
+- A single source takes the same path: its history is skipped when its table is idle.
+
+`routing_observed` isn't used for this. Its counts are a log's events in total, taken when the routing round runs,
+not at silver's `to`, and they fall when a checkpoint trims the log: a member with new events could look idle.
+
+**Found in testing:** a read-only check on a kept run's log and state (statschema:TPC-E, Postgres, 3 sources, silver by
+group, after its checkpoint's trim). It covered 34 targets: the shared cell and 33 histories, over the run's log and
+a moved table's log. `silver.idle` sent one query a log and matched a count of the log's own events for every target
+in three cases:
+- at the kept positions: all idle;
+- with one member a target moved back to its median event: 23 not idle;
+- from the log's start: 23 not idle, and the 11 whose events were trimmed idle.
 
 **Done when:** a round with one changed member sends that group's two MERGEs and nothing for idle groups.
 

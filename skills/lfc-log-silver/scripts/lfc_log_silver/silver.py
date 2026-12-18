@@ -530,31 +530,79 @@ def renewed(tables: dict, kept_snap: dict) -> list:
 
 
 def changed(session, tables: dict, schema: str, to, kept: dict | None = None) -> list:
-    """The tables with a change event after their kept position, up to `to`: one grouped query a log (each table's
-    newest position against its kept one), so a table on a log of its own is seen too. A table never built counts as
-    changed. A table group counts as changed (its members' positions differ: a skip a group is task S7 of
-    docs/design-n1-silver.md)."""
-    from lfc_change_source.cdc_log import SEQUENCES, TEXT
-    groups = [n for n, t in tables.items() if hasattr(t.src, "members")]
-    tables = {n: t for n, t in tables.items() if n not in groups}
-    if not tables:
-        return groups
+    """The tables with a change event after their kept position, up to `to` (idle(): a table never built, or a table
+    group's member without a position, counts as changed)."""
     kept = kept if kept is not None else positions(session, schema)
-    by_log: dict = {}
-    for n, t in tables.items():
-        by_log.setdefault((t.src.fq, t.src.seq), {})[t.src.destination] = n
-    newest = {}
-    for (fq, kind), by_dest in by_log.items():
-        lit = (lambda v: "'" + str(v).replace("'", "") + "'") if kind in TEXT else (lambda v: str(int(v)))
-        rows = session.sql(f"SELECT destination, max({SEQUENCES[kind]}) FROM {fq} WHERE operation <> 'resolved' "
-                           f"AND destination IN ({', '.join(_lit(d) for d in by_dest)}) AND {SEQUENCES[kind]} <= "
-                           f"{lit(to.value)} GROUP BY destination").collect()
-        newest.update({by_dest[r[0]]: r[1] for r in rows})
+    quiet = idle(session, {n: [t.src] for n, t in tables.items()}, to, kept)
+    return [n for n in tables if n not in quiet]
 
-    def order(n, v):
-        return str(v) if tables[n].src.seq in TEXT else int(v)
-    return groups + [n for n in tables if n not in kept or kept[n][1] is None
-                     or (n in newest and order(n, newest[n]) > order(n, kept[n][1]))]
+
+def _read_from(srcs: list, after, to) -> list | None:
+    """idle()'s reads for one target: [(log, destination, member, position)], or None when it can't be idle (no kept
+    position, a member without one, a moved table kept at or before its cut: its old log isn't read; a table with
+    foreign key actions: its parents' deletes change it too). A moved table or its actions are found through a
+    wrapper (by_row, fk), which passes their attributes on."""
+    from lfc_change_source.group_log import member_at
+    from lfc_change_source.moved import _le
+    if after is None:
+        return None
+    out = []
+    for s in srcs:
+        if getattr(s, "edges", None):
+            return None
+        cut = getattr(s, "cut", None)
+        if cut is not None and (isinstance(after, dict) or _le(after, cut)):
+            return None
+        for d, m in _member_dests(s):
+            if m is None and (isinstance(after, dict) or isinstance(to, dict)):
+                return None
+            p = after if m is None else member_at(after, m)
+            if p is None:
+                return None
+            out.append(((s.fq, s.seq), d, m, p, s))
+    return out
+
+
+def idle(session, targets: dict, to, kept: dict) -> set:
+    """The targets with no change event after their kept position up to `to`: a round leaves them as they are (their
+    MERGE would change nothing) and their positions where they were (docs/design-n1-silver.md S7). targets: {name:
+    [sources]}, a table's source or a shared cell's members'; kept: positions(). One grouped query a log (two when
+    it has both table groups and single tables): its destinations' newest events, a table group's from each member's
+    earliest kept position up to its own `to`, then each target's compared with its own position (_read_from says
+    which targets are never idle)."""
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES, TEXT
+    reads = {n: _read_from(srcs, _after(kept, n, to), to) for n, srcs in targets.items()}
+    want = {n: r for n, r in reads.items() if r is not None}
+
+    def later(kind, a, b):   # a position kind's order: text compared as text
+        return str(a) > str(b) if kind in TEXT else int(a) > int(b)
+    newest: dict = {}
+    every = [x for r in want.values() for x in r]
+    for log in dict.fromkeys(x[0] for x in every):
+        fq, kind = log
+        seq = SEQUENCES[kind]
+        for grouped in (True, False):
+            part = [x for x in every if x[0] == log and (x[2] is not None) == grouped]
+            if not part:
+                continue
+            dests = list(dict.fromkeys((x[1], x[2]) for x in part))
+            if grouped:   # each member from its earliest kept position
+                lo: dict = {}
+                for _, _, m, p, _ in part:
+                    if m not in lo or later(kind, lo[m].value, p.value):
+                        lo[m] = p
+                where = _group_where(part[0][4], dests, lo, to, {})
+            else:
+                hi = "'" + str(to.value).replace("'", "") + "'" if kind in TEXT else str(int(to.value))
+                where = f"destination IN ({', '.join(_lit(d) for d, _ in dests)}) AND {seq} <= {hi}"
+            rows = session.sql(f"SELECT destination, max({seq}) FROM {fq} WHERE {where} AND {EVENT} "
+                               "GROUP BY destination").collect()
+            newest.update({(fq, r[0]): r[1] for r in rows if r[1] is not None})
+
+    def moved_on(x):
+        (fq, kind), d, _, p, _ = x
+        return (fq, d) in newest and later(kind, newest[(fq, d)], p.value)
+    return {n for n, r in want.items() if not any(moved_on(x) for x in r)}
 
 
 def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_schema: list | None = None) -> dict:
@@ -566,14 +614,15 @@ def apply(session, tables: dict, schema: str, to, threads: int = 16, changed_sch
 
 
 def apply_statements(session, tables: dict, schema: str, to, changed_schema: list | None = None,
-                     st: dict | None = None) -> dict:
-    """apply()'s statements, {name: SQL}, not run (st: state() read already): run() runs them with the round's
-    others."""
+                     st: dict | None = None, quiet: set | None = None) -> dict:
+    """apply()'s statements, {name: SQL}, not run (st: state() read already; quiet: idle() found already, else
+    found here): run() runs them with the round's others."""
     st = st if st is not None else state(session, schema)
     skip_ok = {n: t for n, t in tables.items() if t.only_changed}
     todo = {n: t for n, t in tables.items() if not t.only_changed}
     kept = positions(session, schema, st)
-    todo.update({n: skip_ok[n] for n in changed(session, skip_ok, schema, to, kept)})
+    moving = changed(session, skip_ok, schema, to, kept) if quiet is None else [n for n in skip_ok if n not in quiet]
+    todo.update({n: skip_ok[n] for n in moving})
     redo = set(renewed(tables, snapshots(session, schema, st)))      # a new snapshot table: rebuilt from it and the log
     redo |= set(changed_schema or ()) & set(tables)                    # a schema change: rebuilt from the log too
 
@@ -904,13 +953,25 @@ def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
 
 
 
-def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejoin: list | None = None) -> dict:
+def cell_targets(tables: dict) -> dict:
+    """idle()'s targets for the shared cell: {its group's table (SHARED): every member's source}."""
+    return {SHARED.format(group=g): [m.src for m in ms.values()] for g, ms in _groups(tables).items()}
+
+
+def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejoin: list | None = None,
+                 quiet: set | None = None) -> dict:
     """One MERGE a group: each key's last change after the group's kept position up to `to` (a delete: its marker).
-    A member whose snapshot table changed gets its view recreated. {group: (rows, s)}."""
+    A member whose snapshot table changed gets its view recreated. A group with no event past its kept position
+    (idle(); quiet: found already, else found here) and no member renewed or joining is left as it is, its position
+    too. {group: (rows, s)}."""
     from lfc_change_source.contract import DELETE, OP, last_change_sql
     groups = _groups(tables)
     kept = positions(session, schema)
     stmts = {}
+    again = list(dict.fromkeys(renewed(tables, snapshots(session, schema)) + list(rejoin or [])))
+    if quiet is None:
+        quiet = idle(session, cell_targets(tables), to, kept)
+    groups = {g: ms for g, ms in groups.items() if SHARED.format(group=g) not in quiet or set(ms) & set(again)}
     for g in groups:   # a group built before delete markers: the column added (NULL: not deleted)
         _ensure_deleted(session, _target(schema, SHARED.format(group=g)))
     for g, members in groups.items():   # events landed without a key would never match their row: refused
@@ -918,7 +979,6 @@ def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejo
         if n:
             raise ValueError(f"shared group {g}: {n:,} events with no key: land with keys (lfc_change_source "
                              "land.gateway_keys), or fill them in (land.backfill_keys)")
-    again = list(dict.fromkeys(renewed(tables, snapshots(session, schema)) + list(rejoin or [])))
     joining = set(rejoin or [])
     for n in again:   # a member's new snapshot, or one joining the group: its rows in the group rebuilt
         t = tables[n]
@@ -1189,8 +1249,16 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     moved = list(dict.fromkeys(moved + changed.get("view", [])))
     t0 = time.time()
     rejoin = changed.get("shared", [])
+    hist = {n: t for n, t in tables.items() if t.history and t.method != "auto_cdc"}   # AUTO CDC keeps its own
+    from . import history
+    # the targets with no event past their kept position (one grouped query a log, from the positions kept before
+    # this round): a shared group, a merge_changed table or a history left as it is (S7)
+    quiet = set() if first else idle(session, {
+        **(cell_targets(by["shared"]) if by["shared"] else {}),
+        **{n: [t.src] for n, t in by["merge"].items() if t.only_changed},
+        **{n + history.SUFFIX: [t.src] for n, t in hist.items()}}, to, kept)
     done = (build_shared(session, by["shared"], schema, to, threads) if first else
-            apply_shared(session, by["shared"], schema, to, threads, rejoin)) if by["shared"] else {}
+            apply_shared(session, by["shared"], schema, to, threads, rejoin, quiet)) if by["shared"] else {}
     remade = [n for n in moved if n in by["shared"]]   # a member's new columns: its view over the group, again
     if remade:
         _each(session, {n: shared_view_sql(by["shared"][n], schema, _target(schema, n)) for n in remade}, threads)
@@ -1218,8 +1286,6 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     done = appended(session, rest, schema, to, threads, first) if rest else {}
     out["append"] = {"tables": len(by["append"]), "done": len(done), "seconds": round(time.time() - t1, 1)}
     out["auto_cdc"] = {"tables": len(by["auto_cdc"]), "done": 0, "seconds": 0.0}
-    hist = {n: t for n, t in tables.items() if t.history and t.method != "auto_cdc"}   # AUTO CDC keeps its own
-    from . import history
     t1 = time.time()
     if first:   # built: the merged tables, then their history
         with tracing.span("merge", tables=len(merged)):
@@ -1233,8 +1299,9 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     # after the first round: every table's MERGE, its history's and its drift's at once (each reads the log, from
     # the positions kept before this round, and writes its own table), then one save of the kept positions
     stmts = {("merge", n): q for n, q in (apply_statements(session, merged, schema, to, [n for n in moved if n in merged],
-                                                           st) if merged else {}).items()}
-    stmts.update({("history", n): q for n, q in (history.statements(session, hist, schema, to, False, reshaped, kept)
+                                                           st, quiet) if merged else {}).items()}
+    stmts.update({("history", n): q for n, q in (history.statements(session, hist, schema, to, False, reshaped, kept,
+                                                                    quiet)
                                                  if hist else {}).items()})
     stmts.update({("drift", n): q for n, q in drift.items()})
     with tracing.span("merge+history+drift", tables=len(merged), history=len(hist), drift=len(drift)):
