@@ -48,6 +48,10 @@ FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_ty
 FETCH_MSSQL_PRECISION = """SELECT table_name, column_name, datetime_precision FROM remote_query('{conn}', database => '{db}',
        query => "SELECT table_name AS table_name, column_name AS column_name, datetime_precision AS datetime_precision
        FROM information_schema.columns WHERE table_schema = '{schema}' AND data_type IN ('datetime', 'datetime2', 'time')")"""
+# every column name of several schemas of one database: a table group's members there, in one query however many
+FETCH_NAMES = """SELECT table_schema, table_name, column_name FROM remote_query('{conn}', database => '{db}',
+       query => "SELECT c.table_schema AS table_schema, c.table_name AS table_name, c.column_name AS column_name
+       FROM information_schema.columns c WHERE c.table_schema IN ({schemas}){hidden}")"""
 FETCH_MYSQL = """SELECT table_name, ordinal_position, column_name,
        CASE data_type WHEN 'bigint' THEN 'BIGINT' WHEN 'int' THEN 'INT' WHEN 'mediumint' THEN 'INT'
          WHEN 'smallint' THEN 'SMALLINT' WHEN 'tinyint' THEN IF(column_type = 'tinyint(1)', 'BOOLEAN', 'SMALLINT')
@@ -137,6 +141,18 @@ def columns(wh, engine: str, conn: str, database: str, schema: str, tables=None,
     for r in rows(wh, engine, conn, database, schema, pdb):
         if tables is None or r[0] in tables:
             out.setdefault(r[0], []).append({"name": r[2], "type": r[3], "pk": bool(int(r[4] or 0)), "default": r[5] or ""})
+    return out
+
+
+def names(wh, engine: str, conn: str, database: str, schemas: list, pdb: str = "") -> dict:
+    """{schema: {table: [column names]}} of several schemas of one database, in one query (Oracle: columns() a schema)."""
+    if engine == "oracle":
+        return {s: {t: [c["name"] for c in cs] for t, cs in columns(wh, engine, conn, database, s, pdb=pdb).items()}
+                for s in schemas}
+    out: dict = {}
+    for s, t, c in wh.sql(FETCH_NAMES.format(conn=conn, db=database, schemas=", ".join(f"'{x}'" for x in schemas),
+                                             hidden=HIDDEN.get(engine, ""))).collect():
+        out.setdefault(s, {}).setdefault(t, []).append(c)
     return out
 
 

@@ -159,6 +159,14 @@ round sent 38 MERGEs against 380 by source, 313 statement-seconds against 3,198,
 **Effort:** Easy.
 
 **Change:** `vm.digests` reads the group's silver table grouped by `_source` (it reads the n:1 views that way now).
+Each source's rows and changes are its own on the same keys: the fill takes `--seed` the source's index from 0, the
+rounds `--tenant` (model-sql.py moves every value that isn't a key by 216 a source), the first source's as before.
+
+**Found in testing:** with every source given the same rows and the same changes (tpce7's and tpce8's digests were
+equal), a row or change applied to another member as well matched what that member had, so no check could see it. What
+stays the same in every source: the fill's plain blocks (every 4th block of 1,000 keys, the first among them, so all
+of a table of 1,000 rows or fewer but its foreign keys) and a table whose every column is a key (`trade_history`); a
+mix-up there writes what the member already has.
 
 **Done when:** a seeded difference in one member is found by `checksum.diff` with that member's `_source`.
 
@@ -168,9 +176,30 @@ round sent 38 MERGEs against 380 by source, 313 statement-seconds against 3,198,
 
 **Effort:** Medium.
 
-**Change:** `schema_drift` already has `_source`; `drift_found` reads a group, each member from its own position. A
-member's new column widens the group's table (its default for the others). A checkpoint copies the group's table; the
-log is trimmed per member up to its position.
+**Change:**
+- **Drift by member.** `schema_drift` already has `_source`; `drift_found` reads a group, each member from its own
+  position. `source_columns` is `{table: {member: its columns}}` (`vm.group_columns`: one names query a source
+  database, `remote_schema.names`), so a drop is recorded for the member that made it, not for every member.
+- **Schema change.** A member's new column widens the group's table (its default for the others).
+- **Checkpoint.** `silver.checkpoint` DEEP CLONEs the group's one table into `<table>__ck` at the member positions,
+  every member's snapshot (a snapshot table several members share is read by `_source`). `land.trim` takes
+  `{destination: position}`: one DELETE a log, each member up to its own position.
+- **Rebuild.** `flowthrough.rebuild` builds tables again by the route each keeps: a shared one's group, a view, a
+  MERGE table (by source too).
+- **One log a shared group.** `flowthrough.one_log_a_group`: a table moved to its own log after the plan leaves its
+  shared group for a MERGE, its route saying so (by source too); its rows leave by every member's destination.
+- `settings.by_group` takes ROUNDS 5: the default is by group for the schema changes and the checkpoint too.
+
+**Found in testing:** five runs, statschema:TPC-E on Postgres, N=3, ROUNDS=5 (SQL Server can't run rounds 4 and 5
+in the test: a schema change needs a new CDC capture instance). The first, on the code before S6, failed at the move
+(round 3's end): the moved table stayed in its shared group, which scans one log. The next three each found one more:
+`_move`'s DELETE read one destination; `flowthrough.save` lost the backslashes of a group checkpoint's position (JSON
+inside the route's JSON: a SQL string literal reads a backslash as an escape); the rebuild made every table a MERGE
+table, over a shared table's view. The fifth passed 463 of 463: the move; round 4's column on one member (the others
+read its default, and `schema_drift` records it missing for them, not in their source schema); round 5's retype; the
+checkpoint of 33 groups (989 events trimmed, none left at or before a member's position); round 6; and every table
+rebuilt from the checkpoint. Round 5 on TPC-E drops no column (`taxrate` has none to drop), so a drop on one member
+was checked offline only.
 
 **Done when:** a column added on one member is in the group's table, NULL (its default) for the others.
 

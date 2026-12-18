@@ -5,7 +5,7 @@ here names a table, a column or a type, so a new model needs a schema.yaml and n
 usage: model-sql.py <schema.yaml> <command> [options]
   state  --prefix P                     one SELECT on the source: table, column, MAX for every integer key column that
                                         isn't a foreign key; save its output (with the header row) for --state
-  round N --state F --prefix P [--part before|after] [--manifest out.json]
+  round N --state F --prefix P [--part before|after] [--manifest out.json] [--tenant I]
                                         the DML of round N (1, 2, 3) on the source, and what it should produce
   alter N --prefix P [--part ddl|after] [--gold gold.sql] [--manifest out.json] [--state F]
                                         round 4 (a column added, with a default) or 5 (a column dropped, one retyped)
@@ -41,6 +41,8 @@ The workload, generic over keys and foreign keys:
   Round 5 retypes the first non-key decimal column (two more digits; else an integer becomes BIGINT, but not on
   CockroachDB, whose INT is already 8 bytes), drops another column of that table (not a key, a foreign key, nor named in
   --gold), then writes a value only the new type holds.
+  --tenant I (0, the first source, by default): every value the rounds write (not a key) moves by I x TENANT_STEP,
+  so no two sources' changes write the same row and a change applied to the wrong source shows in its digest.
 The manifest (JSON): "expect", each table's events through this round {table: {create, update, delete}}; "events", how
 many this part adds; "probe", a predicate on the normalized change log that holds once the part's last change arrived;
 for alter, also "table", "column", "value", and for round 5 "retype" and "drop".
@@ -59,6 +61,7 @@ from canonical_sql import ctype  # noqa: E402
 
 INTS = ("integer", "long")
 DATED = ("date", "timestamp", "timestamptz")
+TENANT_STEP = 216   # 6 x 36: a boolean keeps its parity and a CHAR(1) its base-36 digit (no new no-op update)
 SHORT = 4   # a text key this long or shorter goes on in keylit's letter form once z..n no longer fits
 TEXTS = ("string", "char")   # a key keylit writes as 'zz..n': the state reads the largest n already there
 BIGINT = {"oracle": "NUMBER", "mysql": "SIGNED", "informix": "INT8"}   # the cast for n, else BIGINT
@@ -222,8 +225,8 @@ def literal(c, v):
 
 
 class Rounds:
-    def __init__(self, m, prefix, state, keyless_changes=False):
-        self.m, self.p, self.keyless_changes = m, prefix, keyless_changes
+    def __init__(self, m, prefix, state, keyless_changes=False, tenant=0):
+        self.m, self.p, self.keyless_changes, self.salt = m, prefix, keyless_changes, tenant * TENANT_STEP
         self.base, self.firsts = {}, {}
         for line in (open(state).read().splitlines() if state else []):
             f = [x.strip() for x in line.split("\t")]
@@ -282,7 +285,7 @@ class Rounds:
                  d["upd"])
         if c is None:
             raise SystemExit(f"{t}: no column to name a keyless row by")
-        return f"{qi(c['name'])} = {value(c, n * 10 + rnd)}"
+        return f"{qi(c['name'])} = {value(c, n * 10 + rnd + self.salt)}"
 
     def at(self, t, n):
         return " AND ".join(f"{qi(k)} = {self.keylit(t, k, n)}" for k in self.m.t[t]["free"])
@@ -309,7 +312,7 @@ class Rounds:
             if c["name"] in names:
                 continue
             names.append(c["name"])
-            vals.append(self.keylit(t, c["name"], n) if c["name"] in d["free"] else value(c, n * 10 + rnd))
+            vals.append(self.keylit(t, c["name"], n) if c["name"] in d["free"] else value(c, n * 10 + rnd + self.salt))
         cols = ", ".join(qi(x) for x in names)
         if froms:
             return f"INSERT INTO {self.tbl(t)} ({cols}) SELECT {', '.join(vals)} FROM {', '.join(froms)};"
@@ -317,7 +320,7 @@ class Rounds:
 
     def update(self, t, where, seed):
         u = self.m.t[t]["upd"]
-        return f"UPDATE {self.tbl(t)} SET {qi(u['name'])} = {value(u, seed)} WHERE {where};"
+        return f"UPDATE {self.tbl(t)} SET {qi(u['name'])} = {value(u, seed + self.salt)} WHERE {where};"
 
     def delete(self, t, n):
         return f"DELETE FROM {self.tbl(t)} WHERE {self.at(t, n)};"
@@ -392,7 +395,7 @@ def add(a, b):
 
 
 def cmd_round(m, a):
-    r = Rounds(m, a.prefix, a.state, a.keyless_changes)
+    r = Rounds(m, a.prefix, a.state, a.keyless_changes, a.tenant)
     exp = {}
     for n in (x for x in (1, 2, 3, 6) if x <= a.n):   # rounds 4 and 5 are alter's
         add(exp, count(r.plan(n, "before")))
@@ -651,6 +654,7 @@ def main():
     ap.add_argument("--manifest")
     ap.add_argument("--keyless-changes", action="store_true",
                     help="round: a table without a key gets updates and deletes too (its log carries before images)")
+    ap.add_argument("--tenant", type=int, default=0, help="round: the source's index from 0 (its values move by it)")
     ap.add_argument("--gold")
     ap.add_argument("--side", default="source", choices=["source", "databricks"])
     ap.add_argument("--dialect", default="pg", choices=["pg", "crdb", "mysql", "mssql", "oracle", "db2", "informix"])

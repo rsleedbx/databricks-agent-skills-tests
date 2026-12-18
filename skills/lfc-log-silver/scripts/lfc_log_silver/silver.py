@@ -115,14 +115,16 @@ class Table:
                 f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}" for c, ty in self.src.columns.items()]
 
     def _member_snapshot(self, source: str, table: str) -> str:
-        """One member's snapshot rows, with its _source, each column as the group's (one it lacks: its default)."""
+        """One member's snapshot rows, with its _source, each column as the group's (one it lacks: its default). A
+        table several members share is the group's own copy (its checkpoint): the member's rows, by _source."""
         from lfc_change_source.group_log import SOURCE
         have = set((self.snapshot_columns or {}).get(source, ()))
         defaults = getattr(self.src, "defaults", {}) or {}
         cols = [f"{_lit(source)} AS {_q(SOURCE)}"] + [
             _q(c) if not have or c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
             for c, ty in self.src.columns.items() if c != SOURCE]
-        return f"SELECT {', '.join(cols)} FROM {table}"
+        shared = list((self.snapshot_table or {}).values()).count(table) > 1
+        return f"SELECT {', '.join(cols)} FROM {table}" + (f" WHERE {_q(SOURCE)} = {_lit(source)}" if shared else "")
 
     @property
     def snapshot_sql(self) -> str | None:
@@ -1015,10 +1017,10 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
     silver can't break it), so each later checkpoint copies only the files changed since the last
     (findings.md#deep-clone-copies-touched-files), recorded so it isn't rebuilt; a view's or a shared member's is its
     rows in a new table, and its view is recreated over it; an AUTO CDC table's is its rows, for its pipeline's next
-    start. {name: {"snapshot_table", "kind", "position"}}."""
-    groups = sorted(n for n, t in tables.items() if hasattr(t.src, "members"))
-    if groups:   # a copy a member and member positions: task S6 of docs/design-n1-silver.md
-        raise ValueError(f"a table group's checkpoint isn't supported yet: {', '.join(groups[:5])}")
+    start. A table group's copy is its one table (every member's rows, by _source) at the member positions `to`, the
+    same copy every member's snapshot (snapshot_table {member: it}). {name: {"snapshot_table", "kind", "position"}}
+    (a group's: {member: table}, and its member positions as position_text keeps them)."""
+    from lfc_change_source.group_log import kind_of, position_text
     stamp = stamp or time.strftime("%Y%m%d%H%M%S", time.gmtime())
     merges = {n: t for n, t in tables.items() if t.method == "merge"}
     if merges:   # each MERGE table up to `to` first: its copy is then the table as of `to`, and the trim loses nothing
@@ -1031,14 +1033,15 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
     _each(session, stmts, threads)
     for n in merges:   # a clone keeps its table's comment: the copy's own
         session.sql(f"COMMENT ON TABLE {new[n]} IS {_lit(TABLE_COMMENTS['checkpoint'])}").collect()
-    moved = {n: replace(t, snapshot_table=new[n], position=to) for n, t in tables.items()}
+    snap = {n: {m: new[n] for m in t.src.members} if hasattr(t.src, "members") else new[n] for n, t in tables.items()}
+    moved = {n: replace(t, snapshot_table=snap[n], position=to) for n, t in tables.items()}
     ensure_state(session, schema)
-    _save(session, schema, [(n, *_at(to), 0, 0.0, new[n]) for n, t in moved.items() if t.method == "merge"])
+    _save(session, schema, [(n, *_at(to), 0, 0.0, snap[n]) for n, t in moved.items() if t.method == "merge"])
     views(session, {n: t for n, t in moved.items() if t.method == "view"}, schema, threads, to)
     shared = {n: t for n, t in moved.items() if t.method == "shared"}
     if shared:
         _member_views(session, shared, schema, to, threads)
-    return {n: {"snapshot_table": new[n], "kind": to.kind, "position": to.value} for n in tables}
+    return {n: {"snapshot_table": snap[n], "kind": kind_of(to), "position": position_text(to)} for n in tables}
 
 def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list:
     """The table lists for this skill's pipelines/auto_cdc_from_log.py, `per_pipeline` tables each (a pipeline takes
@@ -1141,8 +1144,9 @@ def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None
                 source_columns: dict | None = None) -> dict:
     """{name: the query of its drift} (tbl, _source, kind, col, _seq, sample) after each TRY_CAST table's kept
     position up to `to`, not recorded (drift_merge records them; kept: positions() read already); {} with no TRY_CAST
-    table. source_columns: {table: the source's columns now} (its schema read through the connection): a column the
-    table has and the source doesn't is recorded missing, as the source's schema says. Not from the events: a
+    table. source_columns: {table: the source's columns now} (its schema read through the connection), a table group's
+    {table: {member: its columns now}}: a column the table has and the source (member) doesn't is recorded missing for
+    it, as its schema says; a member not named is left to its events. Not from the events: a
     connector can keep a dropped column in every event as null (Debezium's CockroachDB connector, 2026-12-15), which
     reads the same as a column set to null."""
     from lfc_change_source.group_log import member_at
@@ -1159,13 +1163,19 @@ def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None
         q = (f"SELECT {_lit(n)} AS tbl, {who} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
              f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY "
              f"{'kind, col' if dests[0][1] is None else '2, kind, col'}")
-        have = {c.lower() for c in (source_columns or {}).get(n, ())}
-        gone = [c for c in t.src.columns if have and c.lower() not in have and c not in t.src.keys]
-        if gone:   # the source's schema: dropped there (an event's null can't say so); each member's, a group's
-            q = f"SELECT * FROM ({q}) WHERE NOT (kind = 'missing' AND col IN ({', '.join(_lit(c) for c in gone)}))" \
+        now = (source_columns or {}).get(n)
+        now = now if isinstance(now, dict) else {m: now for _, m in dests}   # one source's: a table's, not a group's
+        gone = {m: [c for c in t.src.columns if c.lower() not in have and c not in t.src.keys]
+                for _, m in dests for have in [{c.lower() for c in now.get(m) or ()}] if have}
+        gone = {m: cs for m, cs in gone.items() if cs}
+        if gone:   # the source's schema: dropped there (an event's null can't say so); a group's, each member's own
+            mine = " OR ".join(f"col IN ({', '.join(_lit(c) for c in cs)})" if m is None else
+                               f"(_source = {_lit(m)} AND col IN ({', '.join(_lit(c) for c in cs)}))"
+                               for m, cs in gone.items())
+            q = f"SELECT * FROM ({q}) WHERE NOT (kind = 'missing' AND {mine if len(gone) == 1 else f'({mine})'})" \
                 + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name if m is None else m)}, 'missing', {_lit(c)}, "
                           f"{_lit(str(member_at(to, m).value if m is not None else to.value))}, "
-                          f"{_lit('not in the source schema')} " for c in gone for _, m in dests)
+                          f"{_lit('not in the source schema')} " for m, cs in gone.items() for c in cs)
         return q
     return {n: found(n, t) for n, t in mine.items()}
 
