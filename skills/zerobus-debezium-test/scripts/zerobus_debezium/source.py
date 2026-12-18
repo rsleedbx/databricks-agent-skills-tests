@@ -42,7 +42,7 @@ import ag as always_on  # noqa: E402  (lfc-source-podman's availability group T-
 from lfc_source_contract import slot  # noqa: E402
 from lfc_vm import engines as vm_engines  # noqa: E402
 
-from zerobus_debezium import audit, engines, names, settings  # noqa: E402
+from zerobus_debezium import audit, engines, names, remote_schema, settings  # noqa: E402
 from zerobus_debezium import source_master as masters  # noqa: E402
 
 DATAGEN = os.path.join(SKILLS, "lfc-source-datagen", "scripts", "python")
@@ -599,6 +599,33 @@ class Run:
         else:
             self.sql(f"CREATE DATABASE {d} WITH LOG;\n")
 
+    def catalog(self, dbs: list[Db]) -> dict:
+        """SQL Server: every source's tables, {(database, schema): [tables]}, from the catalog in three hops, each
+        limited to the one before's (the run's databases the server has, then their schemas with tables, then those
+        schemas' columns), each a statement a CATALOG_BATCH of databases, not a query a source. The columns go into
+        host_dir's catalog.tsv (one read of every source's, on the host)."""
+        scope: dict = {}
+        for db in dbs:
+            scope.setdefault(db.database, []).append(db.schema)
+        rows = lambda text: [x.split("\t") for x in text.splitlines()[1:] if x.strip()]   # noqa: E731
+        first = dbs[0].database
+        have = set()
+        for b in remote_schema.batches(scope):
+            have |= {r[0].strip() for r in rows(self.sql(remote_schema.mssql_databases(b), first))}
+        if set(scope) - have:
+            raise Failed(f"databases not on the server (or not online): {', '.join(sorted(set(scope) - have))}")
+        found = set()
+        for b in remote_schema.batches(scope):
+            found |= {(r[0].strip(), r[1].strip()) for r in rows(self.sql(remote_schema.mssql_schemas(b), first))}
+        missing = [f"{d}.{x}" for d, ss in scope.items() for x in ss if (d, x) not in found]
+        if missing:
+            raise Failed(f"schemas without tables: {', '.join(missing)}")
+        text = "".join(self.sql(remote_schema.mssql_catalog(b), first) if i == 0 else
+                       "".join(x + "\n" for x in self.sql(remote_schema.mssql_catalog(b), first).splitlines()[1:])
+                       for i, b in enumerate(remote_schema.batches(scope)))
+        self.vm(f"umask 077; cat > {self.rd}/catalog.tsv", text)
+        return remote_schema.catalog_tables(text)
+
     def tables(self, db: Db) -> list[str]:
         """Every base table of the source's schema but the audit table (the shell's TABLES)."""
         e = self.e
@@ -725,13 +752,14 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
             for db in src.dbs:
                 r.fill(db)
         log(f"{len(src.dbs)} source(s) filled in {int(time.time() - t0)}s, {min(at_once, len(src.dbs))} at a time")
+    known = r.catalog(src.dbs) if e == "sqlserver" else {}   # every source's tables at once (catalog.tsv)
     for db in src.dbs:   # then each one's audit triggers, change capture, availability group and T
         if e != "cockroachdb" and not install:
             try:
                 r.sql(audit.triggers(e, model_tables, schema=db.schema), db.database, db.schema)
             except RuntimeError as x:
                 raise Failed(f"{e} audit triggers in {db.database} failed: {x}") from None
-        tables = r.tables(db)
+        tables = known.get((db.database, db.schema)) if known else r.tables(db)
         if not tables:
             raise Failed(f"no tables in {db.schema}")
         if db.i == 1:

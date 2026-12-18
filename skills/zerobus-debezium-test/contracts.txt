@@ -56,7 +56,13 @@ zerobus_debezium.remote_schema.columns: each table's columns in order with their
 zerobus_debezium.remote_schema.names: every column name of several schemas of one database, in one query | warehouse, engine, connection, database, schemas [x] -> {schema: {table: column names}}
 zerobus_debezium.remote_schema.precision: each temporal column's digits of fraction where the events' unit depends on them | warehouse, engine, connection, database, schema [x] -> {(table, column): digits}
 zerobus_debezium.remote_schema.by_schema: a several-schema query's rows, split by the schema each row starts with | rows, schemas -> {schema: rows}
-zerobus_debezium.remote_schema.precision_many: SQL Server's temporal columns' digits of fraction for several schemas of one database in one query | warehouse, connection, database, schemas [x] -> {schema: {(table, column): digits}}
+zerobus_debezium.remote_schema.batches: a scope of databases and their schemas in pieces of at most a batch of databases | scope -> scopes
+zerobus_debezium.remote_schema.mssql_databases: the catalog's first hop: which of a scope's databases a SQL Server has, online | scope -> T-SQL
+zerobus_debezium.remote_schema.mssql_schemas: the catalog's second hop: a scope's schemas that have tables, in one statement for its databases | scope -> T-SQL
+zerobus_debezium.remote_schema.mssql_catalog: the catalog's third hop: every column of a scope's schemas from SQL Server's sys catalog, in one statement for its databases | scope -> T-SQL
+zerobus_debezium.remote_schema.by_source: a catalog query's rows split into each source's schema rows and digits of fraction | rows -> {(database, schema): (rows, digits)}
+zerobus_debezium.remote_schema.catalog_tables: each source's tables from the catalog's rows as the source's client prints them | catalog text -> {(database, schema): tables}
+zerobus_debezium.source.Run.catalog: SQL Server's catalog in three hops on the host, its columns into catalog.tsv | sources [x] -> {(database, schema): tables}
 zerobus_debezium.remote_schema.keys: each table's primary key columns | {table: columns} -> {table: key}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
 zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason

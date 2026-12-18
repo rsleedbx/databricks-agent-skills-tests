@@ -695,9 +695,9 @@ class Silver(unittest.TestCase):
 
             def q(sql):
                 seen.append(sql)
-                if "datetime_precision" in sql:
-                    return [("dbo", "orders", "placed", 7), ("dbo", "orders", "at", 3), ("dbo", "orders", "x", None)]
-                return [("dbo", "orders", 1, "id", "BIGINT", 1, ""), ("dbo", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
+                return [("d1", "dbo", "orders", 1, "id", "BIGINT", 1, "", None),   # the catalog: digits in its rows
+                        ("d1", "dbo", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "", 7),
+                        ("d1", "dbo", "orders", 3, "at", "TIMESTAMP_NTZ", 0, "", 3)]
             v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
                                 dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")], q=q, use=lambda i: None,
                                 wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
@@ -708,12 +708,13 @@ class Silver(unittest.TestCase):
             with mock.patch.object(vm, "tsv_of", return_value=""):
                 vm.fetch_schemas(v)
             tsv = open(os.path.join(w, "schema-1.tsv")).read().splitlines()
-        self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7"])   # the schema's too (the fan-in decodes by it)
+        self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7", "3"])   # the schema's too (the fan-in decodes by it)
         self.assertEqual(v.precision, {1: {("orders", "placed"): 7, ("orders", "at"): 3}})
-        self.assertIn("data_type IN ('datetime', 'datetime2', 'time')", seen[-1])
+        self.assertEqual(len(seen), 1)                                            # one query: columns and digits
+        self.assertIn("IN ('datetime', 'datetime2', 'time') THEN c.scale END AS datetime_precision", seen[0])
 
     def test_the_sources_of_one_database_read_in_one_query(self):
-        """--one-database: every source's schema and digits of fraction in one query each, however many sources
+        """--one-database: every source's schema and digits of fraction in one catalog query, however many sources
         (a query a source read the whole database's information_schema each time); each source gets its own rows."""
         from types import SimpleNamespace
         from unittest import mock
@@ -722,10 +723,9 @@ class Silver(unittest.TestCase):
 
             def q(sql):
                 seen.append(sql)
-                if "datetime_precision" in sql:
-                    return [("s1", "orders", "placed", 7), ("s2", "orders", "placed", 3)]
-                return [("s1", "orders", 1, "id", "BIGINT", 1, ""), ("s1", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, ""),
-                        ("s2", "orders", 1, "id", "BIGINT", 1, ""), ("s2", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
+                return [(d, x, "orders", 1, "id", "BIGINT", 1, "", None) for d, x in (("shop", "s1"), ("shop", "s2"))] + \
+                       [("shop", "s1", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "", 7),
+                        ("shop", "s2", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "", 3)]
             v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
                                 dbs=[SimpleNamespace(i=i, database="shop", schema=f"s{i}") for i in (1, 2)], q=q,
                                 use=lambda i: None, wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
@@ -736,8 +736,9 @@ class Silver(unittest.TestCase):
             with mock.patch.object(vm, "tsv_of", return_value=""):
                 vm.fetch_schemas(v)
             two = [open(os.path.join(w, f"schema-{i}.tsv")).read().splitlines() for i in (1, 2)]
-        self.assertEqual(len(seen), 2)                                            # columns, then digits: not 2 a source
-        self.assertTrue(all("table_schema IN ('s1', 's2')" in s for s in seen))
+        self.assertEqual(len(seen), 1)                     # one query for every source: not 2 a source
+        self.assertIn("FROM [shop].sys.tables t", seen[0])  # the sys catalog (information_schema grew faster)
+        self.assertIn("s.name IN (N''s1'', N''s2'')".replace("''", "'"), seen[0])
         self.assertEqual([[x.split("\t")[-1] for x in f] for f in two], [["", "7"], ["", "3"]])
         self.assertEqual(v.precision, {1: {("orders", "placed"): 7}, 2: {("orders", "placed"): 3}})
 
