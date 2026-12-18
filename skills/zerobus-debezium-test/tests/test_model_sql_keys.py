@@ -73,5 +73,26 @@ class TextKeys(unittest.TestCase):
         self.assertIn("""OR (RTRIM("sc_id") ~ '^[a-y][0-9]+$')""", out)
 
 
+
+class Tenants(unittest.TestCase):
+    """--tenant: each source's rounds write their own values on the same keys, so a change applied to another source
+    shows in that source's digest; the events expected and the probe stay the same."""
+
+    def test_the_values_differ_the_keys_and_events_dont(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, man = {}, {}
+            for t in ("0", "1"):
+                m = os.path.join(d, f"m{t}.json")
+                out[t] = model_sql("round", "3", "--prefix", "s", "--tenant", t, "--manifest", m).splitlines()
+                with open(m) as f:
+                    man[t] = f.read()
+        self.assertEqual(man["0"], man["1"])
+        self.assertEqual(len(out["0"]), len(out["1"]))
+        where = lambda x: [re.sub(r"SET .* WHERE", "SET WHERE", s) for s in x if s.startswith("UPDATE")]
+        self.assertEqual(where(out["0"]), where(out["1"]))   # the same rows
+        same = [a for a, b in zip(out["0"], out["1"]) if a == b]   # every other statement writes other values:
+        self.assertEqual([x.split()[2] for x in same], ['s."trade_history"'])   # its every column a key's
+        self.assertIn("('zzzzz4', 'r77', 260,", "\n".join(out["1"]))   # exchange's new key, values moved by 216
+
 if __name__ == "__main__":
     unittest.main()

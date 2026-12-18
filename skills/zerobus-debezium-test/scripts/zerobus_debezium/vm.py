@@ -804,11 +804,12 @@ def expected(v: Vm, part: str) -> str:
 
 @tracing.traced(lambda v, n, part="before": f"changes-{n}-{part}")
 def round_(v: Vm, n: int, part: str = "before") -> None:
-    """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json."""
+    """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json. Each source's values
+    are its own (--tenant), so a change applied to another source shows in that source's digest."""
     for db in v.dbs:
         v.use(db.i)
         sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
-                     "--manifest", v.file(f"m{n}{part}-{db.i}.json"),
+                     "--manifest", v.file(f"m{n}{part}-{db.i}.json"), "--tenant", str(db.i - 1),
                      *(["--keyless-changes"] if v.s.before else []))   # silver finds a keyless row by its row before
         try:
             v.src(sql)
