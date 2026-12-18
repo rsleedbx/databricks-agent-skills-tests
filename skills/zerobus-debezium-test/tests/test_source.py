@@ -33,6 +33,31 @@ class VM:
         for pat, out in self.answers:
             if re.search(pat, text):
                 return out() if callable(out) else out
+        if "ONLINE' AND name IN" in text:   # SQL Server's catalog, hop 1: every database asked for is there
+            return "name\n" + "".join(n + "\n" for n in re.findall(r"N'([^']+)'", text.split("AND name IN", 1)[1]))
+        if ".sys.schemas s JOIN" in text or ".sys.columns c" in text:   # hops 2 and 3: customers and orders a schema
+            parts = re.findall(r"SELECT N'([^']+)' AS table_catalog.*?s\.name IN \(([^)]*)\)", text, re.S)
+            rows = [(d, x) for d, ss in parts for x in re.findall(r"N'([^']+)'", ss)]
+            if ".sys.columns c" not in text:
+                return "table_catalog\ttable_schema\ttables\n" + "".join(f"{d}\t{x}\t2\n" for d, x in rows)
+            return ("table_catalog\ttable_schema\ttable_name\n"
+                    + "".join(f"{d}\t{x}\t{t}\n" for d, x in rows for t in ("customers", "orders")))
+        if "datallowconn AND datname IN" in text:   # PostgreSQL's, YugabyteDB's, CockroachDB's hop 1
+            return "datname\n" + "".join(n + "\n" for n in re.findall(r"'([^']+)'", text.split("datname IN", 1)[1]))
+        if "current_database()" in text and "for d in " in cmd:   # PostgreSQL's hops 2 and 3: each database's own schema
+            dbs = cmd.split("for d in ", 1)[1].split("; do", 1)[0].split()
+            asked = re.findall(r"'([^']+)'", text.split("nspname IN", 1)[1].split(")", 1)[0])
+            hit = [d for d in dbs if d in asked]
+            if "count(*) AS tables" in text:
+                return "".join(f"table_catalog\ttable_schema\ttables\n{d}\t{d}\t2\n" for d in hit)
+            return "".join(f"table_catalog\ttable_schema\ttable_name\n{d}\t{d}\tcustomers\n{d}\t{d}\torders\n" for d in hit)
+        if re.search(r"SELECT '[^']+' AS table_catalog", text):   # CockroachDB's hops 2 and 3
+            parts = re.findall(r"SELECT '([^']+)' AS table_catalog.*?table_schema IN \(([^)]*)\)", text, re.S)
+            rows = [(d, x) for d, ss in parts for x in re.findall(r"'([^']+)'", ss)]
+            if "count(*) AS tables" in text:
+                return "table_catalog\ttable_schema\ttables\n" + "".join(f"{d}\t{x}\t2\n" for d, x in rows)
+            return ("table_catalog\ttable_schema\ttable_name\n"
+                    + "".join(f"{d}\t{x}\t{t}\n" for d, x in rows for t in ("customers", "orders")))
         if "information_schema.tables" in text or "user_tables" in text or "syscat.tables" in text \
                 or "systables" in text:
             return "table_name\ncustomers\norders\n"
@@ -418,3 +443,50 @@ class MasterFiles(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(b)), ["counts-1.tsv", "snapT-2-orders.tsv", "state-1.tsv"])
             with open(os.path.join(b, "snapT-2-orders.tsv")) as f:
                 self.assertEqual(f.read(), "id\n1\n")
+
+
+class Catalog(unittest.TestCase):
+    """SQL Server's catalog: three hops for every source at once (databases, schemas, columns), each limited to the
+    one before's and batched by databases, never a query a schema."""
+
+    def test_three_hops_for_every_source_not_a_query_a_schema(self):
+        _, vm = run("sqlserver", "--nsrc", "3", answers=[AvailabilityGroup.LSN])
+        hops = [k for k, (c, i) in enumerate(vm.calls)
+                if re.search(r"ONLINE' AND name IN|\.sys\.schemas s JOIN|\.sys\.columns c", f"{c}\n{i or ''}")]
+        self.assertEqual(len(hops), 3)                                            # 3 hops, not 3 sources
+        self.assertFalse(vm.has(r"information_schema\.tables"))
+        self.assertTrue(all(vm.has(rf"N'shop{i}' AS table_catalog") for i in (1, 2, 3)))   # each database, one statement
+        self.assertTrue(vm.has(r"cat > /tmp/dbz-rlee-mssql-\d+/catalog\.tsv"))   # the columns kept on the host
+        self.assertLess(hops[-1], vm.index(r"sp_cdc_enable_table"))              # before the first capture
+
+    def test_a_database_not_on_the_server_stops_at_the_first_hop(self):
+        with self.assertRaisesRegex(source.Failed, "databases not on the server.*shop2"):
+            run("sqlserver", "--nsrc", "2", answers=[(r"ONLINE' AND name IN", "name\nshop1\n"), AvailabilityGroup.LSN])
+
+    def test_the_hops_batch_databases(self):
+        from zerobus_debezium import remote_schema
+        scope = {f"db{i}": ["dbo"] for i in range(250)}
+        self.assertEqual([len(b) for b in remote_schema.batches(scope)], [100, 100, 50])
+        sql = remote_schema.mssql_catalog(remote_schema.batches(scope)[2])
+        self.assertEqual(sql.count("UNION ALL"), 49)
+        self.assertIn("FROM [db249].sys.tables t", sql)
+        self.assertEqual(remote_schema.catalog_tables("table_catalog\ttable_schema\ttable_name\nd\ts\tb\nd\ts\ta\nd\ts\ta\n"),
+                         {("d", "s"): ["a", "b"]})
+
+    def test_postgres_a_shell_loop_a_hop_not_a_query_a_source(self):
+        """PostgreSQL: a query reaches only its own database, so hops 2 and 3 run the client in each database, all
+        in one VM command (a shell loop), the same statement in each: two commands for three sources, not six."""
+        _, vm = run("postgres", "--nsrc", "3", answers=[(r"confirmed_flush_lsn", "lsn\n0/1 1\n")])
+        loops = [c for c, i in vm.calls if "for d in " in c and "current_database()" in (i or "")]
+        self.assertEqual(len(loops), 2)
+        self.assertTrue(all("for d in shop1 shop2 shop3; do" in c for c in loops))
+        self.assertFalse(vm.has(r"information_schema\.tables"))                    # pg_catalog, not information_schema
+        self.assertTrue(vm.has(r"nspname IN \('shop1', 'shop2', 'shop3'\)"))
+
+    def test_cockroachdb_three_statements_for_every_database(self):
+        _, vm = run("cockroachdb", "--nsrc", "3",
+                    answers=[(r"cluster_logical_timestamp", "cluster_logical_timestamp\n1700000000000000000.0000000000\n")])
+        hops = [k for k, (c, i) in enumerate(vm.calls)
+                if re.search(r"datallowconn AND datname IN|SELECT '[^']+' AS table_catalog", f"{c}\n{i or ''}")]
+        self.assertEqual(len(hops), 3)
+        self.assertTrue(vm.has(r"FROM shop3\.information_schema\.columns c"))      # each database by name, one statement

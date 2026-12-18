@@ -118,6 +118,7 @@ def clone_in(p: dict, ag: bool, rd: str) -> str:
     return (f"sudo -n mkdir -p {q(r)} && " + " && ".join(clone(f"{m}/{x}", f"{r}/{x}") for x in nodes(ag))
             + f" && umask 077 && mkdir -p {q(rd)} && sudo -n cat {q(m)}/src.env > {q(rd)}/src.env"
             f" && sudo -n cat {q(m)}/src.pw > {q(rd)}/src.pw"
+            f" && {{ ! sudo -n test -f {q(m)}/catalog.tsv || sudo -n cat {q(m)}/catalog.tsv > {q(rd)}/catalog.tsv; }}"
             + (f" && mkdir -p {q(rd)}/certs && chmod 777 {q(rd)}/certs && sudo -n cp -a {q(m)}/certs/. {q(rd)}/certs/"
                if ag else ""))
 
@@ -131,6 +132,7 @@ def save_data(p: dict, ag: bool, rd: str) -> str:
     return (f"sudo -n rm -rf -- {q(m)} && sudo -n install -d -m 700 {q(m)} && "
             + " && ".join(clone(f"{r}/{x}", f"{m}/{x}") for x in nodes(ag))
             + f" && sudo -n cp {q(rd)}/src.env {q(rd)}/src.pw {q(m)}/"
+        + f" && {{ ! test -f {q(rd)}/catalog.tsv || sudo -n cp {q(rd)}/catalog.tsv {q(m)}/; }}"
             + (f" && sudo -n cp -a {q(rd)}/certs {q(m)}/certs" if ag else "")
             + f" && sudo -n chmod 600 {q(m)}/src.env {q(m)}/src.pw")
 

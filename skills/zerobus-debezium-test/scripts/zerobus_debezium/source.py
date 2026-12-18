@@ -42,7 +42,7 @@ import ag as always_on  # noqa: E402  (lfc-source-podman's availability group T-
 from lfc_source_contract import slot  # noqa: E402
 from lfc_vm import engines as vm_engines  # noqa: E402
 
-from zerobus_debezium import audit, engines, names, settings  # noqa: E402
+from zerobus_debezium import audit, engines, names, remote_schema, settings  # noqa: E402
 from zerobus_debezium import source_master as masters  # noqa: E402
 
 DATAGEN = os.path.join(SKILLS, "lfc-source-datagen", "scripts", "python")
@@ -599,6 +599,49 @@ class Run:
         else:
             self.sql(f"CREATE DATABASE {d} WITH LOG;\n")
 
+    def catalog(self, dbs: list[Db]) -> dict:
+        """Every source's tables, {(database, schema): [tables]}, from the catalog in three hops (remote_schema.hops),
+        each limited to the one before's: the run's databases the server has, then their schemas with tables, then
+        those schemas' columns. Each hop is one VM command however many databases: SQL Server and CockroachDB a
+        statement a CATALOG_BATCH of databases, PostgreSQL and YugabyteDB the client a database (a query reaches only
+        its own), all in one shell loop. The columns go into host_dir's catalog.tsv (one read, on the host)."""
+        scope: dict = {}
+        for db in dbs:
+            scope.setdefault(db.database, []).append(db.schema)
+        one, two, three = remote_schema.hops(self.e, scope)
+        have = {r[0] for r in self._hop(one)}
+        if set(scope) - have:
+            raise Failed(f"databases not on the server (or not online): {', '.join(sorted(set(scope) - have))}")
+        pairs = {(d, x) for d, ss in scope.items() for x in ss}
+        found = {(r[0], r[1]) for r in self._hop(two)} & pairs
+        missing = [f"{d}.{x}" for d, ss in scope.items() for x in ss if (d, x) not in found]
+        if missing:
+            raise Failed(f"schemas without tables: {', '.join(missing)}")
+        rows = [r for r in self._hop(three) if (r[0], r[1]) in pairs]
+        text = "\t".join(remote_schema.CATALOG_COLUMNS) + "\n" + "".join("\t".join(r) + "\n" for r in rows)
+        self.vm(f"umask 077; cat > {self.rd}/catalog.tsv", text)
+        return remote_schema.catalog_tables(text)
+
+    def _hop(self, statements: list[tuple[str, str]]) -> list[list[str]]:
+        """One hop's rows (tab-separated, each statement's header dropped): its statements in one VM command, the
+        client run in each one's database."""
+        if not statements:
+            return []
+        if self.e in remote_schema.PER_DATABASE and len({q for _, q in statements}) == 1:   # one shell loop: the
+            # statement on stdin, in each database
+            dbs = " ".join(shlex.quote(d) for d, _ in statements)
+            out = self.vm("set -o pipefail; S=$(cat); for d in " + dbs + "; do printf '%s\\n' \"$S\" | "
+                          + self.client("$d") + "; done", statements[0][1] + ";\n")
+            texts = [out]
+        else:
+            texts = [self.sql(q + ("\n" if self.e == "sqlserver" else ";\n"), d) for d, q in statements]
+        rows = []
+        for text in texts:
+            lines = [x for x in text.splitlines() if x.strip()]
+            head = lines[0] if lines else ""
+            rows += [[f.strip() for f in x.split("\t")] for x in lines if x != head]
+        return rows
+
     def tables(self, db: Db) -> list[str]:
         """Every base table of the source's schema but the audit table (the shell's TABLES)."""
         e = self.e
@@ -725,13 +768,15 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
             for db in src.dbs:
                 r.fill(db)
         log(f"{len(src.dbs)} source(s) filled in {int(time.time() - t0)}s, {min(at_once, len(src.dbs))} at a time")
+    known = (r.catalog(src.dbs) if e in remote_schema.CATALOG_ENGINES and not install
+             else {})   # every source's tables at once (catalog.tsv)
     for db in src.dbs:   # then each one's audit triggers, change capture, availability group and T
         if e != "cockroachdb" and not install:
             try:
                 r.sql(audit.triggers(e, model_tables, schema=db.schema), db.database, db.schema)
             except RuntimeError as x:
                 raise Failed(f"{e} audit triggers in {db.database} failed: {x}") from None
-        tables = r.tables(db)
+        tables = known.get((db.database, db.schema)) if known else r.tables(db)
         if not tables:
             raise Failed(f"no tables in {db.schema}")
         if db.i == 1:
