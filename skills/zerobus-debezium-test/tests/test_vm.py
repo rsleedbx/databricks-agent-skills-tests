@@ -696,8 +696,8 @@ class Silver(unittest.TestCase):
             def q(sql):
                 seen.append(sql)
                 if "datetime_precision" in sql:
-                    return [("orders", "placed", 7), ("orders", "at", 3), ("orders", "x", None)]
-                return [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
+                    return [("dbo", "orders", "placed", 7), ("dbo", "orders", "at", 3), ("dbo", "orders", "x", None)]
+                return [("dbo", "orders", 1, "id", "BIGINT", 1, ""), ("dbo", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
             v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
                                 dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")], q=q, use=lambda i: None,
                                 wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
@@ -711,6 +711,35 @@ class Silver(unittest.TestCase):
         self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7"])   # the schema's too (the fan-in decodes by it)
         self.assertEqual(v.precision, {1: {("orders", "placed"): 7, ("orders", "at"): 3}})
         self.assertIn("data_type IN ('datetime', 'datetime2', 'time')", seen[-1])
+
+    def test_the_sources_of_one_database_read_in_one_query(self):
+        """--one-database: every source's schema and digits of fraction in one query each, however many sources
+        (a query a source read the whole database's information_schema each time); each source gets its own rows."""
+        from types import SimpleNamespace
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            seen = []
+
+            def q(sql):
+                seen.append(sql)
+                if "datetime_precision" in sql:
+                    return [("s1", "orders", "placed", 7), ("s2", "orders", "placed", 3)]
+                return [("s1", "orders", 1, "id", "BIGINT", 1, ""), ("s1", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, ""),
+                        ("s2", "orders", 1, "id", "BIGINT", 1, ""), ("s2", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
+            v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
+                                dbs=[SimpleNamespace(i=i, database="shop", schema=f"s{i}") for i in (1, 2)], q=q,
+                                use=lambda i: None, wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
+                                version="2022", file=lambda f: os.path.join(w, f),
+                                write=lambda f, t: open(os.path.join(w, f), "w").write(t),
+                                read=lambda f: open(os.path.join(w, f)).read(),
+                                py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
+            with mock.patch.object(vm, "tsv_of", return_value=""):
+                vm.fetch_schemas(v)
+            two = [open(os.path.join(w, f"schema-{i}.tsv")).read().splitlines() for i in (1, 2)]
+        self.assertEqual(len(seen), 2)                                            # columns, then digits: not 2 a source
+        self.assertTrue(all("table_schema IN ('s1', 's2')" in s for s in seen))
+        self.assertEqual([[x.split("\t")[-1] for x in f] for f in two], [["", "7"], ["", "3"]])
+        self.assertEqual(v.precision, {1: {("orders", "placed"): 7}, 2: {("orders", "placed"): 3}})
 
     def test_sqlserver_by_change_lsn_its_schema_query_and_its_audit_feed(self):
         e, seqx, replay = vm.ordering("sqlserver")
