@@ -189,6 +189,14 @@ mix-up there writes what the member already has.
 - **One log a shared group.** `flowthrough.one_log_a_group`: a table moved to its own log after the plan leaves its
   shared group for a MERGE, its route saying so (by source too); its rows leave by every member's destination.
 - `settings.by_group` takes ROUNDS 5: the default is by group for the schema changes and the checkpoint too.
+- **Upkeep.** `flowthrough.upkeep` due-checks a group as one table (lfc-routing `routing.upkeep`): `since` counts
+  every member's snapshot rows (each snapshot table once) and the group's events and keys after each member's own
+  position. A compaction is one MERGE a log, `land.compact` taking `{destination: position}` as `land.trim` does: each
+  member's events up to its own position keep one a key.
+- **SQL Server's schema change.** Its capture instance keeps the columns the table had when it was made. After round
+  4's and 5's ALTERs, `vm.new_capture` makes the table's next instance, and Debezium moves to it once it reads past
+  its start LSN (Debezium's online schema update). SQL Server keeps two instances a table. ROUNDS=5 is given; the
+  default stays 3 until a run passes rounds 4 and 5.
 
 **Found in testing:** five runs, statschema:TPC-E on Postgres, N=3, ROUNDS=5 (SQL Server can't run rounds 4 and 5
 in the test: a schema change needs a new CDC capture instance). The first, on the code before S6, failed at the move
@@ -221,6 +229,9 @@ position:
 - An idle target's position stays where it was; the next round reads from there. A target with no kept position, a
   member with none, and a moved table kept at or before its cut are never idle.
 - A single source takes the same path: its history is skipped when its table is idle.
+- zerobus-debezium-test `--round-tables t1,t2` makes the change rounds touch only those tables (model-sql.py
+  `--only`, with their foreign key parents), so a run has idle groups. vm records each group round's work as
+  `silver-work-<round>`: each kind's statements run, of its tables.
 
 `routing_observed` isn't used for this. Its counts are a log's events in total, taken when the routing round runs,
 not at silver's `to`, and they fall when a checkpoint trims the log: a member with new events could look idle.

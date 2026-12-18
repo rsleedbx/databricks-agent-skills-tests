@@ -80,7 +80,6 @@ class Refusals(unittest.TestCase):
             ["--rounds", "4"],
             ["--pipes", "2"],                                            # ROUNDS=0 only
             ["--split", "--rounds", "0", "--pipes", "2"],                # SILVER=merge only
-            ["--engine", "sqlserver", "--rounds", "5"],                 # a schema change: a new capture instance
             ["--engine", "oracle", "--rounds", "5"],
             ["--engine", "yugabytedb", "--dbz-shards", "2"],
             ["--sink", "kafka", "--dbz-shards", "2"],
@@ -92,6 +91,7 @@ class Refusals(unittest.TestCase):
         self.assertTrue(settings.check(settings.parse(["--catalog", "c"])))
         for args in refused[1:]:
             self.assertTrue(settings.check(parse(*args)), args)
+        self.assertEqual(settings.check(parse("--engine", "sqlserver", "--rounds", "5")), "")   # a new capture instance
 
     def test_what_has_a_recorded_run_passes(self):
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:

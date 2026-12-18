@@ -1668,3 +1668,21 @@ class GroupColumns(unittest.TestCase):
         v, sent = self.v([("shop1", "s1"), ("shop2", "s2")])
         self.assertEqual(vm.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
         self.assertEqual(len(sent), 2)
+
+
+class RoundTables(unittest.TestCase):
+    """--round-tables: the change rounds touch only those tables (model-sql.py round --only), the rest stay idle."""
+
+    def _args(self, *flags):
+        import types
+        seen = []
+        v = types.SimpleNamespace(s=parse("--engine", "postgres", *flags), dbs=[types.SimpleNamespace(i=1, database="d")],
+                                  use=lambda i: None, file=lambda f: f, src=lambda sql: None, claim=lambda *a: None,
+                                  msql=lambda *a: seen.append(a) or "")
+        vm.round_(v, 2)
+        return seen[0]
+
+    def test_only_those_tables_change(self):
+        a = self._args("--round-tables", "trade,holding")
+        self.assertEqual(a[a.index("--only") + 1], "trade,holding")
+        self.assertNotIn("--only", self._args())   # not given: every table

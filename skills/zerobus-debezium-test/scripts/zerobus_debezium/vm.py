@@ -805,12 +805,14 @@ def expected(v: Vm, part: str) -> str:
 @tracing.traced(lambda v, n, part="before": f"changes-{n}-{part}")
 def round_(v: Vm, n: int, part: str = "before") -> None:
     """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json. Each source's values
-    are its own (--tenant), so a change applied to another source shows in that source's digest."""
+    are its own (--tenant), so a change applied to another source shows in that source's digest. --round-tables: only
+    those tables (and their foreign key parents) change."""
     for db in v.dbs:
         v.use(db.i)
         sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
                      "--manifest", v.file(f"m{n}{part}-{db.i}.json"), "--tenant", str(db.i - 1),
-                     *(["--keyless-changes"] if v.s.before else []))   # silver finds a keyless row by its row before
+                     *(["--keyless-changes"] if v.s.before else []),   # silver finds a keyless row by its row before
+                     *(["--only", v.s.round_tables] if v.s.round_tables else []))
         try:
             v.src(sql)
         except (RuntimeError, OSError) as x:
@@ -1680,6 +1682,9 @@ def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
     sch = silver_of(v, 0)
     ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
                            source_columns=group_columns(v), routes=routes)
+    work = ran.get("silver") or {}   # each kind's statements run, of its tables: the rest idle (lfc_log_silver silver.idle)
+    v.observe(f"silver-work-{getattr(v, 'rname', '')}", "; ".join(
+        f"{k} {x['done']} run of {x['tables']} table(s)" for k, x in work.items() if x.get("tables")) or "none")
     mine = [t for t in refresh or [] if t in srcs]
     if mine:   # each by its route: a shared one's group rebuilt, a view made again
         flowthrough.rebuild(v.wh, sch, srcs, mine, to, extra=extra)
@@ -2325,6 +2330,18 @@ def schema_jobs_done(v: Vm, n: int, timeout_s: int = 900) -> None:
                                        f"{'done' if left == '0' else f'{left} still running'} after {int(time.time() - t0)} s")
 
 
+def new_capture(v: Vm, n: int, man: str) -> None:
+    """SQL Server, after round n's ALTERs: a new capture instance of the table they changed (its manifest's), so its
+    changes carry the new columns (engines.mssql_new_capture). The other engines' capture follows an ALTER."""
+    if v.s.engine != "sqlserver":
+        return
+    with open(v.file(man)) as f:
+        t = json.load(f)["table"]
+    v.src(engines.mssql_new_capture(v.db.schema, t, f"{v.db.schema}_{t}_r{n}"))
+    v.observe(f"capture-instance-{n}", f"{v.db.database}.{v.db.schema}.{t}: capture instance {v.db.schema}_{t}_r{n} "
+                                       "made after the ALTER (Debezium reads it from its start LSN)")
+
+
 def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
     args = ["alter", str(n), "--part", part, "--state", v.file(f"state-{v.i}.tsv")]
     args += ["--manifest", v.file(man)] if man else []
@@ -2339,8 +2356,9 @@ def round4(v: Vm) -> None:
     try:
         v.src(alter(v, 4, "ddl", "a4.json"))
         schema_jobs_done(v, 4)
+        new_capture(v, 4, "a4.json")
     except (RuntimeError, OSError) as x:
-        v.observe("schema-add-ddl", f"the ALTER failed on CockroachDB: {str(x)[:200]}")
+        v.observe("schema-add-ddl", f"the ALTER failed on {LABEL[v.s.engine]}: {str(x)[:200]}")
     with open(v.file("a4.json")) as f:
         a4 = json.load(f)
     t, c, d = a4["table"], a4["column"], a4["default"]
@@ -2380,8 +2398,9 @@ def round5(v: Vm) -> None:
     v.use(i)
     try:
         v.src(alter(v, 5, "ddl", "a5.json"))
+        new_capture(v, 5, "a5.json")
     except (RuntimeError, OSError) as x:
-        v.observe("schema-change-ddl", f"the ALTERs failed on CockroachDB: {str(x)[:200]}")
+        v.observe("schema-change-ddl", f"the ALTERs failed on {LABEL[v.s.engine]}: {str(x)[:200]}")
     schema_jobs_done(v, 5)
     with open(v.file("a5.json")) as f:
         a5 = json.load(f)
