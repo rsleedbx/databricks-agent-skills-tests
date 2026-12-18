@@ -803,6 +803,19 @@ class SourceSchemaDrift(unittest.TestCase):
         q = silver.drift_statements(None, self.table(), "`c`.`s`", Position("ts_ns", "99"), kept={})["branch"]
         self.assertNotIn("UNION ALL", q)
 
+    def test_a_group_records_a_drop_for_the_member_that_made_it(self):
+        from lfc_log_silver import silver
+        t = self.table()["branch"]
+        t.src.members = {"crdb1.public": "crdb1.public.branch", "crdb3.public": "crdb3.public.branch"}
+        to = {"crdb1.public": Position("ts_ns", "90"), "crdb3.public": Position("ts_ns", "99")}
+        q = silver.drift_statements(None, {"branch": t}, "`c`.`s`", to, kept={}, source_columns={"branch": {
+            "crdb1.public": ["b_id", "b_filler", "b_balance"], "crdb3.public": ["b_id", "b_balance"]}})["branch"]
+        self.assertIn("UNION ALL SELECT 'branch', 'crdb3.public', 'missing', 'b_filler', '99', ", q)
+        self.assertNotIn("'crdb1.public', 'missing'", q)   # it still has the column
+        self.assertIn("WHERE NOT (kind = 'missing' AND (_source = 'crdb3.public' AND col IN ('b_filler')))", q)
+
+
+
 class TableComments(unittest.TestCase):
     """Each silver table, view and history carries a comment saying its cell (comments are the docs: Genie reads them),
     given in its CREATE, which drops any comment a REPLACE would otherwise lose."""

@@ -1081,8 +1081,9 @@ def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None
                 source_columns: dict | None = None) -> dict:
     """{name: the query of its drift} (tbl, _source, kind, col, _seq, sample) after each TRY_CAST table's kept
     position up to `to`, not recorded (drift_merge records them; kept: positions() read already); {} with no TRY_CAST
-    table. source_columns: {table: the source's columns now} (its schema read through the connection): a column the
-    table has and the source doesn't is recorded missing, as the source's schema says. Not from the events: a
+    table. source_columns: {table: the source's columns now} (its schema read through the connection), a table group's
+    {table: {member: its columns now}}: a column the table has and the source (member) doesn't is recorded missing for
+    it, as its schema says; a member not named is left to its events. Not from the events: a
     connector can keep a dropped column in every event as null (Debezium's CockroachDB connector, 2026-12-15), which
     reads the same as a column set to null."""
     from lfc_change_source.group_log import member_at
@@ -1099,13 +1100,19 @@ def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None
         q = (f"SELECT {_lit(n)} AS tbl, {who} AS _source, kind, col, CAST(max(seq) AS STRING) AS _seq, "
              f"max_by(sample, seq) AS sample FROM ({t.src.drift_sql(after, to)}) GROUP BY "
              f"{'kind, col' if dests[0][1] is None else '2, kind, col'}")
-        have = {c.lower() for c in (source_columns or {}).get(n, ())}
-        gone = [c for c in t.src.columns if have and c.lower() not in have and c not in t.src.keys]
-        if gone:   # the source's schema: dropped there (an event's null can't say so); each member's, a group's
-            q = f"SELECT * FROM ({q}) WHERE NOT (kind = 'missing' AND col IN ({', '.join(_lit(c) for c in gone)}))" \
+        now = (source_columns or {}).get(n)
+        now = now if isinstance(now, dict) else {m: now for _, m in dests}   # one source's: a table's, not a group's
+        gone = {m: [c for c in t.src.columns if c.lower() not in have and c not in t.src.keys]
+                for _, m in dests for have in [{c.lower() for c in now.get(m) or ()}] if have}
+        gone = {m: cs for m, cs in gone.items() if cs}
+        if gone:   # the source's schema: dropped there (an event's null can't say so); a group's, each member's own
+            mine = " OR ".join(f"col IN ({', '.join(_lit(c) for c in cs)})" if m is None else
+                               f"(_source = {_lit(m)} AND col IN ({', '.join(_lit(c) for c in cs)}))"
+                               for m, cs in gone.items())
+            q = f"SELECT * FROM ({q}) WHERE NOT (kind = 'missing' AND {mine if len(gone) == 1 else f'({mine})'})" \
                 + "".join(f" UNION ALL SELECT {_lit(n)}, {_lit(t.src.name if m is None else m)}, 'missing', {_lit(c)}, "
                           f"{_lit(str(member_at(to, m).value if m is not None else to.value))}, "
-                          f"{_lit('not in the source schema')} " for c in gone for _, m in dests)
+                          f"{_lit('not in the source schema')} " for m, cs in gone.items() for c in cs)
         return q
     return {n: found(n, t) for n, t in mine.items()}
 

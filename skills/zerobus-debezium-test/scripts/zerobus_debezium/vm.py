@@ -1601,6 +1601,30 @@ def source_columns(v: Vm, db) -> dict | None:
         return None
 
 
+def group_columns(v: Vm) -> dict | None:
+    """SILVER_BY=group: {table: {member: its source's columns now}}, for the drift each member's schema shows (a
+    drop is recorded for the member that made it), one query a source database (remote_schema.names: the members
+    sharing one, ONE_DATABASE, in one); None without a connection. A database not read is observed, its members left
+    to their events."""
+    if not getattr(v, "conn", None):
+        return None
+    by_db: dict = {}
+    for db in v.dbs:
+        by_db.setdefault(PDB if v.s.engine == "oracle" else db.database, []).append(db)
+    out: dict = {}
+    for d, dbs in by_db.items():
+        try:
+            got = remote_schema.names(v.wh, v.s.engine, v.conn, d, [db.schema for db in dbs],
+                                      pdb=PDB if v.s.engine == "oracle" else "")
+        except (RuntimeError, OSError) as x:
+            v.observe("source-columns", f"{d}'s columns not read through {v.conn}: {str(x)[:200]}")
+            continue
+        for db in dbs:
+            for t, cs in got.get(db.schema, {}).items():
+                out.setdefault(t, {})[v.destp[db.i]] = cs
+    return out or None
+
+
 SILVER_AT_ONCE = 8   # SILVER=merge: the sources' FlowThrough steps at once (each its own silver schema)
 
 
@@ -1654,7 +1678,7 @@ def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
                                                                {t: x.fq for t, x in srcs.items()})
     sch = silver_of(v, 0)
     ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
-                           source_columns=source_columns(v, v.dbs[0]), routes=routes)
+                           source_columns=group_columns(v), routes=routes)
     mine = [t for t in refresh or [] if t in srcs]
     if mine:
         prev = flowthrough.load(v.wh, sch)
