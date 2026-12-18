@@ -44,7 +44,7 @@ CREATE FUNCTION {schema}.audit_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
   INSERT INTO {schema}.audit (tbl, op, row_data) VALUES (TG_TABLE_NAME, TG_OP, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END);
   RETURN NULL; END $$;
 DO $$ DECLARE t text; BEGIN
-  FOR t IN SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE' AND table_name <> 'audit' LOOP
+  FOR t IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{schema}' AND c.relkind IN ('r', 'p') AND c.relname <> 'audit' LOOP
     EXECUTE format('CREATE TRIGGER %I AFTER INSERT OR UPDATE OR DELETE ON {schema}.%I FOR EACH ROW EXECUTE FUNCTION {schema}.audit_fn()', t || '_audit', t); END LOOP; END $$;
 """
 

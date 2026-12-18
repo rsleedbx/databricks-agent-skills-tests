@@ -36,20 +36,23 @@ def literal(default: str) -> str:
 
 
 def schema_rows(v, db) -> list[tuple]:
-    """Source db's columns from its information_schema on the host, as FETCH returns them through the connection.
-    CockroachDB only so far (the model engines read the model; the others' come through the connection)."""
-    if v.s.engine != "cockroachdb":
-        raise RuntimeError(f"SCHEMA_VIA=volume: {v.s.engine}'s schema from the host isn't read so far")
-    q = _vm.FETCH_INNER.format(dtype="c.data_type", schema=db.schema, hidden=_vm.HIDDEN.get(v.s.engine, ""))
-    text = v.src(q.replace("\n", " ") + " ORDER BY 1, 2;", srcq=True)
+    """Source db's columns from the catalog the setup read on the host (host_dir's catalog.tsv: every source's, in
+    three hops; source.Run.catalog), as FETCH returns them through the connection. Read once a run (v.catalog_rows)."""
+    if getattr(v, "catalog_rows", None) is None:
+        text = v.go(f"cat {v.rd}/catalog.tsv 2>/dev/null || true")
+        if not text.strip():
+            raise RuntimeError(f"SCHEMA_VIA=volume: no catalog.tsv in {v.rd} (the setup reads it; "
+                               f"{v.s.engine} isn't one of {', '.join(_vm.remote_schema.CATALOG_ENGINES)})")
+        v.catalog_rows = {}
+        for x in text.splitlines()[1:]:
+            f = [_vm.unq(y) for y in (x.split("\t") + [""] * 11)[:11]]
+            if f[0]:
+                v.catalog_rows.setdefault((f[0], f[1]), []).append(f[2:])
     rows = []
-    for x in text.splitlines()[1:]:
-        if not x.strip():
-            continue
-        t, k, c, dt, p, sc, pk, d = (_vm.unq(f) for f in (x.split("\t") + [""] * 8)[:8])
+    for t_, k, c, dt, p, sc, pk, d, _ in v.catalog_rows.get((db.database, db.schema), []):
         d = "" if d == "NULL" else d
-        rows.append((t, int(k), c, db_type(dt, p, sc), int(pk), literal(d)))
-    return rows
+        rows.append((t_, int(k), c, db_type(dt, p, sc), int(pk), literal(d)))
+    return sorted(rows, key=lambda r: (r[0], r[1]))
 
 
 def pg_export(v) -> None:

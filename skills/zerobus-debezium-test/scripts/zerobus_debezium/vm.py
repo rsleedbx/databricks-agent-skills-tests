@@ -897,23 +897,25 @@ def round1(v: Vm) -> None:
 def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     """Every source's canonical schema through the connection (schema-<i>.yaml and .tsv), then their union
     (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt.
-    Through the connection, every source of a database at once, not a query a source: SQL Server's catalog's third hop
-    (FETCH_CATALOG: columns and digits of fraction, a CATALOG_BATCH of databases a query; the host took the first two),
-    the other engines on FETCH one query a database (FETCH_MANY)."""
+    Through the connection, never a query a source: the catalog's third hop (FETCH_CATALOG: columns and digits of
+    fraction; the host took the first two), a query a CATALOG_BATCH of databases (SQL Server, CockroachDB) or a
+    database (PostgreSQL, YugabyteDB); the other engines on FETCH one query a database (FETCH_MANY)."""
     many = (v.s.schema_via != "volume" and v.s.engine not in SCHEMA_MODEL
             and v.s.engine not in ("oracle", "mysql"))
     got, prec = {}, {}
-    if many and v.s.engine == "sqlserver":   # the catalog's third hop (the host took all three): every source's
-        # columns and digits of fraction in one remote_query a CATALOG_BATCH of databases
+    if many and v.s.engine in remote_schema.CATALOG_ENGINES:   # the catalog's third hop (the host took all
+        # three): every source's columns and digits of fraction, a remote_query a CATALOG_BATCH of databases
+        # (PostgreSQL, YugabyteDB: a database, the connection's)
         scope: dict[str, list[str]] = {}
         for db in v.dbs:
             scope.setdefault(db.database, []).append(db.schema)
-        for b in remote_schema.batches(scope):
-            for (d, x), (cols, digits) in remote_schema.by_source(v.q(remote_schema.FETCH_CATALOG.format(
-                    conn=v.conn, db=next(iter(b)), catalog=remote_schema.mssql_catalog(b),
-                    dtype=DTYPE["sqlserver"]))).items():
-                got.setdefault(d, {})[x] = cols
-                prec.setdefault(d, {})[x] = digits
+        pairs = {(d, x) for d, ss in scope.items() for x in ss}
+        for d, q in remote_schema.hops(v.s.engine, scope)[2]:
+            for (cd, x), (cols, digits) in remote_schema.by_source(v.q(remote_schema.FETCH_CATALOG.format(
+                    conn=v.conn, db=d, catalog=q, dtype=DTYPE.get(v.s.engine, "c.data_type")))).items():
+                if (cd, x) in pairs:
+                    got.setdefault(cd, {})[x] = cols
+                    prec.setdefault(cd, {})[x] = digits
         for d, ss in scope.items():
             for x in ss:
                 got.setdefault(d, {}).setdefault(x, [])

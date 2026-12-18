@@ -42,6 +42,22 @@ class VM:
                 return "table_catalog\ttable_schema\ttables\n" + "".join(f"{d}\t{x}\t2\n" for d, x in rows)
             return ("table_catalog\ttable_schema\ttable_name\n"
                     + "".join(f"{d}\t{x}\t{t}\n" for d, x in rows for t in ("customers", "orders")))
+        if "datallowconn AND datname IN" in text:   # PostgreSQL's, YugabyteDB's, CockroachDB's hop 1
+            return "datname\n" + "".join(n + "\n" for n in re.findall(r"'([^']+)'", text.split("datname IN", 1)[1]))
+        if "current_database()" in text and "for d in " in cmd:   # PostgreSQL's hops 2 and 3: each database's own schema
+            dbs = cmd.split("for d in ", 1)[1].split("; do", 1)[0].split()
+            asked = re.findall(r"'([^']+)'", text.split("nspname IN", 1)[1].split(")", 1)[0])
+            hit = [d for d in dbs if d in asked]
+            if "count(*) AS tables" in text:
+                return "".join(f"table_catalog\ttable_schema\ttables\n{d}\t{d}\t2\n" for d in hit)
+            return "".join(f"table_catalog\ttable_schema\ttable_name\n{d}\t{d}\tcustomers\n{d}\t{d}\torders\n" for d in hit)
+        if re.search(r"SELECT '[^']+' AS table_catalog", text):   # CockroachDB's hops 2 and 3
+            parts = re.findall(r"SELECT '([^']+)' AS table_catalog.*?table_schema IN \(([^)]*)\)", text, re.S)
+            rows = [(d, x) for d, ss in parts for x in re.findall(r"'([^']+)'", ss)]
+            if "count(*) AS tables" in text:
+                return "table_catalog\ttable_schema\ttables\n" + "".join(f"{d}\t{x}\t2\n" for d, x in rows)
+            return ("table_catalog\ttable_schema\ttable_name\n"
+                    + "".join(f"{d}\t{x}\t{t}\n" for d, x in rows for t in ("customers", "orders")))
         if "information_schema.tables" in text or "user_tables" in text or "syscat.tables" in text \
                 or "systables" in text:
             return "table_name\ncustomers\norders\n"
@@ -456,3 +472,21 @@ class Catalog(unittest.TestCase):
         self.assertIn("FROM [db249].sys.tables t", sql)
         self.assertEqual(remote_schema.catalog_tables("table_catalog\ttable_schema\ttable_name\nd\ts\tb\nd\ts\ta\nd\ts\ta\n"),
                          {("d", "s"): ["a", "b"]})
+
+    def test_postgres_a_shell_loop_a_hop_not_a_query_a_source(self):
+        """PostgreSQL: a query reaches only its own database, so hops 2 and 3 run the client in each database, all
+        in one VM command (a shell loop), the same statement in each: two commands for three sources, not six."""
+        _, vm = run("postgres", "--nsrc", "3", answers=[(r"confirmed_flush_lsn", "lsn\n0/1 1\n")])
+        loops = [c for c, i in vm.calls if "for d in " in c and "current_database()" in (i or "")]
+        self.assertEqual(len(loops), 2)
+        self.assertTrue(all("for d in shop1 shop2 shop3; do" in c for c in loops))
+        self.assertFalse(vm.has(r"information_schema\.tables"))                    # pg_catalog, not information_schema
+        self.assertTrue(vm.has(r"nspname IN \('shop1', 'shop2', 'shop3'\)"))
+
+    def test_cockroachdb_three_statements_for_every_database(self):
+        _, vm = run("cockroachdb", "--nsrc", "3",
+                    answers=[(r"cluster_logical_timestamp", "cluster_logical_timestamp\n1700000000000000000.0000000000\n")])
+        hops = [k for k, (c, i) in enumerate(vm.calls)
+                if re.search(r"datallowconn AND datname IN|SELECT '[^']+' AS table_catalog", f"{c}\n{i or ''}")]
+        self.assertEqual(len(hops), 3)
+        self.assertTrue(vm.has(r"FROM shop3\.information_schema\.columns c"))      # each database by name, one statement

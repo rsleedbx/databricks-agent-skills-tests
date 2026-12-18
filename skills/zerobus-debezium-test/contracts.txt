@@ -62,6 +62,8 @@ zerobus_debezium.remote_schema.mssql_schemas: the catalog's second hop: a scope'
 zerobus_debezium.remote_schema.mssql_catalog: the catalog's third hop: every column of a scope's schemas from SQL Server's sys catalog, in one statement for its databases | scope -> T-SQL
 zerobus_debezium.remote_schema.by_source: a catalog query's rows split into each source's schema rows and digits of fraction | rows -> {(database, schema): (rows, digits)}
 zerobus_debezium.remote_schema.catalog_tables: each source's tables from the catalog's rows as the source's client prints them | catalog text -> {(database, schema): tables}
+zerobus_debezium.remote_schema.hops: the catalog's three hops for an engine and a scope, each its statements and the databases they run in | engine, scope -> statements
+zerobus_debezium.source.Run._hop: one catalog hop's rows, its statements in one VM command (a shell loop over the databases where a query reaches only its own) | statements [x] -> rows
 zerobus_debezium.source.Run.catalog: SQL Server's catalog in three hops on the host, its columns into catalog.tsv | sources [x] -> {(database, schema): tables}
 zerobus_debezium.remote_schema.keys: each table's primary key columns | {table: columns} -> {table: key}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -

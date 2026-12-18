@@ -112,6 +112,75 @@ def mssql_catalog(scope: dict) -> str:
     return "\nUNION ALL\n".join(MSSQL_CATALOG_DB.format(db=d, schemas=_names(ss)) for d, ss in scope.items())
 
 
+# PostgreSQL's and YugabyteDB's catalog, in one database (a query can't reach another): pg_catalog, its columns as
+# information_schema.columns gives them (its data_type and numeric precision from the same expressions and functions)
+PG_DATABASES = "SELECT datname FROM pg_database WHERE datallowconn AND datname IN ({databases}) ORDER BY 1"
+PG_SCHEMAS = ("SELECT current_database() AS table_catalog, n.nspname AS table_schema, count(*) AS tables "
+              "FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid AND c.relkind IN ('r', 'p') "
+              "WHERE n.nspname IN ({schemas}) GROUP BY n.nspname")
+PG_CATALOG = (
+    "SELECT current_database()::text AS table_catalog, n.nspname::text AS table_schema, c.relname::text AS table_name, "
+    "a.attnum::int AS ordinal_position, a.attname::text AS column_name, "
+    "(CASE WHEN t.typtype = 'd' THEN CASE WHEN bt.typelem <> 0 AND bt.typlen = -1 THEN 'ARRAY' "
+    "WHEN nbt.nspname = 'pg_catalog' THEN format_type(t.typbasetype, NULL) ELSE 'USER-DEFINED' END "
+    "ELSE CASE WHEN t.typelem <> 0 AND t.typlen = -1 THEN 'ARRAY' WHEN nt.nspname = 'pg_catalog' "
+    "THEN format_type(a.atttypid, NULL) ELSE 'USER-DEFINED' END END)::text AS data_type, "
+    "information_schema._pg_numeric_precision(information_schema._pg_truetypid(a.*, t.*), "
+    "information_schema._pg_truetypmod(a.*, t.*))::int AS numeric_precision, "
+    "information_schema._pg_numeric_scale(information_schema._pg_truetypid(a.*, t.*), "
+    "information_schema._pg_truetypmod(a.*, t.*))::int AS numeric_scale, "
+    "CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary "
+    "AND a.attnum = ANY (i.indkey)) THEN 1 ELSE 0 END AS in_pk, "
+    "(CASE WHEN a.attgenerated = '' THEN pg_get_expr(ad.adbin, ad.adrelid) END)::text AS column_default, "
+    "NULL::int AS datetime_precision "
+    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
+    "JOIN pg_type t ON t.oid = a.atttypid JOIN pg_namespace nt ON nt.oid = t.typnamespace "
+    "LEFT JOIN pg_type bt ON t.typtype = 'd' AND bt.oid = t.typbasetype "
+    "LEFT JOIN pg_namespace nbt ON nbt.oid = bt.typnamespace "
+    "LEFT JOIN pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum "
+    "WHERE c.relkind IN ('r', 'v', 'f', 'p') AND n.nspname IN ({schemas}) AND c.relname <> 'audit'")
+# CockroachDB's, every database in one statement (a query reaches the others by name): its information_schema
+# (CockroachDB builds it from its descriptors), its hidden rowid left out
+CRDB_SCHEMAS_DB = ("SELECT '{db}' AS table_catalog, table_schema, count(*) AS tables FROM {db}.information_schema.tables "
+                   "WHERE table_type = 'BASE TABLE' AND table_schema IN ({schemas}) GROUP BY table_schema")
+CRDB_CATALOG_DB = (
+    "SELECT '{db}' AS table_catalog, c.table_schema, c.table_name, c.ordinal_position, c.column_name, c.data_type, "
+    "c.numeric_precision, c.numeric_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, "
+    "c.column_default, NULL::INT AS datetime_precision "
+    "FROM {db}.information_schema.columns c "
+    "LEFT JOIN {db}.information_schema.table_constraints tc ON tc.table_schema = c.table_schema "
+    "AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY' "
+    "LEFT JOIN {db}.information_schema.key_column_usage k ON k.constraint_schema = tc.constraint_schema "
+    "AND k.table_name = tc.table_name AND k.constraint_name = tc.constraint_name AND k.column_name = c.column_name "
+    "WHERE c.table_schema IN ({schemas}) AND c.table_name <> 'audit' AND c.is_hidden = 'NO'")
+CATALOG_ENGINES = ("sqlserver", "cockroachdb", "postgres", "yugabytedb")
+PER_DATABASE = ("postgres", "yugabytedb")   # a query reaches only its own database: hops 2 and 3 a database
+
+
+def _lits(xs) -> str:
+    return ", ".join("'" + x.replace("'", "''") + "'" for x in xs)
+
+
+def hops(engine: str, scope: dict) -> list[list[tuple[str, str]]]:
+    """The catalog's three hops for scope ({database: [schemas]}): each a list of (database to run in, statement),
+    a statement a CATALOG_BATCH of databases (SQL Server, CockroachDB: three-part names) or a database (PostgreSQL,
+    YugabyteDB: a query reaches only its own), each limited to its scope: the databases, their schemas with tables,
+    those schemas' columns (CATALOG_COLUMNS)."""
+    if engine not in CATALOG_ENGINES:
+        raise ValueError(f"no catalog hops for {engine}")
+    if engine == "sqlserver":
+        return [[(next(iter(b)), f(b)) for b in batches(scope)] for f in (mssql_databases, mssql_schemas, mssql_catalog)]
+    first = [(next(iter(b)), PG_DATABASES.format(databases=_lits(b))) for b in batches(scope)]
+    if engine in PER_DATABASE:   # one statement for every database (every schema of the scope: a database holds only
+        # its own), so one shell loop runs it in each; the rows are kept to the scope's (database, schema) after
+        every = _lits(sorted({x for ss in scope.values() for x in ss}))
+        return [first, [(d, PG_SCHEMAS.format(schemas=every)) for d in scope],
+                [(d, PG_CATALOG.format(schemas=every)) for d in scope]]
+    return [first] + [[(next(iter(b)), "\nUNION ALL\n".join(f.format(db=d, schemas=_lits(ss)) for d, ss in b.items()))
+                       for b in batches(scope)] for f in (CRDB_SCHEMAS_DB, CRDB_CATALOG_DB)]
+
+
 # the catalog through the UC connection, in one remote_query: each column's database, schema, table, ordinal, name,
 # Databricks type, 1 in the key, a literal default and its digits of fraction
 FETCH_CATALOG = ("SELECT table_catalog, table_schema, table_name, ordinal_position, column_name,\n       " + TYPE_CASE

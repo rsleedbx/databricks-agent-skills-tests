@@ -152,20 +152,26 @@ class HostModes(unittest.TestCase):
             self.assertIn(f"WHEN '{k}' THEN '{t}'", vm.FETCH)
 
     def test_schema_rows_read_on_the_host(self):
+        """SCHEMA_VIA=volume: each source's rows from the catalog.tsv the setup wrote on the host (every source's, in
+        three hops), read once a run, not a query a source."""
         from types import SimpleNamespace
         from zerobus_debezium import host_reads
         seen = []
-        out = ("table_name\tordinal_position\tcolumn_name\tdata_type\tnumeric_precision\tnumeric_scale\tin_pk\t"
-               "column_default\norders\t1\tid\tbigint\tNULL\tNULL\t1\tunique_rowid()\n"
-               "orders\t2\tamount\tnumeric\t12\t2\t0\t0:::DECIMAL\n")
-        v = SimpleNamespace(s=parse("--engine", "cockroachdb"),
-                            src=lambda q, srcq=False: seen.append((q, srcq)) or out)
-        rows = host_reads.schema_rows(v, SimpleNamespace(schema="public"))
+        out = ("table_catalog\ttable_schema\ttable_name\tordinal_position\tcolumn_name\tdata_type\tnumeric_precision\t"
+               "numeric_scale\tin_pk\tcolumn_default\tdatetime_precision\n"
+               "shop1\tpublic\torders\t2\tamount\tnumeric\t12\t2\t0\t0:::DECIMAL\tNULL\n"
+               "shop1\tpublic\torders\t1\tid\tbigint\tNULL\tNULL\t1\tunique_rowid()\tNULL\n"
+               "shop2\tpublic\torders\t1\tid\tbigint\tNULL\tNULL\t1\t\tNULL\n")
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb"), rd="/tmp/dbz-x", catalog_rows=None,
+                            go=lambda q: seen.append(q) or out)
+        rows = host_reads.schema_rows(v, SimpleNamespace(database="shop1", schema="public"))
         self.assertEqual(rows, [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "amount", "DECIMAL(12,2)", 0, "0")])
-        self.assertTrue(seen[0][1])
-        self.assertIn("c.is_hidden = 'NO'", seen[0][0])
+        self.assertEqual(host_reads.schema_rows(v, SimpleNamespace(database="shop2", schema="public")),
+                         [("orders", 1, "id", "BIGINT", 1, "")])
+        self.assertEqual(seen, ["cat /tmp/dbz-x/catalog.tsv 2>/dev/null || true"])   # once for both sources
         with self.assertRaises(RuntimeError):
-            host_reads.schema_rows(SimpleNamespace(s=parse("--engine", "postgres")), None)
+            host_reads.schema_rows(SimpleNamespace(s=parse("--engine", "postgres"), rd="/tmp/y", catalog_rows=None,
+                                                   go=lambda q: ""), SimpleNamespace(database="a", schema="a"))
 
     def test_postgres_qbc_runs_after_round_one_and_its_pipelines_go(self):
         q = parse("--engine", "postgres", "--silver", "merge", "--snap", "qbc")
