@@ -150,14 +150,17 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
     return done
 
 
-def statements(session, tables: dict, schema: str, to, first: bool = False, rebuild=(), kept: dict | None = None) -> dict:
+def statements(session, tables: dict, schema: str, to, first: bool = False, rebuild=(), kept: dict | None = None,
+               quiet=()) -> dict:
     """run()'s statements, {target name: SQL}, not run (kept: silver.positions() read already): silver.run runs them
-    with the round's others."""
+    with the round's others. quiet: the history tables (<table>__history) silver.idle() found with no event past
+    their kept position: no MERGE, their positions kept where they were (a build or rebuild still runs)."""
     from . import silver
     kept = kept if kept is not None else silver.positions(session, schema)
     stmts = {}
     built = {n for n in tables if first or kept.get(n + SUFFIX, (None, None))[1] is None or n in rebuild}
     tables = {**tables, **silver.aligned(session, {n: tables[n] for n in built})}
+    tables = {n: t for n, t in tables.items() if n in built or n + SUFFIX not in quiet}
     for n, t in tables.items():
         target = silver._target(schema, n + SUFFIX)
         after = silver._after(kept, n + SUFFIX, to)   # a group's: its member positions
