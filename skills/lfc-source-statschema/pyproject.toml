@@ -19,3 +19,4 @@ packages = ["statschema", "statschema.core", "statschema.query", "statschema.too
 
 [tool.setuptools.package-data]
 "statschema._schemas" = ["*.yaml"]
+"statschema.tools" = ["fkr/*.tsv", "fkr/LICENSE-faker.txt"]   # the symbol tables' values, a file a locale (fkr.py)

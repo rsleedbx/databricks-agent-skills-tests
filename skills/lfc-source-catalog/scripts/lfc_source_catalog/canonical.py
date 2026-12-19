@@ -12,6 +12,20 @@ except ImportError:
     from statschema.tools.canon import canon  # noqa: E402
 
 
+MYSQL_HISTOGRAM_TEXT = 42   # characters of a string MySQL keeps in a histogram bucket (longer values are cut there)
+
+
+def cut(value, col: dict, src: str):
+    """A most common value as collected, or None (not known) when it's text MySQL's histogram cut short: a value of
+    MYSQL_HISTOGRAM_TEXT characters in a column that holds longer ones is only a prefix of the value (MySQL 8.4 cuts by
+    characters, not bytes: 60 two-byte characters keep 42). A whole value of exactly that length is taken as cut too:
+    it goes with the column's other values, which shape.py makes from the values it knows."""
+    if (src == "mysql" and isinstance(value, str) and len(value) == MYSQL_HISTOGRAM_TEXT
+            and (col.get("length") or MYSQL_HISTOGRAM_TEXT + 1) > MYSQL_HISTOGRAM_TEXT):
+        return None
+    return value
+
+
 def convert(raw: dict) -> tuple:
     """(schema, stats): the two canonical documents, as dicts, from a raw collector document."""
     src = raw["source_dialect"]
@@ -32,7 +46,8 @@ def convert(raw: dict) -> tuple:
             for k in ("avg_width_bytes", "min_value", "max_value", "correlation", "histogram_bounds"):
                 if c.get(k) is not None: s[k] = c[k]
             if c.get("most_common_values"):
-                s["most_common_values"] = [{"value": m.get("value"), "frequency": round(m["frequency"] / max(1 - nf, 1e-9), 6)}
+                s["most_common_values"] = [{"value": cut(m.get("value"), col, src),
+                                            "frequency": round(m["frequency"] / max(1 - nf, 1e-9), 6)}
                                            for m in c["most_common_values"]]
             cstats.append(s)
         tbl = {"name": t["name"], "row_count": rows, "columns": cols}

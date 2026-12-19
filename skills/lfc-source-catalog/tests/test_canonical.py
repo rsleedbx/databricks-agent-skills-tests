@@ -13,7 +13,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from lfc_source_catalog.canonical import convert  # noqa: E402
+from lfc_source_catalog.canonical import convert, cut  # noqa: E402
 
 
 class Convert(unittest.TestCase):
@@ -22,6 +22,14 @@ class Convert(unittest.TestCase):
         schema, stats = convert(json.load(open(os.path.join(d, "raw.json"))))
         self.assertEqual(schema, yaml.safe_load(open(os.path.join(d, "schema.yaml"))))
         self.assertEqual(stats, yaml.safe_load(open(os.path.join(d, "stats.yaml"))))
+
+    def test_text_a_mysql_histogram_cut_short_is_not_known(self):
+        v42 = "a:7:{s:9:" + "x" * 33
+        self.assertIsNone(cut(v42, {"type": "string"}, "mysql"))                       # longtext: a prefix
+        self.assertIsNone(cut(v42, {"type": "string", "length": 191}, "mysql"))
+        self.assertEqual(cut(v42, {"type": "string", "length": 42}, "mysql"), v42)     # the column holds no more
+        self.assertEqual(cut(v42, {"type": "string"}, "postgres"), v42)
+        self.assertEqual(cut("Ann", {"type": "string"}, "mysql"), "Ann")
 
 
 if __name__ == "__main__":

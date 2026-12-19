@@ -22,14 +22,29 @@
 #   Foreign keys without a rule: the parent's key formula at a parent row drawn uniformly, or zipf if fk_distribution says so.
 #   Keys: a key from rules gets lfc:n from the rules (sequential, cyclic, block, block_cyclic form a mixed radix); a
 #   composite key without rules is numbered from its first two columns; a table without a key numbers its first integer column.
-import argparse, datetime, decimal, json, math, re, sys, zlib
+import argparse, datetime, decimal, json, math, os, re, sys, unicodedata, zlib
 import yaml
 
 ap = argparse.ArgumentParser()
 ap.add_argument("schema"); ap.add_argument("--stats"); ap.add_argument("--sf", type=float, default=1.0)
 ap.add_argument("--scale", type=float, default=1.0); ap.add_argument("--keep-small", type=int, default=1000)
 ap.add_argument("--expected", default="expected.json")
+ap.add_argument("--symbols", help="the symbol tables' schema (fkr.py: fkr__seed; '.' the run's own): text columns whose "
+                "names say first name, city, e-mail, ... take the rest of their values from them")
+ap.add_argument("--text-compare", choices=("ci", "pad", "exact"), default="ci", help="how the target counts distinct "
+                "text: ci, case, accents and trailing spaces ignored (MySQL's utf8mb4_unicode_ci, SQL Server's _CI_AI; "
+                "Mautic's); pad, trailing spaces only (MySQL utf8mb4_bin, SQL Server _BIN and _CS); exact, as written "
+                "(Postgres, Databricks, Oracle)")
+ap.add_argument("--symbols-locale", help="with --symbols, the set loaded there (fkr.py sql <locale>; its table "
+                "fkr__locale says which): the expected distinct values count its values")
 a = ap.parse_args()
+if a.symbols is not None:                    # fkr.py beside this file (run as a script, not always as the package)
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("fkr", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fkr.py"))
+    fkr = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fkr)
+    SYM = "" if a.symbols == "." else a.symbols
+    if not a.symbols_locale: ap.error("--symbols needs --symbols-locale (the set loaded: SELECT v FROM fkr__locale)")
+    fkr.read(a.symbols_locale)                # stops here, naming the sets there are, when there's no such set
 S = yaml.safe_load(open(a.schema))
 ST = yaml.safe_load(open(a.stats)) if a.stats else {"tables": []}
 T = {t["name"]: t for t in S["tables"]}
@@ -120,7 +135,28 @@ def icodec(c):                              # a composite key's integer column w
     if lo == 1 and st == 1: return "v", name, (lambda i: i), hi
     back = f"{name} - {lo - 1}" if st == 1 else f"({name} - {lo}) DIV {st} + 1"
     return "v", back, (lambda i, lo=lo, st=st: f"({lo} + (({i}) - 1) * {st})"), (hi - lo) // st + 1
-def lit(s): return "'" + str(s).replace("'", "''") + "'"
+def lit(s):                                 # a text literal, MySQL syntax (a backslash escapes); braces as CONVERT(CHAR(123)
+    q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "''") + "'"   # USING utf8mb4): a tag's {...} ends at the first };
+    parts = [x for x in re.split(r"([{}])", str(s)) if x]                # CHAR(n) alone is binary (no JSON column takes it), CHAR(n USING) compares as _bin
+    if not any(x in "{}" for x in parts): return q(str(s))
+    return "CONCAT(" + ", ".join(f"CONVERT(CHAR({ord(x)}) USING utf8mb4)" if x in ("{", "}") else q(x) for x in parts) + ")"
+# structured text, taken only whole: JSON that parses, PHP's serialize() (a:2:{...}, O:8:"...":1:{...}, s:5:"...";,
+# i:1;, d:0.5;, b:0;, N;)
+SERIAL = re.compile(r'(?:a:\d+:\{.*\}|[OC]:\d+:".*\}|s:\d+:".*";|b:[01];|i:-?\d+;|d:-?[\d.eE+-]+;|N;)', re.DOTALL)
+COUNT_UPTO = 1_000_000                       # a column's rest counted value by value up to this many (the expected counts)
+# letters utf8mb4_unicode_ci counts as others that NFKD leaves alone: only œ = oe (MySQL 8.4: ø, æ, đ, ł, ı, þ are
+# letters of their own)
+UCA = str.maketrans({"œ": "oe", "Œ": "oe"})
+def same(x):                                 # a value as the target compares it (--text-compare): ci folds case, accents,
+    if a.text_compare == "exact": return x   # œ, characters it ignores (zero-width) and trailing spaces; pad only the spaces
+    if a.text_compare == "pad": return x.rstrip(" ")
+    x = unicodedata.normalize("NFKD", x.translate(UCA))
+    return "".join(ch for ch in x if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf").casefold().rstrip(" ")
+def whole(x):
+    if x.lstrip()[:1] in ("[", "{"):
+        try: json.loads(x); return True
+        except ValueError: return False
+    return bool(SERIAL.fullmatch(x))
 def perm(tn, col, salt, rows): return f"(x.n - 1) * {K(tn, col, salt)} % {rows}"
 def draw(tn, col, salt, m): return f"(x.n - 1) * {K(tn, col, salt)} % {m}"         # 0 .. m-1, each equally often
 def unit(tn, col, salt, rows): return f"(({perm(tn, col, salt, rows)}) + 0.5) / {rows}"   # 0 < u < 1, one per row
@@ -432,6 +468,90 @@ for tn in order:
                 tot, cum = sum(p[1] for p in pts), 0.0
                 med = next(x for u, w, x in pts if (cum := cum + w) >= tot / 2)
                 ex.update(median=med, low=hb[0], high=hb[-1])        # the source's values, as the copy's statistics show them
+        txt = [m.get("value") for m in mcv]
+        if k == "str" and not par and any(isinstance(x, str) for x in txt) and all(x is None or isinstance(x, str) for x in txt):
+            # the source's own text values (stats.yaml holds them): each common value as itself, by its frequency, and
+            # the rest a common value with a number in it; structured text (JSON, serialized PHP) only whole values; a
+            # value the collector couldn't read whole (None: MySQL's histogram cut it) goes with the rest
+            mc = [m for m in mcv if isinstance(m.get("value"), str)][:100]
+            if str(c.get("native_type", "")).lower() == "json" or any(whole(m["value"]) for m in mc) or len(mc) >= d:
+                if len(mc) < d: log(f"{tn}.{name}: {d} distinct values, the {len(mc)} whole ones kept (structured text)")
+                tot = sum(m["frequency"] for m in mc); mc = [dict(m, frequency=m["frequency"] / tot) for m in mc]
+                d = len(mc)
+            elif sum(m["frequency"] for m in mc) > 0.999:   # every value the source has, and the copy has more: each
+                mc = [dict(m, frequency=m["frequency"] * len(mc) / d) for m in mc]   # keeps its share of the values
+            # one permutation r of the rows: the nulls first, then each common value's rows, then the rest's, so the
+            # copy has the distinct values it should (independent draws would put some of the numbers on null rows)
+            r, z = perm(tn, name, "m", rows), (round(p * rows) if p > 0 else 0)
+            nn, cum, whens, ends = rows - z, 0.0, ([f"WHEN {perm(tn, name, 'm', rows)} < {z} THEN NULL"] if z else []), []
+            for m in mc:
+                cum += m["frequency"]
+                ends.append(min(z + round(cum * nn), rows))
+                whens.append(f"WHEN {r} < {ends[-1]} THEN {lit(m['value'])}")
+            used = z + min(round(cum * nn), nn)
+            got = [n_ for n_ in (b_ - a_ for a_, b_ in zip([z] + ends, ends))]   # each common value's rows
+            have = {same(m["value"]) for m, n_ in zip(mc, got) if n_}   # as the target compares them
+            L, more = c.get("length"), (min(d - len(mc), rows - used) if rows > used else 0)   # distinct j: 0 .. more-1
+            sym = fkr.symbol_of(name) if a.symbols is not None and more > 0 else None
+            if sym and L and fkr.longest(a.symbols_locale, sym, more) > L:
+                log(f"{tn}.{name}: {L} characters hold no {sym} value whole; a common value with a number instead"); sym = None
+            made = None                               # j -> the value it makes (Python, as the SQL does), to count
+            if sym:                                   # the rest from the symbol tables: the j-th value of the symbol
+                cap = fkr.cap(a.symbols_locale, sym)
+                if cap and more > cap:
+                    log(f"{tn}.{name}: {d} distinct values; {len(mc)} as collected and {cap} from {fkr.PREFIX}{sym}")
+                    more = cap
+                jx = f"(({r} - {used}) * {more} DIV {rows - used})"
+                rest = fkr.text(SYM, sym, jx)[0]
+                made = lambda j_, sym=sym: fkr.made_one(a.symbols_locale, sym, j_)
+                n_, vals = fkr.made(a.symbols_locale, sym, more)
+                d = len(have | {same(x) for x in vals}) if vals is not None else len(have) + n_   # the bound, when too many
+            elif more > 0:
+                jx = f"(({r} - {used}) * {more} DIV {rows - used})"
+                # the number goes before an e-mail's @ (the domain stays valid), else after a hyphen; on a short
+                # column the head is cut, never the number or the domain
+                cut2 = [m["value"].rpartition("@") for m in mc]
+                tail = [f"@{b}" if at else "" for a_, at, b in cut2]
+                head = [f"{a_}" if at else f"{b}-" for a_, at, b in cut2]
+                dig = len(str(more - 1))
+                if L: head = [h[:max(0, L - dig - len(t))] for h, t in zip(head, tail)]
+                ix = f"({jx} % {len(mc)})"
+                rest = f"CONCAT({pick(head, ix)}, {jx}, {pick(tail, ix)})"
+                if L and any(dig + len(t) > L for t in tail): rest = f"LEFT({rest}, {L})"   # the domain alone is too long
+                made = lambda j_, head=head, tail=tail, L=L: (head[j_ % len(head)] + str(j_) + tail[j_ % len(tail)])[:L or None]
+                d = len(have) + more                  # the bound, when too many to count
+            else:
+                rest = lit(mc[-1]["value"])
+            # what the formula makes, counted: each common value's rows, and the rest's rows by the value each j
+            # makes (the j-th takes ceil((j+1)R/more) - ceil(jR/more) of its R rows); one value made twice, or a
+            # common value made again ('a5@x.com' from 'a@x.com' at j = 5), counts once; values compared as a case-
+            # and accent-insensitive collation does (same())
+            R_, cnt = rows - used, {}
+            up = lambda j_, R_=R_, more=more: -(-j_ * R_ // more)
+            for m, n_ in zip(mc, got):
+                if n_: cnt[same(m["value"])] = cnt.get(same(m["value"]), 0) + n_
+            if R_ > 0 and not more: cnt[same(mc[-1]["value"])] = cnt.get(same(mc[-1]["value"]), 0) + R_
+            if R_ > 0 and more and sym == "email":  # each e-mail carries its j: distinct, unless a collected one is made again
+                mine = []                             # collected e-mails the rest makes again, by their j
+                for k_ in cnt:
+                    jm = re.search(r"(\d+)@[^@]*$", k_)
+                    if jm and int(jm.group(1)) < more and same(made(int(jm.group(1)))) == k_: mine.append((k_, int(jm.group(1))))
+                for k_, j_ in mine: cnt[k_] += up(j_ + 1) - up(j_)
+                d = len(cnt) + more - len(mine)
+                share = max(list(cnt.values()) + [-(-R_ // more)])
+            elif R_ > 0 and more and more <= COUNT_UPTO:
+                for j_ in range(more):
+                    v_ = same(made(j_)); cnt[v_] = cnt.get(v_, 0) + up(j_ + 1) - up(j_)
+            elif R_ > 0 and more:
+                log(f"{tn}.{name}: {more} values in the rest, more than {COUNT_UPTO} to count: the expected are bounds")
+            if not (R_ > 0 and more and sym == "email"):
+                if not (R_ > 0 and more > COUNT_UPTO): d = len(cnt)       # counted: no rest, or the rest value by value
+                share = max(list(cnt.values()) + ([-(-R_ // more)] if R_ > 0 and more > COUNT_UPTO else []), default=0)
+            ex["n_distinct"] = d
+            ex["top_frequency"] = round(share / rows, 4) if rows else 0
+            val = f"CASE {' '.join(whens)} ELSE {rest} END"
+            e[name] = val
+            continue
         pkey = keyf.get(fkcol[name][0]["parent_table"], {}).get(fkcol[name][1]) if par else None
         if pkey and pkey[0] == "e": continue     # a text-coded parent key: set above from the parent's codec
         def place(i, nvals):                                   # value index 0 .. nvals-1 -> the integer for the cast

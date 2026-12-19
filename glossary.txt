@@ -21,6 +21,7 @@ schema document: statschema's schema.yaml: tables, columns with canonical types,
 stats document: statschema's stats.yaml: per column null_fraction, n_distinct, widths, ...
 native type: a column's type as its engine spells it (varchar(20), numeric(15,2))
 canonical type: statschema's name for a type: integer, long, decimal, string, timestamp, ...
+symbol table: one kind of value (first names, cities, streets, companies) as table fkr__<kind>, ids 1 .. its size, loaded from one locale's set; a generated text column takes the row at 1 + its number mod the size (statschema's fkr.py)
 activity: per table the inserts, updates and deletes the source counted (not its load)
 note: a short text saying what a reading couldn't do (no counters, no statistics) (generic)
 sql text: the text of one statement, ready to run (generic)
