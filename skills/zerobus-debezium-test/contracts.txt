@@ -21,6 +21,7 @@ zerobus_debezium.source_master.refused: why settings can't take a source master 
 zerobus_debezium.source_master.clone_in: the shell that clones a source master's data, passwords and certificates for a run | source master, run [x] -> -
 zerobus_debezium.source_master.save_data: the shell that clones a stopped build's data, passwords and certificates into its source master | run, source master [x] -> -
 zerobus_debezium.source_master.stop_capture: the T-SQL that stops each database's CDC capture job before a build's nodes shut down | databases -> -
+zerobus_debezium.engines.mssql_capture_job: the T-SQL that sets a database's CDC capture job (maxtrans, maxscans, pollinginterval), restarts it once Agent says it stopped, and reads its settings back | database, setting -> -
 zerobus_debezium.source_master.fill_code: one hash of lfc-source-datagen's fill scripts, part of a source master's key | fill scripts [x] -> hash
 zerobus_debezium.source_master.differs: the key fields a source master's master.json has otherwise than the run's | key, master.json -> differences
 zerobus_debezium.source_master.paths: a source master's folder and the run's clone folder on JuiceFS | source master name, source -> folders
@@ -161,3 +162,10 @@ zerobus_debezium.slopes.markers: a run's claim markers and when each came, its s
 zerobus_debezium.slopes.phases: a run's phases, each the time between two of its claim markers | run output -> phases
 zerobus_debezium.slopes.fit: a phase's slope in seconds per added source, each step's slope and its class over runs | points -> slope
 zerobus_debezium.slopes.main: each phase's slope and class over runs' outputs, and a JSON line a phase a run | run outputs [x] -> slopes
+zerobus_debezium.calibrate.capture: SQL Server's CDC capture job calibrated on a source: each setting's idle latency and burst capture rates into scratch tables, the job put back | sql on the source [x], settings, bursts -> measures
+zerobus_debezium.calibrate.scratch: the T-SQL that makes the calibration's scratch tables with CDC on | tables -> -
+zerobus_debezium.calibrate.writes: a calibration burst's T-SQL and the change rows it makes | burst -> T-SQL, rows
+zerobus_debezium.calibrate.timed: the T-SQL that runs a burst and waits until its change rows are captured, timed in SQL Server | T-SQL, rows -> -
+zerobus_debezium.calibrate.job_text: a capture job's settings from its read-back row | read-back -> setting
+zerobus_debezium.calibrate.parse_settings: --setting values as (name, setting) | values -> settings
+zerobus_debezium.calibrate.main: the capture calibration from the command line | arguments -> measures

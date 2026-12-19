@@ -455,6 +455,8 @@ def make_source(v: Vm) -> None:
     except source.Failed as x:
         raise Stop(str(x)) from None
     v.dbs, v.tables, v.version = src.dbs, src.tables, src.version
+    for d, job in src.capture_job.items():   # what the rounds' capture runs on, read on the primary before round 1
+        v.observe("capture-job", f"{d}: {job}" + (f" (--capture-job {s.capture_job})" if s.capture_job else ""))
     if src.cloned:   # the master's read-backs: its data is the same as when they were read
         master_files(v, src)
     filled, nt = [], len(v.model_tables)

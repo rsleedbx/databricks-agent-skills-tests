@@ -134,6 +134,10 @@ class Settings:
     # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
     # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run
     source_master: str = ""
+    # SQL Server: each database's capture job on "maxtrans,maxscans,pollinginterval" (sys.sp_cdc_change_job; the job
+    # restarted on them) once set up, before round 1; "": as the source has it (defaults 500, 10, 5). Read back
+    # either way (capture-job)
+    capture_job: str = ""
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -259,6 +263,8 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
+    if s.capture_job and (s.engine != "sqlserver" or not re.fullmatch(r"\d+,\d+,\d+", s.capture_job)):
+        return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):
         return "SILVER_BY: source or group"
     if s.silver_by == "group" and (s.silver != "merge" or s.split or s.placement or s.observe):

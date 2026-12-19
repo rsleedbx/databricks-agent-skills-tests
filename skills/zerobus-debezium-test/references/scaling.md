@@ -27,12 +27,40 @@ well over the first's: above linear, or a fixed floor the small runs sat on; a t
 | Setup, a built source | sources and tables | each table's DDL, CDC enable (one table after another under SQL Server's capture lock), the fill, and the test's read-back of each table (its rows, key maxima and every row at T: the history check's truth, for test data only) | never; a cloned source |
 | Setup, a cloned source (`--source-master`) | nothing (nearly) | the nodes' data cloned on JuiceFS (metadata only), the containers started, T | always |
 | The catalog (each source's tables and columns) | the columns read, once | three hops, each limited to the one before's: the databases, their schemas with tables, those schemas' columns; a statement a batch of databases (SQL Server's sys catalog and CockroachDB, by name) or the client a database in one shell loop (PostgreSQL, YugabyteDB) | the statements' count doesn't grow with schemas |
-| Round 1's changes in the log | changes | the round's changes applied source after source; SQL Server's capture job, one a database (with `--one-database`, one for every source); Debezium's polling (a floor) | one database a source: a capture job each |
+| Round 1's changes in the log | changes, tables written | the round's changes applied source after source; SQL Server's capture job, one a database (with `--one-database`, one for every source): a plan compile a capture instance written once the plans outgrow the cache; Debezium's polling (a floor) | one database a source: a capture job each |
 | Schema through the connection | nothing | the catalog's third hop in one remote_query a batch of databases | always |
 | Snapshot | tables | a statement a table over the source (remote_query), a Delta count and a DESCRIBE each, a fixed number of sources at once | |
 | Silver, first build | tables and rows | one UNION ALL of every member's snapshot a table group | |
 | Silver, a steady round | changes | a MERGE a table group (its count fixed by the model, not the sources) | always (history MERGE execute stayed flat while its rows read grew) |
 | The checks | sources and tables | each table's silver against every source | |
+
+## Calibrate each layer before a scaling run
+
+A linear phase's slope is one layer's limit: the source's change capture, Debezium and Zerobus, or the warehouse's
+statements (snapshot, FlowThrough's silver). Measure each layer's maximum on its own first, record it with its
+configuration, then read each slope against it: a slope at a layer's measured maximum is that layer's; one well under
+every maximum is the pipeline's design.
+
+SQL Server's capture job, on a source a run set up (`--keep`: its primary), before any `--capture-job` choice:
+
+```bash
+python -m zerobus_debezium.calibrate --vm-ip <ip> --container <primary> --database <db> --jsonl capture.jsonl
+```
+
+Each setting (`--setting name:maxtrans,maxscans,pollinginterval`; default: the defaults, poll 0, and big scans) gets one
+row's latency at idle and the capture rate of 5,000 single-statement transactions over 1, 100 and 1,000 scratch
+tables, round robin, and in a round's shape (table after table). It makes the scratch schema `lfcburst` (CDC on 1,000
+tables) and drops it after; the job goes back on its setting. What it has shown:
+
+- `pollinginterval` sets idle latency (a few seconds at 5, under a second at 0), not throughput.
+- On a round's shape, the rate falls with the number of different tables written once their capture procedures'
+  plans (`cdc.sp_batchinsert_<object_id>`, one a capture instance, a few MB each) no longer stay in the plan cache:
+  each one written costs a compile on the job's one thread, whatever `maxtrans` or `maxscans` say. A database a source gives
+  each its own capture job, so those compiles run in parallel.
+
+`--capture-job maxtrans,maxscans,pollinginterval` sets every database's capture job (restarted on it) before round 1.
+Every SQL Server run reads the job back either way (`OBSERVED capture-job`). The job runs on the primary only, so the
+read goes through the source's client, not the UC connection, which reaches an availability group's secondary.
 
 ## Find what grows inside a phase
 

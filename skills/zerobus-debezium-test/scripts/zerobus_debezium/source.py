@@ -163,6 +163,8 @@ class Source:
     dbs: list = field(default_factory=list)
     tables: list = field(default_factory=list)   # the first database's, as the source names them
     version: str = ""
+    # SQL Server: each database's capture job as read back once set up (engines.CAPTURE_JOB_READ), {database: text}
+    capture_job: dict = field(default_factory=dict)
     # --source-master: its folders and key (source_master.paths, key); cloned: started from it (else built, and
     # the checks' read-backs and master.json still to save: vm.make_source)
     master: dict | None = None
@@ -802,6 +804,17 @@ def _at_t(r: Run, s: settings.Settings, src: Source) -> Source:
     """T and the version, once the source is set up (or cloned): --source-master's each database's position here,
     after its nodes started on their data (a clone's start, or the build's restart)."""
     e = s.engine
+    if e == "sqlserver":   # the capture job set (--capture-job) and read back: what round 1 is captured on
+        for d in dict.fromkeys(db.database for db in src.dbs):
+            rows = [x.split("\t") for x in r.sql(engines.mssql_capture_job(d, s.capture_job), d).splitlines()]
+            rows = [x for x in rows if len(x) >= 5 and x[0].strip().isdigit()]
+            if not rows:
+                raise Failed(f"{d}: no capture job in msdb.dbo.cdc_jobs")
+            mt, ms, cont, poll, run = rows[-1][:5]
+            if s.capture_job and run.strip() != "1":   # restarted on the setting, and Agent never said it runs
+                raise Failed(f"{d}: the capture job isn't running after --capture-job {s.capture_job}")
+            src.capture_job[d] = (f"maxtrans {mt}, maxscans {ms}, continuous {cont}, pollinginterval {poll}, "
+                                  f"{'running' if run.strip() == '1' else 'NOT running'}")
     if r.master:
         for db in src.dbs:
             r.position(db)

@@ -33,6 +33,8 @@ class VM:
         for pat, out in self.answers:
             if re.search(pat, text):
                 return out() if callable(out) else out
+        if "FROM msdb.dbo.cdc_jobs" in text:   # SQL Server's capture job, read back: the defaults, running
+            return "maxtrans\tmaxscans\tcontinuous\tpollinginterval\trunning\n500\t10\t1\t5\t1\n"
         if "ONLINE' AND name IN" in text:   # SQL Server's catalog, hop 1: every database asked for is there
             return "name\n" + "".join(n + "\n" for n in re.findall(r"N'([^']+)'", text.split("AND name IN", 1)[1]))
         if ".sys.schemas s JOIN" in text or ".sys.columns c" in text:   # hops 2 and 3: customers and orders a schema
@@ -162,6 +164,23 @@ class Start(unittest.TestCase):
         self.assertTrue(vm.has(r"localhost/lfc-datagen-mssql"))
         self.assertTrue(vm.has(r"sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'orders'"))
         self.assertEqual(src.dbs[0].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
+        self.assertFalse(vm.has(r"sp_cdc_change_job"))                           # no --capture-job: only read back
+        self.assertEqual(src.capture_job, {
+            "shop1": "maxtrans 500, maxscans 10, continuous 1, pollinginterval 5, running"})
+
+    def test_capture_job_set_restarted_and_read_back(self):
+        src, vm = run("sqlserver", "--capture-job", "5000,100,0",
+                      answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        sql = vm.calls[vm.index(r"sp_cdc_change_job")][1]
+        self.assertIn("@maxtrans = 5000, @maxscans = 100, @pollinginterval = 0", sql)
+        self.assertLess(sql.index("sp_cdc_stop_job"), sql.index("sp_cdc_start_job"))   # started once it's stopped
+        self.assertLess(sql.index("sp_cdc_start_job"), sql.index("FROM msdb.dbo.cdc_jobs WHERE"))
+        self.assertIn("shop1", src.capture_job)
+
+    def test_capture_job_setting_checked(self):
+        for bad in (["--engine", "postgres", "--capture-job", "500,10,5"], ["--capture-job", "500,10"]):
+            s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", *bad])
+            self.assertIn("CAPTURE_JOB", settings.check(s))
 
     def test_a_failed_step_names_it(self):
         def boom(cmd, input=None):
