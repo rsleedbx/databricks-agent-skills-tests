@@ -31,9 +31,10 @@ ap.add_argument("--scale", type=float, default=1.0); ap.add_argument("--keep-sma
 ap.add_argument("--expected", default="expected.json")
 ap.add_argument("--symbols", help="the symbol tables' schema (fkr.py: fkr__seed; '.' the run's own): text columns whose "
                 "names say first name, city, e-mail, ... take the rest of their values from them")
-ap.add_argument("--text-compare", choices=("ci", "exact"), default="ci", help="how the target counts distinct text: "
-                "ci, case and accents ignored (MySQL's utf8mb4_unicode_ci, SQL Server's _CI_AI; Mautic's), or exact "
-                "(Postgres, Databricks, Oracle, _bin and _cs collations)")
+ap.add_argument("--text-compare", choices=("ci", "pad", "exact"), default="ci", help="how the target counts distinct "
+                "text: ci, case, accents and trailing spaces ignored (MySQL's utf8mb4_unicode_ci, SQL Server's _CI_AI; "
+                "Mautic's); pad, trailing spaces only (MySQL utf8mb4_bin, SQL Server _BIN and _CS); exact, as written "
+                "(Postgres, Databricks, Oracle)")
 ap.add_argument("--symbols-locale", help="with --symbols, the set loaded there (fkr.py sql <locale>; its table "
                 "fkr__locale says which): the expected distinct values count its values")
 a = ap.parse_args()
@@ -143,11 +144,12 @@ def lit(s):                                 # a text literal, MySQL syntax (a ba
 # i:1;, d:0.5;, b:0;, N;)
 SERIAL = re.compile(r'(?:a:\d+:\{.*\}|[OC]:\d+:".*\}|s:\d+:".*";|b:[01];|i:-?\d+;|d:-?[\d.eE+-]+;|N;)', re.DOTALL)
 COUNT_UPTO = 1_000_000                       # a column's rest counted value by value up to this many (the expected counts)
-# letters a case- and accent-insensitive collation (UCA primary strength) counts as another, that NFKD leaves alone
-UCA = str.maketrans({"ø": "o", "Ø": "o", "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "đ": "d", "Đ": "d", "ł": "l",
-                     "Ł": "l", "ı": "i", "þ": "th", "Þ": "th"})
+# letters utf8mb4_unicode_ci counts as others that NFKD leaves alone: only œ = oe (MySQL 8.4: ø, æ, đ, ł, ı, þ are
+# letters of their own)
+UCA = str.maketrans({"œ": "oe", "Œ": "oe"})
 def same(x):                                 # a value as the target compares it (--text-compare): ci folds case, accents,
-    if a.text_compare == "exact": return x   # letters like ø/o, characters it ignores (zero-width) and trailing spaces
+    if a.text_compare == "exact": return x   # œ, characters it ignores (zero-width) and trailing spaces; pad only the spaces
+    if a.text_compare == "pad": return x.rstrip(" ")
     x = unicodedata.normalize("NFKD", x.translate(UCA))
     return "".join(ch for ch in x if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf").casefold().rstrip(" ")
 def whole(x):

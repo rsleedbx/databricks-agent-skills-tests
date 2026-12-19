@@ -159,11 +159,15 @@ class Tools(unittest.TestCase):
         cs = [({"name": "almost", "type": "string", "length": 9},
                {"name": "almost", "null_fraction": 0.96, "n_distinct": 1, "most_common_values": [{"value": "x", "frequency": 1}]}),
               mk("ci", 20, [{"value": "Müller", "frequency": 0.5}, {"value": "muller ", "frequency": 0.5}], nd=2),
-              mk("uca", 20, [{"value": "Søren", "frequency": 0.5}, {"value": "so\u200bren", "frequency": 0.5}], nd=2)]
+              mk("uca", 20, [{"value": "Cœur", "frequency": 0.5}, {"value": "coe\u200bur", "frequency": 0.5}], nd=2),
+              mk("own", 20, [{"value": "Søren", "frequency": 0.5}, {"value": "soren", "frequency": 0.5}], nd=2)]
         schema["tables"][0]["columns"] = schema["tables"][0]["columns"][:1] + [c for c, _ in cs]
         stats["tables"][0]["columns"] = [s for _, s in cs]
         ex = {c["name"]: c for c in shape(schema, stats=stats, scale=1, keep_small=0)[1]["tables"][0]["columns"]}
-        self.assertEqual((ex["ci"]["n_distinct"], ex["ci"]["top_frequency"], ex["uca"]["n_distinct"]), (1, 1.0, 1))
+        self.assertEqual((ex["ci"]["n_distinct"], ex["ci"]["top_frequency"], ex["uca"]["n_distinct"], ex["own"]["n_distinct"]),
+                         (1, 1.0, 1, 2))                               # ø is a letter of its own (MySQL 8.4)
+        ex = {c["name"]: c for c in shape(schema, stats=stats, scale=1, keep_small=0, text_compare="pad")[1]["tables"][0]["columns"]}
+        self.assertEqual(ex["ci"]["n_distinct"], 2)                     # pad: 'Müller' and 'muller' differ
         ex = {c["name"]: c for c in shape(schema, stats=stats, scale=1, keep_small=0, text_compare="exact")[1]["tables"][0]["columns"]}
         self.assertEqual((ex["ci"]["n_distinct"], ex["uca"]["n_distinct"]), (2, 2))   # exact: as written
         self.assertEqual(ex["almost"]["top_frequency"], 0)                             # 10 rows, all of them null
