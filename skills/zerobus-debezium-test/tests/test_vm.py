@@ -1453,6 +1453,41 @@ class Observe(unittest.TestCase):
         self.assertEqual((seen, claims), (["silver-events-1", "gold-1"], []))
 
 
+class Park(unittest.TestCase):
+    def test_a_kept_run_stops_its_producers_and_capture_jobs_and_says_so(self):
+        from types import SimpleNamespace
+        ran, sql = [], []
+        r = SimpleNamespace(sql=lambda text, db="", *a: sql.append((text, db)) or "")
+        dbs = [SimpleNamespace(database="tpce", schema=f"tpce{i}") for i in (1, 2)]
+        v = SimpleNamespace(s=parse("--engine", "sqlserver"), producers=["dbz-1", "dbz-2"], dbs=dbs, r=r, P="podman",
+                            go=lambda cmd: ran.append(cmd) or "")
+        said = vm.park(v)
+        self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
+        self.assertEqual(len(sql), 1)                                   # one database (one_database): one stop
+        self.assertIn("USE [tpce];\nBEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY", sql[0][0])
+        self.assertEqual(len(said), 2)
+        self.assertIn("podman start dbz-1 dbz-2 resumes them", said[0])
+
+    def test_a_failed_stop_is_said_and_the_rest_goes_on(self):
+        from types import SimpleNamespace
+        def boom(cmd):
+            raise RuntimeError("no such container")
+        sql = []
+        v = SimpleNamespace(s=parse("--engine", "sqlserver"), producers=["dbz-1"], P="podman", go=boom,
+                            dbs=[SimpleNamespace(database="d", schema="s")],
+                            r=SimpleNamespace(sql=lambda text, db="", *a: sql.append(text) or ""))
+        said = vm.park(v)
+        self.assertTrue(said[0].startswith("producers not stopped: no such container"))
+        self.assertEqual(len(sql), 1)
+        self.assertEqual(vm.park(SimpleNamespace(s=parse("--engine", "postgres"), producers=[], dbs=dbs_pg(),
+                                                 r=None, P="podman", go=boom)), [])   # nothing to park
+
+
+def dbs_pg():
+    from types import SimpleNamespace
+    return [SimpleNamespace(database="shop1", schema="public")]
+
+
 if __name__ == "__main__":
     unittest.main()
 

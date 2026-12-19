@@ -2502,12 +2502,38 @@ def free_port(v: Vm) -> None:
         v.r.s = v.s
 
 
+def park(v: Vm) -> list[str]:
+    """--keep: what's left stays, idle on the VM: the producers stopped (podman start resumes them from their offsets)
+    and, on SQL Server, each database's capture job stopped (on pollinginterval 0 it scans without end, so a kept run
+    holds the disk and CPU the next run on the VM needs). What was parked, said; a step that fails is said, the rest
+    goes on."""
+    said = []
+    if v.producers:
+        prod = " ".join(v.producers)
+        try:
+            v.go(f"{v.P} stop --ignore {prod} >/dev/null")
+            said.append(f"producers stopped ({v.P} start {prod} resumes them)")
+        except (RuntimeError, OSError) as x:
+            said.append(f"producers not stopped: {str(x)[:160]}")
+    dbs = list(dict.fromkeys(db.database for db in v.dbs)) if v.s.engine == "sqlserver" else []
+    if dbs:
+        try:
+            v.r.sql(source_master.stop_capture(dbs, stopped_ok=True), dbs[0])
+            said.append(f"capture job stopped in {len(dbs)} database(s) (EXEC sys.sp_cdc_start_job @job_type = "
+                        "N'capture', or a restart of the source container, starts it)")
+        except (RuntimeError, OSError) as x:
+            said.append(f"capture job not stopped: {str(x)[:160]}")
+    return said
+
+
 @tracing.traced()
 def cleanup(v: Vm) -> None:
     if v.s.keep:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
         for x in v.links:
             v.log(x)
+        for x in park(v):
+            v.log(f"--keep: {x}")
         return
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"

@@ -168,10 +168,14 @@ def remove_run(p: dict) -> str:
     return f"sudo -n rm -rf -- {shlex.quote(p['run'])}"
 
 
-def stop_capture(databases: list[str]) -> str:
+def stop_capture(databases: list[str], stopped_ok: bool = False) -> str:
     """T-SQL stopping each database's CDC capture job (SQL Server Agent starts it again when it starts): its scan never
-    ends, so SHUTDOWN, which waits for running statements, would wait on it."""
-    return "".join(f"USE [{d}];\nEXEC sys.sp_cdc_stop_job @job_type = N'capture';\n" for d in databases)
+    ends, so SHUTDOWN, which waits for running statements, would wait on it. stopped_ok: a job that isn't running
+    (sp_cdc_stop_job refuses it) is no error."""
+    stop = "EXEC sys.sp_cdc_stop_job @job_type = N'capture';"
+    if stopped_ok:
+        stop = f"BEGIN TRY {stop} END TRY BEGIN CATCH END CATCH;"
+    return "".join(f"USE [{d}];\n{stop}\n" for d in databases)
 
 
 def stopped(containers: list[str], podman: str, seconds: int = 300) -> str:
