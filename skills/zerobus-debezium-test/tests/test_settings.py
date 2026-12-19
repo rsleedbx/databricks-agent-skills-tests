@@ -51,6 +51,15 @@ class Defaults(unittest.TestCase):
         self.assertEqual(parse().catalog, "c")
 
 
+class ChangesWait(unittest.TestCase):
+    def test_the_wait_grows_with_the_sources(self):
+        def w(*a):
+            return settings.changes_wait(settings.parse(["--vm-ip", "203.0.113.10", *a]))
+        self.assertEqual((w(), w("--nsrc", "10"), w("--nsrc", "100"), w("--nsrc", "200")), (180, 180, 600, 1200))
+        self.assertEqual(w("--nsrc", "100", "--wait-per-source", "0"), 180)     # the fixed wait alone
+        self.assertEqual(w("--nsrc", "2", "--wait", "900"), 900)
+
+
 class Refusals(unittest.TestCase):
     def test_dropped_modes_are_named(self):
         for flag, value in (("--bronze", "per-table"), ("--bronze", "fanout"),

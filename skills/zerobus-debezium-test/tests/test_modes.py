@@ -27,8 +27,12 @@ TABLES = [{"name": "customers", "columns": [{"name": "id", "type": "integer", "p
 
 class Steps(unittest.TestCase):
     def test_what_each_mode_runs(self):
-        self.assertEqual(modes.steps(parse()), {"snapshot": True, "round1": True, "rounds": True, "gold": True,
-                                                "scale": False, "producers": False, "app": False})
+        self.assertEqual(modes.steps(parse()), {"source_only": False, "snapshot": True, "round1": True, "rounds": True,
+                                                "gold": True, "scale": False, "producers": False, "app": False})
+        p0 = modes.steps(parse("--phase", "0", "--source-master", "m"))   # the source (its master) only
+        self.assertEqual([k for k, x in p0.items() if x], ["source_only"])
+        self.assertEqual([k for k, x in modes.steps(parse("--phase", "0", "--rounds", "0", "--source-master", "m"))
+                          .items() if x], ["source_only"])
         p1 = modes.steps(parse("--phase", "1"))
         self.assertEqual([k for k, x in p1.items() if x], ["round1"])   # bronze: round 1's changes in the log
         p2 = modes.steps(parse("--phase", "2"))

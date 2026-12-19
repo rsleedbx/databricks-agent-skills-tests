@@ -3,6 +3,7 @@
 - --rounds 0: no changes. After the snapshot, silver's first round; every silver table at once (every_table: its
   columns, and each source's rows at T); a second round with nothing new (what a round costs once the tables exist);
   then whether each producer still streams (producers). With --phase 1, the producers only, a minute after they start.
+- --phase 0 sets up the source only: with --source-master, its master built (or found), nothing in the workspace.
 - --phase 1 stops after bronze (round 1's changes in the log; no snapshot), --phase 2 after silver (rounds 1 and 2, no
   gold); --phase 3, the default, is the whole run. --rounds 0 is --phase 2 at most.
 - --mix N: N tables from copies of the TPC models (mix-models.py), the model mix<N> (mix_model).
@@ -85,12 +86,14 @@ def no_boolean(model_yaml: str, out: str) -> tuple[str, int]:
 
 
 def steps(s) -> dict:
-    """Which of the run's parts these settings take: the snapshot (phase 2 on), round 1's changes (rounds 3, 5),
-    silver's rounds (rounds 3, 5, phase 2 on), gold and rounds 3 on (phase 3), the scale check (rounds 0, phase 2)."""
-    changes = s.rounds in ("3", "5")
-    return {"snapshot": s.phase >= 2, "round1": changes, "rounds": changes and s.phase >= 2,
-            "gold": changes and s.phase >= 3, "scale": s.rounds == "0" and s.phase >= 2,
-            "producers": s.rounds == "0", "app": s.rounds == "app" and s.phase >= 2}
+    """Which of the run's parts these settings take: the source only (phase 0), the snapshot (phase 2 on), round 1's
+    changes (rounds 3, 5), silver's rounds (rounds 3, 5, phase 2 on), gold and rounds 3 on (phase 3), the scale check
+    (rounds 0, phase 2)."""
+    changes = s.rounds in ("3", "5") and s.phase >= 1
+    return {"source_only": s.phase == 0, "snapshot": s.phase >= 2, "round1": changes,
+            "rounds": changes and s.phase >= 2, "gold": changes and s.phase >= 3,
+            "scale": s.rounds == "0" and s.phase >= 2,
+            "producers": s.rounds == "0" and s.phase >= 1, "app": s.rounds == "app" and s.phase >= 2}
 
 
 # --- --rounds 0 -------------------------------------------------------------------------------------------------------

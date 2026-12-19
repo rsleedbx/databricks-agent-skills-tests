@@ -138,7 +138,7 @@ class Round(unittest.TestCase):
         gt = iter(["g\nuuid:1-10\n", "g\nuuid:1-20\n"])   # the server's GTID after each source's traffic
         claims = []
         v = SimpleNamespace(
-            s=SimpleNamespace(app="mautic", wait=0, nsrc=2), dbs=[SimpleNamespace(i=1, database="m1"),
+            s=SimpleNamespace(app="mautic", wait=0, wait_per_source=0, nsrc=2), dbs=[SimpleNamespace(i=1, database="m1"),
                                                                  SimpleNamespace(i=2, database="m2")],
             destp={1: "mysql1.m1", 2: "mysql2.m2"}, app_ports={1: 18101, 2: 18102}, apps=["w1", "w2"], rd="/r",
             P="podman", log_table="t", log=lambda m: None, use=lambda i: None, observe=lambda *a: None,

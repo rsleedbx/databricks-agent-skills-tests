@@ -166,6 +166,36 @@ def _mssql_capture(conn, schema, tables, restart):
                     + f"EXEC sp_releaseapplock @Resource = N'{CAPTURE_LOCK}', @LockOwner = N'Session';\nGO\n")]
 
 
+# SQL Server's capture job, a database: its settings in msdb, and whether Agent runs it (its activity in Agent's
+# latest session: started and not stopped; sp_help_job's current_execution_status, without its result sets)
+_RUNNING = ("EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity a JOIN msdb.dbo.cdc_jobs c ON c.job_id = a.job_id "
+            "WHERE c.database_id = DB_ID() AND c.job_type = N'capture' AND a.session_id = "
+            "(SELECT MAX(session_id) FROM msdb.dbo.syssessions) AND a.start_execution_date IS NOT NULL "
+            "AND a.stop_execution_date IS NULL)")
+CAPTURE_JOB_READ = ("SELECT maxtrans, maxscans, continuous, pollinginterval, CASE WHEN " + _RUNNING +
+                    " THEN 1 ELSE 0 END AS running FROM msdb.dbo.cdc_jobs WHERE job_type = N'capture' "
+                    "AND database_id = DB_ID();\n")
+
+
+def mssql_capture_job(database: str, setting: str = "") -> str:
+    """T-SQL: database's capture job ("": the session's database) read back (CAPTURE_JOB_READ's row). A setting
+    "maxtrans,maxscans,pollinginterval" first changes it and restarts the job on it: stopped (a stop refused when it
+    isn't running is fine), started only once Agent says it stopped (a start while it still runs is refused, and the
+    job then stays stopped; a stop on pollinginterval 0 has taken over 3 minutes), then until Agent says it runs. A
+    setting only takes effect when the job starts."""
+    sql = f"USE [{database.replace(']', ']]')}];\n" if database else ""
+    if setting:
+        mt, ms, poll = setting.split(",")
+        sql += (f"EXEC sys.sp_cdc_change_job @job_type = N'capture', @maxtrans = {mt}, @maxscans = {ms}, "
+                f"@pollinginterval = {poll};\n"
+                "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
+                f"DECLARE @k int = 0;\nWHILE @k < 900 AND {_RUNNING}\n"
+                "  BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
+                "EXEC sys.sp_cdc_start_job @job_type = N'capture';\n"
+                f"SET @k = 0;\nWHILE @k < 60 AND NOT {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n")
+    return sql + CAPTURE_JOB_READ
+
+
 def _mssql_lsn(v: str) -> int:
     """A log LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
     a, b, c = (int(x, 16) for x in v.strip().split(":"))
