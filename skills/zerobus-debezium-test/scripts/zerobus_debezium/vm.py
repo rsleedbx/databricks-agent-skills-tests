@@ -2516,11 +2516,12 @@ def park(v: Vm) -> list[str]:
         except (RuntimeError, OSError) as x:
             said.append(f"producers not stopped: {str(x)[:160]}")
     dbs = list(dict.fromkeys(db.database for db in v.dbs)) if v.s.engine == "sqlserver" else []
-    if dbs:   # every database's stop and one wait for them all, then each read back
-        try:
-            v.r.sql(engines.mssql_capture_stop(dbs), dbs[0])
+    asked = ""
+    if dbs:   # every database's stop and one wait for them all, from master (three-part names), then each read back:
+        try:  # a batch that fails still leaves each database's own state to read
+            v.r.sql(engines.mssql_capture_stop(dbs), "master")
         except (RuntimeError, OSError) as x:
-            return said + [f"capture jobs not stopped ({', '.join(dbs)}): {str(x)[:160]}"]
+            asked = f" (the stop batch: {str(x)[:120]})"
     for d in dbs:
         row, why = None, "no capture job read back"
         try:   # stopped only when Agent says so: the read-back's running column
@@ -2531,7 +2532,7 @@ def park(v: Vm) -> list[str]:
             said.append(f"{d}: capture job stopped (EXEC sys.sp_cdc_start_job @job_type = N'capture', or a restart "
                         "of the source container, starts it)")
         else:
-            said.append(f"{d}: capture job not stopped: " + (f"it reads back {','.join(row)}" if row else why))
+            said.append(f"{d}: capture job not stopped: " + (f"it reads back {','.join(row)}" if row else why) + asked)
     return said
 
 

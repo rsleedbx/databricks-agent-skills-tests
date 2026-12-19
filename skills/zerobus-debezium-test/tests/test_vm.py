@@ -1473,7 +1473,7 @@ class Park(unittest.TestCase):
         v, ran, sql = self._v()
         said = vm.park(v)
         self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
-        self.assertEqual([d for _, d in sql], ["tpce", "tpce"])            # two schemas of one database: one stop and
+        self.assertEqual([d for _, d in sql], ["master", "tpce"])          # two schemas of one database: one stop and
         self.assertEqual(sql[0][0].count("sp_cdc_stop_job"), 1)            # wait, then one read-back
         self.assertIn("WHILE @k < 900 AND EXISTS", sql[0][0])
         self.assertNotIn("sp_cdc_stop_job", sql[1][0]); self.assertNotIn("WAITFOR", sql[1][0])
@@ -1499,11 +1499,13 @@ class Park(unittest.TestCase):
         self.assertEqual([(d, "USE [" + d + "]" in x) for x, d in sql[1:]], [("db1", True), ("db2", True), ("db3", True)])
         self.assertEqual(len(said), 4)
 
-    def test_a_failed_stop_batch_waits_on_nothing_and_says_so(self):
-        v, _, sql = self._v(fail_stop=True)
+    def test_a_failed_stop_batch_still_reads_each_database_back(self):
+        v, _, sql = self._v(fail_stop=True, back="5000\t100\t1\t0\t1")
         said = vm.park(v)
-        self.assertEqual(len(sql), 1)                                      # no read-backs, no waits
-        self.assertEqual(said[1], "capture jobs not stopped (tpce): login failed")
+        self.assertEqual([d for _, d in sql], ["master", "tpce"])          # the batch from master, then the read-back
+        self.assertEqual(said[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1 (the stop batch: login failed)")
+        v, _, _ = self._v(fail_stop=True)                                  # stopped after all: said as stopped
+        self.assertTrue(vm.park(v)[1].startswith("tpce: capture job stopped"))
 
     def test_a_failed_step_is_said_and_the_rest_goes_on(self):
         def boom(cmd):
