@@ -32,6 +32,8 @@ import time
 import yaml
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX
 
+from zerobus_debezium import settings
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
 sys.path.insert(0, os.path.join(SKILLS, "lfc-source-catalog", "scripts"))
@@ -279,12 +281,13 @@ def app_round(v, n: int) -> bool:
             f"SELECT substring_index(destination, '.', 1), MAX(CAST(regexp_extract(value:source:gtid::STRING, "
             f"':([0-9]+)$', 1) AS BIGINT)) FROM {v.log_table} GROUP BY 1") if r[0] in of}   # {source: newest GTID}
         late = [i for i, g in want.items() if got.get(i, 0) < g]
-        if not late or time.time() - t0 >= v.s.wait:
+        if not late or time.time() - t0 >= settings.changes_wait(v.s):
             break
         time.sleep(10)
     if late:
         v.claim(f"app-changes-{n}", False, "; ".join(f"{v.destp[i]}: the last transaction, GTID {want[i]}, isn't in "
-                                                     f"bronze after {v.s.wait}s (has {got.get(i, 0)})" for i in late))
+                                                     f"bronze after {settings.changes_wait(v.s)}s "
+                                                     f"(has {got.get(i, 0)})" for i in late))
         return False
     ops = ", ".join(f"{r[0]} {r[1]}" for r in v.q(f"SELECT operation, COUNT(*) FROM {v.log_table} GROUP BY 1 ORDER BY 1"))
     v.claim(f"app-changes-{n}", True, f"round {n} of {v.s.app}'s traffic on {v.s.nsrc} source(s): each source's "

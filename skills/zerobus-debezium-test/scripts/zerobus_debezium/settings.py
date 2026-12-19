@@ -71,6 +71,10 @@ class Settings:
     trace: bool = False
     round_hook: str | None = None
     wait: int = 180
+    # the changes' wait grows with the sources: max(wait, wait_per_source x nsrc) (changes_wait). A round's changes
+    # reach the log one source after another, behind each source's capture (SQL Server's capture job: one a
+    # database, about 4 s a source a round at --one-database N=100); a check stops as soon as they're all there
+    wait_per_source: int = 6
     silver_wait: int = 3600
     producer_wait: int = 900   # Kafka Connect: how long its connectors may take to be RUNNING
     feed_seconds: int = 30
@@ -138,6 +142,11 @@ class Settings:
     # restarted on them) once set up, before round 1; "": as the source has it (defaults 500, 10, 5). Read back
     # either way (capture-job)
     capture_job: str = ""
+
+
+def changes_wait(s: Settings) -> int:
+    """Seconds a check waits for a round's changes in the log: --wait, or --wait-per-source a source when more."""
+    return max(s.wait, s.wait_per_source * s.nsrc)
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -212,8 +221,10 @@ def check(s: Settings) -> str:
         return "FK_ACTIONS: apply or logged, with --engine mysql"
     if s.app and (s.app != "mautic" or s.engine != "mysql"):
         return "APP: mautic on mysql only so far"
-    if s.phase not in (1, 2, 3):
-        return "PHASE: 1 (bronze), 2 (silver) or 3 (gold and every round)"
+    if s.phase not in (0, 1, 2, 3):
+        return "PHASE: 0 (the source only), 1 (bronze), 2 (silver) or 3 (gold and every round)"
+    if s.phase == 0 and not s.source_master:
+        return "PHASE=0: with --source-master (the source set up, or its master checked, for later runs)"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
     if s.observe and (not 0 < s.observe <= 2 or s.rounds not in ("3", "5") or s.observe >= s.phase

@@ -34,6 +34,23 @@ well over the first's: above linear, or a fixed floor the small runs sat on; a t
 | Silver, a steady round | changes | a MERGE a table group (its count fixed by the model, not the sources) | always (history MERGE execute stayed flat while its rows read grew) |
 | The checks | sources and tables | each table's silver against every source | |
 
+## Repeat a run at each source count with no setup
+
+Build each source count's master once, then clone it for every run at that count. `--phase 0` sets up the source
+only: it builds the master (or finds it already built) and removes the run's own containers, with nothing made in
+the workspace. A master is for one source count (`--nsrc` is part of its key), so build one each:
+
+```bash
+for n in 100 200 400; do   # once: the masters
+  python -m zerobus_debezium.vm ... --nsrc $n --one-database --source-master tpce-n$n --capture-job 5000,100,0 --phase 0
+done
+python -m zerobus_debezium.vm ... --nsrc 200 --one-database --source-master tpce-n200 --capture-job 5000,100,0   # each run
+```
+
+A run on a master starts its nodes on a clone of the master's data (JuiceFS: metadata only), so its setup is the
+nodes' start and T, not the fill. A master built with `--capture-job` keeps the job's setting, so its clones start on
+it; a run with a different setting restarts the job on its own. Read each run's setup from its `model-fill` marker.
+
 ## Calibrate each layer before a scaling run
 
 A linear phase's slope is one layer's limit: the source's change capture, Debezium and Zerobus, or the warehouse's
@@ -57,6 +74,12 @@ tables) and drops it after; the job goes back on its setting. What it has shown:
   plans (`cdc.sp_batchinsert_<object_id>`, one a capture instance, a few MB each) no longer stay in the plan cache:
   each one written costs a compile on the job's one thread, whatever `maxtrans` or `maxscans` say. A database a source gives
   each its own capture job, so those compiles run in parallel.
+
+A round's changes reach the log one source after another, each behind its source's capture, so the checks' wait
+grows with the sources: the larger of `--wait` (180 s) and `--wait-per-source` (6 s) times `--nsrc`; a check stops as
+soon as every change is there, and says how long it took. With `--one-database`, SQL Server's capture job is one for
+every source (about 4 s a source a round at N=100), and no capture setting or our statements change that: every
+captured table has its own `cdc.sp_batchinsert_<object_id>`, about 3 MB of plan whatever its width.
 
 `--capture-job maxtrans,maxscans,pollinginterval` sets every database's capture job (restarted on it) before round 1.
 Every SQL Server run reads the job back either way (`OBSERVED capture-job`). The job runs on the primary only, so the

@@ -796,41 +796,56 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
         if e not in ("cockroachdb", "db2", "mysql") and not r.master:
             r.position(db)
     if r.master:   # the source as setup leaves it, into the master; T after the nodes start again
+        capture_jobs(r, s, src)   # --capture-job saved with it: a clone starts on it, no restart
         r.save_master(src)
     return _at_t(r, s, src)
 
 
+def _job_row(out: str) -> list | None:
+    """engines.CAPTURE_JOB_READ's row: maxtrans, maxscans, continuous, pollinginterval, running (1 or 0)."""
+    rows = [[c.strip() for c in x.split("\t")] for x in out.splitlines()]
+    rows = [x[:5] for x in rows if len(x) >= 5 and x[0].isdigit()]
+    return rows[-1] if rows else None
+
+
 def capture_job(r: Run, database: str, setting: str) -> str:
-    """database's capture job as read back, after setting it (engines.mssql_capture_job). With a setting, a job that
-    isn't running on it fails the run; without one, the read is a record only: a login without msdb's Agent tables,
-    or no job, is said so rather than failing a run that never asked."""
+    """database's capture job as read back. A setting it isn't already running on (a clone of a master saved on it
+    is) is set and the job restarted (engines.mssql_capture_job); a job that then isn't running on it fails the run.
+    Without a setting the read is a record only: a login without msdb's Agent tables, or no job, is said so rather
+    than failing a run that never asked."""
     try:
-        out = r.sql(engines.mssql_capture_job(database, setting), database)
+        row = _job_row(r.sql(engines.mssql_capture_job(database), database))
+        restarted = bool(setting) and (not row or f"{row[0]},{row[1]},{row[3]}" != setting or row[4] != "1")
+        if restarted:
+            row = _job_row(r.sql(engines.mssql_capture_job(database, setting), database))
     except RuntimeError as x:
         if setting:
             raise Failed(f"{database}: --capture-job {setting}: {str(x)[-200:]}") from None
         return f"not read: {str(x)[-120:]}"
-    rows = [[c.strip() for c in x.split("\t")] for x in out.splitlines()]
-    rows = [x for x in rows if len(x) >= 5 and x[0].isdigit()]
-    if not rows:
+    if not row:
         if setting:
             raise Failed(f"{database}: no capture job in msdb.dbo.cdc_jobs after --capture-job {setting}")
         return "no capture job in msdb.dbo.cdc_jobs"
-    mt, ms, cont, poll, run = rows[-1][:5]
+    mt, ms, cont, poll, run = row
     if setting and (f"{mt},{ms},{poll}" != setting or run != "1"):
         raise Failed(f"{database}: --capture-job {setting}, but the job reads back {mt},{ms},{poll}, "
                      f"{'running' if run == '1' else 'not running'}")
     return (f"maxtrans {mt}, maxscans {ms}, continuous {cont}, pollinginterval {poll}, "
-            f"{'running' if run == '1' else 'NOT running'}")
+            f"{'running' if run == '1' else 'NOT running'}" + (", set and restarted" if restarted else ""))
+
+
+def capture_jobs(r: Run, s: settings.Settings, src: Source) -> None:
+    """Each database's capture job set (--capture-job) and read back into src.capture_job (SQL Server)."""
+    if s.engine == "sqlserver":
+        for d in dict.fromkeys(db.database for db in src.dbs):
+            src.capture_job[d] = capture_job(r, d, s.capture_job)
 
 
 def _at_t(r: Run, s: settings.Settings, src: Source) -> Source:
     """T and the version, once the source is set up (or cloned): --source-master's each database's position here,
     after its nodes started on their data (a clone's start, or the build's restart)."""
     e = s.engine
-    if e == "sqlserver":   # the capture job set (--capture-job) and read back: what round 1 is captured on
-        for d in dict.fromkeys(db.database for db in src.dbs):
-            src.capture_job[d] = capture_job(r, d, s.capture_job)
+    capture_jobs(r, s, src)   # what round 1 is captured on (a build's: set before its master is saved, read here)
     if r.master:
         for db in src.dbs:
             r.position(db)
