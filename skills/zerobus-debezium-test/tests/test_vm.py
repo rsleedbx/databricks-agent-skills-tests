@@ -1468,9 +1468,10 @@ class Park(unittest.TestCase):
         v, ran, sql = self._v()
         said = vm.park(v)
         self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
-        self.assertEqual([d for _, d in sql], ["tpce"])                    # two schemas of one database: one stop
-        self.assertEqual(sql[0][0].count("USE [tpce];"), 1)
-        self.assertIn("WHILE @k < 300 AND EXISTS", sql[0][0])              # waits until Agent says it stopped
+        self.assertEqual([d for _, d in sql], ["tpce", "tpce"])            # two schemas of one database: one stop,
+        self.assertEqual(sql[0][0].count("USE [tpce];"), 1)                # then one wait and read-back
+        self.assertIn("sp_cdc_stop_job", sql[0][0]); self.assertNotIn("WAITFOR", sql[0][0])
+        self.assertIn("WHILE @k < 900 AND EXISTS", sql[1][0])              # waits until Agent says it stopped
         self.assertIn("podman start dbz-1 dbz-2 resumes them", said[0])
         self.assertTrue(said[1].startswith("tpce: capture job stopped"))
 
@@ -1486,7 +1487,15 @@ class Park(unittest.TestCase):
         v, _, sql = self._v(go=boom)
         said = vm.park(v)
         self.assertTrue(said[0].startswith("producers not stopped: no such container"))
-        self.assertEqual(len(sql), 1)
+        self.assertEqual(len(sql), 2)
+
+    def test_many_databases_are_asked_to_stop_first_then_each_waited_for(self):
+        from types import SimpleNamespace
+        v, _, sql = self._v(dbs=[SimpleNamespace(database=f"db{i}", schema="dbo") for i in (1, 2, 3)])
+        said = vm.park(v)
+        self.assertEqual(sql[0][0].count("sp_cdc_stop_job"), 3)            # one batch: all three stop at once
+        self.assertEqual([d for _, d in sql[1:]], ["db1", "db2", "db3"])
+        self.assertEqual(len(said), 4)
         v, _, sql = self._v(engine="postgres", producers=())
         self.assertEqual((vm.park(v), sql), ([], []))                     # nothing to park
 

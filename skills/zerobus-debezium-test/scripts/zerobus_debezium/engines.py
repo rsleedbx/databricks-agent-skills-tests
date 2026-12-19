@@ -172,6 +172,7 @@ _RUNNING = ("EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity a JOIN msdb.dbo.cdc_j
             "WHERE c.database_id = DB_ID() AND c.job_type = N'capture' AND a.session_id = "
             "(SELECT MAX(session_id) FROM msdb.dbo.syssessions) AND a.start_execution_date IS NOT NULL "
             "AND a.stop_execution_date IS NULL)")
+STOP_WAIT = 900   # seconds a capture job's stop is waited for (on pollinginterval 0 one has taken over 3 minutes)
 CAPTURE_JOB_READ = ("SELECT maxtrans, maxscans, continuous, pollinginterval, CASE WHEN " + _RUNNING +
                     " THEN 1 ELSE 0 END AS running FROM msdb.dbo.cdc_jobs WHERE job_type = N'capture' "
                     "AND database_id = DB_ID();\n")
@@ -189,20 +190,26 @@ def mssql_capture_job(database: str, setting: str = "") -> str:
         sql += (f"EXEC sys.sp_cdc_change_job @job_type = N'capture', @maxtrans = {mt}, @maxscans = {ms}, "
                 f"@pollinginterval = {poll};\n"
                 "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
-                f"DECLARE @k int = 0;\nWHILE @k < 900 AND {_RUNNING}\n"
+                f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {_RUNNING}\n"
                 "  BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
                 "EXEC sys.sp_cdc_start_job @job_type = N'capture';\n"
                 f"SET @k = 0;\nWHILE @k < 60 AND NOT {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n")
     return sql + CAPTURE_JOB_READ
 
 
-def mssql_capture_stop(database: str) -> str:
-    """T-SQL: database's capture job stopped (a stop refused when it isn't running is fine; any other failure shows in
-    the read-back), until Agent says it stopped (a stop on pollinginterval 0 has taken over 3 minutes), then read back
+def mssql_capture_stop(databases: list[str]) -> str:
+    """T-SQL: each database's capture job asked to stop (a stop refused when it isn't running is fine; any other
+    failure shows in the read-back), all of them first, so they stop at the same time."""
+    return "".join(f"USE [{d.replace(']', ']]')}];\n"
+                   "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
+                   for d in databases)
+
+
+def mssql_capture_stopped(database: str) -> str:
+    """T-SQL: database's capture job waited for until Agent says it stopped (STOP_WAIT at most), then read back
     (CAPTURE_JOB_READ's row: running 0 when it stopped)."""
     return (f"USE [{database.replace(']', ']]')}];\n"
-            "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
-            f"DECLARE @k int = 0;\nWHILE @k < 300 AND {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
+            f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
             + CAPTURE_JOB_READ)
 
 
