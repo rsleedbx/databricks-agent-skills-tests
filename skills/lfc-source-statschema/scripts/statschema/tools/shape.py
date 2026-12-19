@@ -31,6 +31,9 @@ ap.add_argument("--scale", type=float, default=1.0); ap.add_argument("--keep-sma
 ap.add_argument("--expected", default="expected.json")
 ap.add_argument("--symbols", help="the symbol tables' schema (fkr.py: fkr__seed; '.' the run's own): text columns whose "
                 "names say first name, city, e-mail, ... take the rest of their values from them")
+ap.add_argument("--text-compare", choices=("ci", "exact"), default="ci", help="how the target counts distinct text: "
+                "ci, case and accents ignored (MySQL's utf8mb4_unicode_ci, SQL Server's _CI_AI; Mautic's), or exact "
+                "(Postgres, Databricks, Oracle, _bin and _cs collations)")
 ap.add_argument("--symbols-locale", help="with --symbols, the set loaded there (fkr.py sql <locale>; its table "
                 "fkr__locale says which): the expected distinct values count its values")
 a = ap.parse_args()
@@ -140,9 +143,13 @@ def lit(s):                                 # a text literal, MySQL syntax (a ba
 # i:1;, d:0.5;, b:0;, N;)
 SERIAL = re.compile(r'(?:a:\d+:\{.*\}|[OC]:\d+:".*\}|s:\d+:".*";|b:[01];|i:-?\d+;|d:-?[\d.eE+-]+;|N;)', re.DOTALL)
 COUNT_UPTO = 1_000_000                       # a column's rest counted value by value up to this many (the expected counts)
-def same(x):                                 # a value as a case- and accent-insensitive collation compares it (MySQL's
-    x = unicodedata.normalize("NFKD", x)     # utf8mb4_unicode_ci, SQL Server's _CI_AI): one value however it's written
-    return "".join(ch for ch in x if not unicodedata.combining(ch)).casefold().rstrip(" ")
+# letters a case- and accent-insensitive collation (UCA primary strength) counts as another, that NFKD leaves alone
+UCA = str.maketrans({"ø": "o", "Ø": "o", "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "đ": "d", "Đ": "d", "ł": "l",
+                     "Ł": "l", "ı": "i", "þ": "th", "Þ": "th"})
+def same(x):                                 # a value as the target compares it (--text-compare): ci folds case, accents,
+    if a.text_compare == "exact": return x   # letters like ø/o, characters it ignores (zero-width) and trailing spaces
+    x = unicodedata.normalize("NFKD", x.translate(UCA))
+    return "".join(ch for ch in x if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf").casefold().rstrip(" ")
 def whole(x):
     if x.lstrip()[:1] in ("[", "{"):
         try: json.loads(x); return True
@@ -481,7 +488,7 @@ for tn in order:
                 whens.append(f"WHEN {r} < {ends[-1]} THEN {lit(m['value'])}")
             used = z + min(round(cum * nn), nn)
             got = [n_ for n_ in (b_ - a_ for a_, b_ in zip([z] + ends, ends))]   # each common value's rows
-            have = {m["value"] for m, n_ in zip(mc, got) if n_}
+            have = {same(m["value"]) for m, n_ in zip(mc, got) if n_}   # as the target compares them
             L, more = c.get("length"), (min(d - len(mc), rows - used) if rows > used else 0)   # distinct j: 0 .. more-1
             sym = fkr.symbol_of(name) if a.symbols is not None and more > 0 else None
             if sym and L and fkr.longest(a.symbols_locale, sym, more) > L:
@@ -496,7 +503,7 @@ for tn in order:
                 rest = fkr.text(SYM, sym, jx)[0]
                 made = lambda j_, sym=sym: fkr.made_one(a.symbols_locale, sym, j_)
                 n_, vals = fkr.made(a.symbols_locale, sym, more)
-                d = len(have | vals) if vals is not None else len(have) + n_      # the bound, when too many to count
+                d = len(have | {same(x) for x in vals}) if vals is not None else len(have) + n_   # the bound, when too many
             elif more > 0:
                 jx = f"(({r} - {used}) * {more} DIV {rows - used})"
                 # the number goes before an e-mail's @ (the domain stays valid), else after a hyphen; on a short

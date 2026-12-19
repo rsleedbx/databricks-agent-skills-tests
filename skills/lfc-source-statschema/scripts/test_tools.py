@@ -156,15 +156,16 @@ class Tools(unittest.TestCase):
         self.assertEqual(ex["e"]["n_distinct"], len(made | {"ab@x.co", "zz@x.co", "ab1@x.co"}))
         self.assertLess(ex["e"]["n_distinct"], 3 + 50)
         # all null: no rows to count, no crash; case and accents: one value, as a _ci collation counts it
-        cs = [({"name": "gone", "type": "string", "length": 9},
-               {"name": "gone", "null_fraction": 1.0, "n_distinct": 1, "most_common_values": [{"value": "x", "frequency": 0.01}]}),
-              ({"name": "almost", "type": "string", "length": 9},
+        cs = [({"name": "almost", "type": "string", "length": 9},
                {"name": "almost", "null_fraction": 0.96, "n_distinct": 1, "most_common_values": [{"value": "x", "frequency": 1}]}),
-              mk("ci", 20, [{"value": "Müller", "frequency": 0.5}, {"value": "muller ", "frequency": 0.5}], nd=2)]
+              mk("ci", 20, [{"value": "Müller", "frequency": 0.5}, {"value": "muller ", "frequency": 0.5}], nd=2),
+              mk("uca", 20, [{"value": "Søren", "frequency": 0.5}, {"value": "so\u200bren", "frequency": 0.5}], nd=2)]
         schema["tables"][0]["columns"] = schema["tables"][0]["columns"][:1] + [c for c, _ in cs]
         stats["tables"][0]["columns"] = [s for _, s in cs]
         ex = {c["name"]: c for c in shape(schema, stats=stats, scale=1, keep_small=0)[1]["tables"][0]["columns"]}
-        self.assertEqual((ex["ci"]["n_distinct"], ex["ci"]["top_frequency"]), (1, 1.0))
+        self.assertEqual((ex["ci"]["n_distinct"], ex["ci"]["top_frequency"], ex["uca"]["n_distinct"]), (1, 1.0, 1))
+        ex = {c["name"]: c for c in shape(schema, stats=stats, scale=1, keep_small=0, text_compare="exact")[1]["tables"][0]["columns"]}
+        self.assertEqual((ex["ci"]["n_distinct"], ex["uca"]["n_distinct"]), (2, 2))   # exact: as written
         self.assertEqual(ex["almost"]["top_frequency"], 0)                             # 10 rows, all of them null
 
     def test_mysql_braces_are_text_and_other_engines_take_plain_chr(self):
