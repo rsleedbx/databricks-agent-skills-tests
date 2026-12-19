@@ -1,5 +1,5 @@
 """slopes: how each phase of zerobus_debezium.vm runs grows with the number of sources. Each run's phases come from
-its output's claim markers ([+<seconds>s] at the end of a PASS, OBSERVED or LINK line); a phase is the time between
+its output's claim markers ([+<seconds>s] at the end of a PASS, FAIL, OBSERVED or LINK line: a failed check still ends its phase); a phase is the time between
 two of them (PHASES). Over runs of different --nsrc, each phase's slope (seconds per added source) is a least-squares
 fit, and its class comes from the slope between each two runs next to each other: flat (the time barely changes over
 the range), a steady slope (linear), or a rising slope (the last step's slope at least RISING times the first's:
@@ -28,7 +28,7 @@ PHASES = {
 }
 FLAT, RISING = 1.25, 1.5   # flat: the largest run's time under FLAT times the smallest's; rising: the last step's
 # slope at least RISING times the first's
-_MARK = re.compile(r"^(?:PASS|OBSERVED|LINK) ([a-z0-9-]+)[: ].*\[\+(\d+)s\]$")
+_MARK = re.compile(r"^(?:PASS|FAIL|OBSERVED|LINK) ([a-z0-9-]+)[: ].*\[\+(\d+)s\]$")
 _RUN = re.compile(r"^run (\d+):.*?; (\d+) source", re.M)
 
 

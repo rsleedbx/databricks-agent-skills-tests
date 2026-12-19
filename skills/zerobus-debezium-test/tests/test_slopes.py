@@ -24,6 +24,10 @@ class Phases(unittest.TestCase):
         self.assertEqual(rows["whole run"], 200)                                  # start to the last marker
         self.assertNotIn("snapshot", rows)                                        # its marker never came
 
+    def test_a_failed_check_still_ends_its_phase(self):
+        rows = {r["phase"]: r["seconds"] for r in slopes.phases(out(3, {"model-fill": 10}) + "FAIL changes-1: short [+70s]\n")}
+        self.assertEqual(rows["changes-1 wait"], 60)
+
     def test_the_first_of_a_claim_seen_twice(self):
         at, n, run = slopes.markers(out(3, {"model-fill": 10}) + "PASS model-fill: again [+99s]\n")
         self.assertEqual((at["model-fill"], n, run), (10, 3, 1700000003))

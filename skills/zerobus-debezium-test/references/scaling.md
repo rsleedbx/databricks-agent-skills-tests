@@ -15,8 +15,8 @@ python -m zerobus_debezium.slopes n10.out n20.out n40.out               # each p
 python -m zerobus_debezium.slopes --jsonl rows.jsonl n10.out n40.out    # also a JSON line a phase a run
 ```
 
-A phase is the time between two of the run's claim markers (`[+<seconds>s]` at the end of a `PASS`, `OBSERVED` or
-`LINK` line; `slopes.PHASES` lists them). For each phase it prints the least-squares slope, the slope of each step
+A phase is the time between two of the run's claim markers (`[+<seconds>s]` at the end of a `PASS`, `FAIL`,
+`OBSERVED` or `LINK` line: a failed check still ends its phase; `slopes.PHASES` lists them). For each phase it prints the least-squares slope, the slope of each step
 between runs next to each other, and a class: flat, a steady slope (linear), or a rising slope (the last step's slope
 well over the first's: above linear, or a fixed floor the small runs sat on; a third source count tells which).
 
