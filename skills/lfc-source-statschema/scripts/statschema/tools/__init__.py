@@ -93,9 +93,10 @@ def roles(name: str) -> dict[str, str]:
     return out
 
 
-def shape(schema, sf: float = 1.0, stats=None, scale: float = 1.0, keep_small: int = 1000) -> tuple[str, dict]:
+def shape(schema, sf: float = 1.0, stats=None, scale: float = 1.0, keep_small: int = 1000,
+          symbols: str | None = None) -> tuple[str, dict]:
     """A schema.yaml (a path, YAML text or a dict; a model from model()) at a scale factor -> (the shaped schema.yaml
-    as text, the expected statistics shape.py writes to expected.json)."""
+    as text, the expected statistics shape.py writes to expected.json). symbols: the symbol tables' schema (fkr)."""
     with tempfile.TemporaryDirectory() as d:
         def path(x, n):
             if isinstance(x, str) and "\n" not in x and os.path.exists(x):
@@ -108,6 +109,8 @@ def shape(schema, sf: float = 1.0, stats=None, scale: float = 1.0, keep_small: i
                 "--keep-small", str(int(keep_small)), "--expected", os.path.join(d, "expected.json")]
         if stats is not None:
             argv += ["--stats", path(stats, "stats.yaml")]
+        if symbols is not None:
+            argv += ["--symbols", symbols or "."]
         text = _run("shape.py", argv)
         with open(os.path.join(d, "expected.json")) as f:
             return text, json.load(f)

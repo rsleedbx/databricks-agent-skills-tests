@@ -20,6 +20,7 @@ The format is [statschema](https://github.com/rsleedbx/statschema)'s: **`schema.
 | 2. Or import existing DDL | anywhere | [`ddl-to-schema.py`](scripts/ddl-to-schema.py) `--dialect <source>` (any sqlglot dialect; keeps lfc tags in comments, and checks) | `schema.yaml` |
 | 4. Shape: scale, and a formula per column | test side | [`shape.py`](scripts/shape.py) | `shaped.yaml` (still statschema's format), `expected.json` |
 | 5. DDL for the target engine | test side | [`ddl.py`](scripts/ddl.py) | `schema.sql` |
+| 5b. Symbol tables (with `shape.py --symbols`) | the test database, once | [`fkr.py`](scripts/statschema/tools/fkr.py) `sql <locale> --dialect <engine>` | `fkr__seed.fkr__first_name`, `fkr__city`, ...: names, places, companies from Faker's data for the locale (en_US, de_DE shipped) |
 | 6. Fill | the test database | **lfc-source-datagen** `scripts/fill.sh` | rows |
 | 7. Check the statistics | test side | lfc-source-catalog's collector on the copy, then [`compare.sql`](scripts/compare.sql) (DuckDB) | what's off |
 | 8. Replay the queries | the test database | [`replay.py`](scripts/replay.py) `explain`, then `compare` | plan differences |

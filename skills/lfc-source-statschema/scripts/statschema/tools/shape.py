@@ -22,14 +22,21 @@
 #   Foreign keys without a rule: the parent's key formula at a parent row drawn uniformly, or zipf if fk_distribution says so.
 #   Keys: a key from rules gets lfc:n from the rules (sequential, cyclic, block, block_cyclic form a mixed radix); a
 #   composite key without rules is numbered from its first two columns; a table without a key numbers its first integer column.
-import argparse, datetime, decimal, json, math, re, sys, zlib
+import argparse, datetime, decimal, json, math, os, re, sys, zlib
 import yaml
 
 ap = argparse.ArgumentParser()
 ap.add_argument("schema"); ap.add_argument("--stats"); ap.add_argument("--sf", type=float, default=1.0)
 ap.add_argument("--scale", type=float, default=1.0); ap.add_argument("--keep-small", type=int, default=1000)
 ap.add_argument("--expected", default="expected.json")
+ap.add_argument("--symbols", help="the symbol tables' schema (fkr.py: fkr__seed; '.' the run's own): text columns whose "
+                "names say first name, city, e-mail, ... take the rest of their values from them")
 a = ap.parse_args()
+if a.symbols is not None:                    # fkr.py beside this file (run as a script, not always as the package)
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("fkr", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fkr.py"))
+    fkr = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fkr)
+    SYM = "" if a.symbols == "." else a.symbols
 S = yaml.safe_load(open(a.schema))
 ST = yaml.safe_load(open(a.stats)) if a.stats else {"tables": []}
 T = {t["name"]: t for t in S["tables"]}
@@ -120,7 +127,13 @@ def icodec(c):                              # a composite key's integer column w
     if lo == 1 and st == 1: return "v", name, (lambda i: i), hi
     back = f"{name} - {lo - 1}" if st == 1 else f"({name} - {lo}) DIV {st} + 1"
     return "v", back, (lambda i, lo=lo, st=st: f"({lo} + (({i}) - 1) * {st})"), (hi - lo) // st + 1
-def lit(s): return "'" + str(s).replace("'", "''") + "'"
+def lit(s):                                 # a text literal, MySQL syntax (a backslash escapes); braces as CHAR(123),
+    q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "''") + "'"   # CHAR(125): a tag's {...} ends at the first }
+    parts = [x for x in re.split(r"([{}])", str(s)) if x]
+    if not any(x in "{}" for x in parts): return q(str(s))
+    return "CONCAT(" + ", ".join(f"CHAR({ord(x)})" if x in ("{", "}") else q(x) for x in parts) + ")"
+# structured text, taken only whole: JSON, PHP's serialize() (a:2:{...}, s:5:"...";, i:1;, b:0;, N;)
+WHOLE = re.compile(r'\s*[\[{]|[aOsC]:\d+:|[bid]:[^;]*;$|N;$')
 def perm(tn, col, salt, rows): return f"(x.n - 1) * {K(tn, col, salt)} % {rows}"
 def draw(tn, col, salt, m): return f"(x.n - 1) * {K(tn, col, salt)} % {m}"         # 0 .. m-1, each equally often
 def unit(tn, col, salt, rows): return f"(({perm(tn, col, salt, rows)}) + 0.5) / {rows}"   # 0 < u < 1, one per row
@@ -432,6 +445,49 @@ for tn in order:
                 tot, cum = sum(p[1] for p in pts), 0.0
                 med = next(x for u, w, x in pts if (cum := cum + w) >= tot / 2)
                 ex.update(median=med, low=hb[0], high=hb[-1])        # the source's values, as the copy's statistics show them
+        txt = [m.get("value") for m in mcv]
+        if k == "str" and not par and mcv and all(isinstance(x, str) for x in txt):
+            # the source's own text values (stats.yaml holds them): each common value as itself, by its frequency, and
+            # the rest a common value with a number in it; structured text (JSON, serialized PHP) only whole values
+            mc = mcv[:100]
+            if str(c.get("native_type", "")).lower() == "json" or any(WHOLE.match(x) for x in txt) or len(mc) >= d:
+                if len(mc) < d: log(f"{tn}.{name}: {d} distinct values, the {len(mc)} whole ones kept (structured text)")
+                tot = sum(m["frequency"] for m in mc); mc = [dict(m, frequency=m["frequency"] / tot) for m in mc]
+                d = len(mc); ex["n_distinct"] = d
+            elif sum(m["frequency"] for m in mc) > 0.999:   # every value the source has, and the copy has more: each
+                mc = [dict(m, frequency=m["frequency"] * len(mc) / d) for m in mc]   # keeps its share of the values
+            # one permutation r of the rows: the nulls first, then each common value's rows, then the rest's, so the
+            # copy has the distinct values it should (independent draws would put some of the numbers on null rows)
+            r, z = perm(tn, name, "m", rows), (round(p * rows) if p > 0 else 0)
+            nn, cum, whens = rows - z, 0.0, ([f"WHEN {perm(tn, name, 'm', rows)} < {z} THEN NULL"] if z else [])
+            for m in mc:
+                cum += m["frequency"]
+                whens.append(f"WHEN {r} < {min(z + round(cum * nn), rows)} THEN {lit(m['value'])}")
+            used = z + min(round(cum * nn), nn)
+            sym = fkr.symbol_of(name) if a.symbols is not None else None
+            if sym and d > len(mc) and rows > used:   # the rest from the symbol tables: the j-th value of the symbol
+                more = d - len(mc)
+                cap = fkr.text(SYM, sym, "j")[1]
+                if cap and more > cap:
+                    log(f"{tn}.{name}: {d} distinct values; {len(mc)} as collected and {cap} from {fkr.PREFIX}{sym}")
+                    more = cap; ex["n_distinct"] = len(mc) + cap
+                j = f"(({r} - {used}) * {more} DIV {rows - used})"
+                rest = fkr.text(SYM, sym, j)[0]
+                if c.get("length"): rest = f"LEFT({rest}, {c['length']})"
+            elif d > len(mc) and rows > used:
+                j = f"(({r} - {used}) * {d - len(mc)} DIV {rows - used})"
+                # the number goes before an e-mail's @ (the domain stays valid), else after a hyphen
+                cut2 = [m["value"].rpartition("@") for m in mc]
+                head = [f"{a}" if at else f"{b}-" for a, at, b in cut2]
+                tail = [f"@{b}" if at else "" for a, at, b in cut2]
+                ix = f"({j} % {len(mc)})"
+                rest = f"CONCAT({pick(head, ix)}, {j}, {pick(tail, ix)})"
+                if c.get("length"): rest = f"LEFT({rest}, {c['length']})"
+            else:
+                rest = lit(mc[-1]["value"])
+            val = f"CASE {' '.join(whens)} ELSE {rest} END"
+            e[name] = val
+            continue
         pkey = keyf.get(fkcol[name][0]["parent_table"], {}).get(fkcol[name][1]) if par else None
         if pkey and pkey[0] == "e": continue     # a text-coded parent key: set above from the parent's codec
         def place(i, nvals):                                   # value index 0 .. nvals-1 -> the integer for the cast
