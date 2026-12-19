@@ -11,11 +11,11 @@ traffic.py's rounds if any): the collected schema.yaml and stats.yaml (lfc-sourc
     python3 model.py sql schema.yaml <database> > samples.sql     # run it in MySQL: mysql -N -B <database> < samples.sql
     python3 model.py apply schema.yaml stats.yaml samples.tsv      # rewrites both files
     fkr.py sql en_US --dialect mysql | mysql                       # the symbol tables, once a server (fkr__seed)
-    shape.py schema.yaml --stats stats.yaml --sf 1000 --symbols fkr__seed   # names, cities, e-mails from them
+    shape.py schema.yaml --stats stats.yaml --sf 1000 --symbols fkr__seed --symbols-locale en_US   # names, cities, e-mails
 
-The sample reads each text column of every table (an empty one returns nothing; a table whose InnoDB estimate is 0 rows
-but has some gets the rows the sample counted): a few thousand rows of the app's own sample data, never a customer's
-database.
+The sample counts each table's rows (InnoDB's row_count is an estimate; both files take the count) and reads each
+text column of every table (an empty one returns nothing): a few thousand rows of the app's own sample data, never a
+customer's database.
 """
 from __future__ import annotations
 
@@ -53,9 +53,10 @@ def text_columns(schema: dict):
 
 
 def samples_sql(schema: dict, database: str) -> str:
-    """MySQL: a column's top values (hex), each one's rows, the column's non-null rows and its distinct values. Grouped
-    by the value's MD5: MySQL sorts text by its first max_sort_length bytes only."""
-    out = []
+    """MySQL: each table's rows (column ''), then a column's top values (hex), each one's rows, the column's non-null
+    rows and its distinct values. Grouped by the value's MD5: MySQL sorts text by its first max_sort_length bytes only."""
+    out = [f"SELECT '{t['name']}', '', '', COUNT(*), COUNT(*), 0 FROM {_q(database)}.{_q(t['name'])};"
+           for t in schema["tables"]]                  # each table's rows (InnoDB's row_count is an estimate)
     for t, c in text_columns(schema):
         col, tbl = _q(c), f"{_q(database)}.{_q(t)}"
         out.append(f"SELECT '{t}', '{c}', HEX(ANY_VALUE({col})), COUNT(*), SUM(COUNT(*)) OVER (), COUNT(*) OVER () "
@@ -79,15 +80,16 @@ def parse(text: str) -> dict:
 def apply(schema: dict, stats: dict, samples: dict) -> tuple[dict, dict]:
     """The model: row_count_per_sf on the tables that grow; the sampled columns' most common values and distinct
     counts in stats."""
+    counted = {tn: v[1] for (tn, cn), v in samples.items() if cn == ""}
+    for t in list(schema["tables"]) + list(stats["tables"]):   # both files: shape.py reads stats' row_count first
+        if t["name"] in counted:
+            t["row_count"] = counted[t["name"]]
     for t in schema["tables"]:
-        seen = max((v[1] for (tn, _), v in samples.items() if tn == t["name"]), default=0)   # a column's non-null rows
-        if seen > (t.get("row_count") or 0):
-            t["row_count"] = seen
         if grows(t["name"]) and t.get("row_count"):
             t["row_count_per_sf"] = t["row_count"]
     for t in stats["tables"]:
         for s in t.get("columns", []):
-            got = samples.get((t["name"], s["name"]))
+            got = samples.get((t["name"], s["name"])) if s["name"] else None
             if not got:
                 continue
             vals, tot, nd = got

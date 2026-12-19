@@ -31,14 +31,16 @@ ap.add_argument("--scale", type=float, default=1.0); ap.add_argument("--keep-sma
 ap.add_argument("--expected", default="expected.json")
 ap.add_argument("--symbols", help="the symbol tables' schema (fkr.py: fkr__seed; '.' the run's own): text columns whose "
                 "names say first name, city, e-mail, ... take the rest of their values from them")
-ap.add_argument("--symbols-locale", default="en_US", help="the set loaded there (fkr.py sql <locale>): the expected "
-                "distinct values count its values")
+ap.add_argument("--symbols-locale", help="with --symbols, the set loaded there (fkr.py sql <locale>; its table "
+                "fkr__locale says which): the expected distinct values count its values")
 a = ap.parse_args()
 if a.symbols is not None:                    # fkr.py beside this file (run as a script, not always as the package)
     import importlib.util
     _spec = importlib.util.spec_from_file_location("fkr", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fkr.py"))
     fkr = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fkr)
     SYM = "" if a.symbols == "." else a.symbols
+    if not a.symbols_locale: ap.error("--symbols needs --symbols-locale (the set loaded: SELECT v FROM fkr__locale)")
+    fkr.read(a.symbols_locale)                # stops here, naming the sets there are, when there's no such set
 S = yaml.safe_load(open(a.schema))
 ST = yaml.safe_load(open(a.stats)) if a.stats else {"tables": []}
 T = {t["name"]: t for t in S["tables"]}
@@ -129,14 +131,15 @@ def icodec(c):                              # a composite key's integer column w
     if lo == 1 and st == 1: return "v", name, (lambda i: i), hi
     back = f"{name} - {lo - 1}" if st == 1 else f"({name} - {lo}) DIV {st} + 1"
     return "v", back, (lambda i, lo=lo, st=st: f"({lo} + (({i}) - 1) * {st})"), (hi - lo) // st + 1
-def lit(s):                                 # a text literal, MySQL syntax (a backslash escapes); braces as CHAR(123 USING
-    q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "''") + "'"   # utf8mb4): a tag's {...} ends at the first };
-    parts = [x for x in re.split(r"([{}])", str(s)) if x]                # MySQL's CHAR(n) alone is binary: no JSON column takes it
+def lit(s):                                 # a text literal, MySQL syntax (a backslash escapes); braces as CONVERT(CHAR(123)
+    q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "''") + "'"   # USING utf8mb4): a tag's {...} ends at the first };
+    parts = [x for x in re.split(r"([{}])", str(s)) if x]                # CHAR(n) alone is binary (no JSON column takes it), CHAR(n USING) compares as _bin
     if not any(x in "{}" for x in parts): return q(str(s))
-    return "CONCAT(" + ", ".join(f"CHAR({ord(x)} USING utf8mb4)" if x in ("{", "}") else q(x) for x in parts) + ")"
+    return "CONCAT(" + ", ".join(f"CONVERT(CHAR({ord(x)}) USING utf8mb4)" if x in ("{", "}") else q(x) for x in parts) + ")"
 # structured text, taken only whole: JSON that parses, PHP's serialize() (a:2:{...}, O:8:"...":1:{...}, s:5:"...";,
 # i:1;, d:0.5;, b:0;, N;)
 SERIAL = re.compile(r'(?:a:\d+:\{.*\}|[OC]:\d+:".*\}|s:\d+:".*";|b:[01];|i:-?\d+;|d:-?[\d.eE+-]+;|N;)', re.DOTALL)
+COUNT_UPTO = 2_000_000                       # a column's rest counted value by value up to this many (the expected counts)
 def whole(x):
     if x.lstrip()[:1] in ("[", "{"):
         try: json.loads(x); return True
@@ -480,6 +483,7 @@ for tn in order:
             sym = fkr.symbol_of(name) if a.symbols is not None and more > 0 else None
             if sym and L and fkr.longest(a.symbols_locale, sym, more) > L:
                 log(f"{tn}.{name}: {L} characters hold no {sym} value whole; a common value with a number instead"); sym = None
+            made = None                               # j -> the value it makes (Python, as the SQL does), to count
             if sym:                                   # the rest from the symbol tables: the j-th value of the symbol
                 cap = fkr.cap(a.symbols_locale, sym)
                 if cap and more > cap:
@@ -487,8 +491,9 @@ for tn in order:
                     more = cap
                 jx = f"(({r} - {used}) * {more} DIV {rows - used})"
                 rest = fkr.text(SYM, sym, jx)[0]
+                made = lambda j_, sym=sym: fkr.made_one(a.symbols_locale, sym, j_)
                 n_, vals = fkr.made(a.symbols_locale, sym, more)
-                d = len(have | vals) if vals is not None else len(have) + n_
+                d = len(have | vals) if vals is not None else len(have) + n_      # the bound, when too many to count
             elif more > 0:
                 jx = f"(({r} - {used}) * {more} DIV {rows - used})"
                 # the number goes before an e-mail's @ (the domain stays valid), else after a hyphen; on a short
@@ -501,19 +506,26 @@ for tn in order:
                 ix = f"({jx} % {len(mc)})"
                 rest = f"CONCAT({pick(head, ix)}, {jx}, {pick(tail, ix)})"
                 if L and any(dig + len(t) > L for t in tail): rest = f"LEFT({rest}, {L})"   # the domain alone is too long
-                # a common value the numbers make again ('a5@x.com' from 'a@x.com' at j = 5) counts once
-                again = sum(1 for v_ in have for i_, (h, t) in enumerate(zip(head, tail))
-                            if v_.startswith(h) and v_.endswith(t) and len(v_) > len(h) + len(t)
-                            and re.fullmatch(r"0|[1-9]\d*", mid := v_[len(h):len(v_) - len(t)])
-                            and int(mid) < more and int(mid) % len(mc) == i_)
-                d = len(have) + more - again
+                made = lambda j_, head=head, tail=tail, L=L: (head[j_ % len(head)] + str(j_) + tail[j_ % len(tail)])[:L or None]
+                d = len(have) + more                  # the bound, when too many to count
             else:
                 rest = lit(mc[-1]["value"])
-                d = len(have | ({mc[-1]["value"]} if rows > used else set()))
-            # what the formula makes: the distinct values, and the most common one's share (a common value's rows, or
-            # one value of the rest's)
+            # what the formula makes, counted: each common value's rows, and the rest's rows by the value each j
+            # makes (the j-th takes ceil((j+1)R/more) - ceil(jR/more) of its R rows); one value made twice, or a
+            # common value made again ('a5@x.com' from 'a@x.com' at j = 5), counts once
+            R_, cnt = rows - used, {}
+            for m, n_ in zip(mc, got):
+                if n_: cnt[m["value"]] = cnt.get(m["value"], 0) + n_
+            if R_ > 0 and not more: cnt[mc[-1]["value"]] = cnt.get(mc[-1]["value"], 0) + R_
+            if R_ > 0 and more and more <= COUNT_UPTO:
+                up = lambda j_, R_=R_, more=more: -(-j_ * R_ // more)
+                for j_ in range(more):
+                    v_ = made(j_); cnt[v_] = cnt.get(v_, 0) + up(j_ + 1) - up(j_)
+                d = len(cnt)
+            elif R_ > 0 and more:
+                log(f"{tn}.{name}: {more} values in the rest, more than {COUNT_UPTO} to count: the expected are bounds")
             ex["n_distinct"] = d
-            share = max(got + ([math.ceil((rows - used) / more)] if more else [rows - used]))
+            share = max(list(cnt.values()) + ([-(-R_ // more)] if more and more > COUNT_UPTO else []))
             ex["top_frequency"] = round(share / rows, 4) if rows else 0
             val = f"CASE {' '.join(whens)} ELSE {rest} END"
             e[name] = val

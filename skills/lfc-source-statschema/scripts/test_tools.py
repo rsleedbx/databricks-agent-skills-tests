@@ -117,8 +117,8 @@ class Tools(unittest.TestCase):
         # the number fits in 20 characters: nothing cut
         self.assertRegex(cols["name"], r"ELSE CONCAT\(CASE .* THEN 'Ann-' ELSE 'o''n' END, .*, CASE .* THEN '' ELSE '@x.com' END\) END")
         self.assertNotIn("LEFT(", cols["name"])
-        self.assertIn("""THEN CONCAT('a:1:', CHAR(123 USING utf8mb4), 'i:0;s:5:"en-US";', CHAR(125 USING utf8mb4))""",
-                      cols["props"])                                   # a tag ends at }; CHAR(n) alone is binary
+        self.assertIn("""THEN CONCAT('a:1:', CONVERT(CHAR(123) USING utf8mb4), 'i:0;s:5:"en-US";', """
+                      """CONVERT(CHAR(125) USING utf8mb4))""", cols["props"])   # a tag ends at }; CHAR(n) alone is binary
         self.assertNotIn("'-'", cols["props"])                         # whole values only: none numbered
         self.assertIn("THEN NULL", cols["props"])
         ex = {c["name"]: c for c in exp["tables"][0]["columns"]}
@@ -146,6 +146,15 @@ class Tools(unittest.TestCase):
         self.assertNotIn("LEFT(", cols["mail"])
         self.assertEqual((ex["subject"], ex["note"]), (51, 71))                       # 1 + 50 rows; 1 + 70 rows
         self.assertEqual(ex["code"], 2 + 40 - 1)                                       # 'a-4' at j = 4 (head 'a-') counts once
+        cs = [mk("e", 40, [{"value": "ab@x.co", "frequency": 0.25}, {"value": "zz@x.co", "frequency": 0.05},
+                           {"value": "ab1@x.co", "frequency": 0.2}], nd=100)]
+        schema["tables"][0]["columns"] = schema["tables"][0]["columns"][:1] + [c for c, _ in cs]
+        stats["tables"][0]["columns"] = [s for _, s in cs]
+        ex = {c["name"]: c for c in shape(schema, stats=stats, scale=10, keep_small=0)[1]["tables"][0]["columns"]}
+        # 'ab' + 12 (j = 12: head 0) and 'ab1' + 2 (j = 2: head 2) are both 'ab12@x.co': counted once
+        made = {("ab", "zz", "ab1")[j % 3] + str(j) + "@x.co" for j in range(50)}
+        self.assertEqual(ex["e"]["n_distinct"], len(made | {"ab@x.co", "zz@x.co", "ab1@x.co"}))
+        self.assertLess(ex["e"]["n_distinct"], 3 + 50)
 
     def test_mysql_braces_are_text_and_other_engines_take_plain_chr(self):
         from statschema.tools import shape
@@ -154,13 +163,13 @@ class Tools(unittest.TestCase):
         stats = {"values": "all", "tables": [{"name": "t", "row_count": 10, "columns": [
             {"name": "j", "null_fraction": 0, "n_distinct": 1, "most_common_values": [{"value": '{"a": 1}', "frequency": 1}]}]}]}
         text = shape(schema, stats=stats, scale=1, keep_small=0)[0]
-        for dialect, want in (("mysql", "CHAR(123 USING utf8mb4)"), ("tsql", "CHAR(123)"), ("postgres", "CHR(123)")):
+        for dialect, want in (("mysql", "CONVERT(CHAR(123) USING utf8mb4)"), ("tsql", "CHAR(123)"), ("postgres", "CHR(123)")):
             with tempfile.TemporaryDirectory() as d:
                 p = os.path.join(d, "s.yaml")
                 with open(p, "w") as fh: fh.write(text)
                 out = ddl(p, dialect)
                 self.assertIn(want, out)
-                if dialect != "mysql": self.assertNotIn("USING", out)
+                if dialect != "mysql": self.assertNotIn("USING", out); self.assertNotIn("CHARACTER SET", out)
 
     def test_symbols_by_column_name_and_their_tables_for_three_engines(self):
         from statschema.tools import fkr
@@ -169,6 +178,10 @@ class Tools(unittest.TestCase):
                                                       "ip_address", "reply_to_address", "capacity", "estate", "position")],
                          ["first_name", "city", "street_address", "email", "company", None, "last_name", None,
                           None, None, None, None, "job"])
+        self.assertEqual([fkr.symbol_of(c) for c in ("ship_address", "photo_address", "reply_to_address")],
+                         ["street_address", "street_address", None])
+        self.assertLess(fkr.longest("en_US", "city", 3), fkr.longest("en_US", "city", 1000))   # only what j < n reaches
+        self.assertEqual(fkr.made_one("en_US", "street_address", 1001), "2 " + fkr._vals("en_US", "street_name")[1])
         self.assertEqual((fkr.cap("de_DE", "state"), fkr.made("de_DE", "state", 10)[0]), (16, 10))   # 16 Länder, repeated
         self.assertEqual(fkr.made("en_US", "street_address", 2500), (2500, None))
         self.assertIn("IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = 'fkr__seed') "
@@ -184,7 +197,8 @@ class Tools(unittest.TestCase):
             self.assertEqual({k: sorted(v) for k, v in got.items()}, {k: list(range(1, n + 1)) for k, n in fkr.SIZES.items()})
             self.assertTrue(all(v.endswith((".example.com", ".example.net", ".example.org")) for s_, _, v in rows if s_ == "domain"))
         my, ms = fkr.sql("de_DE", "mysql"), fkr.sql("de_DE", "tsql")
-        self.assertTrue(my.startswith("CREATE SCHEMA IF NOT EXISTS fkr__seed;\nDROP TABLE IF EXISTS fkr__seed.fkr__first_name;"))
+        self.assertTrue(my.startswith("CREATE SCHEMA IF NOT EXISTS fkr__seed;\nDROP TABLE IF EXISTS fkr__seed.fkr__locale;"))
+        self.assertIn("INSERT INTO fkr__seed.fkr__locale (v) VALUES ('de_DE');", my)    # which set: --symbols-locale
         self.assertIn("v NVARCHAR(255)", ms); self.assertRegex(ms, r"VALUES \(1, N'")
         self.assertNotIn("fkr__seed.", fkr.sql("en_US", "postgres", schema=""))
         with self.assertRaises(SystemExit): fkr.sql("en_US", "oracle")
@@ -198,7 +212,8 @@ class Tools(unittest.TestCase):
         stats = {"values": "all", "tables": [{"name": "leads", "row_count": 10, "columns": [
             {"name": "city", "null_fraction": 0, "n_distinct": 10, "most_common_values": [{"value": "Leeds", "frequency": 1.0}]},
             {"name": "email", "null_fraction": 0, "n_distinct": 10, "most_common_values": [{"value": "a@x.com", "frequency": 1.0}]}]}]}
-        text, exp = shape(schema, stats=stats, scale=1000, keep_small=0, symbols="fkr__seed")
+        with self.assertRaises(SystemExit): shape(schema, stats=stats, scale=1000, keep_small=0, symbols="fkr__seed")
+        text, exp = shape(schema, stats=stats, scale=1000, keep_small=0, symbols="fkr__seed", symbols_locale="en_US")
         cols = {c["name"]: c["comment"] for c in yaml.safe_load(text)["tables"][0]["columns"] if c.get("comment")}
         self.assertIn("THEN 'Leeds'", cols["city"]); self.assertIn("FROM fkr__seed.fkr__city WHERE id = 1 + (", cols["city"])
         self.assertIn("FROM fkr__seed.fkr__domain", cols["email"])

@@ -31,7 +31,7 @@ SIZES = {"first_name": 1000, "last_name": 1000, "city": 1000, "street_name": 100
 # a column's symbol by its name, first match wins: the word ends the name, after its start, an underscore or company
 # (Mautic's firstname, companycity, companyaddress1); an IP, MAC, URL or sender's address is none
 W = r"(?:^|_|company)"
-NOT = re.compile(r"(?:ip|mac|url|web|remote|from|to|reply|sender|bcc|cc)_?address", re.IGNORECASE)
+NOT = re.compile(W + r"(?:ip|mac|url|web|remote|from|to|reply_?to|reply|sender|bcc|cc)_?address", re.IGNORECASE)
 HINTS = (("email", W + r"e-?mail(?:_?address)?$"), ("first_name", W + r"(?:first_?name|given_?name|fname)$"),
          ("last_name", W + r"(?:last_?name|surname|family_?name|lname)$"),
          ("street_address", W + r"(?:street(?:_?address)?|address(?:_?line)?_?\d?)$"),
@@ -99,13 +99,26 @@ def made(locale: str, symbol: str, n: int) -> tuple[int, set | None]:
 
 
 def longest(locale: str, symbol: str, n: int) -> int:
-    """The longest of the values j = 0 .. n-1 can make (an e-mail with n's digits)."""
-    m = lambda s, k="v": max(len(x if k == "v" else ascii_of(x)) for x in _vals(locale, s))
+    """The longest of the values j = 0 .. n-1 can make (an e-mail with n's digits): each symbol over the ids j reaches."""
+    def m(s, k, reach):
+        return max(len(x if k == "v" else ascii_of(x)) for x in _vals(locale, s)[:max(1, min(reach, SIZES[s]))])
     if symbol == "email":
-        return m("first_name", "a") + 1 + m("last_name", "a") + len(str(max(n - 1, 0))) + 1 + m("domain")
+        return (m("first_name", "a", n) + 1 + m("last_name", "a", -(-n // SIZES["first_name"])) + len(str(max(n - 1, 0)))
+                + 1 + m("domain", "v", n))
     if symbol == "street_address":
-        return len(str(HOUSES)) + 1 + m("street_name")
-    return m(symbol)
+        return len(str(HOUSES)) + 1 + m("street_name", "v", n)
+    return m(symbol, "v", n)
+
+
+def made_one(locale: str, symbol: str, j: int) -> str:
+    """The value text(..., j) makes, in Python: what shape.py counts for the expected statistics."""
+    v = lambda s, i: _vals(locale, s)[i % SIZES[s]]
+    if symbol == "email":
+        return (f"{ascii_of(v('first_name', j))}.{ascii_of(v('last_name', j // SIZES['first_name']))}{j}"
+                f"@{v('domain', j)}")
+    if symbol == "street_address":
+        return f"{1 + j // SIZES['street_name'] % HOUSES} {v('street_name', j)}"
+    return v(symbol, j)
 
 
 _cache: dict = {}
@@ -170,6 +183,9 @@ def sql(locale: str, dialect: str = "mysql", schema: str = SCHEMA, batch: int = 
         raise SystemExit(f"fkr: {dialect}: not yet ({', '.join(DIALECTS)})")
     rows, ms = read(locale), dialect == "tsql"
     out = [f"CREATE SCHEMA IF NOT EXISTS {schema}"] if schema else []
+    loc = table(schema, "locale")                # which set this is: shape.py --symbols-locale names it
+    out += [f"DROP TABLE IF EXISTS {loc}", f"CREATE TABLE {loc} (v VARCHAR(32) NOT NULL)",
+            f"INSERT INTO {loc} (v) VALUES ({_lit(locale)})"]
     for sym in SIZES:
         t = table(schema, sym)
         out += [f"DROP TABLE IF EXISTS {t}",

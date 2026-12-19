@@ -100,6 +100,8 @@ def rewrite(n, ints):                                           # one node of a 
     if isinstance(n, exp.Chr) and n.args.get("charset"):        # CHAR(123 USING utf8mb4): text in MySQL; CHR is text elsewhere
         n.set("charset", None)
         return n
+    if isinstance(n, exp.Cast) and isinstance(n.this, exp.Chr):  # CONVERT(CHAR(123) USING utf8mb4) (shape.py's braces): the CHR
+        return n.this
     if isinstance(n, exp.IntDiv):                               # DIV: integer division, truncated toward zero
         if D == "tsql": return node(f"CAST({sql(n.this)} AS BIGINT) / CAST({sql(n.expression)} AS BIGINT)")
         if D in ("oracle", "informix"): return node(f"TRUNC(({sql(n.this)}) / ({sql(n.expression)}))")   # Informix: int / int is DECIMAL
