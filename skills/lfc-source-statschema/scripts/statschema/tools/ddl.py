@@ -97,6 +97,9 @@ def textual(x, ints):                                           # a text column,
     x = x.this if isinstance(x, exp.Left) else x
     return isinstance(x, exp.Column) and x.name.lower() not in ints
 def rewrite(n, ints):                                           # one node of a MySQL formula -> the target dialect
+    if isinstance(n, exp.Chr) and n.args.get("charset"):        # CHAR(123 USING utf8mb4): text in MySQL; CHR is text elsewhere
+        n.set("charset", None)
+        return n
     if isinstance(n, exp.IntDiv):                               # DIV: integer division, truncated toward zero
         if D == "tsql": return node(f"CAST({sql(n.this)} AS BIGINT) / CAST({sql(n.expression)} AS BIGINT)")
         if D in ("oracle", "informix"): return node(f"TRUNC(({sql(n.this)}) / ({sql(n.expression)}))")   # Informix: int / int is DECIMAL

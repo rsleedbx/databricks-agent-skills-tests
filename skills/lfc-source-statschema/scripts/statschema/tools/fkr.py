@@ -28,16 +28,21 @@ SCHEMA = "fkr__seed"
 PREFIX = "fkr__"
 SIZES = {"first_name": 1000, "last_name": 1000, "city": 1000, "street_name": 1000, "state": 50, "country": 200,
          "company": 1000, "domain": 200, "job": 500}
-# a column's symbol by its name, first match wins (statschema's patterns/<locale>.yaml hints, made for names like
-# Mautic's: firstname, companycity, companyaddress1)
-HINTS = (("email", r"e-?mail"), ("first_name", r"first_?name|given_?name|fname"),
-         ("last_name", r"last_?name|surname|family_?name|lname"), ("street_address", r"address|street"),
-         ("city", r"city|town"), ("state", r"state|province"), ("country", r"country"),
-         ("company", r"^company(_?name)?$|organi[sz]ation(_?name)?$"), ("job", r"job_?title|position"))
+# a column's symbol by its name, first match wins: the word ends the name, after its start, an underscore or company
+# (Mautic's firstname, companycity, companyaddress1); an IP, MAC, URL or sender's address is none
+W = r"(?:^|_|company)"
+NOT = re.compile(r"(?:ip|mac|url|web|remote|from|to|reply|sender|bcc|cc)_?address", re.IGNORECASE)
+HINTS = (("email", W + r"e-?mail(?:_?address)?$"), ("first_name", W + r"(?:first_?name|given_?name|fname)$"),
+         ("last_name", W + r"(?:last_?name|surname|family_?name|lname)$"),
+         ("street_address", W + r"(?:street(?:_?address)?|address(?:_?line)?_?\d?)$"),
+         ("city", W + r"(?:city|town)$"), ("state", W + r"(?:state|province)$"), ("country", W + r"country(?:_?name)?$"),
+         ("company", r"^company(?:_?name)?$|(?:^|_)organi[sz]ation(?:_?name)?$"), ("job", W + r"(?:job_?title|position)$"))
 
 
 def symbol_of(column: str) -> str | None:
     """The symbol a column's name says it holds (email and street_address are made of several), or None."""
+    if NOT.search(column):
+        return None
     for sym, rx in HINTS:
         if re.search(rx, column, re.IGNORECASE):
             return sym
@@ -54,15 +59,65 @@ def value(schema: str, symbol: str, idx: str, col: str = "v") -> str:
 
 
 def text(schema: str, symbol: str, j: str) -> tuple[str, int]:
-    """SQL for the j-th generated value of a column holding symbol, and how many distinct values it can take (None:
-    as many as j): an e-mail is first.last<j>@domain, a street address <number> <street>."""
+    """SQL for the j-th generated value of a column holding symbol, and the most distinct values it can take, by SIZES
+    (None: as many as j; cap() and made() count a locale's): an e-mail is first.last<j>@domain, a street address
+    <number> <street>."""
     if symbol == "email":
         f = value(schema, "first_name", j, "a")
         last = value(schema, "last_name", f"({j}) DIV {SIZES['first_name']}", "a")
         return f"CONCAT({f}, '.', {last}, {j}, '@', {value(schema, 'domain', j)})", None
     if symbol == "street_address":
-        return f"CONCAT(1 + ({j}) DIV {SIZES['street_name']} % 9999, ' ', {value(schema, 'street_name', j)})", None
+        return (f"CONCAT(1 + ({j}) DIV {SIZES['street_name']} % {HOUSES}, ' ', {value(schema, 'street_name', j)})",
+                HOUSES * SIZES["street_name"])
     return value(schema, symbol, j), SIZES[symbol]
+
+
+HOUSES = 9999   # a street address's numbers: 1 .. HOUSES
+
+
+def cap(locale: str, symbol: str) -> int | None:
+    """The most distinct values a column holding symbol takes, in locale (None: as many as its numbers)."""
+    if symbol == "email":
+        return None
+    if symbol == "street_address":
+        return HOUSES * SIZES["street_name"]
+    return len(set(_vals(locale, symbol)))
+
+
+def made(locale: str, symbol: str, n: int) -> tuple[int, set | None]:
+    """The distinct values j = 0 .. n-1 make for symbol in locale, and the values themselves where they can equal a
+    collected one (a name, a city; not an address with its number or an e-mail with its number)."""
+    if symbol == "email":
+        return n, None
+    if symbol == "street_address":   # (j DIV size) mod HOUSES, the street at j mod size: per house number, its streets
+        v, size = _vals(locale, "street_name"), SIZES["street_name"]
+        full, part = divmod(n, size)
+        return min(full, HOUSES) * len(set(v)) + (len(set(v[:part])) if full < HOUSES else 0), None
+    v = _vals(locale, symbol)
+    got = set(v[:n]) if n < len(v) else set(v)
+    return len(got), got
+
+
+def longest(locale: str, symbol: str, n: int) -> int:
+    """The longest of the values j = 0 .. n-1 can make (an e-mail with n's digits)."""
+    m = lambda s, k="v": max(len(x if k == "v" else ascii_of(x)) for x in _vals(locale, s))
+    if symbol == "email":
+        return m("first_name", "a") + 1 + m("last_name", "a") + len(str(max(n - 1, 0))) + 1 + m("domain")
+    if symbol == "street_address":
+        return len(str(HOUSES)) + 1 + m("street_name")
+    return m(symbol)
+
+
+_cache: dict = {}
+
+
+def _vals(locale: str, symbol: str) -> list[str]:
+    if locale not in _cache:
+        by: dict = {}
+        for s, _, v in read(locale):
+            by.setdefault(s, []).append(v)
+        _cache[locale] = by
+    return _cache[locale][symbol]
 
 
 def ascii_of(s: str) -> str:

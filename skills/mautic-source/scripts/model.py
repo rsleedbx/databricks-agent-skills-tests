@@ -13,8 +13,9 @@ traffic.py's rounds if any): the collected schema.yaml and stats.yaml (lfc-sourc
     fkr.py sql en_US --dialect mysql | mysql                       # the symbol tables, once a server (fkr__seed)
     shape.py schema.yaml --stats stats.yaml --sf 1000 --symbols fkr__seed   # names, cities, e-mails from them
 
-The sample reads each text column of the tables with rows: a few thousand rows of the app's own sample data, never a
-customer's database.
+The sample reads each text column of every table (an empty one returns nothing; a table whose InnoDB estimate is 0 rows
+but has some gets the rows the sample counted): a few thousand rows of the app's own sample data, never a customer's
+database.
 """
 from __future__ import annotations
 
@@ -43,10 +44,9 @@ def _q(name: str) -> str:
 
 
 def text_columns(schema: dict):
-    """(table, column) of each text column the sample reads: tables with rows; not a key, not generated."""
+    """(table, column) of each text column the sample reads: every table (row_count is InnoDB's estimate); not a key, not
+    generated."""
     for t in schema["tables"]:
-        if not t.get("row_count"):
-            continue
         for c in t["columns"]:
             if c.get("type") == "string" and not c.get("primary_key") and not c.get("generated"):
                 yield t["name"], c["name"]
@@ -80,6 +80,9 @@ def apply(schema: dict, stats: dict, samples: dict) -> tuple[dict, dict]:
     """The model: row_count_per_sf on the tables that grow; the sampled columns' most common values and distinct
     counts in stats."""
     for t in schema["tables"]:
+        seen = max((v[1] for (tn, _), v in samples.items() if tn == t["name"]), default=0)   # a column's non-null rows
+        if seen > (t.get("row_count") or 0):
+            t["row_count"] = seen
         if grows(t["name"]) and t.get("row_count"):
             t["row_count_per_sf"] = t["row_count"]
     for t in stats["tables"]:

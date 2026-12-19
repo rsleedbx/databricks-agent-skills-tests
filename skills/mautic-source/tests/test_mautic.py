@@ -47,12 +47,12 @@ SCHEMA = {"tables": [
 
 
 class Model(unittest.TestCase):
-    def test_the_sample_reads_text_columns_of_tables_with_rows(self):
+    def test_the_sample_reads_text_columns_of_every_table(self):
         sql = model.samples_sql(SCHEMA, "mautic1")
-        self.assertEqual(sql.count("SELECT"), 2)                                     # leads.email, lead_fields.alias
+        self.assertEqual(sql.count("SELECT"), 3)                     # leads.email, lead_fields.alias, webhook_queue.payload
         self.assertIn("FROM `mautic1`.`leads` WHERE `email` IS NOT NULL GROUP BY MD5(`email`)", sql)
         self.assertNotIn("domain", sql)
-        self.assertNotIn("webhook_queue", sql)
+        self.assertIn("`webhook_queue`", sql)                        # estimated 0 rows: the sample says how many
 
     def test_apply_scales_what_grows_and_puts_whole_values(self):
         import copy
@@ -61,10 +61,11 @@ class Model(unittest.TestCase):
             {"name": "email", "n_distinct": 1.0, "most_common_values": [{"value": None, "frequency": 1}]}]}]}
         long = 'a:1:{s:4:"list";a:3:{i:0;s:2:"Mr";i:1;s:3:"Mrs";i:2;s:4:"Miss";}}'
         rows = (f"leads\temail\t{b'a@x.com'.hex()}\t2\t3\t2\n"
-                f"leads\temail\t{long.encode().hex()}\t1\t3\t2\n")
+                f"leads\temail\t{long.encode().hex()}\t1\t3\t2\n"
+                f"webhook_queue\tpayload\t{b'{}'.hex()}\t5\t5\t1\n")
         schema, stats = model.apply(schema, stats, model.parse(rows))
         rpsf = {t["name"]: t.get("row_count_per_sf") for t in schema["tables"]}
-        self.assertEqual(rpsf, {"leads": 3, "lead_fields": None, "form_results_1_x": 4, "webhook_queue": None})
+        self.assertEqual(rpsf, {"leads": 3, "lead_fields": None, "form_results_1_x": 4, "webhook_queue": 5})
         s = stats["tables"][0]["columns"][0]
         self.assertEqual(s["most_common_values"], [{"value": "a@x.com", "frequency": 0.666667},
                                                    {"value": long, "frequency": 0.333333}])
