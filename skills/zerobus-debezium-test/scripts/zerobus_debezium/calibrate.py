@@ -98,8 +98,11 @@ def capture(sql, setting_list: list[tuple[str, str]], bursts: list[str], log=pri
         sql(scratch(1000 if set(bursts) - {"A", "D100"} else 100))
         put(measure="scratch tables", seconds=round(time.time() - t0))
         for name, value in setting_list:
-            got = job_text(sql(engines.mssql_capture_job("", value)))
+            back = sql(engines.mssql_capture_job("", value))
+            got = job_text(back)
             put(setting=name, wanted=value, got=got)
+            if got != value or _row(back)[4] != "1":
+                raise RuntimeError(f"{name}: the job reads back {_row(back)}, not {value} and running")
             lat = []
             for k in range(6):
                 sleep(1 + (k * 1.7) % 5)   # spread over a poll interval
@@ -110,10 +113,17 @@ def capture(sql, setting_list: list[tuple[str, str]], bursts: list[str], log=pri
                 w, s, n, scans = _row(sql(timed(body, want)))
                 put(setting=name, burst=b, rows=int(n), write_s=float(w), captured_s=float(s), scans=int(scans),
                     tx_per_s=round(TX * int(n) / want / float(s), 1))
-    finally:
-        sql(engines.mssql_capture_job("", had))
-        sql(DROP)
-        put(measure="after", setting=job_text(sql(engines.CAPTURE_JOB_READ)), wanted=had)
+    finally:   # each step whatever the one before did; the first failure raised after
+        failed = []
+        for step in (lambda: sql(DROP), lambda: sql(engines.mssql_capture_job("", had))):
+            try:
+                step()
+            except RuntimeError as x:
+                failed.append(x)
+        after = sql(engines.CAPTURE_JOB_READ)
+        put(measure="after", setting=job_text(after), running=_row(after)[4:5] == ["1"], wanted=had)
+        if failed:
+            raise failed[0]
     return rows
 
 

@@ -37,10 +37,36 @@ class Capture(unittest.TestCase):
         self.assertEqual((got["D1000"]["rows"], got["D1000"]["tx_per_s"]), (5000, 100.0))
         self.assertEqual((got["R1000"]["rows"], got["R1000"]["tx_per_s"]), (6000, 83.3))   # 5,000 tx in 6,000 rows
         self.assertEqual(next(r for r in rows if r.get("setting") == "big" and "got" in r)["got"], "5000,100,0")
-        self.assertEqual(rows[-1], {"measure": "after", "setting": "500,10,5", "wanted": "500,10,5"})
+        self.assertEqual(rows[-1], {"measure": "after", "setting": "500,10,5", "running": True, "wanted": "500,10,5"})
         self.assertIn("lfcburst.' + @n", next(c for c in src.calls if "CREATE SCHEMA" in c))
-        self.assertTrue(src.calls[-2].startswith("DECLARE @n sysname"))           # the scratch schema dropped
+        self.assertTrue(src.calls[-3].startswith("DECLARE @n sysname"))           # the scratch schema dropped, then
+        self.assertIn("@maxtrans = 500, @maxscans = 10, @pollinginterval = 5", src.calls[-2])   # the job put back
         self.assertFalse(any("COUNT(*) FROM lfcburst" in c or "COUNT(*) FROM cdc.lfcburst" in c for c in src.calls))
+
+    def test_cleanup_runs_every_step_when_one_fails(self):
+        src = Source()
+
+        def flaky(text):
+            if "DROP SCHEMA" in text and any("WAITFOR DELAY '00:00:00.200'" in c for c in src.calls):
+                src(text)
+                raise RuntimeError("sqlcmd: the drop failed")
+            return src(text)
+        with self.assertRaisesRegex(RuntimeError, "the drop failed"):
+            calibrate.capture(flaky, [("big", "5000,100,0")], ["A"], log=lambda _: None, sleep=lambda _: None)
+        self.assertEqual(src.setting, "500,10,5")                                 # the job still put back
+
+    def test_a_setting_that_does_not_read_back_stops_it(self):
+        src = Source()
+        real = src.__call__
+
+        def stuck(text):
+            out = real(text)
+            if "sp_cdc_change_job" in text and "5000" in text:
+                src.setting = "500,10,5"                                          # the change never took
+                return real("SELECT 1 FROM msdb.dbo.cdc_jobs")
+            return out
+        with self.assertRaisesRegex(RuntimeError, "not 5000,100,0 and running"):
+            calibrate.capture(stuck, [("big", "5000,100,0")], ["A"], log=lambda _: None, sleep=lambda _: None)
 
     def test_refused_when_the_job_is_not_running(self):
         with self.assertRaisesRegex(RuntimeError, "start it first"):

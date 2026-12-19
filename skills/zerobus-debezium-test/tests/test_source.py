@@ -169,13 +169,27 @@ class Start(unittest.TestCase):
             "shop1": "maxtrans 500, maxscans 10, continuous 1, pollinginterval 5, running"})
 
     def test_capture_job_set_restarted_and_read_back(self):
+        back = "maxtrans\tmaxscans\tcontinuous\tpollinginterval\trunning\n5000\t100\t1\t0\t1\n"
         src, vm = run("sqlserver", "--capture-job", "5000,100,0",
-                      answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+                      answers=[(r"sp_cdc_change_job", back), (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         sql = vm.calls[vm.index(r"sp_cdc_change_job")][1]
         self.assertIn("@maxtrans = 5000, @maxscans = 100, @pollinginterval = 0", sql)
         self.assertLess(sql.index("sp_cdc_stop_job"), sql.index("sp_cdc_start_job"))   # started once it's stopped
         self.assertLess(sql.index("sp_cdc_start_job"), sql.index("FROM msdb.dbo.cdc_jobs WHERE"))
-        self.assertIn("shop1", src.capture_job)
+        self.assertEqual(src.capture_job["shop1"],
+                         "maxtrans 5000, maxscans 100, continuous 1, pollinginterval 0, running")
+
+    def test_capture_job_that_reads_back_otherwise_fails(self):
+        with self.assertRaisesRegex(source.Failed, "reads back 500,10,5"):
+            run("sqlserver", "--capture-job", "5000,100,0",
+                answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+
+    def test_capture_job_unreadable_is_recorded_without_a_setting(self):
+        def no_msdb():
+            raise RuntimeError("The SELECT permission was denied on the object 'sysjobactivity'")
+        src, _ = run("sqlserver", answers=[(r"FROM msdb.dbo.cdc_jobs", no_msdb),
+                                           (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        self.assertTrue(src.capture_job["shop1"].startswith("not read: The SELECT permission was denied"))
 
     def test_capture_job_setting_checked(self):
         for bad in (["--engine", "postgres", "--capture-job", "500,10,5"], ["--capture-job", "500,10"]):

@@ -183,7 +183,7 @@ def mssql_capture_job(database: str, setting: str = "") -> str:
     isn't running is fine), started only once Agent says it stopped (a start while it still runs is refused, and the
     job then stays stopped; a stop on pollinginterval 0 has taken over 3 minutes), then until Agent says it runs. A
     setting only takes effect when the job starts."""
-    sql = f"USE [{database}];\n" if database else ""
+    sql = f"USE [{database.replace(']', ']]')}];\n" if database else ""
     if setting:
         mt, ms, poll = setting.split(",")
         sql += (f"EXEC sys.sp_cdc_change_job @job_type = N'capture', @maxtrans = {mt}, @maxscans = {ms}, "

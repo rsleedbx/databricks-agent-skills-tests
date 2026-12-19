@@ -800,21 +800,37 @@ def start(go, s: settings.Settings, n: names.Names, ddl_run: str, model_yaml: st
     return _at_t(r, s, src)
 
 
+def capture_job(r: Run, database: str, setting: str) -> str:
+    """database's capture job as read back, after setting it (engines.mssql_capture_job). With a setting, a job that
+    isn't running on it fails the run; without one, the read is a record only: a login without msdb's Agent tables,
+    or no job, is said so rather than failing a run that never asked."""
+    try:
+        out = r.sql(engines.mssql_capture_job(database, setting), database)
+    except RuntimeError as x:
+        if setting:
+            raise Failed(f"{database}: --capture-job {setting}: {str(x)[-200:]}") from None
+        return f"not read: {str(x)[-120:]}"
+    rows = [[c.strip() for c in x.split("\t")] for x in out.splitlines()]
+    rows = [x for x in rows if len(x) >= 5 and x[0].isdigit()]
+    if not rows:
+        if setting:
+            raise Failed(f"{database}: no capture job in msdb.dbo.cdc_jobs after --capture-job {setting}")
+        return "no capture job in msdb.dbo.cdc_jobs"
+    mt, ms, cont, poll, run = rows[-1][:5]
+    if setting and (f"{mt},{ms},{poll}" != setting or run != "1"):
+        raise Failed(f"{database}: --capture-job {setting}, but the job reads back {mt},{ms},{poll}, "
+                     f"{'running' if run == '1' else 'not running'}")
+    return (f"maxtrans {mt}, maxscans {ms}, continuous {cont}, pollinginterval {poll}, "
+            f"{'running' if run == '1' else 'NOT running'}")
+
+
 def _at_t(r: Run, s: settings.Settings, src: Source) -> Source:
     """T and the version, once the source is set up (or cloned): --source-master's each database's position here,
     after its nodes started on their data (a clone's start, or the build's restart)."""
     e = s.engine
     if e == "sqlserver":   # the capture job set (--capture-job) and read back: what round 1 is captured on
         for d in dict.fromkeys(db.database for db in src.dbs):
-            rows = [x.split("\t") for x in r.sql(engines.mssql_capture_job(d, s.capture_job), d).splitlines()]
-            rows = [x for x in rows if len(x) >= 5 and x[0].strip().isdigit()]
-            if not rows:
-                raise Failed(f"{d}: no capture job in msdb.dbo.cdc_jobs")
-            mt, ms, cont, poll, run = rows[-1][:5]
-            if s.capture_job and run.strip() != "1":   # restarted on the setting, and Agent never said it runs
-                raise Failed(f"{d}: the capture job isn't running after --capture-job {s.capture_job}")
-            src.capture_job[d] = (f"maxtrans {mt}, maxscans {ms}, continuous {cont}, pollinginterval {poll}, "
-                                  f"{'running' if run.strip() == '1' else 'NOT running'}")
+            src.capture_job[d] = capture_job(r, d, s.capture_job)
     if r.master:
         for db in src.dbs:
             r.position(db)
