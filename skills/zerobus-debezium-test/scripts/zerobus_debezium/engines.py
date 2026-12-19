@@ -198,19 +198,17 @@ def mssql_capture_job(database: str, setting: str = "") -> str:
 
 
 def mssql_capture_stop(databases: list[str]) -> str:
-    """T-SQL: each database's capture job asked to stop (a stop refused when it isn't running is fine; any other
-    failure shows in the read-back), all of them first, so they stop at the same time."""
-    return "".join(f"USE [{d.replace(']', ']]')}];\n"
-                   "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
-                   for d in databases)
-
-
-def mssql_capture_stopped(database: str) -> str:
-    """T-SQL: database's capture job waited for until Agent says it stopped (STOP_WAIT at most), then read back
-    (CAPTURE_JOB_READ's row: running 0 when it stopped)."""
-    return (f"USE [{database.replace(']', ']]')}];\n"
-            f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
-            + CAPTURE_JOB_READ)
+    """T-SQL: every running capture job asked to stop, each by its three-part name in its own TRY (a database offline
+    or gone doesn't keep the others from stopping), then one wait,
+    STOP_WAIT at most for them all, until Agent says none of them runs. Each one's state: mssql_capture_job(database)."""
+    q = lambda d: d.replace("]", "]]")
+    db_id = lambda d: f"DB_ID(N'{d.replace(chr(39), chr(39) * 2)}')"
+    running = _RUNNING.replace("c.database_id = DB_ID()", f"c.database_id IN ({', '.join(map(db_id, databases))})")
+    # only a running job is asked: Agent's refusal of one that isn't reaches sqlcmd past the CATCH, and -b fails on it
+    return ("".join(f"BEGIN TRY IF {_RUNNING.replace('c.database_id = DB_ID()', 'c.database_id = ' + db_id(d))} "
+                    f"EXEC [{q(d)}].sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
+                    for d in databases)
+            + f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {running} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n")
 
 
 def _mssql_lsn(v: str) -> int:

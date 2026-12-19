@@ -2516,16 +2516,15 @@ def park(v: Vm) -> list[str]:
         except (RuntimeError, OSError) as x:
             said.append(f"producers not stopped: {str(x)[:160]}")
     dbs = list(dict.fromkeys(db.database for db in v.dbs)) if v.s.engine == "sqlserver" else []
-    asked = ""
-    if dbs:   # every database's stop first: they stop at the same time, so the waits after overlap
+    if dbs:   # every database's stop and one wait for them all, then each read back
         try:
             v.r.sql(engines.mssql_capture_stop(dbs), dbs[0])
         except (RuntimeError, OSError) as x:
-            asked = str(x)[:160]
+            return said + [f"capture jobs not stopped ({', '.join(dbs)}): {str(x)[:160]}"]
     for d in dbs:
-        row, why = None, asked or "no capture job read back"
+        row, why = None, "no capture job read back"
         try:   # stopped only when Agent says so: the read-back's running column
-            row = source._job_row(v.r.sql(engines.mssql_capture_stopped(d), d))
+            row = source._job_row(v.r.sql(engines.mssql_capture_job(d), d))
         except (RuntimeError, OSError) as x:
             why = str(x)[:160]
         if row and row[4] == "0":

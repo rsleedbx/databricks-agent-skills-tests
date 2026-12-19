@@ -1455,23 +1455,28 @@ class Observe(unittest.TestCase):
 
 class Park(unittest.TestCase):
     @staticmethod
-    def _v(engine="sqlserver", go=None, back="5000\t100\t1\t0\t0", dbs=None, producers=("dbz-1", "dbz-2")):
+    def _v(engine="sqlserver", go=None, back="5000\t100\t1\t0\t0", dbs=None, producers=("dbz-1", "dbz-2"),
+           fail_stop=False):
         from types import SimpleNamespace
         ran, sql = [], []
-        r = SimpleNamespace(sql=lambda text, db="", *a: sql.append((text, db)) or back)
+        def run_sql(text, db="", *a):
+            sql.append((text, db))
+            if fail_stop and "sp_cdc_stop_job" in text:
+                raise RuntimeError("login failed")
+            return back
         dbs = dbs or [SimpleNamespace(database="tpce", schema=f"tpce{i}") for i in (1, 2)]
-        v = SimpleNamespace(s=parse("--engine", engine), producers=list(producers), dbs=dbs, r=r, P="podman",
-                            go=go or (lambda cmd: ran.append(cmd) or ""))
+        v = SimpleNamespace(s=parse("--engine", engine), producers=list(producers), dbs=dbs,
+                            r=SimpleNamespace(sql=run_sql), P="podman", go=go or (lambda cmd: ran.append(cmd) or ""))
         return v, ran, sql
 
     def test_a_kept_run_stops_its_producers_and_capture_job_once_a_database(self):
         v, ran, sql = self._v()
         said = vm.park(v)
         self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
-        self.assertEqual([d for _, d in sql], ["tpce", "tpce"])            # two schemas of one database: one stop,
-        self.assertEqual(sql[0][0].count("USE [tpce];"), 1)                # then one wait and read-back
-        self.assertIn("sp_cdc_stop_job", sql[0][0]); self.assertNotIn("WAITFOR", sql[0][0])
-        self.assertIn("WHILE @k < 900 AND EXISTS", sql[1][0])              # waits until Agent says it stopped
+        self.assertEqual([d for _, d in sql], ["tpce", "tpce"])            # two schemas of one database: one stop and
+        self.assertEqual(sql[0][0].count("sp_cdc_stop_job"), 1)            # wait, then one read-back
+        self.assertIn("WHILE @k < 900 AND EXISTS", sql[0][0])
+        self.assertNotIn("sp_cdc_stop_job", sql[1][0]); self.assertNotIn("WAITFOR", sql[1][0])
         self.assertIn("podman start dbz-1 dbz-2 resumes them", said[0])
         self.assertTrue(said[1].startswith("tpce: capture job stopped"))
 
@@ -1481,6 +1486,25 @@ class Park(unittest.TestCase):
         v, _, _ = self._v(back="")                                         # no job
         self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: no capture job read back")
 
+    def test_many_databases_each_stopped_by_name_one_wait_then_each_read_back(self):
+        from types import SimpleNamespace
+        v, _, sql = self._v(dbs=[SimpleNamespace(database=f"db{i}", schema="dbo") for i in (1, 2, 3)])
+        said = vm.park(v)
+        for d in ("db1", "db2", "db3"):                                    # each its own TRY, no USE between them
+            self.assertIn(f"c.database_id = DB_ID(N'{d}') AND", sql[0][0])   # asked only when it runs
+            self.assertIn(f") EXEC [{d}].sys.sp_cdc_stop_job", sql[0][0])
+        self.assertNotIn("USE [", sql[0][0])
+        self.assertIn("IN (DB_ID(N'db1'), DB_ID(N'db2'), DB_ID(N'db3'))", sql[0][0])   # one wait for them all
+        self.assertEqual(sql[0][0].count("WAITFOR"), 1)
+        self.assertEqual([(d, "USE [" + d + "]" in x) for x, d in sql[1:]], [("db1", True), ("db2", True), ("db3", True)])
+        self.assertEqual(len(said), 4)
+
+    def test_a_failed_stop_batch_waits_on_nothing_and_says_so(self):
+        v, _, sql = self._v(fail_stop=True)
+        said = vm.park(v)
+        self.assertEqual(len(sql), 1)                                      # no read-backs, no waits
+        self.assertEqual(said[1], "capture jobs not stopped (tpce): login failed")
+
     def test_a_failed_step_is_said_and_the_rest_goes_on(self):
         def boom(cmd):
             raise RuntimeError("no such container")
@@ -1488,14 +1512,6 @@ class Park(unittest.TestCase):
         said = vm.park(v)
         self.assertTrue(said[0].startswith("producers not stopped: no such container"))
         self.assertEqual(len(sql), 2)
-
-    def test_many_databases_are_asked_to_stop_first_then_each_waited_for(self):
-        from types import SimpleNamespace
-        v, _, sql = self._v(dbs=[SimpleNamespace(database=f"db{i}", schema="dbo") for i in (1, 2, 3)])
-        said = vm.park(v)
-        self.assertEqual(sql[0][0].count("sp_cdc_stop_job"), 3)            # one batch: all three stop at once
-        self.assertEqual([d for _, d in sql[1:]], ["db1", "db2", "db3"])
-        self.assertEqual(len(said), 4)
         v, _, sql = self._v(engine="postgres", producers=())
         self.assertEqual((vm.park(v), sql), ([], []))                     # nothing to park
 
