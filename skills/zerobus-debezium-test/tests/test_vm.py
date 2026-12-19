@@ -1454,39 +1454,41 @@ class Observe(unittest.TestCase):
 
 
 class Park(unittest.TestCase):
-    def test_a_kept_run_stops_its_producers_and_capture_jobs_and_says_so(self):
+    @staticmethod
+    def _v(engine="sqlserver", go=None, back="5000\t100\t1\t0\t0", dbs=None, producers=("dbz-1", "dbz-2")):
         from types import SimpleNamespace
         ran, sql = [], []
-        r = SimpleNamespace(sql=lambda text, db="", *a: sql.append((text, db)) or "")
-        dbs = [SimpleNamespace(database="tpce", schema=f"tpce{i}") for i in (1, 2)]
-        v = SimpleNamespace(s=parse("--engine", "sqlserver"), producers=["dbz-1", "dbz-2"], dbs=dbs, r=r, P="podman",
-                            go=lambda cmd: ran.append(cmd) or "")
+        r = SimpleNamespace(sql=lambda text, db="", *a: sql.append((text, db)) or back)
+        dbs = dbs or [SimpleNamespace(database="tpce", schema=f"tpce{i}") for i in (1, 2)]
+        v = SimpleNamespace(s=parse("--engine", engine), producers=list(producers), dbs=dbs, r=r, P="podman",
+                            go=go or (lambda cmd: ran.append(cmd) or ""))
+        return v, ran, sql
+
+    def test_a_kept_run_stops_its_producers_and_capture_job_once_a_database(self):
+        v, ran, sql = self._v()
         said = vm.park(v)
         self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
-        self.assertEqual(len(sql), 1)                                   # one database (one_database): one stop
-        self.assertIn("USE [tpce];\nBEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY", sql[0][0])
-        self.assertEqual(len(said), 2)
+        self.assertEqual([d for _, d in sql], ["tpce"])                    # two schemas of one database: one stop
+        self.assertEqual(sql[0][0].count("USE [tpce];"), 1)
+        self.assertIn("WHILE @k < 300 AND EXISTS", sql[0][0])              # waits until Agent says it stopped
         self.assertIn("podman start dbz-1 dbz-2 resumes them", said[0])
+        self.assertTrue(said[1].startswith("tpce: capture job stopped"))
 
-    def test_a_failed_stop_is_said_and_the_rest_goes_on(self):
-        from types import SimpleNamespace
+    def test_stopped_only_when_the_read_back_says_so(self):
+        v, _, _ = self._v(back="5000\t100\t1\t0\t1")                   # still running
+        self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1")
+        v, _, _ = self._v(back="")                                         # no job
+        self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: no capture job read back")
+
+    def test_a_failed_step_is_said_and_the_rest_goes_on(self):
         def boom(cmd):
             raise RuntimeError("no such container")
-        sql = []
-        v = SimpleNamespace(s=parse("--engine", "sqlserver"), producers=["dbz-1"], P="podman", go=boom,
-                            dbs=[SimpleNamespace(database="d", schema="s")],
-                            r=SimpleNamespace(sql=lambda text, db="", *a: sql.append(text) or ""))
+        v, _, sql = self._v(go=boom)
         said = vm.park(v)
         self.assertTrue(said[0].startswith("producers not stopped: no such container"))
         self.assertEqual(len(sql), 1)
-        self.assertEqual(vm.park(SimpleNamespace(s=parse("--engine", "postgres"), producers=[], dbs=dbs_pg(),
-                                                 r=None, P="podman", go=boom)), [])   # nothing to park
-
-
-def dbs_pg():
-    from types import SimpleNamespace
-    return [SimpleNamespace(database="shop1", schema="public")]
-
+        v, _, sql = self._v(engine="postgres", producers=())
+        self.assertEqual((vm.park(v), sql), ([], []))                     # nothing to park
 
 if __name__ == "__main__":
     unittest.main()

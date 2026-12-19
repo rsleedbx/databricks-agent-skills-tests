@@ -196,6 +196,16 @@ def mssql_capture_job(database: str, setting: str = "") -> str:
     return sql + CAPTURE_JOB_READ
 
 
+def mssql_capture_stop(database: str) -> str:
+    """T-SQL: database's capture job stopped (a stop refused when it isn't running is fine; any other failure shows in
+    the read-back), until Agent says it stopped (a stop on pollinginterval 0 has taken over 3 minutes), then read back
+    (CAPTURE_JOB_READ's row: running 0 when it stopped)."""
+    return (f"USE [{database.replace(']', ']]')}];\n"
+            "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
+            f"DECLARE @k int = 0;\nWHILE @k < 300 AND {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
+            + CAPTURE_JOB_READ)
+
+
 def _mssql_lsn(v: str) -> int:
     """A log LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
     a, b, c = (int(x, 16) for x in v.strip().split(":"))

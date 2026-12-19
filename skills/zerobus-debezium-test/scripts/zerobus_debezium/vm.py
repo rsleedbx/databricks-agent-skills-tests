@@ -2515,14 +2515,17 @@ def park(v: Vm) -> list[str]:
             said.append(f"producers stopped ({v.P} start {prod} resumes them)")
         except (RuntimeError, OSError) as x:
             said.append(f"producers not stopped: {str(x)[:160]}")
-    dbs = list(dict.fromkeys(db.database for db in v.dbs)) if v.s.engine == "sqlserver" else []
-    if dbs:
-        try:
-            v.r.sql(source_master.stop_capture(dbs, stopped_ok=True), dbs[0])
-            said.append(f"capture job stopped in {len(dbs)} database(s) (EXEC sys.sp_cdc_start_job @job_type = "
-                        "N'capture', or a restart of the source container, starts it)")
+    for d in (dict.fromkeys(db.database for db in v.dbs) if v.s.engine == "sqlserver" else ()):
+        row, why = None, "no capture job read back"
+        try:   # stopped only when Agent says so: the read-back's running column
+            row = source._job_row(v.r.sql(engines.mssql_capture_stop(d), d))
         except (RuntimeError, OSError) as x:
-            said.append(f"capture job not stopped: {str(x)[:160]}")
+            why = str(x)[:160]
+        if row and row[4] == "0":
+            said.append(f"{d}: capture job stopped (EXEC sys.sp_cdc_start_job @job_type = N'capture', or a restart "
+                        "of the source container, starts it)")
+        else:
+            said.append(f"{d}: capture job not stopped: " + (f"it reads back {','.join(row)}" if row else why))
     return said
 
 
