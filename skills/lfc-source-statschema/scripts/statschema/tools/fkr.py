@@ -114,14 +114,21 @@ def made_one(locale: str, symbol: str, j: int) -> str:
     """The value text(..., j) makes, in Python: what shape.py counts for the expected statistics."""
     v = lambda s, i: _vals(locale, s)[i % SIZES[s]]
     if symbol == "email":
-        return (f"{ascii_of(v('first_name', j))}.{ascii_of(v('last_name', j // SIZES['first_name']))}{j}"
-                f"@{v('domain', j)}")
+        a = lambda s, i: _ascii(locale, s)[i % SIZES[s]]
+        return f"{a('first_name', j)}.{a('last_name', j // SIZES['first_name'])}{j}@{v('domain', j)}"
     if symbol == "street_address":
         return f"{1 + j // SIZES['street_name'] % HOUSES} {v('street_name', j)}"
     return v(symbol, j)
 
 
 _cache: dict = {}
+
+
+def _ascii(locale: str, symbol: str) -> list[str]:
+    k = (locale, symbol, "a")
+    if k not in _cache:
+        _cache[k] = [ascii_of(x) for x in _vals(locale, symbol)]
+    return _cache[k]
 
 
 def _vals(locale: str, symbol: str) -> list[str]:

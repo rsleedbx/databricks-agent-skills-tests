@@ -155,6 +155,17 @@ class Tools(unittest.TestCase):
         made = {("ab", "zz", "ab1")[j % 3] + str(j) + "@x.co" for j in range(50)}
         self.assertEqual(ex["e"]["n_distinct"], len(made | {"ab@x.co", "zz@x.co", "ab1@x.co"}))
         self.assertLess(ex["e"]["n_distinct"], 3 + 50)
+        # all null: no rows to count, no crash; case and accents: one value, as a _ci collation counts it
+        cs = [({"name": "gone", "type": "string", "length": 9},
+               {"name": "gone", "null_fraction": 1.0, "n_distinct": 1, "most_common_values": [{"value": "x", "frequency": 0.01}]}),
+              ({"name": "almost", "type": "string", "length": 9},
+               {"name": "almost", "null_fraction": 0.96, "n_distinct": 1, "most_common_values": [{"value": "x", "frequency": 1}]}),
+              mk("ci", 20, [{"value": "Müller", "frequency": 0.5}, {"value": "muller ", "frequency": 0.5}], nd=2)]
+        schema["tables"][0]["columns"] = schema["tables"][0]["columns"][:1] + [c for c, _ in cs]
+        stats["tables"][0]["columns"] = [s for _, s in cs]
+        ex = {c["name"]: c for c in shape(schema, stats=stats, scale=1, keep_small=0)[1]["tables"][0]["columns"]}
+        self.assertEqual((ex["ci"]["n_distinct"], ex["ci"]["top_frequency"]), (1, 1.0))
+        self.assertEqual(ex["almost"]["top_frequency"], 0)                             # 10 rows, all of them null
 
     def test_mysql_braces_are_text_and_other_engines_take_plain_chr(self):
         from statschema.tools import shape
@@ -170,6 +181,12 @@ class Tools(unittest.TestCase):
                 out = ddl(p, dialect)
                 self.assertIn(want, out)
                 if dialect != "mysql": self.assertNotIn("USING", out); self.assertNotIn("CHARACTER SET", out)
+        with tempfile.TemporaryDirectory() as d:                     # a cast to a type keeps its cast
+            p = os.path.join(d, "s.yaml")
+            with open(p, "w") as fh:
+                yaml.safe_dump({"tables": [{"name": "t", "columns": [{"name": "c", "type": "integer",
+                                "comment": "lfc:e={CAST(CHAR(65) AS SIGNED)}"}]}]}, fh)
+            self.assertIn("CAST(CHAR(65) AS BIGINT)", ddl(p, "tsql"))
 
     def test_symbols_by_column_name_and_their_tables_for_three_engines(self):
         from statschema.tools import fkr
@@ -219,6 +236,10 @@ class Tools(unittest.TestCase):
         self.assertIn("FROM fkr__seed.fkr__domain", cols["email"])
         nd = {c["name"]: c.get("n_distinct") for c in exp["tables"][0]["columns"]}
         self.assertEqual((nd["city"], nd["email"]), (1 + 1000, 10000))      # 1 collected + the set's 1,000; e-mail: all
+        # e-mail in closed form (each carries its j) = counted value by value
+        from statschema.tools import fkr
+        mails = {fkr.made_one("en_US", "email", j) for j in range(9999)}
+        self.assertEqual(len(mails | {"a@x.com"}), nd["email"])
         nd = {c["name"]: c.get("n_distinct") for c in
               shape(schema, stats=stats, scale=1000, keep_small=0, symbols="fkr__seed", symbols_locale="de_DE")[1]["tables"][0]["columns"]}
         self.assertEqual(nd["city"], 1 + 392)                                # de_DE has 392 cities

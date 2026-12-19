@@ -8,7 +8,7 @@ traffic.py's rounds if any): the collected schema.yaml and stats.yaml (lfc-sourc
     which cuts JSON and PHP's serialize() short): the top 100 values a column, their share of its non-null rows, and its
     distinct count
 
-    python3 model.py sql schema.yaml <database> > samples.sql     # run it in MySQL: mysql -N -B <database> < samples.sql
+    python3 model.py sql schema.yaml <database> > samples.sql     # run it in MySQL: mysql -N -B --force <database> < samples.sql
     python3 model.py apply schema.yaml stats.yaml samples.tsv      # rewrites both files
     fkr.py sql en_US --dialect mysql | mysql                       # the symbol tables, once a server (fkr__seed)
     shape.py schema.yaml --stats stats.yaml --sf 1000 --symbols fkr__seed --symbols-locale en_US   # names, cities, e-mails
@@ -118,7 +118,7 @@ def main(argv=None) -> int:
             with open(p, "w") as f:
                 yaml.safe_dump(d, f, sort_keys=False, allow_unicode=True, width=10**9)
         print(f"{sum(1 for t in schema['tables'] if t.get('row_count_per_sf'))} tables by scale factor; "
-              f"{len(samples)} text columns sampled")
+              f"{sum(1 for _, c in samples if c)} text columns sampled")
         return 0
     print(__doc__)
     return 2

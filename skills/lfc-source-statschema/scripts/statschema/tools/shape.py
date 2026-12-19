@@ -22,7 +22,7 @@
 #   Foreign keys without a rule: the parent's key formula at a parent row drawn uniformly, or zipf if fk_distribution says so.
 #   Keys: a key from rules gets lfc:n from the rules (sequential, cyclic, block, block_cyclic form a mixed radix); a
 #   composite key without rules is numbered from its first two columns; a table without a key numbers its first integer column.
-import argparse, datetime, decimal, json, math, os, re, sys, zlib
+import argparse, datetime, decimal, json, math, os, re, sys, unicodedata, zlib
 import yaml
 
 ap = argparse.ArgumentParser()
@@ -139,7 +139,10 @@ def lit(s):                                 # a text literal, MySQL syntax (a ba
 # structured text, taken only whole: JSON that parses, PHP's serialize() (a:2:{...}, O:8:"...":1:{...}, s:5:"...";,
 # i:1;, d:0.5;, b:0;, N;)
 SERIAL = re.compile(r'(?:a:\d+:\{.*\}|[OC]:\d+:".*\}|s:\d+:".*";|b:[01];|i:-?\d+;|d:-?[\d.eE+-]+;|N;)', re.DOTALL)
-COUNT_UPTO = 2_000_000                       # a column's rest counted value by value up to this many (the expected counts)
+COUNT_UPTO = 1_000_000                       # a column's rest counted value by value up to this many (the expected counts)
+def same(x):                                 # a value as a case- and accent-insensitive collation compares it (MySQL's
+    x = unicodedata.normalize("NFKD", x)     # utf8mb4_unicode_ci, SQL Server's _CI_AI): one value however it's written
+    return "".join(ch for ch in x if not unicodedata.combining(ch)).casefold().rstrip(" ")
 def whole(x):
     if x.lstrip()[:1] in ("[", "{"):
         try: json.loads(x); return True
@@ -512,20 +515,30 @@ for tn in order:
                 rest = lit(mc[-1]["value"])
             # what the formula makes, counted: each common value's rows, and the rest's rows by the value each j
             # makes (the j-th takes ceil((j+1)R/more) - ceil(jR/more) of its R rows); one value made twice, or a
-            # common value made again ('a5@x.com' from 'a@x.com' at j = 5), counts once
+            # common value made again ('a5@x.com' from 'a@x.com' at j = 5), counts once; values compared as a case-
+            # and accent-insensitive collation does (same())
             R_, cnt = rows - used, {}
+            up = lambda j_, R_=R_, more=more: -(-j_ * R_ // more)
             for m, n_ in zip(mc, got):
-                if n_: cnt[m["value"]] = cnt.get(m["value"], 0) + n_
-            if R_ > 0 and not more: cnt[mc[-1]["value"]] = cnt.get(mc[-1]["value"], 0) + R_
-            if R_ > 0 and more and more <= COUNT_UPTO:
-                up = lambda j_, R_=R_, more=more: -(-j_ * R_ // more)
+                if n_: cnt[same(m["value"])] = cnt.get(same(m["value"]), 0) + n_
+            if R_ > 0 and not more: cnt[same(mc[-1]["value"])] = cnt.get(same(mc[-1]["value"]), 0) + R_
+            if R_ > 0 and more and sym == "email":  # each e-mail carries its j: distinct, unless a collected one is made again
+                mine = []                             # collected e-mails the rest makes again, by their j
+                for k_ in cnt:
+                    jm = re.search(r"(\d+)@[^@]*$", k_)
+                    if jm and int(jm.group(1)) < more and same(made(int(jm.group(1)))) == k_: mine.append((k_, int(jm.group(1))))
+                for k_, j_ in mine: cnt[k_] += up(j_ + 1) - up(j_)
+                d = len(cnt) + more - len(mine)
+                share = max(list(cnt.values()) + [-(-R_ // more)])
+            elif R_ > 0 and more and more <= COUNT_UPTO:
                 for j_ in range(more):
-                    v_ = made(j_); cnt[v_] = cnt.get(v_, 0) + up(j_ + 1) - up(j_)
-                d = len(cnt)
+                    v_ = same(made(j_)); cnt[v_] = cnt.get(v_, 0) + up(j_ + 1) - up(j_)
             elif R_ > 0 and more:
                 log(f"{tn}.{name}: {more} values in the rest, more than {COUNT_UPTO} to count: the expected are bounds")
+            if not (R_ > 0 and more and sym == "email"):
+                if not (R_ > 0 and more > COUNT_UPTO): d = len(cnt)       # counted: no rest, or the rest value by value
+                share = max(list(cnt.values()) + ([-(-R_ // more)] if R_ > 0 and more > COUNT_UPTO else []), default=0)
             ex["n_distinct"] = d
-            share = max(list(cnt.values()) + ([-(-R_ // more)] if more and more > COUNT_UPTO else []))
             ex["top_frequency"] = round(share / rows, 4) if rows else 0
             val = f"CASE {' '.join(whens)} ELSE {rest} END"
             e[name] = val
