@@ -15,7 +15,28 @@ zerobus_debezium.names.epoch_of: the run's epoch a name holds, for sweep to tell
 zerobus_debezium.audit.triggers: the history check's truth in a source: an audit table and a trigger per table writing every row change, in commit order, as JSON | engine, tables, schema -> SQL
 zerobus_debezium.audit.main: prints the audit triggers for an engine's source | argv -> SQL
 zerobus_debezium.source.model_ddl: the model at the run's scale and its DDL in the engine's dialect, with the rows each table should get | model, scale, engine, empty -> shaped model, expected rows, DDL
-zerobus_debezium.source.start: the run's own source on the VM: its network and container (an availability group's two with ag), a database per source (or a schema each of one database) with the model's tables filled, the audit triggers, change capture and T | settings, names, shaped model, DDL, run -> source
+zerobus_debezium.source.start: the run's own source on the VM: its network and container (an availability group's two with ag), a database per source (or a schema each of one database) with the model's tables filled, the audit triggers, change capture and T; with a source master, cloned from it (or built, then saved into it) | settings, names, shaped model, DDL, run -> source
+zerobus_debezium.source_master.key: what a source master must match to stand for a run's source: the settings that shape it and hashes of its DDL, model and fill code | settings, DDL, model -> source master key
+zerobus_debezium.source_master.refused: why settings can't take a source master ('' when they can) | settings -> refusal
+zerobus_debezium.source_master.clone_in: the shell that clones a source master's data, passwords and certificates for a run | source master, run [x] -> -
+zerobus_debezium.source_master.save_data: the shell that clones a stopped build's data, passwords and certificates into its source master | run, source master [x] -> -
+zerobus_debezium.source_master.stop_capture: the T-SQL that stops each database's CDC capture job before a build's nodes shut down | databases -> -
+zerobus_debezium.source_master.fill_code: one hash of lfc-source-datagen's fill scripts, part of a source master's key | fill scripts [x] -> hash
+zerobus_debezium.source_master.differs: the key fields a source master's master.json has otherwise than the run's | key, master.json -> differences
+zerobus_debezium.source_master.paths: a source master's folder and the run's clone folder on JuiceFS | source master name, source -> folders
+zerobus_debezium.source_master.nodes: the nodes a source master holds: the primary, and with --ag the secondary | ag -> nodes
+zerobus_debezium.source_master.clone: the shell that copies one folder on JuiceFS sharing its blocks, owners kept | folder, folder -> -
+zerobus_debezium.source_master.run_dirs: the shell that makes a build's empty node folders, owned by SQL Server's user | run, owner -> -
+zerobus_debezium.source_master.save_meta: the shell and text that write a source master's master.json, which marks it done | source master, key -> -
+zerobus_debezium.source_master.read_meta: the shell that prints a source master's master.json, or none or unfinished | source master [x] -> master.json
+zerobus_debezium.source_master.save_files: the shell that unpacks a build's read-backs into its source master | source master, read-backs -> -
+zerobus_debezium.source_master.read_files: the shell that prints a source master's read-backs as one tar | source master [x] -> read-backs
+zerobus_debezium.source_master.remove_run: the shell that removes a run's clone folders | run -> -
+zerobus_debezium.source_master.shutdown: the shell that stops SQL Server through its client (SHUTDOWN) | client -> -
+zerobus_debezium.source_master.setup_code: one hash of the code that sets up what a source master keeps (audit triggers, CDC, the availability group), part of its key | setup code [x] -> hash
+zerobus_debezium.source_master.stopped: the shell that waits for a build's nodes to stop after SHUTDOWN, failing after a time | containers -> -
+zerobus_debezium.vm.master_files: a cloned run's read-backs from its source master into its work folder | run, source master [x] -> read-backs
+zerobus_debezium.vm.master_save: a build's read-backs into its source master, then master.json | run, read-backs [x] -> source master
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
 zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text

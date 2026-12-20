@@ -318,3 +318,103 @@ class CockroachCapture(unittest.TestCase):
             "SET CLUSTER SETTING kv.rangefeed.enabled = true;\n",
             'GRANT SELECT, CHANGEFEED ON TABLE "lfc"."tpcc"."orders", "lfc"."tpcc"."item" TO "lfc_user";\n'])
         self.assertEqual(len(engines.get("cockroachdb").capture({"user": "root"}, "public", ["t"], False)), 1)
+
+
+class SourceMaster(unittest.TestCase):
+    """--source-master: the source set up once, kept on JuiceFS, cloned for each later run."""
+
+    ARGS = ("--one-database", "--ag", "--nsrc", "2", "--source-master", "m1")
+    SYNC, LSN = AvailabilityGroup.SYNC, AvailabilityGroup.LSN
+
+    def meta(self, **over):
+        import json
+
+        from zerobus_debezium import source_master
+        s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", *self.ARGS])
+        with open(MODEL) as f:
+            key = source_master.key(s, "CREATE TABLE customers (id INT);\n", f.read())
+        return json.dumps({"key": {**key, **over}, "ag_name": "ag1700000000", "tables": ["customers", "orders"]})
+
+    def test_a_build_sets_up_on_jufs_then_saves_and_takes_t_after_the_restart(self):
+        src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", "none\n"), self.SYNC, self.LSN])
+        self.assertFalse(src.cloned)
+        self.assertIn(f"-v /mnt/jfs/runs/rlee-mssql-{E}/primary:/var/opt/mssql:", vm.calls[vm.index(r"podman.* run -d --name rlee-mssql-")][0])
+        self.assertIn(f"-v /mnt/jfs/runs/rlee-mssql-{E}/secondary:/var/opt/mssql:", vm.calls[vm.index(r"--name rlee-mssql-\d+-r ")][0])
+        order = [vm.index(p) for p in (r"chown 10001:0", r"sp_cdc_enable_table", r"SHUTDOWN;",
+                                       r"juicefs clone --preserve /mnt/jfs/runs/\S+/primary /mnt/jfs/masters/vm/m1/primary",
+                                       r"start rlee-mssql-", r"SELECT log_end_lsn")]
+        self.assertEqual(order, sorted(order))                                   # T after the nodes start again
+        order = [vm.index(p) for p in (r"USE \[shop\];\nEXEC sys.sp_cdc_stop_job @job_type = N'capture'",
+                                       rf"SHUTDOWN;.*exec -i rlee-mssql-{E} sh", rf"SHUTDOWN;.*exec -i rlee-mssql-{E}-r sh")]
+        self.assertEqual(order, sorted(order))   # the capture job, then the primary, then its secondary
+        self.assertEqual(src.meta["ag_name"], f"ag{E}")
+        self.assertFalse(vm.has(r"master\.json >/dev/null"))                     # master.json: after the read-backs
+        self.assertTrue(vm.has(r"rm -rf -- /mnt/jfs/masters/vm/m1 && sudo -n install -d -m 700 /mnt/jfs/masters/vm/m1 && "
+                               r"sudo -n juicefs clone"))                        # the folder closed before the passwords
+        self.assertTrue(vm.has(rf"timeout 300 podman.* wait rlee-mssql-{E} rlee-mssql-{E}-r"))   # stopped, not killed
+        self.assertFalse(vm.has(r"stop -t 60"))
+
+    def test_a_clone_skips_the_setup_and_keeps_the_masters_group(self):
+        src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", self.meta()), self.SYNC, self.LSN])
+        self.assertTrue(src.cloned)
+        self.assertTrue(vm.has(r"juicefs clone --preserve /mnt/jfs/masters/vm/m1/secondary /mnt/jfs/runs/\S+/secondary"))
+        self.assertTrue(vm.has(r"cat /mnt/jfs/masters/vm/m1/src\.env > "))
+        for skipped in (r"CREATE TABLE customers", r"fill\.py", r"sp_cdc_enable_table", r"CREATE AVAILABILITY GROUP",
+                        r"ADD DATABASE", r"head -c 18 /dev/urandom", r"MSSQL_ENABLE_HADR"):
+            self.assertFalse(vm.has(skipped), skipped)
+        self.assertTrue(vm.has(r"SELECT TOP 1 1 FROM \[shop1\]\.\[customers\]"))   # its own table answers
+        self.assertLess(vm.index(r"synchronization_state_desc"), vm.index(r"SELECT log_end_lsn"))
+        self.assertEqual(src.tables, ["customers", "orders"])
+
+    def test_a_master_made_for_another_source_is_refused(self):
+        with self.assertRaisesRegex(source.Failed, r"made for another source \(nsrc: 3 -> 2\)"):
+            run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", self.meta(nsrc=3))])
+
+    def test_an_unfinished_master_is_built_again(self):
+        src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", "unfinished\n"), self.SYNC, self.LSN])
+        self.assertFalse(src.cloned)
+        self.assertTrue(vm.has(r"rm -rf -- /mnt/jfs/masters/vm/m1 && "))
+
+    def test_sqlserver_on_a_cloud_vm_only(self):
+        from zerobus_debezium import source_master
+        base = ["--catalog", "c", "--vm-ip", "x", "--source-master"]
+        self.assertIn("sqlserver only", source_master.refused(settings.parse([*base, "m", "--engine", "postgres"])))
+        self.assertIn("letters, digits", source_master.refused(settings.parse([*base, "a/b", "--engine", "sqlserver"])))
+        for bad in ("..", ".m", "m1\n"):
+            self.assertIn("letters, digits", source_master.refused(settings.parse([*base, bad, "--engine", "sqlserver"])))
+        self.assertEqual(source_master.refused(settings.parse([*base, "m", "--engine", "sqlserver"])), "")
+
+
+class MasterFiles(unittest.TestCase):
+    def test_the_read_backs_go_into_the_master_and_come_back(self):
+        import types
+
+        from zerobus_debezium import source_master, vm as vmod
+        stored, seen = {}, []
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for name, text in (("counts-1.tsv", "customers\t5\n"), ("snapT-2-orders.tsv", "id\n1\n"),
+                               ("state-1.tsv", "x\n"), ("run.json", "{}")):
+                with open(os.path.join(a, name), "w") as f:
+                    f.write(text)
+
+            def go(cmd, input=None):
+                seen.append(cmd)
+                if "tar -xzf" in cmd:
+                    # GNU tar (the VM's) reads a gzipped tar from a pipe only with -z
+                    stored["tar"] = input
+                return stored.get("tar", "") if "tar -C" in cmd else ""
+
+            def mk(w):
+                v = types.SimpleNamespace(w=w, go=go, s=settings.parse(["--vm-ip", "x", "--source-master", "m1"]),
+                                          observe=lambda *x: None)
+                v.file = lambda n: os.path.join(w, n)
+                v.write = lambda n, t: open(v.file(n), "w").write(t)
+                return v
+            src = source.Source("sqlserver", master=source_master.paths("m1", "c1"), meta={"key": {}})
+            vmod.master_save(mk(a), src)
+            self.assertTrue(seen[-1].endswith("mv /mnt/jfs/masters/vm/m1/master.json.tmp "
+                                              "/mnt/jfs/masters/vm/m1/master.json"))   # last, moved into place
+            vmod.master_files(mk(b), src)
+            self.assertEqual(sorted(os.listdir(b)), ["counts-1.tsv", "snapT-2-orders.tsv", "state-1.tsv"])
+            with open(os.path.join(b, "snapT-2-orders.tsv")) as f:
+                self.assertEqual(f.read(), "id\n1\n")
