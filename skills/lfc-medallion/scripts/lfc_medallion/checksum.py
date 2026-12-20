@@ -104,12 +104,12 @@ BOUNDED_MOST = 8000
 def length(c: dict) -> int:
     """A column's declared characters, 1 .. BOUNDED_MOST; 0 for none, or anything else (SQL Server's -1 for max)."""
     n = c.get("length")
-    text = "" if n is None or isinstance(n, bool) else str(n).strip()   # 12, "12", 12.0, Decimal(12)
-    if not text or len(text) > 6:   # "8000.0" at most
+    if n is None or isinstance(n, bool):
         return 0
-    try:
-        f = float(text)
-    except ValueError:
+    try:   # 12, "12", 12.0, Decimal("1000.00"); str() of a 5,000-digit int raises
+        text = str(n).strip()
+        f = float(text) if len(text) <= 20 else 0.0
+    except (ValueError, TypeError, OverflowError):
         return 0
     return int(f) if f.is_integer() and 1 <= f <= BOUNDED_MOST else 0
 
