@@ -529,7 +529,7 @@ class Intake(unittest.TestCase):
         def sql(q):
             rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(1,)] if q.endswith("LIMIT 1") else []
             return types.SimpleNamespace(collect=lambda: rows)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "aren't in a source's folder"):
             intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
 
     def test_no_sources_to_take_is_refused(self):

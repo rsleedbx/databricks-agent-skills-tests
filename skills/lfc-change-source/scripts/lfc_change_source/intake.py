@@ -180,8 +180,9 @@ def shared_files(session, path: str, fmt: str, target: str, columns: list, optio
     session.sql(f"CREATE OR REPLACE TABLE {target} CLUSTER BY (_source) COMMENT {about} AS "
                 f"SELECT {src} AS _source, {sel} FROM {reader}{only}").collect()
     by = {r[0]: int(r[1]) for r in session.sql(f"SELECT _source, count(*) FROM {target} GROUP BY _source").collect()}
-    if not by and session.sql(f"SELECT 1 FROM {reader} LIMIT 1").collect():   # files, none of them a source's
-        raise ValueError(f"{path}: files there, but none in a source's folder (<table>/<_source>/): {sources}")
+    if not by and session.sql(f"SELECT 1 FROM {reader} WHERE {src} = '' LIMIT 1").collect():   # no source folder
+        raise ValueError(f"{path}: rows in files that aren't in a source's folder (<table>/<_source>/): the files' "
+                         f"paths spell the table's folder otherwise")
     return {"table": target, "rows": sum(by.values()), "seconds": round(time.time() - t0, 1),
             "how": f"{fmt} files copied, shared", "by": by}
 
