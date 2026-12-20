@@ -1909,6 +1909,10 @@ def cmp_rows(v: Vm, t: str, frm: str | None = None, where: str = "") -> tuple[bo
 # with a time of day (silver keeps it as text), is compared row by row (cmp_rows)
 DIGEST = {"sqlserver": "sqlserver", "postgres": "postgres", "cockroachdb": "postgres", "yugabytedb": "postgres"}
 DIGEST_CHUNK = 50   # tables a UNION ALL query
+DIGEST_WAITS = (30, 120)   # seconds before digests() is tried again: a warehouse's Unity Catalog call has failed for a
+# minute (504, DEADLINE_EXCEEDED)
+ROW_BY_ROW_MOST = 200   # (table, source) pairs a failed digests() is checked row by row for; past it, each table's
+# claim fails, saying why (row by row over 200 sources x 33 tables ran over six hours without one table done)
 
 
 def digests(v: Vm, tables: list) -> dict:
@@ -1941,19 +1945,32 @@ def digests(v: Vm, tables: list) -> dict:
 
 def same_all(v: Vm, rnd, tables: list | None = None) -> None:
     """Every table's silver against the source (same()'s claims, silver-<table>-<round>): by digests() where it can,
-    a table whose rows and digest match on every source passing at once, one that doesn't (or a table digests can't
-    take, or digests failing) checked row by row (same), which says which rows differ."""
+    a table whose rows and digest match on every source passing at once, one that doesn't by bisection (offending),
+    a table digests can't take row by row (same). digests failing is tried again (DIGEST_WAITS); still failing, its
+    tables go row by row while that's ROW_BY_ROW_MOST (table, source) pairs at most, else each one's claim fails."""
     tables = list(v.tables if tables is None else tables)
     times = {t["name"] for t in schema_tables(v) if any(c.get("type") in TIMES for c in t["columns"])}
     fast = [t for t in tables if v.s.engine in DIGEST and t not in times and t not in getattr(v, "left_out", ())
             and t not in getattr(v, "appended", ())]
     got: dict = {}
     if fast:
-        try:
-            got = digests(v, fast)
-        except (RuntimeError, OSError, ValueError) as x:
-            v.log(f"digests: {str(x)[:300]}; row by row instead")
+        why, tries = "", 1 + len(DIGEST_WAITS)
+        for k, wait in enumerate((0, *DIGEST_WAITS)):
+            time.sleep(wait)
+            try:
+                got, why = digests(v, fast), ""
+                break
+            except (RuntimeError, OSError, ValueError) as x:
+                why = str(x)[:300]
+                v.log(f"digests, try {k + 1} of {tries}: {why}")
+        if why and len(fast) * len(v.dbs) <= ROW_BY_ROW_MOST:
+            v.log("digests: row by row instead")
             got, fast = {}, []
+        elif why:
+            for t in fast:
+                v.claim(f"silver-{t}-{rnd}", False, f"not checked: digests failed {tries} times ({why}); row by row "
+                                                   f"over {len(v.dbs)} source(s) is past ROW_BY_ROW_MOST")
+            tables, got, fast = [t for t in tables if t not in fast], {}, []
     for t in tables:
         pairs = [got.get((t, v.destp[db.i])) for db in v.dbs]
         if t not in fast:
