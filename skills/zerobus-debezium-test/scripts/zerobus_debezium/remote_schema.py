@@ -43,11 +43,24 @@ FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_ty
          + f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')"
          + "\n     FROM remote_query('{conn}', database => '{db}', query => \"\n       " + FETCH_INNER
          + "\")\n     ORDER BY 1, 2")
+# several schemas of one database in one query (the sources of --one-database): FETCH's rows, each with its schema
+# first. One query a database, not a source: information_schema's joins read the whole database's catalog, so a
+# query a source grew with every schema added (N=40: 784 ms a source against 180 ms at N=20)
+FETCH_MANY = (FETCH.replace("SELECT table_name, ordinal_position,", "SELECT table_schema, table_name, ordinal_position,", 1)
+              .replace(FETCH_INNER, FETCH_INNER.replace("SELECT c.table_name,", "SELECT c.table_schema AS table_schema, "
+                                                        "c.table_name,", 1)
+                       .replace("c.table_schema = '{schema}'", "c.table_schema IN ({schemas})"))
+              .replace("ORDER BY 1, 2", "ORDER BY 1, 2, 3"))
 # SQL Server's DATETIME, DATETIME2 and TIME digits of fraction (information_schema has them, the type names don't):
 # Debezium sends 0 to 3 as milliseconds, 4 to 6 as microseconds, 7 as nanoseconds
 FETCH_MSSQL_PRECISION = """SELECT table_name, column_name, datetime_precision FROM remote_query('{conn}', database => '{db}',
        query => "SELECT table_name AS table_name, column_name AS column_name, datetime_precision AS datetime_precision
        FROM information_schema.columns WHERE table_schema = '{schema}' AND data_type IN ('datetime', 'datetime2', 'time')")"""
+FETCH_MSSQL_PRECISION_MANY = (FETCH_MSSQL_PRECISION
+                              .replace("SELECT table_name, column_name,", "SELECT table_schema, table_name, column_name,", 1)
+                              .replace('query => "SELECT table_name AS', 'query => "SELECT table_schema AS table_schema, '
+                                                                        'table_name AS', 1)
+                              .replace("table_schema = '{schema}'", "table_schema IN ({schemas})"))
 # every column name of several schemas of one database: a table group's members there, in one query however many
 FETCH_NAMES = """SELECT table_schema, table_name, column_name FROM remote_query('{conn}', database => '{db}',
        query => "SELECT c.table_schema AS table_schema, c.table_name AS table_name, c.column_name AS column_name
@@ -168,6 +181,22 @@ def precision(wh, engine: str, conn: str, database: str, schema: str, pdb: str =
                                                                                        schema=schema)).collect()
                 if r[2] is not None}
     return {}
+
+
+def by_schema(rows, schemas: list[str]) -> dict:
+    """{schema: [its rows, without the schema]} of a FETCH_MANY-shaped result (each row's schema first); every schema
+    named, those without rows too."""
+    out = {s: [] for s in schemas}
+    for r in rows:
+        out.setdefault(r[0], []).append(tuple(r[1:]))
+    return out
+
+
+def precision_many(wh, conn: str, database: str, schemas: list[str]) -> dict:
+    """{schema: {(table, column): digits of fraction}} of SQL Server's temporal columns, every schema in one query."""
+    q = FETCH_MSSQL_PRECISION_MANY.format(conn=conn, db=database, schemas=", ".join(f"'{s}'" for s in schemas))
+    return {s: {(r[0], r[1]): int(r[2]) for r in rs if r[2] is not None}
+            for s, rs in by_schema(wh.sql(q).collect(), schemas).items()}
 
 
 def keys(cols: dict) -> dict:

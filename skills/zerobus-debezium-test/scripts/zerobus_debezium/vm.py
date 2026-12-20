@@ -155,7 +155,7 @@ from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy buil
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
-    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MYSQL, ORACLE_FETCH)
+    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MANY, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
     app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
     silver_pipeline,
@@ -896,24 +896,39 @@ def round1(v: Vm) -> None:
 @tracing.traced()
 def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     """Every source's canonical schema through the connection (schema-<i>.yaml and .tsv), then their union
-    (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt."""
+    (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt.
+    Through the connection, the engines on FETCH read one query a database for all its sources' schemas (FETCH_MANY),
+    so the number of queries doesn't grow with the sources of one database."""
+    many = (v.s.schema_via != "volume" and v.s.engine not in SCHEMA_MODEL
+            and v.s.engine not in ("oracle", "mysql"))
+    got, prec = {}, {}
+    if many:
+        groups: dict[str, list[str]] = {}
+        for db in v.dbs:
+            groups.setdefault(db.database, []).append(db.schema)
+        for database, schemas in groups.items():
+            listed = ", ".join(f"'{x}'" for x in schemas)
+            got[database] = remote_schema.by_schema(v.q(FETCH_MANY.format(
+                conn=v.conn, db=database, schemas=listed, hidden=HIDDEN.get(v.s.engine, ""),
+                dtype=DTYPE.get(v.s.engine, "c.data_type"))), schemas)
+            if v.s.engine == "sqlserver":   # DATETIME, DATETIME2 and TIME: their digits of fraction (7 by default)
+                prec[database] = remote_schema.precision_many(v.wh, v.conn, database, schemas)
     for db in v.dbs:
         v.use(db.i)
         if v.s.engine in SCHEMA_MODEL:
             model_schema(v, db.i)
             continue
-        rows = host_reads.schema_rows(v, db) if v.s.schema_via == "volume" else v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
-                   FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema) if v.s.engine == "mysql" else
-                   FETCH.format(conn=v.conn, db=db.database, schema=db.schema, hidden=HIDDEN.get(v.s.engine, ""),
-                                dtype=DTYPE.get(v.s.engine, "c.data_type")))
+        rows = (got[db.database][db.schema] if many else
+                host_reads.schema_rows(v, db) if v.s.schema_via == "volume" else
+                v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
+                    FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema)))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
         if v.s.engine in ("mysql", "oracle"):   # a DATETIME's, DATE's, TIMESTAMP's digits of fraction: 0 to 3 come
             # as milliseconds; also the schema's (schema-tsv-to-canonical.py), which the fan-in decodes by
             v.precision[db.i] = remote_schema.precision(v.wh, v.s.engine, v.conn, db.database, db.schema, got=rows)
-        elif v.s.engine == "sqlserver" and v.s.schema_via == "connection":   # DATETIME, DATETIME2 and TIME: their
-            # digits of fraction from information_schema (7 by default); the schema's too, as MySQL's and Oracle's
-            v.precision[db.i] = remote_schema.precision(v.wh, "sqlserver", v.conn, db.database, db.schema)
+        elif v.s.engine == "sqlserver" and many:   # the schema's digits of fraction too, as MySQL's and Oracle's
+            v.precision[db.i] = prec[db.database][db.schema]
             rows = [(*r[:6], v.precision[db.i].get((r[0], r[2]))) for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         via = "read on the host" if v.s.schema_via == "volume" else f"through the UC connection {v.conn}"
@@ -1085,7 +1100,7 @@ def connection_schemas(v: Vm) -> None:
         v.claim("schema-from-connection", False, str(x)[:300])
         raise Stop("schema-from-connection", 1) from None
     v.claim("schema-from-connection", True, f"remote_query on {'an' if ctype == 'ORACLE' else 'a'} {ctype} connection, "
-                                            f"each source, then "
+                                            f"one query a database, then "
                                             f"schema-union.py: {brief(v)}")
 
 
