@@ -674,6 +674,12 @@ class Silver(unittest.TestCase):
             self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
             self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
 
+    def test_a_shared_snapshot_needs_silver_a_group(self):
+        from zerobus_debezium import settings
+        for bad in (("--silver-by", "source"), ("--snap", "remote_query"), ("--silver", "pipeline")):
+            s = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", *bad)
+            self.assertIn("SHARED_SNAPSHOT", settings.check(s), bad)
+
     def test_a_shared_snapshot_table_from_the_snapshot_list(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, nsrc=2)

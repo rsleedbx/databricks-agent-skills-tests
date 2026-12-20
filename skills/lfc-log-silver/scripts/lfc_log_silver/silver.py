@@ -117,7 +117,8 @@ class Table:
     def _member_snapshot(self, source, table: str) -> str:
         """Members' snapshot rows in one snapshot table, each with its _source, each column as the group's (one it
         lacks: its default). source: one member, or several sharing the table (a shared snapshot, the group's
-        checkpoint), read once. A table several members share holds every one's rows: theirs taken by _source."""
+        checkpoint), read once. A shared table (several members name it, or it has a _source column: a source
+        table never has one, the group reserves the name) holds every one's rows: theirs taken by _source."""
         from lfc_change_source.group_log import SOURCE
         sources = [source] if isinstance(source, str) else sorted(source)
         have = set((self.snapshot_columns or {}).get(sources[0], ()))   # one table: the same columns for each
@@ -125,7 +126,7 @@ class Table:
         cols = [f"{_lit(sources[0])} AS {_q(SOURCE)}" if len(sources) == 1 else _q(SOURCE)] + [
             _q(c) if not have or c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
             for c, ty in self.src.columns.items() if c != SOURCE]
-        if list((self.snapshot_table or {}).values()).count(table) == 1:   # the member's own table
+        if SOURCE not in have and list((self.snapshot_table or {}).values()).count(table) == 1:   # its own table
             return f"SELECT {', '.join(cols)} FROM {table}"
         where = f"= {_lit(sources[0])}" if len(sources) == 1 else f"IN ({', '.join(_lit(x) for x in sources)})"
         return f"SELECT {', '.join(cols)} FROM {table} WHERE {_q(SOURCE)} {where}"

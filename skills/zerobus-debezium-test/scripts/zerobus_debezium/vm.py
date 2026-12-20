@@ -1108,7 +1108,9 @@ def sources_yaml(v: Vm) -> str:
     snapshot was taken (snapshot_method, the snapshot registry's name)."""
     s, n = v.s, v.n
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
-                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}", replays_ns: {v.replay}, '
+                   f'snapshot_table: "{s.catalog}.'
+                   f'{n.shared_snapshot_schema() if s.shared_snapshot else n.snapshot_schema(db.i)}", '
+                   f'snapshot_shared: {"true" if s.shared_snapshot else "false"}, replays_ns: {v.replay}, '
                    f'before: {"true" if s.before else "false"}, '
                    f'snapshot_method: {snaps.SNAP_METHOD.get(s.snap, s.snap)}}}\n' for db in v.dbs)
     return (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): destination = <prefix>.<table>\n"
@@ -1206,9 +1208,9 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
     for x in p.stdout.splitlines():
         h = json.loads(x).get("how")
         hows[h] = hows.get(h, 0) + 1
-    where = f"{len({r[4] for r in rows if len(r) > 4})} shared in {n.shared_snapshot_schema()}" \
-        if s.shared_snapshot else f"in {n.schema}_snap<i>"
-    v.claim("snapshot-contract", True, f"{len(rows)} Delta tables {where} ("
+    where = f"{len({r[4] for r in rows if len(r) > 4})} Delta tables shared in {n.shared_snapshot_schema()}, " \
+        f"{len(rows)} table-source pairs" if s.shared_snapshot else f"{len(rows)} Delta tables in {n.schema}_snap<i>"
+    v.claim("snapshot-contract", True, f"{where} ("
                                        f"{', '.join(f'{k} {h}' for h, k in hows.items())}), "
                                        f"{sum(int(r[3]) for r in rows)} rows, in {int(time.time() - t0)}s: silver "
                                        f"reads tables only")
@@ -1761,6 +1763,9 @@ def settle_silver_by(v: Vm) -> None:
         except ValueError as x:
             why = str(x)[:200]
     import dataclasses
+    if why and v.s.shared_snapshot:   # a source's own silver would read every source's rows
+        v.claim("silver-by", False, f"--shared-snapshot needs silver a group, and it can't be: {why}")
+        raise Stop("silver-by", 1)
     v.s = dataclasses.replace(v.s, silver_by="source" if why else "group")
     v.r.s = v.s
     v.observe("silver-by", f"{v.s.silver_by}" + (f": by source for {why}" if why else ": every table a table group"))

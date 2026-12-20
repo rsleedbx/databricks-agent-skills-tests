@@ -214,6 +214,12 @@ class TableGroup(unittest.TestCase):
         self.assertIn("SELECT 'p3.d.s3' AS `_source`", sql)   # its own table: no WHERE
         self.assertNotIn("s_snap3`.`t` WHERE", sql)
 
+    def test_one_member_on_a_shared_snapshot_still_reads_its_own_rows(self):
+        t = replace(group(), snapshot_table={"p1.d.s1": "`c`.`snap`.`t`", "p2.d.s2": "`c`.`s_snap2`.`t`"},
+                    snapshot_columns={"p1.d.s1": ("_source", "id", "v"), "p2.d.s2": ("id", "v")})
+        self.assertIn("FROM `c`.`snap`.`t` WHERE `_source` = 'p1.d.s1'", t.snapshot_sql)   # a _source column: shared
+        self.assertNotIn("s_snap2`.`t` WHERE", t.snapshot_sql)
+
     def _group_upkeep(self, rows, events, keys):
         """flowthrough.upkeep over group(): its numbers from since() (both members' snapshot tables, events after each
         member's own position); checkpoint() caught. (result, queries, checkpoint()'s names)."""

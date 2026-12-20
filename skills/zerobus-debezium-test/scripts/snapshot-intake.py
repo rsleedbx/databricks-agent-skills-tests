@@ -61,7 +61,8 @@ def shared(wh, a, opts: dict) -> list:
         raise SystemExit("--shared: the sources' schemas differ (tables or columns); one snapshot table a source then")
     lines = []
     for t, cols in tables[0].items():
-        got = intake.shared_files(wh, f"{a.volume}/{t}", a.format, f"{a.shared}.{t}", columns(cols), opts, a.binhex)
+        got = intake.shared_files(wh, f"{a.volume}/{t}", a.format, f"{a.shared}.{t}", columns(cols), opts, a.binhex,
+                                  [p for p, *_ in specs])
         print(json.dumps({"source": "*", **got}), flush=True)
         lines += [f"{t}\t{p}\ttable\t{got['by'].get(p, 0)}\t{got['table']}\n" for p, *_ in specs]
     return lines

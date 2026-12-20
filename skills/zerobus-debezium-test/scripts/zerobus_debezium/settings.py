@@ -283,8 +283,9 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
-    if s.shared_snapshot and s.snap != "files":
-        return "SHARED_SNAPSHOT: SNAP=files only so far"
+    if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or s.silver != "merge"):
+        return ("SHARED_SNAPSHOT: SNAP=files with silver a group (SILVER=merge, not SILVER_BY=source) only so far: "
+                "a source's own silver reads its snapshot table whole")
     if s.capture_job and (s.engine != "sqlserver" or not re.fullmatch(r"\d+,\d+,\d+", s.capture_job)):
         return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):

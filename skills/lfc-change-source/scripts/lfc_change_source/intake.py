@@ -153,10 +153,11 @@ SHARED_COMMENT = ("lfc_change_source intake: one table's snapshot for every sour
 
 
 def shared_files(session, path: str, fmt: str, target: str, columns: list, options: dict | None = None,
-                 binhex: bool = False) -> dict:
-    """Every source's files of one table, path/<_source>/<file>, copied once into one table `target`: _source (the
-    folder each file is in) first, then each column typed as files() types it, clustered by _source. files()'s result
-    and "by": {_source: rows}. No files at all: an empty table."""
+                 binhex: bool = False, sources: list | None = None) -> dict:
+    """Every source's files of one table, path/<_source>/..., copied once into one table `target`: _source (the
+    folder under path each file is in) first, then each column typed as files() types it, clustered by _source; only
+    the folders `sources` names (None: every one). files()'s result and "by": {_source: rows}. No files at all: an
+    empty table. A file not in a source's folder (directly under path) is refused: its rows have no source."""
     import re
     t0, target = time.time(), quoted(target)
     cols = ", ".join(f"{_q(c['name'])} {c['type']}" for c in columns)
@@ -169,11 +170,15 @@ def shared_files(session, path: str, fmt: str, target: str, columns: list, optio
         session.sql(f"CREATE OR REPLACE TABLE {target} (_source STRING, {cols}) CLUSTER BY (_source) "
                     f"COMMENT {about}").collect()
         return {**_done(session, target, t0, f"no {fmt} files: empty"), "by": {}}
-    leaf = path.rstrip("/").rsplit("/", 1)[-1]
-    src = f"regexp_extract(_metadata.file_path, {_lit('/' + re.escape(leaf) + '/([^/]+)/')}, 1)"
+    src = f"regexp_extract(_metadata.file_path, {_lit(re.escape(path.rstrip('/')) + '/([^/]+)/')}, 1)"
+    reader = _reader(path, fmt, options)
+    loose = session.sql(f"SELECT count(*) FROM {reader} WHERE {src} = ''").collect()
+    if loose and loose[0][0]:
+        raise ValueError(f"{path}: {loose[0][0]} row(s) in files outside a source's folder (<table>/<_source>/)")
     sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
+    only = f" WHERE {src} IN ({', '.join(_lit(x) for x in sources)})" if sources is not None else ""
     session.sql(f"CREATE OR REPLACE TABLE {target} CLUSTER BY (_source) COMMENT {about} AS "
-                f"SELECT {src} AS _source, {sel} FROM {_reader(path, fmt, options)}").collect()
+                f"SELECT {src} AS _source, {sel} FROM {reader}{only}").collect()
     by = {r[0]: int(r[1]) for r in session.sql(f"SELECT _source, count(*) FROM {target} GROUP BY _source").collect()}
     return {"table": target, "rows": sum(by.values()), "seconds": round(time.time() - t0, 1),
             "how": f"{fmt} files copied, shared", "by": by}
