@@ -27,7 +27,7 @@ file to the host, as the run's own; the principal kept at the end).
 
     python -m zerobus_debezium.vm --profile <p> [--catalog <c>] --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge|pipeline \\
-        [--rounds 0|3|5] [--phase 1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
+        [--rounds 0|3|5] [--phase 0|1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
         [--dbz-shards K] [--pipes K --split] [--placement placements/<file>.yaml] \\
         [--round-hook module:function | --round-hook '<command>'] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
@@ -455,6 +455,8 @@ def make_source(v: Vm) -> None:
     except source.Failed as x:
         raise Stop(str(x)) from None
     v.dbs, v.tables, v.version = src.dbs, src.tables, src.version
+    for d, job in src.capture_job.items():   # what the rounds' capture runs on, read on the primary before round 1
+        v.observe("capture-job", f"{d}: {job}" + (f" (--capture-job {s.capture_job})" if s.capture_job else ""))
     if src.cloned:   # the master's read-backs: its data is the same as when they were read
         master_files(v, src)
     filled, nt = [], len(v.model_tables)
@@ -810,20 +812,21 @@ def short(v: Vm, part: str) -> str:
 
 
 def expect(v: Vm, part: str) -> str:
-    """"ok <seconds>" once every expected event is in the log, or the shortfalls after WAIT."""
-    t0 = time.time()
+    """"ok <seconds>" once every expected event is in the log, or the shortfalls after the changes' wait
+    (settings.changes_wait)."""
+    t0, wait = time.time(), settings.changes_wait(v.s)
     while True:
         r = short(v, part)
         if not r:
             return f"ok {int(time.time() - t0)}"
-        if time.time() - t0 >= v.s.wait:
-            return r
+        if time.time() - t0 >= wait:
+            return f"after {wait}s: {r}"
         time.sleep(5)
 
 
 def probe(v: Vm, cond: str) -> bool:
-    t0 = time.time()
-    while time.time() - t0 < v.s.wait:
+    t0, wait = time.time(), settings.changes_wait(v.s)
+    while time.time() - t0 < wait:
         try:
             if int(v.one(f"SELECT COUNT(*) FROM {v.LOGQ} WHERE {cond}") or 0) >= 1:
                 return True
@@ -2499,12 +2502,48 @@ def free_port(v: Vm) -> None:
         v.r.s = v.s
 
 
+def park(v: Vm) -> list[str]:
+    """--keep: what's left stays, idle on the VM: the producers stopped (podman start resumes them from their offsets)
+    and, on SQL Server, each database's capture job stopped (on pollinginterval 0 it scans without end, so a kept run
+    holds the disk and CPU the next run on the VM needs). What was parked, said; a step that fails is said, the rest
+    goes on."""
+    said = []
+    if v.producers:
+        prod = " ".join(v.producers)
+        try:
+            v.go(f"{v.P} stop --ignore {prod} >/dev/null")
+            said.append(f"producers stopped ({v.P} start {prod} resumes them)")
+        except (RuntimeError, OSError) as x:
+            said.append(f"producers not stopped: {str(x)[:160]}")
+    dbs = list(dict.fromkeys(db.database for db in v.dbs)) if v.s.engine == "sqlserver" else []
+    asked = ""
+    if dbs:   # every database's stop and one wait for them all, from master (three-part names), then each read back:
+        try:  # a batch that fails still leaves each database's own state to read
+            v.r.sql(engines.mssql_capture_stop(dbs), "master")
+        except (RuntimeError, OSError) as x:
+            asked = f" (the stop batch: {str(x)[:120]})"
+    for d in dbs:
+        row, why = None, "no capture job read back"
+        try:   # stopped only when Agent says so: the read-back's running column
+            row = source._job_row(v.r.sql(engines.mssql_capture_job(d), d))
+        except (RuntimeError, OSError) as x:
+            why = str(x)[:160]
+        if row and row[4] == "0":
+            said.append(f"{d}: capture job stopped (EXEC sys.sp_cdc_start_job @job_type = N'capture', or a restart "
+                        "of the source container, starts it)")
+        else:
+            said.append(f"{d}: capture job not stopped: " + (f"it reads back {','.join(row)}" if row else why) + asked)
+    return said
+
+
 @tracing.traced()
 def cleanup(v: Vm) -> None:
     if v.s.keep:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
         for x in v.links:
             v.log(x)
+        for x in park(v):
+            v.log(f"--keep: {x}")
         return
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"
@@ -2597,6 +2636,8 @@ def run(v: Vm) -> None:
         v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
         free_port(v)
         make_source(v)
+        if do["source_only"]:   # --phase 0: the master built or found; the run's containers go with its cleanup
+            return
         detect_fk_mode(v)
         if do["snapshot"]:
             export_snapshot(v)

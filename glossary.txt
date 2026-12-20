@@ -62,6 +62,9 @@ versions table: a keyed silver table's every version (SCD type 2), <table>__hist
 drift: what a change log holds that a silver table's columns don't (schema_drift's rows): a column missing, extra or failing its cast
 source columns: per table the source's columns now, read through its connection
 source master: a test run's source as its setup left it (each node's data, passwords, the checks' read-backs), kept on the VM's JuiceFS and cloned for later runs (not: template, golden copy)
+capture job: SQL Server Agent's CDC job that reads a database's log into its change tables, one a database; its setting is maxtrans, maxscans and pollinginterval (not: capture process, log reader)
+calibration: a layer's maximum (a rate or a latency), measured on its own with its configuration before a scaling run, so a phase's slope can be read against it (not: benchmark, warm-up)
+measure: one row of a calibration: a setting's latency or a burst's rate (generic)
 auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination, target, keys, column SQL, logs and snapshot
 fk edges: per child table its foreign keys whose ON DELETE acts (CASCADE, SET NULL), from a schema document's fk_constraints
 flowthrough state: _flowthrough's rows: per table its saved table route, its change events when last counted, and when

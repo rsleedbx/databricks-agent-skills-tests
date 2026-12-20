@@ -33,6 +33,8 @@ class VM:
         for pat, out in self.answers:
             if re.search(pat, text):
                 return out() if callable(out) else out
+        if "FROM msdb.dbo.cdc_jobs" in text:   # SQL Server's capture job, read back: the defaults, running
+            return "maxtrans\tmaxscans\tcontinuous\tpollinginterval\trunning\n500\t10\t1\t5\t1\n"
         if "ONLINE' AND name IN" in text:   # SQL Server's catalog, hop 1: every database asked for is there
             return "name\n" + "".join(n + "\n" for n in re.findall(r"N'([^']+)'", text.split("AND name IN", 1)[1]))
         if ".sys.schemas s JOIN" in text or ".sys.columns c" in text:   # hops 2 and 3: customers and orders a schema
@@ -162,6 +164,46 @@ class Start(unittest.TestCase):
         self.assertTrue(vm.has(r"localhost/lfc-datagen-mssql"))
         self.assertTrue(vm.has(r"sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'orders'"))
         self.assertEqual(src.dbs[0].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
+        self.assertFalse(vm.has(r"sp_cdc_change_job"))                           # no --capture-job: only read back
+        self.assertEqual(src.capture_job, {
+            "shop1": "maxtrans 500, maxscans 10, continuous 1, pollinginterval 5, running"})
+
+    def test_capture_job_set_restarted_and_read_back(self):
+        back = "maxtrans\tmaxscans\tcontinuous\tpollinginterval\trunning\n5000\t100\t1\t0\t1\n"
+        src, vm = run("sqlserver", "--capture-job", "5000,100,0",
+                      answers=[(r"sp_cdc_change_job", back), (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        sql = vm.calls[vm.index(r"sp_cdc_change_job")][1]
+        self.assertIn("@maxtrans = 5000, @maxscans = 100, @pollinginterval = 0", sql)
+        self.assertLess(sql.index("sp_cdc_stop_job"), sql.index("sp_cdc_start_job"))   # started once it's stopped
+        self.assertLess(sql.index("sp_cdc_start_job"), sql.index("FROM msdb.dbo.cdc_jobs WHERE"))
+        self.assertEqual(src.capture_job["shop1"],
+                         "maxtrans 5000, maxscans 100, continuous 1, pollinginterval 0, running, set and restarted")
+
+    def test_capture_job_already_on_the_setting_is_not_restarted(self):   # a clone of a master saved on it
+        src, vm = run("sqlserver", "--capture-job", "500,10,5",
+                      answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        self.assertFalse(vm.has(r"sp_cdc_change_job"))
+        self.assertEqual(src.capture_job["shop1"],
+                         "maxtrans 500, maxscans 10, continuous 1, pollinginterval 5, running")
+
+    def test_capture_job_that_reads_back_otherwise_fails(self):
+        with self.assertRaisesRegex(source.Failed, "reads back 500,10,5"):
+            run("sqlserver", "--capture-job", "5000,100,0",
+                answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+
+    def test_capture_job_unreadable_is_recorded_without_a_setting(self):
+        def no_msdb():
+            raise RuntimeError("The SELECT permission was denied on the object 'sysjobactivity'")
+        src, _ = run("sqlserver", answers=[(r"FROM msdb.dbo.cdc_jobs", no_msdb),
+                                           (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        self.assertTrue(src.capture_job["shop1"].startswith("not read: The SELECT permission was denied"))
+
+    def test_capture_job_setting_checked(self):
+        s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", "--phase", "0"])
+        self.assertIn("PHASE=0", settings.check(s))                               # the source only: for a master
+        for bad in (["--engine", "postgres", "--capture-job", "500,10,5"], ["--capture-job", "500,10"]):
+            s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", *bad])
+            self.assertIn("CAPTURE_JOB", settings.check(s))
 
     def test_a_failed_step_names_it(self):
         def boom(cmd, input=None):
@@ -372,12 +414,19 @@ class SourceMaster(unittest.TestCase):
         order = [vm.index(p) for p in (r"USE \[shop\];\nEXEC sys.sp_cdc_stop_job @job_type = N'capture'",
                                        rf"SHUTDOWN;.*exec -i rlee-mssql-{E} sh", rf"SHUTDOWN;.*exec -i rlee-mssql-{E}-r sh")]
         self.assertEqual(order, sorted(order))   # the capture job, then the primary, then its secondary
+
         self.assertEqual(src.meta["ag_name"], f"ag{E}")
         self.assertFalse(vm.has(r"master\.json >/dev/null"))                     # master.json: after the read-backs
         self.assertTrue(vm.has(r"rm -rf -- /mnt/jfs/masters/vm/m1 && sudo -n install -d -m 700 /mnt/jfs/masters/vm/m1 && "
                                r"sudo -n juicefs clone"))                        # the folder closed before the passwords
         self.assertTrue(vm.has(rf"timeout 300 podman.* wait rlee-mssql-{E} rlee-mssql-{E}-r"))   # stopped, not killed
         self.assertFalse(vm.has(r"stop -t 60"))
+
+    def test_a_build_saves_the_capture_job_setting_into_the_master(self):   # its clones start on it, no restart
+        _, vm = run("sqlserver", *self.ARGS, "--capture-job", "5000,100,0",
+                    answers=[(r"master\.json; then", "none\n"), (r"sp_cdc_change_job", "5000\t100\t1\t0\t1\n"),
+                             self.SYNC, self.LSN])
+        self.assertLess(vm.index(r"sp_cdc_change_job"), vm.index(r"SHUTDOWN;"))
 
     def test_a_clone_skips_the_setup_and_keeps_the_masters_group(self):
         src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", self.meta()), self.SYNC, self.LSN])
