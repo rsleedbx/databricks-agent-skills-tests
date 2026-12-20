@@ -54,6 +54,8 @@ Behaviors the tests found in the sources, Debezium, and the bronze and silver la
 
 Many sources (`--nsrc`): the producers, the bronze layouts, moving a table, and schema drift with its evolution: [references/many-sources.md](references/many-sources.md).
 
+How each phase grows with the sources (flat, linear, above linear), its slope from runs at two or more `--nsrc` (`python -m zerobus_debezium.slopes <outs>`), and where to look inside a phase: [references/scaling.md](references/scaling.md).
+
 ## Many tables: silver by pipeline or by MERGE
 
 `--mix N` builds N tables from copies of the TPC models (`scripts/mix-models.py`: `tpcb001_branch` ... `tpcdi085_DimMessage`, 95 tables a copy). The flags for this test:
