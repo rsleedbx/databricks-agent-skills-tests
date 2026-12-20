@@ -77,6 +77,10 @@ class Settings:
     trace: bool = False
     round_hook: str | None = None
     wait: int = 180
+    # the changes' wait grows with the sources: max(wait, wait_per_source x nsrc) (changes_wait). A round's changes
+    # reach the log one source after another, behind each source's capture (SQL Server's capture job: one a
+    # database, about 4 s a source a round at --one-database N=100); a check stops as soon as they're all there
+    wait_per_source: int = 6
     silver_wait: int = 3600
     producer_wait: int = 900   # Kafka Connect: how long its connectors may take to be RUNNING
     feed_seconds: int = 30
@@ -136,6 +140,19 @@ class Settings:
     # one history a table group in the run's own schema, every source a member, each from its own position); not
     # given: settled at the first silver round (vm.settle_silver_by: by_group, and every table makes a group)
     silver_by: str = ""
+    # SQL Server: a source master on the VM's JuiceFS (/mnt/jfs/masters/vm/<name>): the source set up once (each
+    # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
+    # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run
+    source_master: str = ""
+    # SQL Server: each database's capture job on "maxtrans,maxscans,pollinginterval" (sys.sp_cdc_change_job; the job
+    # restarted on them) once set up, before round 1; "": as the source has it (defaults 500, 10, 5). Read back
+    # either way (capture-job)
+    capture_job: str = ""
+
+
+def changes_wait(s: Settings) -> int:
+    """Seconds a check waits for a round's changes in the log: --wait, or --wait-per-source a source when more."""
+    return max(s.wait, s.wait_per_source * s.nsrc)
 
 
 def _flag(f: dataclasses.Field) -> str:
@@ -210,8 +227,10 @@ def check(s: Settings) -> str:
         return "FK_ACTIONS: apply or logged, with --engine mysql"
     if s.app and (s.app != "mautic" or s.engine != "mysql"):
         return "APP: mautic on mysql only so far"
-    if s.phase not in (1, 2, 3):
-        return "PHASE: 1 (bronze), 2 (silver) or 3 (gold and every round)"
+    if s.phase not in (0, 1, 2, 3):
+        return "PHASE: 0 (the source only), 1 (bronze), 2 (silver) or 3 (gold and every round)"
+    if s.phase == 0 and not s.source_master:
+        return "PHASE=0: with --source-master (the source set up, or its master checked, for later runs)"
     if s.rounds not in ("0", "3", "5", "app"):
         return "ROUNDS: 0 (no changes), 3 (no schema changes) or 5"
     if s.observe and (not 0 < s.observe <= 2 or s.rounds not in ("3", "5") or s.observe >= s.phase
@@ -261,6 +280,8 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
+    if s.capture_job and (s.engine != "sqlserver" or not re.fullmatch(r"\d+,\d+,\d+", s.capture_job)):
+        return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):
         return "SILVER_BY: source or group"
     if s.silver_by == "group" and (s.silver != "merge" or s.split or s.placement or s.observe):

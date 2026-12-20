@@ -79,7 +79,7 @@ Without the customer's database, the TPC workloads give the usual shapes: which 
 
 ## Gotchas
 
-- **Statistics are estimates.** Postgres samples 30,000 rows per table (`default_statistics_target` 100); MySQL's row counts are InnoDB's estimates and its histograms are sampled. The copy reproduces what the statistics say. A flagged high-cardinality column on a MySQL copy is often MySQL's estimate: check it with `COUNT(DISTINCT)` on the copy (it's test data).
+- **Statistics are estimates.** Postgres samples 30,000 rows per table (`default_statistics_target` 100); MySQL's row counts are InnoDB's estimates and its histograms are sampled, and keep only the first 42 characters of a string: such a value is written as not known (`canonical.cut`). The copy reproduces what the statistics say. A flagged high-cardinality column on a MySQL copy is often MySQL's estimate: check it with `COUNT(DISTINCT)` on the copy (it's test data).
 - **MySQL caches row counts** in `information_schema` for up to a day: the collector sets `information_schema_stats_expiry = 0`; run `ANALYZE TABLE` on the copy before collecting from it.
 
 ## On demand, kept by run

@@ -27,7 +27,7 @@ file to the host, as the run's own; the principal kept at the end).
 
     python -m zerobus_debezium.vm --profile <p> [--catalog <c>] --vm-ip <vm> --engine cockroachdb|postgres|mysql|sqlserver \\
         --silver merge|pipeline \\
-        [--rounds 0|3|5] [--phase 1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
+        [--rounds 0|3|5] [--phase 0|1|2|3] [--nsrc 1] [--model shop | --mix N] [--keep] [--trace] [--out result.md] \\
         [--dbz-shards K] [--pipes K --split] [--placement placements/<file>.yaml] \\
         [--round-hook module:function | --round-hook '<command>'] \\
         [--snap object_store --snap-store-file /<file on the VM> --snap-location abfss://<container>@<acct>.../<dir>]
@@ -76,7 +76,7 @@ the schema and the read through a MYSQL connection, its audit table the history 
 again after each schema change.
 
 SQL Server (--snap remote_query or files, ROUNDS=3: a schema change needs a new CDC capture instance): CDC on every table,
-T the log's last LSN (fn_dblog) before the producer starts, the events ordered by source.change_lsn (the same limit:
+T the log's end LSN (sys.dm_db_log_stats) before the producer starts, the events ordered by source.change_lsn (the same limit:
 the change's LSN, not its commit's), its update and delete rows the before images, its rows at T read before round 1,
 the schema and the snapshot through a SQLSERVER connection (as sa), and its audit table the history check's truth.
 --ag: the source an Always On availability group of two containers (CLUSTER_TYPE NONE, synchronous commit), each
@@ -118,6 +118,7 @@ each batch of statements one span, a statement of 1 s or more its own; kept afte
 """
 from __future__ import annotations
 
+import base64
 import decimal
 import io
 import json
@@ -154,11 +155,11 @@ from lfc_routing.routing import Policy  # noqa: E402 (the type snaps.policy buil
 from lfc_source_contract import federation  # noqa: E402
 
 from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
-    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MYSQL, ORACLE_FETCH)
+    CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MANY, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
     app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
     silver_pipeline,
-    remote_schema, run_in_vm, snaps, source)
+    remote_schema, run_in_vm, snaps, source, source_master)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -208,7 +209,7 @@ class Stop(Exception):
 
 def refuse(s: settings.Settings) -> str:
     """Why this route doesn't run s (not supported yet), or ""."""
-    why = settings.check(s)
+    why = settings.check(s) or source_master.refused(s)
     if why:
         return why
     if s.engine not in settings.VM_RUNS:
@@ -454,9 +455,18 @@ def make_source(v: Vm) -> None:
     except source.Failed as x:
         raise Stop(str(x)) from None
     v.dbs, v.tables, v.version = src.dbs, src.tables, src.version
+    for d, job in src.capture_job.items():   # what the rounds' capture runs on, read on the primary before round 1
+        v.observe("capture-job", f"{d}: {job}" + (f" (--capture-job {s.capture_job})" if s.capture_job else ""))
+    if src.cloned:   # the master's read-backs: its data is the same as when they were read
+        master_files(v, src)
     filled, nt = [], len(v.model_tables)
     for db in v.dbs:
         v.use(db.i)
+        if src.cloned:
+            c = [(x.split("\t")[0], int(x.split("\t")[1])) for x in v.read(f"counts-{db.i}.tsv").splitlines() if x]
+            filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (
+                " ".join(f"{t}={k}" for t, k in c) if nt <= 20 else f"{nt} tables, {sum(k for _, k in c)} rows"))
+            continue
         c = counts(v)
         v.write(f"counts-{db.i}.tsv", "".join(f"{t}\t{k}\n" for t, k in c))
         if len(c) != nt:
@@ -473,11 +483,39 @@ def make_source(v: Vm) -> None:
         filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
                                              f"{nt} tables, {sum(k for _, k in c)} rows"))
     v.use(1)
-    v.claim("model-fill", True, f"{s.model} at SF {s.sf} (shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}), "
+    if src.master and not src.cloned:   # a build: the read-backs into the master, then master.json (it's done)
+        master_save(v, src)
+    how = (f"cloned from source master {s.source_master}" if src.cloned else
+           f"shape.py, ddl.py, {'no rows' if s.empty else 'fill.py'}")
+    v.claim("model-fill", True, f"{s.model} at SF {s.sf} ({how}), "
                                 f"{s.nsrc} {'schemas of one database' if s.one_database else 'database(s)'}: "
                                 f"{'; '.join(filled)}")
     v.nodedup = next((t for t in v.tables if t.upper() == v.nodedup.upper()), v.nodedup)   # as the source names it
     v.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them
+
+
+def master_files(v: Vm, src) -> None:
+    """--source-master, cloned: the master's read-backs (counts-, state-, snapT-<i>) into the run's work folder."""
+    raw = v.go(source_master.read_files(src.master))
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(raw)), mode="r") as tar:
+        for m in tar.getmembers():
+            name = os.path.basename(m.name)
+            if m.isfile() and source_master.FILES.match(name):
+                v.write(name, tar.extractfile(m).read().decode())
+
+
+def master_save(v: Vm, src) -> None:
+    """--source-master, built: the read-backs into the master's files/, then master.json, which marks it done."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in sorted(os.listdir(v.w)):
+            if source_master.FILES.match(name):
+                tar.add(v.file(name), arcname=name)
+    v.go(source_master.save_files(src.master), base64.b64encode(buf.getvalue()).decode())
+    cmd, text = source_master.save_meta(src.master, src.meta)
+    v.go(cmd, text)
+    v.observe("source-master", f"built {v.s.source_master} ({src.master['master']}): each node's data, the passwords, "
+                               "the read-backs; a run with --source-master " + v.s.source_master + " clones it")
 
 
 # --- the snapshot as of T: EXPORT INTO PARQUET, AS OF SYSTEM TIME, copied off the VM ----------------------------------
@@ -774,20 +812,21 @@ def short(v: Vm, part: str) -> str:
 
 
 def expect(v: Vm, part: str) -> str:
-    """"ok <seconds>" once every expected event is in the log, or the shortfalls after WAIT."""
-    t0 = time.time()
+    """"ok <seconds>" once every expected event is in the log, or the shortfalls after the changes' wait
+    (settings.changes_wait)."""
+    t0, wait = time.time(), settings.changes_wait(v.s)
     while True:
         r = short(v, part)
         if not r:
             return f"ok {int(time.time() - t0)}"
-        if time.time() - t0 >= v.s.wait:
-            return r
+        if time.time() - t0 >= wait:
+            return f"after {wait}s: {r}"
         time.sleep(5)
 
 
 def probe(v: Vm, cond: str) -> bool:
-    t0 = time.time()
-    while time.time() - t0 < v.s.wait:
+    t0, wait = time.time(), settings.changes_wait(v.s)
+    while time.time() - t0 < wait:
         try:
             if int(v.one(f"SELECT COUNT(*) FROM {v.LOGQ} WHERE {cond}") or 0) >= 1:
                 return True
@@ -862,24 +901,55 @@ def round1(v: Vm) -> None:
 @tracing.traced()
 def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     """Every source's canonical schema through the connection (schema-<i>.yaml and .tsv), then their union
-    (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt."""
+    (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt.
+    Through the connection, never a query a source: the catalog's third hop (FETCH_CATALOG: columns and digits of
+    fraction; the host took the first two), a query a CATALOG_BATCH of databases (SQL Server, CockroachDB) or a
+    database (PostgreSQL, YugabyteDB); the other engines on FETCH one query a database (FETCH_MANY)."""
+    many = (v.s.schema_via != "volume" and v.s.engine not in SCHEMA_MODEL
+            and v.s.engine not in ("oracle", "mysql"))
+    got, prec = {}, {}
+    if many and v.s.engine in remote_schema.CATALOG_ENGINES:   # the catalog's third hop (the host took all
+        # three): every source's columns and digits of fraction, a remote_query a CATALOG_BATCH of databases
+        # (PostgreSQL, YugabyteDB: a database, the connection's)
+        scope: dict[str, list[str]] = {}
+        for db in v.dbs:
+            scope.setdefault(db.database, []).append(db.schema)
+        pairs = {(d, x) for d, ss in scope.items() for x in ss}
+        for d, q in remote_schema.hops(v.s.engine, scope)[2]:
+            for (cd, x), (cols, digits) in remote_schema.by_source(v.q(remote_schema.FETCH_CATALOG.format(
+                    conn=v.conn, db=d, catalog=q, dtype=DTYPE.get(v.s.engine, "c.data_type")))).items():
+                if (cd, x) in pairs:
+                    got.setdefault(cd, {})[x] = cols
+                    prec.setdefault(cd, {})[x] = digits
+        for d, ss in scope.items():
+            for x in ss:
+                got.setdefault(d, {}).setdefault(x, [])
+                prec.setdefault(d, {}).setdefault(x, {})
+    elif many:
+        groups: dict[str, list[str]] = {}
+        for db in v.dbs:
+            groups.setdefault(db.database, []).append(db.schema)
+        for database, schemas in groups.items():
+            listed = ", ".join(f"'{x}'" for x in schemas)
+            got[database] = remote_schema.by_schema(v.q(FETCH_MANY.format(
+                conn=v.conn, db=database, schemas=listed, hidden=HIDDEN.get(v.s.engine, ""),
+                dtype=DTYPE.get(v.s.engine, "c.data_type"))), schemas)
     for db in v.dbs:
         v.use(db.i)
         if v.s.engine in SCHEMA_MODEL:
             model_schema(v, db.i)
             continue
-        rows = host_reads.schema_rows(v, db) if v.s.schema_via == "volume" else v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
-                   FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema) if v.s.engine == "mysql" else
-                   FETCH.format(conn=v.conn, db=db.database, schema=db.schema, hidden=HIDDEN.get(v.s.engine, ""),
-                                dtype=DTYPE.get(v.s.engine, "c.data_type")))
+        rows = (got[db.database][db.schema] if many else
+                host_reads.schema_rows(v, db) if v.s.schema_via == "volume" else
+                v.q(ORACLE_FETCH.format(conn=v.conn, pdb=PDB, schema=db.schema) if v.s.engine == "oracle" else
+                    FETCH_MYSQL.format(conn=v.conn, db=db.database, schema=db.schema)))
         if not rows:
             raise RuntimeError(f"no columns of {db.database} through {v.conn}")
         if v.s.engine in ("mysql", "oracle"):   # a DATETIME's, DATE's, TIMESTAMP's digits of fraction: 0 to 3 come
             # as milliseconds; also the schema's (schema-tsv-to-canonical.py), which the fan-in decodes by
             v.precision[db.i] = remote_schema.precision(v.wh, v.s.engine, v.conn, db.database, db.schema, got=rows)
-        elif v.s.engine == "sqlserver" and v.s.schema_via == "connection":   # DATETIME, DATETIME2 and TIME: their
-            # digits of fraction from information_schema (7 by default); the schema's too, as MySQL's and Oracle's
-            v.precision[db.i] = remote_schema.precision(v.wh, "sqlserver", v.conn, db.database, db.schema)
+        elif v.s.engine == "sqlserver" and many:   # the schema's digits of fraction too, as MySQL's and Oracle's
+            v.precision[db.i] = prec[db.database][db.schema]
             rows = [(*r[:6], v.precision[db.i].get((r[0], r[2]))) for r in rows]
         v.write(f"schema-{db.i}.tsv", tsv(rows))
         via = "read on the host" if v.s.schema_via == "volume" else f"through the UC connection {v.conn}"
@@ -1051,7 +1121,7 @@ def connection_schemas(v: Vm) -> None:
         v.claim("schema-from-connection", False, str(x)[:300])
         raise Stop("schema-from-connection", 1) from None
     v.claim("schema-from-connection", True, f"remote_query on {'an' if ctype == 'ORACLE' else 'a'} {ctype} connection, "
-                                            f"each source, then "
+                                            f"one query a database, then "
                                             f"schema-union.py: {brief(v)}")
 
 
@@ -2451,19 +2521,56 @@ def free_port(v: Vm) -> None:
         v.r.s = v.s
 
 
+def park(v: Vm) -> list[str]:
+    """--keep: what's left stays, idle on the VM: the producers stopped (podman start resumes them from their offsets)
+    and, on SQL Server, each database's capture job stopped (on pollinginterval 0 it scans without end, so a kept run
+    holds the disk and CPU the next run on the VM needs). What was parked, said; a step that fails is said, the rest
+    goes on."""
+    said = []
+    if v.producers:
+        prod = " ".join(v.producers)
+        try:
+            v.go(f"{v.P} stop --ignore {prod} >/dev/null")
+            said.append(f"producers stopped ({v.P} start {prod} resumes them)")
+        except (RuntimeError, OSError) as x:
+            said.append(f"producers not stopped: {str(x)[:160]}")
+    dbs = list(dict.fromkeys(db.database for db in v.dbs)) if v.s.engine == "sqlserver" else []
+    asked = ""
+    if dbs:   # every database's stop and one wait for them all, from master (three-part names), then each read back:
+        try:  # a batch that fails still leaves each database's own state to read
+            v.r.sql(engines.mssql_capture_stop(dbs), "master")
+        except (RuntimeError, OSError) as x:
+            asked = f" (the stop batch: {str(x)[:120]})"
+    for d in dbs:
+        row, why = None, "no capture job read back"
+        try:   # stopped only when Agent says so: the read-back's running column
+            row = source._job_row(v.r.sql(engines.mssql_capture_job(d), d))
+        except (RuntimeError, OSError) as x:
+            why = str(x)[:160]
+        if row and row[4] == "0":
+            said.append(f"{d}: capture job stopped (EXEC sys.sp_cdc_start_job @job_type = N'capture', or a restart "
+                        "of the source container, starts it)")
+        else:
+            said.append(f"{d}: capture job not stopped: " + (f"it reads back {','.join(row)}" if row else why) + asked)
+    return said
+
+
 @tracing.traced()
 def cleanup(v: Vm) -> None:
     if v.s.keep:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
         for x in v.links:
             v.log(x)
+        for x in park(v):
+            v.log(f"--keep: {x}")
         return
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
     left = "?"
     try:
         v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.secondary} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
-             f"true")   # a producer's data/ is its container user's: sudo where azureuser can't
+             + source_master.remove_run(source_master.paths("", n.source)) + "; "   # its clones (masters stay)
+             "true")   # a producer's data/ is its container user's: sudo where azureuser can't
         mine = "|".join([n.source, n.secondary, n.client, *v.producers, *getattr(v, "apps", [])])   # the client: Db2's and Informix's sq.py
         left = v.go(f"{P} ps -a --format '{{{{.Names}}}}' | grep -c -E '^({mine})$' "
                     f"|| true").strip()
@@ -2548,6 +2655,8 @@ def run(v: Vm) -> None:
         v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
         free_port(v)
         make_source(v)
+        if do["source_only"]:   # --phase 0: the master built or found; the run's containers go with its cleanup
+            return
         detect_fk_mode(v)
         if do["snapshot"]:
             export_snapshot(v)

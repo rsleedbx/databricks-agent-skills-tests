@@ -10,6 +10,7 @@ lfc_source_catalog.introspect.sizes_jdbc: sizes() through Spark's jdbc source | 
 lfc_source_catalog.introspect.introspect: a source's schema and stats documents through a connection | session, connection, engine, via, [source] -> schema document, stats document
 lfc_source_catalog.introspect.flavor: which engine a POSTGRESQL connection reaches | session, connection, [source] -> flavor
 lfc_source_catalog.introspect.activity: each table's counted changes, or a note why there are none | session, connection, engine, [source] -> activity, note
+lfc_source_catalog.canonical.cut: a most common value as collected, or not known when a MySQL histogram cut the text short | value, column, engine -> value
 lfc_source_catalog.canonical.convert: the schema and stats documents from a raw document | raw document -> schema document, stats document
 lfc_source_catalog.canonical.write: the two documents as schema.yaml and stats.yaml | schema document, stats document -> [files]
 lfc_source_catalog.history.ddl: CREATE TABLE IF NOT EXISTS for the history tables | session -> sql text

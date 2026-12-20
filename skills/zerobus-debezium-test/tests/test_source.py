@@ -33,6 +33,33 @@ class VM:
         for pat, out in self.answers:
             if re.search(pat, text):
                 return out() if callable(out) else out
+        if "FROM msdb.dbo.cdc_jobs" in text:   # SQL Server's capture job, read back: the defaults, running
+            return "maxtrans\tmaxscans\tcontinuous\tpollinginterval\trunning\n500\t10\t1\t5\t1\n"
+        if "ONLINE' AND name IN" in text:   # SQL Server's catalog, hop 1: every database asked for is there
+            return "name\n" + "".join(n + "\n" for n in re.findall(r"N'([^']+)'", text.split("AND name IN", 1)[1]))
+        if ".sys.schemas s JOIN" in text or ".sys.columns c" in text:   # hops 2 and 3: customers and orders a schema
+            parts = re.findall(r"SELECT N'([^']+)' AS table_catalog.*?s\.name IN \(([^)]*)\)", text, re.S)
+            rows = [(d, x) for d, ss in parts for x in re.findall(r"N'([^']+)'", ss)]
+            if ".sys.columns c" not in text:
+                return "table_catalog\ttable_schema\ttables\n" + "".join(f"{d}\t{x}\t2\n" for d, x in rows)
+            return ("table_catalog\ttable_schema\ttable_name\n"
+                    + "".join(f"{d}\t{x}\t{t}\n" for d, x in rows for t in ("customers", "orders")))
+        if "datallowconn AND datname IN" in text:   # PostgreSQL's, YugabyteDB's, CockroachDB's hop 1
+            return "datname\n" + "".join(n + "\n" for n in re.findall(r"'([^']+)'", text.split("datname IN", 1)[1]))
+        if "current_database()" in text and "for d in " in cmd:   # PostgreSQL's hops 2 and 3: each database's own schema
+            dbs = cmd.split("for d in ", 1)[1].split("; do", 1)[0].split()
+            asked = re.findall(r"'([^']+)'", text.split("nspname IN", 1)[1].split(")", 1)[0])
+            hit = [d for d in dbs if d in asked]
+            if "count(*) AS tables" in text:
+                return "".join(f"table_catalog\ttable_schema\ttables\n{d}\t{d}\t2\n" for d in hit)
+            return "".join(f"table_catalog\ttable_schema\ttable_name\n{d}\t{d}\tcustomers\n{d}\t{d}\torders\n" for d in hit)
+        if re.search(r"SELECT '[^']+' AS table_catalog", text):   # CockroachDB's hops 2 and 3
+            parts = re.findall(r"SELECT '([^']+)' AS table_catalog.*?table_schema IN \(([^)]*)\)", text, re.S)
+            rows = [(d, x) for d, ss in parts for x in re.findall(r"'([^']+)'", ss)]
+            if "count(*) AS tables" in text:
+                return "table_catalog\ttable_schema\ttables\n" + "".join(f"{d}\t{x}\t2\n" for d, x in rows)
+            return ("table_catalog\ttable_schema\ttable_name\n"
+                    + "".join(f"{d}\t{x}\t{t}\n" for d, x in rows for t in ("customers", "orders")))
         if "information_schema.tables" in text or "user_tables" in text or "syscat.tables" in text \
                 or "systables" in text:
             return "table_name\ncustomers\norders\n"
@@ -133,10 +160,50 @@ class Start(unittest.TestCase):
         self.assertIsNone(src.dbs[0].t_ns)
 
     def test_sqlserver_capture_and_lsn_in_the_sources_database(self):
-        src, vm = run("sqlserver", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        src, vm = run("sqlserver", answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         self.assertTrue(vm.has(r"localhost/lfc-datagen-mssql"))
         self.assertTrue(vm.has(r"sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'orders'"))
         self.assertEqual(src.dbs[0].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
+        self.assertFalse(vm.has(r"sp_cdc_change_job"))                           # no --capture-job: only read back
+        self.assertEqual(src.capture_job, {
+            "shop1": "maxtrans 500, maxscans 10, continuous 1, pollinginterval 5, running"})
+
+    def test_capture_job_set_restarted_and_read_back(self):
+        back = "maxtrans\tmaxscans\tcontinuous\tpollinginterval\trunning\n5000\t100\t1\t0\t1\n"
+        src, vm = run("sqlserver", "--capture-job", "5000,100,0",
+                      answers=[(r"sp_cdc_change_job", back), (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        sql = vm.calls[vm.index(r"sp_cdc_change_job")][1]
+        self.assertIn("@maxtrans = 5000, @maxscans = 100, @pollinginterval = 0", sql)
+        self.assertLess(sql.index("sp_cdc_stop_job"), sql.index("sp_cdc_start_job"))   # started once it's stopped
+        self.assertLess(sql.index("sp_cdc_start_job"), sql.index("FROM msdb.dbo.cdc_jobs WHERE"))
+        self.assertEqual(src.capture_job["shop1"],
+                         "maxtrans 5000, maxscans 100, continuous 1, pollinginterval 0, running, set and restarted")
+
+    def test_capture_job_already_on_the_setting_is_not_restarted(self):   # a clone of a master saved on it
+        src, vm = run("sqlserver", "--capture-job", "500,10,5",
+                      answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        self.assertFalse(vm.has(r"sp_cdc_change_job"))
+        self.assertEqual(src.capture_job["shop1"],
+                         "maxtrans 500, maxscans 10, continuous 1, pollinginterval 5, running")
+
+    def test_capture_job_that_reads_back_otherwise_fails(self):
+        with self.assertRaisesRegex(source.Failed, "reads back 500,10,5"):
+            run("sqlserver", "--capture-job", "5000,100,0",
+                answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+
+    def test_capture_job_unreadable_is_recorded_without_a_setting(self):
+        def no_msdb():
+            raise RuntimeError("The SELECT permission was denied on the object 'sysjobactivity'")
+        src, _ = run("sqlserver", answers=[(r"FROM msdb.dbo.cdc_jobs", no_msdb),
+                                           (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
+        self.assertTrue(src.capture_job["shop1"].startswith("not read: The SELECT permission was denied"))
+
+    def test_capture_job_setting_checked(self):
+        s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", "--phase", "0"])
+        self.assertIn("PHASE=0", settings.check(s))                               # the source only: for a master
+        for bad in (["--engine", "postgres", "--capture-job", "500,10,5"], ["--capture-job", "500,10"]):
+            s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", *bad])
+            self.assertIn("CAPTURE_JOB", settings.check(s))
 
     def test_a_failed_step_names_it(self):
         def boom(cmd, input=None):
@@ -187,11 +254,11 @@ class AvailabilityGroup(unittest.TestCase):
     the readable secondary."""
 
     SYNC = (r"synchronization_state_desc", "synchronization_state_desc\nSYNCHRONIZED\n")
-    LSN = (r"fn_dblog", "lsn\n0000002a:00000110:0003\n")
+    LSN = (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")
 
     def test_the_secondary_is_published_and_each_database_joins_after_its_capture(self):
         src, vm = run("sqlserver", "--ag", "--nsrc", "2",
-                      answers=[self.SYNC, (r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+                      answers=[self.SYNC, (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         start = vm.calls[0][0]
         primary, secondary = start.split(f"--name rlee-mssql-{E}-r ")
         self.assertNotIn("-p 30026:1433", primary)                               # the primary isn't published
@@ -202,7 +269,7 @@ class AvailabilityGroup(unittest.TestCase):
         self.assertTrue(vm.has(rf"exec -i rlee-mssql-{E}-r sh /lfc/sq.sh master\n[\s\S]*JOIN WITH"))
         for d in ("shop1", "shop2"):   # CDC, then the join, then T
             order = [vm.index(p) for p in (rf"USE \[{d}\];[\s\S]*sp_cdc_enable_table",
-                                           rf"ADD DATABASE \[{d}\]", rf"USE \[{d}\];\nSELECT MAX\(\[Current LSN\]\)")]
+                                           rf"ADD DATABASE \[{d}\]", rf"USE \[{d}\];\nSELECT log_end_lsn")]
             self.assertEqual(order, sorted(order))
         self.assertLess(vm.index(r"CREATE AVAILABILITY GROUP"), vm.index(r"ADD DATABASE \[shop1\]"))
         self.assertEqual(src.dbs[1].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
@@ -238,7 +305,7 @@ class OneDatabase(unittest.TestCase):
     def test_a_schema_a_source_in_one_database_one_t(self):
         lsns = iter(["lsn\n0000002a:00000110:0003\n", "lsn\n0000002a:00000200:0001\n"])
         src, vm = run("sqlserver", "--one-database", "--ag", "--nsrc", "2",
-                      answers=[AvailabilityGroup.SYNC, (r"fn_dblog", lambda: next(lsns))])
+                      answers=[AvailabilityGroup.SYNC, (r"dm_db_log_stats", lambda: next(lsns))])
         self.assertEqual([(d.database, d.schema) for d in src.dbs], [("shop", "shop1"), ("shop", "shop2")])
         self.assertTrue(vm.has(r"CREATE SCHEMA \[shop2\]"))
         self.assertTrue(vm.has(r"CREATE USER \[lfc_shop2\] WITHOUT LOGIN WITH DEFAULT_SCHEMA = \[shop2\]"))
@@ -262,7 +329,7 @@ class FillsAtOnce(unittest.TestCase):
     """Every source's tables, then the fills at once (FILL_AT_ONCE), then each one's audit, capture and T."""
 
     def test_every_fill_before_any_capture_and_the_image_checked_each_fill(self):
-        _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         fills = [vm.index(rf"fill\.py sqlserver dbo .*--database shop{i} ") for i in (1, 2, 3)]
         self.assertEqual([vm.has(rf"fill\.py sqlserver dbo .*--database shop{i} .*--seed {i - 1}\b") for i in (1, 2, 3)],
                          [True] * 3)   # each source's rows its own, the first's as before
@@ -318,3 +385,157 @@ class CockroachCapture(unittest.TestCase):
             "SET CLUSTER SETTING kv.rangefeed.enabled = true;\n",
             'GRANT SELECT, CHANGEFEED ON TABLE "lfc"."tpcc"."orders", "lfc"."tpcc"."item" TO "lfc_user";\n'])
         self.assertEqual(len(engines.get("cockroachdb").capture({"user": "root"}, "public", ["t"], False)), 1)
+
+
+class SourceMaster(unittest.TestCase):
+    """--source-master: the source set up once, kept on JuiceFS, cloned for each later run."""
+
+    ARGS = ("--one-database", "--ag", "--nsrc", "2", "--source-master", "m1")
+    SYNC, LSN = AvailabilityGroup.SYNC, AvailabilityGroup.LSN
+
+    def meta(self, **over):
+        import json
+
+        from zerobus_debezium import source_master
+        s = settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "sqlserver", *self.ARGS])
+        with open(MODEL) as f:
+            key = source_master.key(s, "CREATE TABLE customers (id INT);\n", f.read())
+        return json.dumps({"key": {**key, **over}, "ag_name": "ag1700000000", "tables": ["customers", "orders"]})
+
+    def test_a_build_sets_up_on_jufs_then_saves_and_takes_t_after_the_restart(self):
+        src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", "none\n"), self.SYNC, self.LSN])
+        self.assertFalse(src.cloned)
+        self.assertIn(f"-v /mnt/jfs/runs/rlee-mssql-{E}/primary:/var/opt/mssql:", vm.calls[vm.index(r"podman.* run -d --name rlee-mssql-")][0])
+        self.assertIn(f"-v /mnt/jfs/runs/rlee-mssql-{E}/secondary:/var/opt/mssql:", vm.calls[vm.index(r"--name rlee-mssql-\d+-r ")][0])
+        order = [vm.index(p) for p in (r"chown 10001:0", r"sp_cdc_enable_table", r"SHUTDOWN;",
+                                       r"juicefs clone --preserve /mnt/jfs/runs/\S+/primary /mnt/jfs/masters/vm/m1/primary",
+                                       r"start rlee-mssql-", r"SELECT log_end_lsn")]
+        self.assertEqual(order, sorted(order))                                   # T after the nodes start again
+        order = [vm.index(p) for p in (r"USE \[shop\];\nEXEC sys.sp_cdc_stop_job @job_type = N'capture'",
+                                       rf"SHUTDOWN;.*exec -i rlee-mssql-{E} sh", rf"SHUTDOWN;.*exec -i rlee-mssql-{E}-r sh")]
+        self.assertEqual(order, sorted(order))   # the capture job, then the primary, then its secondary
+
+        self.assertEqual(src.meta["ag_name"], f"ag{E}")
+        self.assertFalse(vm.has(r"master\.json >/dev/null"))                     # master.json: after the read-backs
+        self.assertTrue(vm.has(r"rm -rf -- /mnt/jfs/masters/vm/m1 && sudo -n install -d -m 700 /mnt/jfs/masters/vm/m1 && "
+                               r"sudo -n juicefs clone"))                        # the folder closed before the passwords
+        self.assertTrue(vm.has(rf"timeout 300 podman.* wait rlee-mssql-{E} rlee-mssql-{E}-r"))   # stopped, not killed
+        self.assertFalse(vm.has(r"stop -t 60"))
+
+    def test_a_build_saves_the_capture_job_setting_into_the_master(self):   # its clones start on it, no restart
+        _, vm = run("sqlserver", *self.ARGS, "--capture-job", "5000,100,0",
+                    answers=[(r"master\.json; then", "none\n"), (r"sp_cdc_change_job", "5000\t100\t1\t0\t1\n"),
+                             self.SYNC, self.LSN])
+        self.assertLess(vm.index(r"sp_cdc_change_job"), vm.index(r"SHUTDOWN;"))
+
+    def test_a_clone_skips_the_setup_and_keeps_the_masters_group(self):
+        src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", self.meta()), self.SYNC, self.LSN])
+        self.assertTrue(src.cloned)
+        self.assertTrue(vm.has(r"juicefs clone --preserve /mnt/jfs/masters/vm/m1/secondary /mnt/jfs/runs/\S+/secondary"))
+        self.assertTrue(vm.has(r"cat /mnt/jfs/masters/vm/m1/src\.env > "))
+        for skipped in (r"CREATE TABLE customers", r"fill\.py", r"sp_cdc_enable_table", r"CREATE AVAILABILITY GROUP",
+                        r"ADD DATABASE", r"head -c 18 /dev/urandom", r"MSSQL_ENABLE_HADR"):
+            self.assertFalse(vm.has(skipped), skipped)
+        self.assertTrue(vm.has(r"SELECT TOP 1 1 FROM \[shop1\]\.\[customers\]"))   # its own table answers
+        self.assertLess(vm.index(r"synchronization_state_desc"), vm.index(r"SELECT log_end_lsn"))
+        self.assertEqual(src.tables, ["customers", "orders"])
+
+    def test_a_master_made_for_another_source_is_refused(self):
+        with self.assertRaisesRegex(source.Failed, r"made for another source \(nsrc: 3 -> 2\)"):
+            run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", self.meta(nsrc=3))])
+
+    def test_an_unfinished_master_is_built_again(self):
+        src, vm = run("sqlserver", *self.ARGS, answers=[(r"master\.json; then", "unfinished\n"), self.SYNC, self.LSN])
+        self.assertFalse(src.cloned)
+        self.assertTrue(vm.has(r"rm -rf -- /mnt/jfs/masters/vm/m1 && "))
+
+    def test_sqlserver_on_a_cloud_vm_only(self):
+        from zerobus_debezium import source_master
+        base = ["--catalog", "c", "--vm-ip", "x", "--source-master"]
+        self.assertIn("sqlserver only", source_master.refused(settings.parse([*base, "m", "--engine", "postgres"])))
+        self.assertIn("letters, digits", source_master.refused(settings.parse([*base, "a/b", "--engine", "sqlserver"])))
+        for bad in ("..", ".m", "m1\n"):
+            self.assertIn("letters, digits", source_master.refused(settings.parse([*base, bad, "--engine", "sqlserver"])))
+        self.assertEqual(source_master.refused(settings.parse([*base, "m", "--engine", "sqlserver"])), "")
+
+
+class MasterFiles(unittest.TestCase):
+    def test_the_read_backs_go_into_the_master_and_come_back(self):
+        import types
+
+        from zerobus_debezium import source_master, vm as vmod
+        stored, seen = {}, []
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for name, text in (("counts-1.tsv", "customers\t5\n"), ("snapT-2-orders.tsv", "id\n1\n"),
+                               ("state-1.tsv", "x\n"), ("run.json", "{}")):
+                with open(os.path.join(a, name), "w") as f:
+                    f.write(text)
+
+            def go(cmd, input=None):
+                seen.append(cmd)
+                if "tar -xzf" in cmd:
+                    # GNU tar (the VM's) reads a gzipped tar from a pipe only with -z
+                    stored["tar"] = input
+                return stored.get("tar", "") if "tar -C" in cmd else ""
+
+            def mk(w):
+                v = types.SimpleNamespace(w=w, go=go, s=settings.parse(["--vm-ip", "x", "--source-master", "m1"]),
+                                          observe=lambda *x: None)
+                v.file = lambda n: os.path.join(w, n)
+                v.write = lambda n, t: open(v.file(n), "w").write(t)
+                return v
+            src = source.Source("sqlserver", master=source_master.paths("m1", "c1"), meta={"key": {}})
+            vmod.master_save(mk(a), src)
+            self.assertTrue(seen[-1].endswith("mv /mnt/jfs/masters/vm/m1/master.json.tmp "
+                                              "/mnt/jfs/masters/vm/m1/master.json"))   # last, moved into place
+            vmod.master_files(mk(b), src)
+            self.assertEqual(sorted(os.listdir(b)), ["counts-1.tsv", "snapT-2-orders.tsv", "state-1.tsv"])
+            with open(os.path.join(b, "snapT-2-orders.tsv")) as f:
+                self.assertEqual(f.read(), "id\n1\n")
+
+
+class Catalog(unittest.TestCase):
+    """SQL Server's catalog: three hops for every source at once (databases, schemas, columns), each limited to the
+    one before's and batched by databases, never a query a schema."""
+
+    def test_three_hops_for_every_source_not_a_query_a_schema(self):
+        _, vm = run("sqlserver", "--nsrc", "3", answers=[AvailabilityGroup.LSN])
+        hops = [k for k, (c, i) in enumerate(vm.calls)
+                if re.search(r"ONLINE' AND name IN|\.sys\.schemas s JOIN|\.sys\.columns c", f"{c}\n{i or ''}")]
+        self.assertEqual(len(hops), 3)                                            # 3 hops, not 3 sources
+        self.assertFalse(vm.has(r"information_schema\.tables"))
+        self.assertTrue(all(vm.has(rf"N'shop{i}' AS table_catalog") for i in (1, 2, 3)))   # each database, one statement
+        self.assertTrue(vm.has(r"cat > /tmp/dbz-rlee-mssql-\d+/catalog\.tsv"))   # the columns kept on the host
+        self.assertLess(hops[-1], vm.index(r"sp_cdc_enable_table"))              # before the first capture
+
+    def test_a_database_not_on_the_server_stops_at_the_first_hop(self):
+        with self.assertRaisesRegex(source.Failed, "databases not on the server.*shop2"):
+            run("sqlserver", "--nsrc", "2", answers=[(r"ONLINE' AND name IN", "name\nshop1\n"), AvailabilityGroup.LSN])
+
+    def test_the_hops_batch_databases(self):
+        from zerobus_debezium import remote_schema
+        scope = {f"db{i}": ["dbo"] for i in range(250)}
+        self.assertEqual([len(b) for b in remote_schema.batches(scope)], [100, 100, 50])
+        sql = remote_schema.mssql_catalog(remote_schema.batches(scope)[2])
+        self.assertEqual(sql.count("UNION ALL"), 49)
+        self.assertIn("FROM [db249].sys.tables t", sql)
+        self.assertEqual(remote_schema.catalog_tables("table_catalog\ttable_schema\ttable_name\nd\ts\tb\nd\ts\ta\nd\ts\ta\n"),
+                         {("d", "s"): ["a", "b"]})
+
+    def test_postgres_a_shell_loop_a_hop_not_a_query_a_source(self):
+        """PostgreSQL: a query reaches only its own database, so hops 2 and 3 run the client in each database, all
+        in one VM command (a shell loop), the same statement in each: two commands for three sources, not six."""
+        _, vm = run("postgres", "--nsrc", "3", answers=[(r"confirmed_flush_lsn", "lsn\n0/1 1\n")])
+        loops = [c for c, i in vm.calls if "for d in " in c and "current_database()" in (i or "")]
+        self.assertEqual(len(loops), 2)
+        self.assertTrue(all("for d in shop1 shop2 shop3; do" in c for c in loops))
+        self.assertFalse(vm.has(r"information_schema\.tables"))                    # pg_catalog, not information_schema
+        self.assertTrue(vm.has(r"nspname IN \('shop1', 'shop2', 'shop3'\)"))
+
+    def test_cockroachdb_three_statements_for_every_database(self):
+        _, vm = run("cockroachdb", "--nsrc", "3",
+                    answers=[(r"cluster_logical_timestamp", "cluster_logical_timestamp\n1700000000000000000.0000000000\n")])
+        hops = [k for k, (c, i) in enumerate(vm.calls)
+                if re.search(r"datallowconn AND datname IN|SELECT '[^']+' AS table_catalog", f"{c}\n{i or ''}")]
+        self.assertEqual(len(hops), 3)
+        self.assertTrue(vm.has(r"FROM shop3\.information_schema\.columns c"))      # each database by name, one statement

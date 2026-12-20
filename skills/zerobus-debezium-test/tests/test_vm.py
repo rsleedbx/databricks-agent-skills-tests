@@ -152,20 +152,26 @@ class HostModes(unittest.TestCase):
             self.assertIn(f"WHEN '{k}' THEN '{t}'", vm.FETCH)
 
     def test_schema_rows_read_on_the_host(self):
+        """SCHEMA_VIA=volume: each source's rows from the catalog.tsv the setup wrote on the host (every source's, in
+        three hops), read once a run, not a query a source."""
         from types import SimpleNamespace
         from zerobus_debezium import host_reads
         seen = []
-        out = ("table_name\tordinal_position\tcolumn_name\tdata_type\tnumeric_precision\tnumeric_scale\tin_pk\t"
-               "column_default\norders\t1\tid\tbigint\tNULL\tNULL\t1\tunique_rowid()\n"
-               "orders\t2\tamount\tnumeric\t12\t2\t0\t0:::DECIMAL\n")
-        v = SimpleNamespace(s=parse("--engine", "cockroachdb"),
-                            src=lambda q, srcq=False: seen.append((q, srcq)) or out)
-        rows = host_reads.schema_rows(v, SimpleNamespace(schema="public"))
+        out = ("table_catalog\ttable_schema\ttable_name\tordinal_position\tcolumn_name\tdata_type\tnumeric_precision\t"
+               "numeric_scale\tin_pk\tcolumn_default\tdatetime_precision\n"
+               "shop1\tpublic\torders\t2\tamount\tnumeric\t12\t2\t0\t0:::DECIMAL\tNULL\n"
+               "shop1\tpublic\torders\t1\tid\tbigint\tNULL\tNULL\t1\tunique_rowid()\tNULL\n"
+               "shop2\tpublic\torders\t1\tid\tbigint\tNULL\tNULL\t1\t\tNULL\n")
+        v = SimpleNamespace(s=parse("--engine", "cockroachdb"), rd="/tmp/dbz-x", catalog_rows=None,
+                            go=lambda q: seen.append(q) or out)
+        rows = host_reads.schema_rows(v, SimpleNamespace(database="shop1", schema="public"))
         self.assertEqual(rows, [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "amount", "DECIMAL(12,2)", 0, "0")])
-        self.assertTrue(seen[0][1])
-        self.assertIn("c.is_hidden = 'NO'", seen[0][0])
+        self.assertEqual(host_reads.schema_rows(v, SimpleNamespace(database="shop2", schema="public")),
+                         [("orders", 1, "id", "BIGINT", 1, "")])
+        self.assertEqual(seen, ["cat /tmp/dbz-x/catalog.tsv 2>/dev/null || true"])   # once for both sources
         with self.assertRaises(RuntimeError):
-            host_reads.schema_rows(SimpleNamespace(s=parse("--engine", "postgres")), None)
+            host_reads.schema_rows(SimpleNamespace(s=parse("--engine", "postgres"), rd="/tmp/y", catalog_rows=None,
+                                                   go=lambda q: ""), SimpleNamespace(database="a", schema="a"))
 
     def test_postgres_qbc_runs_after_round_one_and_its_pipelines_go(self):
         q = parse("--engine", "postgres", "--silver", "merge", "--snap", "qbc")
@@ -695,9 +701,9 @@ class Silver(unittest.TestCase):
 
             def q(sql):
                 seen.append(sql)
-                if "datetime_precision" in sql:
-                    return [("orders", "placed", 7), ("orders", "at", 3), ("orders", "x", None)]
-                return [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "placed", "TIMESTAMP_NTZ", 0, "")]
+                return [("d1", "dbo", "orders", 1, "id", "BIGINT", 1, "", None),   # the catalog: digits in its rows
+                        ("d1", "dbo", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "", 7),
+                        ("d1", "dbo", "orders", 3, "at", "TIMESTAMP_NTZ", 0, "", 3)]
             v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
                                 dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")], q=q, use=lambda i: None,
                                 wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
@@ -708,9 +714,39 @@ class Silver(unittest.TestCase):
             with mock.patch.object(vm, "tsv_of", return_value=""):
                 vm.fetch_schemas(v)
             tsv = open(os.path.join(w, "schema-1.tsv")).read().splitlines()
-        self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7"])   # the schema's too (the fan-in decodes by it)
+        self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7", "3"])   # the schema's too (the fan-in decodes by it)
         self.assertEqual(v.precision, {1: {("orders", "placed"): 7, ("orders", "at"): 3}})
-        self.assertIn("data_type IN ('datetime', 'datetime2', 'time')", seen[-1])
+        self.assertEqual(len(seen), 1)                                            # one query: columns and digits
+        self.assertIn("IN ('datetime', 'datetime2', 'time') THEN c.scale END AS datetime_precision", seen[0])
+
+    def test_the_sources_of_one_database_read_in_one_query(self):
+        """--one-database: every source's schema and digits of fraction in one catalog query, however many sources
+        (a query a source read the whole database's information_schema each time); each source gets its own rows."""
+        from types import SimpleNamespace
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            seen = []
+
+            def q(sql):
+                seen.append(sql)
+                return [(d, x, "orders", 1, "id", "BIGINT", 1, "", None) for d, x in (("shop", "s1"), ("shop", "s2"))] + \
+                       [("shop", "s1", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "", 7),
+                        ("shop", "s2", "orders", 2, "placed", "TIMESTAMP_NTZ", 0, "", 3)]
+            v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "remote_query"), conn="c", precision={},
+                                dbs=[SimpleNamespace(i=i, database="shop", schema=f"s{i}") for i in (1, 2)], q=q,
+                                use=lambda i: None, wh=SimpleNamespace(sql=lambda s: SimpleNamespace(collect=lambda: q(s))),
+                                version="2022", file=lambda f: os.path.join(w, f),
+                                write=lambda f, t: open(os.path.join(w, f), "w").write(t),
+                                read=lambda f: open(os.path.join(w, f)).read(),
+                                py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
+            with mock.patch.object(vm, "tsv_of", return_value=""):
+                vm.fetch_schemas(v)
+            two = [open(os.path.join(w, f"schema-{i}.tsv")).read().splitlines() for i in (1, 2)]
+        self.assertEqual(len(seen), 1)                     # one query for every source: not 2 a source
+        self.assertIn("FROM [shop].sys.tables t", seen[0])  # the sys catalog (information_schema grew faster)
+        self.assertIn("s.name IN (N''s1'', N''s2'')".replace("''", "'"), seen[0])
+        self.assertEqual([[x.split("\t")[-1] for x in f] for f in two], [["", "7"], ["", "3"]])
+        self.assertEqual(v.precision, {1: {("orders", "placed"): 7}, 2: {("orders", "placed"): 3}})
 
     def test_sqlserver_by_change_lsn_its_schema_query_and_its_audit_feed(self):
         e, seqx, replay = vm.ordering("sqlserver")
@@ -1416,6 +1452,70 @@ class Observe(unittest.TestCase):
         vm.gold(v, 1)
         self.assertEqual((seen, claims), (["silver-events-1", "gold-1"], []))
 
+
+class Park(unittest.TestCase):
+    @staticmethod
+    def _v(engine="sqlserver", go=None, back="5000\t100\t1\t0\t0", dbs=None, producers=("dbz-1", "dbz-2"),
+           fail_stop=False):
+        from types import SimpleNamespace
+        ran, sql = [], []
+        def run_sql(text, db="", *a):
+            sql.append((text, db))
+            if fail_stop and "sp_cdc_stop_job" in text:
+                raise RuntimeError("login failed")
+            return back
+        dbs = dbs or [SimpleNamespace(database="tpce", schema=f"tpce{i}") for i in (1, 2)]
+        v = SimpleNamespace(s=parse("--engine", engine), producers=list(producers), dbs=dbs,
+                            r=SimpleNamespace(sql=run_sql), P="podman", go=go or (lambda cmd: ran.append(cmd) or ""))
+        return v, ran, sql
+
+    def test_a_kept_run_stops_its_producers_and_capture_job_once_a_database(self):
+        v, ran, sql = self._v()
+        said = vm.park(v)
+        self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
+        self.assertEqual([d for _, d in sql], ["master", "tpce"])          # two schemas of one database: one stop and
+        self.assertEqual(sql[0][0].count("sp_cdc_stop_job"), 1)            # wait, then one read-back
+        self.assertIn("WHILE @k < 900 AND EXISTS", sql[0][0])
+        self.assertNotIn("sp_cdc_stop_job", sql[1][0]); self.assertNotIn("WAITFOR", sql[1][0])
+        self.assertIn("podman start dbz-1 dbz-2 resumes them", said[0])
+        self.assertTrue(said[1].startswith("tpce: capture job stopped"))
+
+    def test_stopped_only_when_the_read_back_says_so(self):
+        v, _, _ = self._v(back="5000\t100\t1\t0\t1")                   # still running
+        self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1")
+        v, _, _ = self._v(back="")                                         # no job
+        self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: no capture job read back")
+
+    def test_many_databases_each_stopped_by_name_one_wait_then_each_read_back(self):
+        from types import SimpleNamespace
+        v, _, sql = self._v(dbs=[SimpleNamespace(database=f"db{i}", schema="dbo") for i in (1, 2, 3)])
+        said = vm.park(v)
+        for d in ("db1", "db2", "db3"):                                    # each its own TRY, no USE between them
+            self.assertIn(f"c.database_id = DB_ID(N'{d}') AND", sql[0][0])   # asked only when it runs
+            self.assertIn(f") EXEC [{d}].sys.sp_cdc_stop_job", sql[0][0])
+        self.assertNotIn("USE [", sql[0][0])
+        self.assertIn("IN (DB_ID(N'db1'), DB_ID(N'db2'), DB_ID(N'db3'))", sql[0][0])   # one wait for them all
+        self.assertEqual(sql[0][0].count("WAITFOR"), 1)
+        self.assertEqual([(d, "USE [" + d + "]" in x) for x, d in sql[1:]], [("db1", True), ("db2", True), ("db3", True)])
+        self.assertEqual(len(said), 4)
+
+    def test_a_failed_stop_batch_still_reads_each_database_back(self):
+        v, _, sql = self._v(fail_stop=True, back="5000\t100\t1\t0\t1")
+        said = vm.park(v)
+        self.assertEqual([d for _, d in sql], ["master", "tpce"])          # the batch from master, then the read-back
+        self.assertEqual(said[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1 (the stop batch: login failed)")
+        v, _, _ = self._v(fail_stop=True)                                  # stopped after all: said as stopped
+        self.assertTrue(vm.park(v)[1].startswith("tpce: capture job stopped"))
+
+    def test_a_failed_step_is_said_and_the_rest_goes_on(self):
+        def boom(cmd):
+            raise RuntimeError("no such container")
+        v, _, sql = self._v(go=boom)
+        said = vm.park(v)
+        self.assertTrue(said[0].startswith("producers not stopped: no such container"))
+        self.assertEqual(len(sql), 2)
+        v, _, sql = self._v(engine="postgres", producers=())
+        self.assertEqual((vm.park(v), sql), ([], []))                     # nothing to park
 
 if __name__ == "__main__":
     unittest.main()

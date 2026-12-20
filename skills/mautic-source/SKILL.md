@@ -13,6 +13,7 @@ serialized PHP in text columns, JSON, binary keys) and its own ways of changing 
 | Step | Script | What it does |
 |---|---|---|
 | Install | [`scripts/setup.py`](scripts/setup.py) `<database> <web port>` | `CREATE DATABASE`, `mautic:install` (Mautic builds its tables from its Doctrine entities), `doctrine:fixtures:load` (its sample data, about 1,500 rows in 34 tables), then a web container on `127.0.0.1:<port>` with the REST API on |
+| Model | [`scripts/model.py`](scripts/model.py) `sql` / `apply` | the collected schema and statistics made into Mautic's model for statschema's `shape.py --sf K`: the tables that grow with the contacts (`GROWS`) get rows by scale factor, the app's configuration keeps its rows, and each text column's top 100 values whole, sampled from the rows (MySQL's histograms cut text at 42 characters); with statschema's `--symbols fkr__seed` the rest of the names, cities, streets, companies and e-mails come from its symbol tables (`fkr.py`) |
 | Traffic | [`scripts/traffic.py`](scripts/traffic.py) | one round: tracking-pixel hits, form posts, contacts created, edited, added to and removed from a segment, and deleted through the API, an e-mail sent to and opened by the newest contacts, and the cron jobs (`mautic:segments:update`, `mautic:campaigns:update`, `mautic:campaigns:trigger`, `mautic:messages:send`, `mautic:webhooks:process`) |
 
 Both run on the host with the containers (the cloud VM of **lfc-source-cloud-vm**), from `zerobus-debezium-test`'s

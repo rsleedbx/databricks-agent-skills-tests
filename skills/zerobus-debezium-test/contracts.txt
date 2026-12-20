@@ -2,6 +2,7 @@
 zerobus_debezium.settings.parse: a run's settings from its command line, each default filled in from the engine | argv -> settings
 zerobus_debezium.settings.by_group: whether a run's settings allow silver by table group by default: where a tested run covers all they do | settings -> yes or no
 zerobus_debezium.settings.check: why a run's settings can't run (a dropped mode, a combination not tested), or nothing | settings -> reason
+zerobus_debezium.settings.changes_wait: the seconds a check waits for a round's changes in the log, growing with the sources | settings -> seconds
 zerobus_debezium.snaps.refused: why an entry point can't take a snapshot method for an engine (the registry's reason, else not wired there yet), or nothing | entry point, snapshot method, engine -> reason
 zerobus_debezium.snaps.default_snap: the snapshot method an entry point takes for an engine when the run names none | entry point, engine -> snapshot method
 zerobus_debezium.snaps.apart: a name a snapshot method keeps to itself (jdbc's connection and snapshot schema beside qbc's) | name, snapshot method, separator -> name
@@ -15,7 +16,33 @@ zerobus_debezium.names.epoch_of: the run's epoch a name holds, for sweep to tell
 zerobus_debezium.audit.triggers: the history check's truth in a source: an audit table and a trigger per table writing every row change, in commit order, as JSON | engine, tables, schema -> SQL
 zerobus_debezium.audit.main: prints the audit triggers for an engine's source | argv -> SQL
 zerobus_debezium.source.model_ddl: the model at the run's scale and its DDL in the engine's dialect, with the rows each table should get | model, scale, engine, empty -> shaped model, expected rows, DDL
-zerobus_debezium.source.start: the run's own source on the VM: its network and container (an availability group's two with ag), a database per source (or a schema each of one database) with the model's tables filled, the audit triggers, change capture and T | settings, names, shaped model, DDL, run -> source
+zerobus_debezium.source.start: the run's own source on the VM: its network and container (an availability group's two with ag), a database per source (or a schema each of one database) with the model's tables filled, the audit triggers, change capture and T; with a source master, cloned from it (or built, then saved into it) | settings, names, shaped model, DDL, run -> source
+zerobus_debezium.source_master.key: what a source master must match to stand for a run's source: the settings that shape it and hashes of its DDL, model and fill code | settings, DDL, model -> source master key
+zerobus_debezium.source_master.refused: why settings can't take a source master ('' when they can) | settings -> refusal
+zerobus_debezium.source_master.clone_in: the shell that clones a source master's data, passwords and certificates for a run | source master, run [x] -> -
+zerobus_debezium.source_master.save_data: the shell that clones a stopped build's data, passwords and certificates into its source master | run, source master [x] -> -
+zerobus_debezium.source_master.stop_capture: the T-SQL that stops each database's CDC capture job before a build's nodes shut down | databases -> -
+zerobus_debezium.engines.mssql_capture_job: the T-SQL that sets a database's CDC capture job (maxtrans, maxscans, pollinginterval), restarts it once Agent says it stopped, and reads its settings back | database, setting -> -
+zerobus_debezium.engines.mssql_capture_stop: the T-SQL that asks each database's capture job to stop, then waits once until Agent says none runs | databases -> -
+zerobus_debezium.source.capture_job: a database's capture job read back, set and restarted only when not already running on the setting; a setting not read back running fails the run, an unreadable job without one is recorded | run, database, setting [x] -> capture job text
+zerobus_debezium.source.capture_jobs: each database's capture job set and read back into the source (SQL Server), before a build's master is saved and again at T | run, settings, source [x] -> -
+zerobus_debezium.source_master.fill_code: one hash of lfc-source-datagen's fill scripts, part of a source master's key | fill scripts [x] -> hash
+zerobus_debezium.source_master.differs: the key fields a source master's master.json has otherwise than the run's | key, master.json -> differences
+zerobus_debezium.source_master.paths: a source master's folder and the run's clone folder on JuiceFS | source master name, source -> folders
+zerobus_debezium.source_master.nodes: the nodes a source master holds: the primary, and with --ag the secondary | ag -> nodes
+zerobus_debezium.source_master.clone: the shell that copies one folder on JuiceFS sharing its blocks, owners kept | folder, folder -> -
+zerobus_debezium.source_master.run_dirs: the shell that makes a build's empty node folders, owned by SQL Server's user | run, owner -> -
+zerobus_debezium.source_master.save_meta: the shell and text that write a source master's master.json, which marks it done | source master, key -> -
+zerobus_debezium.source_master.read_meta: the shell that prints a source master's master.json, or none or unfinished | source master [x] -> master.json
+zerobus_debezium.source_master.save_files: the shell that unpacks a build's read-backs into its source master | source master, read-backs -> -
+zerobus_debezium.source_master.read_files: the shell that prints a source master's read-backs as one tar | source master [x] -> read-backs
+zerobus_debezium.source_master.remove_run: the shell that removes a run's clone folders | run -> -
+zerobus_debezium.source_master.shutdown: the shell that stops SQL Server through its client (SHUTDOWN) | client -> -
+zerobus_debezium.source_master.setup_code: one hash of the code that sets up what a source master keeps (audit triggers, CDC, the availability group), part of its key | setup code [x] -> hash
+zerobus_debezium.source_master.stopped: the shell that waits for a build's nodes to stop after SHUTDOWN, failing after a time | containers -> -
+zerobus_debezium.vm.master_files: a cloned run's read-backs from its source master into its work folder | run, source master [x] -> read-backs
+zerobus_debezium.vm.master_save: a build's read-backs into its source master, then master.json | run, read-backs [x] -> source master
+zerobus_debezium.vm.park: a kept run's producers and SQL Server capture jobs stopped, its containers and data left | run [x] -> what was parked
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
 zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
@@ -34,6 +61,16 @@ zerobus_debezium.remote_schema.rows: the schema query's rows for an engine throu
 zerobus_debezium.remote_schema.columns: each table's columns in order with their Databricks types, primary key and literal defaults | warehouse, engine, connection, database, schema [x] -> {table: columns}
 zerobus_debezium.remote_schema.names: every column name of several schemas of one database, in one query | warehouse, engine, connection, database, schemas [x] -> {schema: {table: column names}}
 zerobus_debezium.remote_schema.precision: each temporal column's digits of fraction where the events' unit depends on them | warehouse, engine, connection, database, schema [x] -> {(table, column): digits}
+zerobus_debezium.remote_schema.by_schema: a several-schema query's rows, split by the schema each row starts with | rows, schemas -> {schema: rows}
+zerobus_debezium.remote_schema.batches: a scope of databases and their schemas in pieces of at most a batch of databases | scope -> scopes
+zerobus_debezium.remote_schema.mssql_databases: the catalog's first hop: which of a scope's databases a SQL Server has, online | scope -> T-SQL
+zerobus_debezium.remote_schema.mssql_schemas: the catalog's second hop: a scope's schemas that have tables, in one statement for its databases | scope -> T-SQL
+zerobus_debezium.remote_schema.mssql_catalog: the catalog's third hop: every column of a scope's schemas from SQL Server's sys catalog, in one statement for its databases | scope -> T-SQL
+zerobus_debezium.remote_schema.by_source: a catalog query's rows split into each source's schema rows and digits of fraction | rows -> {(database, schema): (rows, digits)}
+zerobus_debezium.remote_schema.catalog_tables: each source's tables from the catalog's rows as the source's client prints them | catalog text -> {(database, schema): tables}
+zerobus_debezium.remote_schema.hops: the catalog's three hops for an engine and a scope, each its statements and the databases they run in | engine, scope -> statements
+zerobus_debezium.source.Run._hop: one catalog hop's rows, its statements in one VM command (a shell loop over the databases where a query reaches only its own) | statements [x] -> rows
+zerobus_debezium.source.Run.catalog: SQL Server's catalog in three hops on the host, its columns into catalog.tsv | sources [x] -> {(database, schema): tables}
 zerobus_debezium.remote_schema.keys: each table's primary key columns | {table: columns} -> {table: key}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
 zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason
@@ -127,3 +164,14 @@ zerobus_debezium.vm.group_sources: each table's group change source over every s
 zerobus_debezium.vm.group_extra: each table group's members' snapshot tables and positions, by _source | run -> {table: snapshot tables, member positions}
 zerobus_debezium.vm.settle_silver_by: --silver-by not given: group when the settings allow it and every table makes a group, else source, said once | run -> run's settings
 zerobus_debezium.vm.group_round: one FlowThrough step for every source in the run's schema, each member from its own position up to its newest event, its work recorded | run, {source: position} [x] -> step result
+zerobus_debezium.slopes.markers: a run's claim markers and when each came, its sources and its epoch | run output -> markers
+zerobus_debezium.slopes.phases: a run's phases, each the time between two of its claim markers | run output -> phases
+zerobus_debezium.slopes.fit: a phase's slope in seconds per added source, each step's slope and its class over runs | points -> slope
+zerobus_debezium.slopes.main: each phase's slope and class over runs' outputs, and a JSON line a phase a run | run outputs [x] -> slopes
+zerobus_debezium.calibrate.capture: SQL Server's CDC capture job calibrated on a source: each setting's idle latency and burst capture rates into scratch tables, the job put back | sql on the source [x], settings, bursts -> measures
+zerobus_debezium.calibrate.scratch: the T-SQL that makes the calibration's scratch tables with CDC on | tables -> -
+zerobus_debezium.calibrate.writes: a calibration burst's T-SQL and the change rows it makes | burst -> T-SQL, rows
+zerobus_debezium.calibrate.timed: the T-SQL that runs a burst and waits until its change rows are captured, timed in SQL Server | T-SQL, rows -> -
+zerobus_debezium.calibrate.job_text: a capture job's settings from its read-back row | read-back -> setting
+zerobus_debezium.calibrate.parse_settings: --setting values as (name, setting) | values -> settings
+zerobus_debezium.calibrate.main: the capture calibration from the command line | arguments -> measures

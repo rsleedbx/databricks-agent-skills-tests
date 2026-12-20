@@ -174,8 +174,53 @@ def mssql_new_capture(schema: str, table: str, name: str) -> str:
             f"@role_name = NULL, @supports_net_changes = 0, @capture_instance = N'{name}';\n")
 
 
+# SQL Server's capture job, a database: its settings in msdb, and whether Agent runs it (its activity in Agent's
+# latest session: started and not stopped; sp_help_job's current_execution_status, without its result sets)
+_RUNNING = ("EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity a JOIN msdb.dbo.cdc_jobs c ON c.job_id = a.job_id "
+            "WHERE c.database_id = DB_ID() AND c.job_type = N'capture' AND a.session_id = "
+            "(SELECT MAX(session_id) FROM msdb.dbo.syssessions) AND a.start_execution_date IS NOT NULL "
+            "AND a.stop_execution_date IS NULL)")
+STOP_WAIT = 900   # seconds a capture job's stop is waited for (on pollinginterval 0 one has taken over 3 minutes)
+CAPTURE_JOB_READ = ("SELECT maxtrans, maxscans, continuous, pollinginterval, CASE WHEN " + _RUNNING +
+                    " THEN 1 ELSE 0 END AS running FROM msdb.dbo.cdc_jobs WHERE job_type = N'capture' "
+                    "AND database_id = DB_ID();\n")
+
+
+def mssql_capture_job(database: str, setting: str = "") -> str:
+    """T-SQL: database's capture job ("": the session's database) read back (CAPTURE_JOB_READ's row). A setting
+    "maxtrans,maxscans,pollinginterval" first changes it and restarts the job on it: stopped (a stop refused when it
+    isn't running is fine), started only once Agent says it stopped (a start while it still runs is refused, and the
+    job then stays stopped; a stop on pollinginterval 0 has taken over 3 minutes), then until Agent says it runs. A
+    setting only takes effect when the job starts."""
+    sql = f"USE [{database.replace(']', ']]')}];\n" if database else ""
+    if setting:
+        mt, ms, poll = setting.split(",")
+        sql += (f"EXEC sys.sp_cdc_change_job @job_type = N'capture', @maxtrans = {mt}, @maxscans = {ms}, "
+                f"@pollinginterval = {poll};\n"
+                "BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
+                f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {_RUNNING}\n"
+                "  BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
+                "EXEC sys.sp_cdc_start_job @job_type = N'capture';\n"
+                f"SET @k = 0;\nWHILE @k < 60 AND NOT {_RUNNING} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n")
+    return sql + CAPTURE_JOB_READ
+
+
+def mssql_capture_stop(databases: list[str]) -> str:
+    """T-SQL: every running capture job asked to stop, each by its three-part name in its own TRY (a database offline
+    or gone doesn't keep the others from stopping), then one wait,
+    STOP_WAIT at most for them all, until Agent says none of them runs. Each one's state: mssql_capture_job(database)."""
+    q = lambda d: d.replace("]", "]]")
+    db_id = lambda d: f"DB_ID(N'{d.replace(chr(39), chr(39) * 2)}')"
+    running = _RUNNING.replace("c.database_id = DB_ID()", f"c.database_id IN ({', '.join(map(db_id, databases))})")
+    # only a running job is asked: Agent's refusal of one that isn't reaches sqlcmd past the CATCH, and -b fails on it
+    return ("".join(f"BEGIN TRY IF {_RUNNING.replace('c.database_id = DB_ID()', 'c.database_id = ' + db_id(d))} "
+                    f"EXEC [{q(d)}].sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
+                    for d in databases)
+            + f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {running} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n")
+
+
 def _mssql_lsn(v: str) -> int:
-    """fn_dblog's LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
+    """A log LSN, file:offset:slot in hex, as source.change_lsn's number (SEQUENCES' change_lsn)."""
     a, b, c = (int(x, 16) for x in v.strip().split(":"))
     return a * 281474976710656 + b * 65536 + c
 
@@ -191,8 +236,10 @@ SQLSERVER = Engine(
                "database.trustServerCertificate": "true", **(REPLICA if c.get("replica") else {})},
     _mssql_setup, _mssql_capture, _mssql_dml,
     source=lambda c: {"database": c.get("database", "dbz"), "schema": "dbo", "table": TABLE, "login": c["user"]},
-    position_sql=lambda c: (f"USE [{c.get('database', 'dbz')}];\n"   # fn_dblog reads the current database's log
-                            "SELECT MAX([Current LSN]) AS lsn FROM sys.fn_dblog(NULL, NULL);\n"),
+    # the log's end, from its statistics: fn_dblog's MAX([Current LSN]) scans the whole active log, which in an
+    # availability group (FULL recovery, no log backups) never shrinks: 16 s at N=20, once a schema (2026-12-18)
+    position_sql=lambda c: (f"USE [{c.get('database', 'dbz')}];\n"
+                            "SELECT log_end_lsn AS lsn FROM sys.dm_db_log_stats(DB_ID());\n"),
     position_of=lambda v: (_mssql_lsn(v), f"log LSN {v}"))
 
 
