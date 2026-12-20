@@ -104,13 +104,12 @@ BOUNDED_MOST = 8000
 def length(c: dict) -> int:
     """A column's declared characters, 1 .. BOUNDED_MOST; 0 for none, or anything else (SQL Server's -1 for max)."""
     n = c.get("length")
-    if isinstance(n, bool):
+    if (isinstance(n, str) and n.strip().isascii() and n.strip().isdigit()
+            or isinstance(n, float) and n.is_integer() and abs(n) <= BOUNDED_MOST):   # "12", 12.0
+        n = int(n)
+    if isinstance(n, bool) or not isinstance(n, int):
         return 0
-    try:
-        f = float(n)
-    except (TypeError, ValueError):
-        return 0
-    return int(f) if f.is_integer() and 1 <= f <= BOUNDED_MOST else 0
+    return n if 1 <= n <= BOUNDED_MOST else 0
 
 
 def bounded(columns: list[dict]) -> bool:

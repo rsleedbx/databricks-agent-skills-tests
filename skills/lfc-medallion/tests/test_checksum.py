@@ -126,7 +126,8 @@ class Bounded(unittest.TestCase):
 
     def test_a_length_not_1_to_8000_is_none(self):
         self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": 10.0})[0]["length"], 10)
-        for n in (-1, 0, True, "max", 8001, None, 10.5, "\u00b2"):
+        self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": " 12 "})[0]["length"], 12)
+        for n in (-1, 0, True, "max", 8001, None, 10.5, "\u00b2", 10 ** 400, 1e300, "1e3"):
             self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": n}), [{"name": "v", "type": "text"}], n)
         self.assertIn("varchar(max)", checksum.row_text([{"name": "v", "type": "text", "length": -1}], "sqlserver"))
         self.assertEqual(checksum.row_text([{"name": "v", "type": "text", "length": "max"}], "postgres"),

@@ -2174,18 +2174,21 @@ def recheck(v: Vm, got: dict, fast: list) -> None:
     tables = sorted({k[0] for k in got if k[0] in fast and got[k][0] != got[k][1] and k in used})
     if not tables or v.s.engine not in INCREMENTAL:
         return
-    keys = [k for k in v.src_base if k[0] in tables]
-    kept = {k: v.src_base.pop(k) for k in keys}
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
+    specs = {t: digest_spec(v, t, cols[t]) for t in tables if t in cols}
+    kept = {k: v.src_base.pop(k) for k in [k for k in v.src_base if k[0] in specs]}
     try:
-        now = source_digests(v, {t: digest_spec(v, t, cols[t]) for t in tables})
-    except (RuntimeError, OSError, ValueError) as x:
+        now = source_digests(v, specs)
+    except Exception as x:  # noqa: BLE001 -- the baseline goes back as it was; the check goes on with it
         v.src_base.update(kept)
-        v.log(f"the sources of {len(tables)} differing table(s) not read again: {str(x)[:200]}")
+        v.log(f"the sources of {len(specs)} differing table(s) not read again: {str(x)[:200]}")
         return
+    v.src_base.update({k: b for k, b in kept.items() if k not in now})   # a pair the read had no row for: as it was
+    wrong = getattr(v, "src_wrong", {})
     for k, (_, d) in kept.items():
         if k in now and now[k] != d:
-            v.src_wrong[k] = f"{k[0]} {k[1]}: kept {d}, read {now[k]}"
+            wrong[k] = f"{k[0]} {k[1]}: kept {d}, read {now[k]}"
+    v.src_wrong = wrong
     for k in got:
         if k[0] in tables and k in now:
             got[k] = (now[k], got[k][1])
