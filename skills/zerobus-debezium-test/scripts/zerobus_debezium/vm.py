@@ -347,7 +347,8 @@ class Vm:
         self.src_base: dict = {}   # {(table, destination prefix): (rendering, (rows, digest))}: each source table's
         # digest now, kept up to date by the rounds (source_digests, round_)
         self.src_kept = False   # a round moved a baseline by its changed rows: source_check reads them all at the end
-        self.src_wrong: list = []   # kept digests a check found wrong when it read the source again (recheck)
+        self.src_wrong: dict = {}   # {pair: what}: kept digests a check found wrong reading the source again (recheck)
+        self.src_used: set = set()   # the pairs the last source_digests took from the baseline
         self.apps, self.app_ports = [], {}   # --app: each source's web container, its port (app.installer)
         self.plan, self.hist, self.appended = None, None, set()   # --plan: it, its history tables, its append ones
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
@@ -553,7 +554,7 @@ def digests_at_t(v: Vm, cloned: bool) -> None:
              if t["name"] in v.tables and not any(c.get("type") in TIMES for c in t["columns"])}
     try:
         source_digests(v, specs, known=False)
-    except (RuntimeError, OSError, ValueError) as x:   # the baseline is a shortcut: without it the checks read in full
+    except Exception as x:  # noqa: BLE001 -- the baseline is a shortcut: without it the checks read in full
         v.src_base.clear()
         v.log(f"source digests at T failed, the checks read every source in full: {str(x)[:300]}")
         return
@@ -2055,10 +2056,12 @@ def source_digests(v: Vm, specs: dict, known: bool = True) -> dict:
     (INCREMENTAL engines)."""
     sig = {t: rendering(v, s) for t, s in specs.items()}
     out, read, other = {}, [], 0
+    v.src_used = set()   # the pairs this call took from the baseline (recheck's)
     for t in specs:
         got = [v.src_base.get((t, v.destp[db.i])) for db in v.dbs]
         if known and v.s.engine in INCREMENTAL and all(g and g[0] == sig[t] for g in got):
             out.update({(t, v.destp[db.i]): g[1] for db, g in zip(v.dbs, got)})
+            v.src_used |= {(t, v.destp[db.i]) for db in v.dbs}
             continue
         read.append(t)
         other += known and any(g and g[0] != sig[t] for g in got)
@@ -2101,9 +2104,9 @@ def source_check(v: Vm) -> None:
     """Once at the end, outside the rounds: the baseline the rounds kept by their changed rows (v.src_base) against
     every source table read in full (claim source-digest); a change to a source the rounds didn't make shows here,
     not in a round's check."""
-    if not getattr(v, "src_kept", False):
+    wrong = getattr(v, "src_wrong", {})   # {pair: what}: kept digests a round's check found wrong (recheck)
+    if not getattr(v, "src_kept", False) and not wrong:
         return
-    wrong = getattr(v, "src_wrong", [])   # kept digests a round's check found wrong (recheck)
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
     kept = dict(v.src_base)
     specs = {t: digest_spec(v, t, cols[t]) for t in sorted({t for t, _ in kept}) if t in cols}
@@ -2113,8 +2116,9 @@ def source_check(v: Vm) -> None:
         v.claim("source-digest", False, f"the full read of the sources failed: {(str(x) or type(x).__name__)[:300]}")
         return
     sig = {t: rendering(v, s) for t, s in specs.items()}
-    checked = [(k, b[1]) for k, b in kept.items() if k[0] in sig and b[0] == sig[k[0]]]
-    bad = wrong + [f"{t} {p}: kept {d}, read {now.get((t, p))}" for (t, p), d in checked if now.get((t, p)) != d]
+    checked = [(k, b[1]) for k, b in kept.items() if k[0] in sig and b[0] == sig[k[0]] and k not in wrong]
+    bad = [*wrong.values()] + [f"{t} {p}: kept {d}, read {now.get((t, p))}" for (t, p), d in checked
+                               if now.get((t, p)) != d]
     v.claim("source-digest", not bad, f"the source digests the rounds kept by their changed rows equal every source "
                                       f"read in full: {len(checked)} table-source pairs" if not bad else
             f"{len(bad)} of {len(checked) + len(wrong)} table-source pairs differ: " + "; ".join(bad[:5]))
@@ -2162,27 +2166,31 @@ def same_all(v: Vm, rnd, tables: list | None = None) -> None:
 
 
 def recheck(v: Vm, got: dict, fast: list) -> None:
-    """The tables whose silver differs from a source digest the rounds kept: those sources read again in full (got
-    updated), so a mismatch is the data's, not the baseline's; a kept digest the read disagrees with goes in
-    v.src_wrong (source_check fails on it)."""
-    base = getattr(v, "src_base", {})
-    bad = [k for k in got if k[0] in fast and got[k][0] != got[k][1] and k in base]
-    if not bad or v.s.engine not in INCREMENTAL:
+    """The tables whose silver differs from a source digest taken from the baseline (source_digests' v.src_used): the
+    table read again in full on every source (got updated), so a mismatch is the data's, not the baseline's; each
+    kept digest the read disagrees with goes in v.src_wrong (source_check fails on it). A failed read leaves the
+    baseline as it was."""
+    used = getattr(v, "src_used", set())
+    tables = sorted({k[0] for k in got if k[0] in fast and got[k][0] != got[k][1] and k in used})
+    if not tables or v.s.engine not in INCREMENTAL:
         return
-    kept = {k: v.src_base.pop(k)[1] for k in bad}
+    keys = [k for k in v.src_base if k[0] in tables]
+    kept = {k: v.src_base.pop(k) for k in keys}
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
     try:
-        now = source_digests(v, {t: digest_spec(v, t, cols[t]) for t in sorted({t for t, _ in bad})})
+        now = source_digests(v, {t: digest_spec(v, t, cols[t]) for t in tables})
     except (RuntimeError, OSError, ValueError) as x:
-        v.log(f"the sources of {len(bad)} differing table-source pair(s) not read again: {str(x)[:200]}")
+        v.src_base.update(kept)
+        v.log(f"the sources of {len(tables)} differing table(s) not read again: {str(x)[:200]}")
         return
-    for k in bad:
-        if k in now:
+    for k, (_, d) in kept.items():
+        if k in now and now[k] != d:
+            v.src_wrong[k] = f"{k[0]} {k[1]}: kept {d}, read {now[k]}"
+    for k in got:
+        if k[0] in tables and k in now:
             got[k] = (now[k], got[k][1])
-            if now[k] != kept[k]:
-                v.src_wrong = [*getattr(v, "src_wrong", []), f"{k[0]} {k[1]}: kept {kept[k]}, read {now[k]}"]
-    v.log(f"{len(bad)} table-source pair(s) differed on a kept source digest, read again: "
-          f"{sum(got[k][0] == got[k][1] for k in bad)} equal now")
+    v.log(f"{len(tables)} table(s) differed on a kept source digest, read again on every source: "
+          f"{sum(1 for k in got if k[0] in tables and got[k][0] == got[k][1])} pair(s) equal now")
 
 
 def offending(v: Vm, db, t: str) -> str:

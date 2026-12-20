@@ -1947,12 +1947,29 @@ class IncrementalDigest(unittest.TestCase):
             with open(v.file("schema.yaml"), "w") as f:
                 yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
             got = {("a", "p1"): ((100, 1000), (100, 1000)), ("a", "p2"): ((100, 1000), (100, 999))}
+            v.src_wrong, v.src_used = {}, set()
+            vm.recheck(v, dict(got), ["a"])   # read just now, not from the baseline: nothing to read again
+            self.assertEqual(v.src_wrong, {})
+            v.src_used = {("a", "p1"), ("a", "p2")}
             vm.recheck(v, got, ["a"])
             self.assertEqual(got[("a", "p2")], ((100, 999), (100, 999)))   # the source's own digest: equal
-            self.assertEqual(v.src_wrong, ["a p2: kept (100, 1000), read (100, 999)"])
-            v.src_kept = True
-            vm.source_check(v)
+            self.assertEqual(v.src_wrong, {("a", "p2"): "a p2: kept (100, 1000), read (100, 999)"})
+            vm.source_check(v)   # no round moved a baseline: still reported
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("source-digest", False)])
+        self.assertIn("1 of 2 table-source pairs differ", claims[0][2])
+
+    def test_a_failed_read_again_keeps_the_baseline(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _, _, sig = self._v(w, {}, {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000)})
+            v.src_wrong, v.src_used = {}, {("a", "p1"), ("a", "p2")}
+
+            def boom(db, sql, srcq=False):
+                raise RuntimeError("timeout")
+            v.src_on = boom
+            with open(v.file("schema.yaml"), "w") as f:
+                yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
+            vm.recheck(v, {("a", "p1"): ((100, 1000), (9, 9))}, ["a"])
+        self.assertEqual(v.src_base, {("a", "p1"): (sig, (100, 1000)), ("a", "p2"): (sig, (100, 1000))})
 
     def test_bounded_casts_from_the_model_lengths(self):
         from types import SimpleNamespace

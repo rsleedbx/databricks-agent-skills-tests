@@ -282,17 +282,16 @@ class Rounds:
 
     def namer(self, t):
         """The column a keyless table's rows are named by: its first that isn't a foreign key, binary or the updated
-        one (else the updated one, before any update)."""
+        one (else the updated one, before any update); None without one."""
         d = self.m.t[t]
-        c = next((c for c in d["cols"] if c["name"] not in d["fkc"] and c is not d["upd"] and ctype(c) != "binary"),
-                 d["upd"])
-        if c is None:
-            raise SystemExit(f"{t}: no column to name a keyless row by")
-        return c
+        return next((c for c in d["cols"] if c["name"] not in d["fkc"] and c is not d["upd"] and ctype(c) != "binary"),
+                    d["upd"])
 
     def row(self, t, n, rnd):
         """A keyless table's row n inserted in round rnd (insert's values), by its naming column (namer)."""
         c = self.namer(t)
+        if c is None:
+            raise SystemExit(f"{t}: no column to name a keyless row by")
         return f"{qi(c['name'])} = {value(c, n * 10 + rnd + self.salt)}"
 
     def at(self, t, n):
@@ -339,10 +338,7 @@ class Rounds:
         out, self.touched = [], {}
 
         def named(t, n, r):   # a keyless row's WHERE, None without a column to name it by
-            try:
-                return self.row(t, n, r)
-            except SystemExit:
-                return None
+            return None if self.namer(t) is None else self.row(t, n, r)
 
         def touch(t, where):   # None: the table's rows can't be bounded
             w = self.touched.setdefault(t, [])
