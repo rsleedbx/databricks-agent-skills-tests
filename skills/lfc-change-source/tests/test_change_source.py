@@ -527,10 +527,15 @@ class Intake(unittest.TestCase):
         from lfc_change_source import intake
 
         def sql(q):
-            rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(1,)] if q.endswith("LIMIT 1") else []
+            loose = q.endswith("= '' LIMIT 1")   # the probe: rows in no source's folder
+            rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(1,)] if loose and outside else []
             return types.SimpleNamespace(collect=lambda: rows)
+        outside = True
         with self.assertRaisesRegex(ValueError, "aren't in a source's folder"):
             intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
+        outside = False   # only other sources' folders: an empty snapshot, as asked
+        got = intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
+        self.assertEqual((got["rows"], got["by"]), (0, {}))
 
     def test_no_sources_to_take_is_refused(self):
         from lfc_change_source import intake
