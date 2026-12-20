@@ -213,13 +213,16 @@ def mssql_capture_stop(databases: list[str], must_stop: bool = False) -> str:
     q = lambda d: d.replace("]", "]]")
     db_id = lambda d: f"DB_ID(N'{d.replace(chr(39), chr(39) * 2)}')"
     running = _RUNNING.replace("c.database_id = DB_ID()", f"c.database_id IN ({', '.join(map(db_id, databases))})")
+    named = (", ".join(databases[:10]) + (f" and {len(databases) - 10} more" if len(databases) > 10 else "")
+             ).replace("'", "''")   # a THROW message holds 2,048 characters
     # only a running job is asked: Agent's refusal of one that isn't reaches sqlcmd past the CATCH, and -b fails on it
     return ("".join(f"BEGIN TRY IF {_RUNNING.replace('c.database_id = DB_ID()', 'c.database_id = ' + db_id(d))} "
                     f"EXEC [{q(d)}].sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
                     for d in databases)
             + f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {running} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
-            + (f"IF {running} THROW 50000, N'a capture job still runs {STOP_WAIT} s after its stop', 1;\n"
-               if must_stop else ""))
+            + (f"IF {running} THROW 50000, N'a capture job still runs after the stop and its wait (STOP_WAIT "
+               f"{STOP_WAIT} s) in one of: {named}; each one: "
+               "mssql_capture_job', 1;\n" if must_stop else ""))
 
 
 def _mssql_lsn(v: str) -> int:
