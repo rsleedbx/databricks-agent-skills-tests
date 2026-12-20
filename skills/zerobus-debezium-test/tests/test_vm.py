@@ -427,7 +427,7 @@ class Db2(unittest.TestCase):
         from types import SimpleNamespace
         seen = []
         v = SimpleNamespace(s=parse("--engine", "db2"), model_tables=[{"name": "orders"}], tables=["ORDERS"],
-                            src=lambda q, srcq: seen.append(q) or "TBL\tN\nORDERS\t3\n")
+                            db=None, src_on=lambda db, q, srcq: seen.append(q) or "TBL\tN\nORDERS\t3\n")
         self.assertEqual(vm.counts(v), [("ORDERS", 3)])
         self.assertEqual(seen[0], "SELECT 'ORDERS' AS tbl, COUNT(*) AS n FROM orders;\n")
 
@@ -512,7 +512,7 @@ class Informix(unittest.TestCase):
         from types import SimpleNamespace
         seen = []
         v = SimpleNamespace(s=parse("--engine", "informix"), model_tables=[{"name": "orders"}], tables=["orders"],
-                            src=lambda q, srcq: seen.append(q) or "tbl\tn\norders\t3\n")
+                            db=None, src_on=lambda db, q, srcq: seen.append(q) or "tbl\tn\norders\t3\n")
         self.assertEqual(vm.counts(v), [("orders", 3)])
         self.assertIn("COUNT(*) AS n FROM orders;", seen[0])
 
@@ -1174,7 +1174,7 @@ class MySql(unittest.TestCase):
         from types import SimpleNamespace
         seen = []
         v = SimpleNamespace(s=parse("--engine", "mysql"), model_tables=[{"name": "orders"}], tables=["orders"],
-                            src=lambda q, srcq=False: seen.append(q) or "tbl\tn\norders\t5\n")
+                            db=None, src_on=lambda db, q, srcq=False: seen.append(q) or "tbl\tn\norders\t5\n")
         self.assertEqual(vm.counts(v), [("orders", 5)])
         self.assertIn("FROM `orders`;", seen[0])
 
@@ -1185,8 +1185,8 @@ class GoldInTheBackground(unittest.TestCase):
         from types import SimpleNamespace
         claims, seen = [], []
         f = Future()
-        v = SimpleNamespace(gold="g", gold_q="SELECT 1", T="`c`.s", s=SimpleNamespace(nsrc=1), dbs=[SimpleNamespace(i=1)],
-                            destp={1: "crdb1.public"}, use=lambda i: None, src=lambda q, srcq: "h\nb\na",
+        v = SimpleNamespace(gold="g", gold_q="SELECT 1", T="`c`.s", s=SimpleNamespace(nsrc=1, engine="cockroachdb"),
+                            dbs=[SimpleNamespace(i=1)], destp={1: "crdb1.public"}, src_on=lambda db, q, srcq: "h\nb\na",
                             qtsv=lambda q: seen.append(q) or "a\nb", claim=lambda n, ok, t: claims.append((n, ok)),
                             observe=lambda n, t: claims.append((n, t)), pending={"future": f, "silver_s": 9})
         vm.gold(v, 2)
@@ -1770,6 +1770,61 @@ class GroupColumns(unittest.TestCase):
         self.assertEqual(len(sent), 2)
 
 
+
+class OnSources(unittest.TestCase):
+    """A step's calls on its sources, several at a time where the engine takes them, the results in the sources' order."""
+
+    def _v(self, engine, n=20):
+        from types import SimpleNamespace
+        return SimpleNamespace(s=parse("--engine", engine), dbs=[SimpleNamespace(i=i) for i in range(1, n + 1)])
+
+    def test_at_once_on_sql_server_the_results_in_order(self):
+        import threading
+        import time
+        now, most, lock = [0], [0], threading.Lock()
+
+        def fn(db):
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.02)
+            with lock:
+                now[0] -= 1
+            return db.i
+        self.assertEqual(vm.on_sources(self._v("sqlserver"), fn), list(range(1, 21)))
+        self.assertEqual(most[0], vm.SOURCE_AT_ONCE)
+
+    def test_one_at_a_time_where_the_engine_takes_one(self):
+        import threading
+        seen = set()
+        vm.on_sources(self._v("oracle", 4), lambda db: seen.add(threading.get_ident()))
+        self.assertEqual(seen, {threading.get_ident()})   # in the caller's thread
+
+    def test_every_call_ends_before_the_first_failure_is_raised(self):
+        ran = []
+
+        def fn(db):
+            ran.append(db.i)
+            if db.i == 2:
+                raise RuntimeError("boom")
+        with self.assertRaises(RuntimeError):
+            vm.on_sources(self._v("sqlserver", 12), fn)
+        self.assertEqual(sorted(ran), list(range(1, 13)))
+
+    def test_a_round_says_each_source_whose_changes_failed(self):
+        from types import SimpleNamespace
+        claims = []
+
+        def src_on(db, sql):
+            if db.i == 3:
+                raise RuntimeError("deadlock")
+        v = SimpleNamespace(s=parse("--engine", "sqlserver"), dbs=[SimpleNamespace(i=i, database=f"d{i}") for i in (1, 2, 3)],
+                            file=lambda f: f, src_on=src_on, claim=lambda *a: claims.append(a),
+                            msql=lambda *a, db=None: f"-- {db.i}")
+        vm.round_(v, 2)
+        self.assertEqual([(n, ok) for n, ok, _ in claims], [("workload-2", False)])
+        self.assertIn("d3: deadlock", claims[0][2])
+
 class RoundTables(unittest.TestCase):
     """--round-tables: the change rounds touch only those tables (model-sql.py round --only), the rest stay idle."""
 
@@ -1777,8 +1832,8 @@ class RoundTables(unittest.TestCase):
         import types
         seen = []
         v = types.SimpleNamespace(s=parse("--engine", "postgres", *flags), dbs=[types.SimpleNamespace(i=1, database="d")],
-                                  use=lambda i: None, file=lambda f: f, src=lambda sql: None, claim=lambda *a: None,
-                                  msql=lambda *a: seen.append(a) or "")
+                                  file=lambda f: f, src_on=lambda db, sql: None, claim=lambda *a: None,
+                                  msql=lambda *a, db=None: seen.append(a) or "")
         vm.round_(v, 2)
         return seen[0]
 

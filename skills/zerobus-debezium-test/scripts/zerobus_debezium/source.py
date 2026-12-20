@@ -460,26 +460,36 @@ class Run:
 
     def save_master(self, src: Source) -> None:
         """A build's source into the master: each node stopped cleanly, its data cloned into the master with the run's
-        passwords and certificates, the nodes started again. The capture jobs first (SHUTDOWN waits on their scan),
-        then SHUTDOWN, the primary first: with synchronous commit, a primary without its secondary can't commit, so
-        its SHUTDOWN would wait on the capture job's commit (HADR_SYNC_COMMIT). master.json is vm.make_source's,
-        after the read-backs (src.key, src.meta)."""
+        passwords and certificates, the nodes started again. The capture jobs first, until Agent says none runs
+        (SHUTDOWN waits on a scan still running), then SHUTDOWN, the primary first: with synchronous commit, a primary
+        without its secondary can't commit, so its SHUTDOWN would wait on the capture job's commit (HADR_SYNC_COMMIT).
+        Each step's seconds in the log. master.json is vm.make_source's, after the read-backs (src.key, src.meta)."""
         t0 = time.time()
+        took, t = [], time.time()
+
+        def step(what: str) -> None:
+            nonlocal t
+            took.append(f"{what} {int(time.time() - t)}s")
+            t = time.time()
         primary = self.nodes()[0][0]
         self.vm(f"{self.P} exec -i {primary} sh /lfc/sq.sh master",
-                masters.stop_capture(list(dict.fromkeys(db.database for db in src.dbs))))
+                engines.mssql_capture_stop(list(dict.fromkeys(db.database for db in src.dbs))))
+        step("capture stopped")
         for c, _ in self.nodes():
             self.vm(masters.shutdown(f"{self.P} exec -i {c} sh /lfc/sq.sh master"))
         names = " ".join(c for c, _ in self.nodes())
         self.vm(masters.stopped([c for c, _ in self.nodes()], self.P))
+        step("shut down")
         self.vm(masters.save_data(self.master, self.s.ag, self.rd))
+        step("data cloned")
         self.vm(f"{self.P} start {names} >/dev/null")
         self.up_again(src, src.tables)
+        step("up again")
         src.meta = {"key": src.key, "ag_name": self.ag_name if self.s.ag else "", "tables": src.tables,
                     "dbs": [[db.database, db.schema] for db in src.dbs], "built_by": self.n.source,
                     "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        self.log(f"source master {self.s.source_master}: saved in {int(time.time() - t0)}s "
-                 f"({self.master['master']}); the read-backs and master.json after the checks read them")
+        self.log(f"source master {self.s.source_master}: saved in {int(time.time() - t0)}s ({', '.join(took)}; "
+                 f"{self.master['master']}); the read-backs and master.json after the checks read them")
 
     # --- the fill ---------------------------------------------------------------------------------------------------
     def datagen_copy(self) -> None:

@@ -411,7 +411,7 @@ class SourceMaster(unittest.TestCase):
                                        r"juicefs clone --preserve /mnt/jfs/runs/\S+/primary /mnt/jfs/masters/vm/m1/primary",
                                        r"start rlee-mssql-", r"SELECT log_end_lsn")]
         self.assertEqual(order, sorted(order))                                   # T after the nodes start again
-        order = [vm.index(p) for p in (r"USE \[shop\];\nEXEC sys.sp_cdc_stop_job @job_type = N'capture'",
+        order = [vm.index(p) for p in (r"EXEC \[shop\].sys.sp_cdc_stop_job @job_type = N'capture'(?s:.*)WHILE @k < 900",
                                        rf"SHUTDOWN;.*exec -i rlee-mssql-{E} sh", rf"SHUTDOWN;.*exec -i rlee-mssql-{E}-r sh")]
         self.assertEqual(order, sorted(order))   # the capture job, then the primary, then its secondary
 
