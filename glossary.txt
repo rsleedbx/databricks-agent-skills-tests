@@ -15,6 +15,8 @@ size rows: a size query's rows: per table its row estimates (rows_est, rows_alt,
 column rows: a columns catalog query's rows: per column its table, position, name and type pieces
 checksum: a table's COUNT(*) and the sum of its rows' MD5 digests, the same on any engine (lfc_medallion.checksum)
 checksum bucket: the rows whose key's MD5 starts with a hex prefix: the part of a table bisect() compares at one depth
+baseline checksum: a source table's checksum the run keeps up to date by the rows each round changes, instead of reading the table again (zerobus_debezium.vm.source_digests)
+touched rows: the rows a round's WHERE holds on a table, before and after its changes: every row it changes, on columns it never changes (model-sql.py's manifest)
 key rows: a keys catalog query's rows: per primary or foreign key column, its constraint and the referenced table
 raw document: a collector's output before conversion: tables with native types, keys, row counts
 schema document: statschema's schema.yaml: tables, columns with canonical types, keys, row_count

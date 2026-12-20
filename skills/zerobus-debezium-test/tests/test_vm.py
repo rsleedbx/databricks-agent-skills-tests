@@ -1826,6 +1826,129 @@ class OnSources(unittest.TestCase):
         self.assertIn("d3: deadlock", claims[0][2])
 
 
+class IncrementalDigest(unittest.TestCase):
+    """The source digests the rounds keep (option: incremental): a round moves each table's baseline by its changed
+    rows' digest after less before; what it can't bound, or a source that fails, is read again."""
+    COLS = [{"name": "id", "type": "integer", "primary_key": True}, {"name": "v", "type": "varchar", "length": 10}]
+
+    def _v(self, work, touched, base, fail_on=None):
+        import json
+        from types import SimpleNamespace
+        claims, dml = [], []
+        dbs = [SimpleNamespace(i=i, database="d", schema=f"s{i}") for i in (1, 2)]
+        for db in dbs:
+            with open(os.path.join(work, f"m1before-{db.i}.json"), "w") as f:
+                json.dump({"touched": touched}, f)
+
+        def src_on(db, sql, srcq=False):
+            if db.i == fail_on:
+                raise RuntimeError("deadlock")
+            dml.append(db.i)
+        v = SimpleNamespace(s=parse("--engine", "sqlserver"), dbs=dbs, file=lambda f: os.path.join(work, f),
+                            src_on=src_on, claim=lambda *a: claims.append(a), log=lambda m: None,
+                            msql=lambda *a, db=None: "-- dml", destp={1: "p1", 2: "p2"},
+                            model_tables=[{"name": t, "columns": self.COLS} for t in ("a", "b", "c")],
+                            src_kept=False)
+        sig = vm.rendering(v, vm.digest_spec(v, "a", self.COLS))
+        v.src_base = {(t, p): (sig, d) for (t, p), d in base.items()}
+        return v, claims, dml, sig
+
+    def _round(self, touched, base, digests, fail_on=None):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            v, claims, dml, sig = self._v(w, touched, base, fail_on)
+            calls = []
+
+            def td(v_, db, specs, where):   # before, then after, per source
+                calls.append((db.i, sorted(where)))
+                k = sum(1 for i, _ in calls if i == db.i) - 1
+                return {t: digests[t][k] for t in where}
+            with mock.patch.object(vm, "touched_digests", td):
+                vm.round_(v, 1)
+        return v, claims, calls, sig
+
+    def test_a_round_moves_the_baseline_by_its_changed_rows(self):
+        base = {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000), ("b", "p1"): (5, 50), ("b", "p2"): (5, 50)}
+        v, claims, calls, sig = self._round({"a": "id = 1", "b": "", "c": None}, base,
+                                            {"a": [(1, 10), (2, 25)]})
+        self.assertEqual(claims, [])
+        self.assertEqual(v.src_base[("a", "p1")], (sig, (101, 1015)))   # 100 - 1 + 2, 1000 - 10 + 25
+        self.assertEqual(v.src_base[("b", "p2")], (sig, (5, 50)))        # "": the part leaves it alone
+        self.assertNotIn(("c", "p1"), v.src_base)
+        self.assertTrue(v.src_kept)
+        self.assertEqual(sorted(calls), [(1, ["a"]), (1, ["a"]), (2, ["a"]), (2, ["a"])])
+
+    def test_a_table_it_cant_bound_is_read_again(self):
+        base = {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000)}
+        v, _, calls, _ = self._round({"a": None}, base, {})
+        self.assertEqual((v.src_base, v.src_kept), ({}, False))
+
+    def test_a_manifest_without_touched_reads_every_table_again(self):
+        base = {("a", "p1"): (100, 1000), ("b", "p1"): (5, 50)}
+        v, _, _, _ = self._round(None, base, {})
+        self.assertEqual(v.src_base, {})
+
+    def test_a_source_whose_changes_fail_loses_its_baseline_only(self):
+        base = {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000)}
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            v, claims, _, sig = self._v(w, {"a": "id = 1"}, base, fail_on=2)
+            with mock.patch.object(vm, "touched_digests", lambda *a: {"a": (1, 10)}):
+                vm.round_(v, 1)
+        self.assertEqual([n for n, ok, _ in claims], ["workload-1"])
+        self.assertEqual(v.src_base, {("a", "p1"): (sig, (100, 1000))})
+
+    def test_another_rendering_is_read_again(self):
+        base = {("a", "p1"): (100, 1000)}
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as w:
+            v, _, _, _ = self._v(w, {"a": "id = 1"}, base)
+            v.src_base[("a", "p1")] = ("other", (100, 1000))
+            with mock.patch.object(vm, "touched_digests", lambda *a: {}):
+                vm.round_(v, 1)
+        self.assertEqual(v.src_base, {})
+
+    def test_source_digests_take_the_baseline_and_read_the_rest(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _, _, sig = self._v(w, {}, {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000), ("b", "p1"): (5, 50)})
+            seen = []
+
+            def src_on(db, sql, srcq=False):
+                seen.append((db.i, sql.count("UNION ALL") + 1))
+                return "g\tn\td\nb\t7\t70\n"
+            v.src_on = src_on
+            specs = {t: vm.digest_spec(v, t, self.COLS) for t in ("a", "b")}
+            got = vm.source_digests(v, specs)
+        self.assertEqual(got[("a", "p2")], (100, 1000))   # from the baseline
+        self.assertEqual(got[("b", "p2")], (7, 70))      # b had none on p2: read on both
+        self.assertEqual(sorted(seen), [(1, 1), (2, 1)])
+        self.assertEqual(v.src_base[("b", "p1")], (sig, (7, 70)))
+
+    def test_the_end_check_reads_every_source_in_full(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, claims, _, _ = self._v(w, {}, {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000)})
+            v.src_kept = True
+            v.src_on = lambda db, sql, srcq=False: f"g\tn\td\na\t100\t{1000 if db.i == 1 else 999}\n"
+            with open(v.file("schema.yaml"), "w") as f:
+                yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
+            vm.source_check(v)
+        self.assertEqual([(n, ok) for n, ok, _ in claims], [("source-digest", False)])
+        self.assertIn("1 of 2 table-source pairs differ: a p2: kept (100, 1000), read (100, 999)", claims[0][2])
+
+    def test_bounded_casts_from_the_model_lengths(self):
+        from types import SimpleNamespace
+        v = SimpleNamespace(model_tables=[{"name": "a", "columns": self.COLS}])
+        cols = [{"name": "id", "type": "integer"}, {"name": "v", "type": "varchar"}]   # the fetched schema: no length
+        self.assertEqual(vm.digest_spec(v, "a", cols)[1], {"name": "v", "type": "text", "length": 10})
+
+    def test_alter_reads_every_baseline_again(self):
+        from types import SimpleNamespace
+        v = SimpleNamespace(src_base={("a", "p1"): ("x", (1, 1))}, file=lambda f: f, i=1, gold_file="",
+                            msql=lambda *a: "-- alter")
+        vm.alter(v, 4, "ddl")
+        self.assertEqual(v.src_base, {})
+
+
 class DigestsFailing(unittest.TestCase):
     """same_all when digests() fails: tried again, then row by row only while that stays small."""
 

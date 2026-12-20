@@ -45,7 +45,10 @@ The workload, generic over keys and foreign keys:
   so no two sources' changes write the same row and a change applied to the wrong source shows in its digest.
 The manifest (JSON): "expect", each table's events through this round {table: {create, update, delete}}; "events", how
 many this part adds; "probe", a predicate on the normalized change log that holds once the part's last change arrived;
-for alter, also "table", "column", "value", and for round 5 "retype" and "drop".
+for alter, also "table", "column", "value", and for round 5 "retype" and "drop". round's also has "touched": per table,
+a WHERE on the source that holds every row the part changes, both before and after it, on columns it never changes
+(the key; a keyless row's naming column), so the table's digest moves by that WHERE's rows' digest after less before;
+"" for a table the part leaves alone, null for one it can't bound (a keyless row named by the column it updates).
 """
 import argparse
 import datetime
@@ -277,14 +280,19 @@ class Rounds:
         ks = ", ".join(qi(k) for k in self.m.t[t]["keys"])
         return f"({ks}) IN (SELECT {ks} FROM {self.tbl(t)} ORDER BY {ks} LIMIT 1)"
 
-    def row(self, t, n, rnd):
-        """A keyless table's row n inserted in round rnd (insert's values), by its first column that isn't a foreign
-        key, binary or the updated one (else the updated one, before any update)."""
+    def namer(self, t):
+        """The column a keyless table's rows are named by: its first that isn't a foreign key, binary or the updated
+        one (else the updated one, before any update)."""
         d = self.m.t[t]
         c = next((c for c in d["cols"] if c["name"] not in d["fkc"] and c is not d["upd"] and ctype(c) != "binary"),
                  d["upd"])
         if c is None:
             raise SystemExit(f"{t}: no column to name a keyless row by")
+        return c
+
+    def row(self, t, n, rnd):
+        """A keyless table's row n inserted in round rnd (insert's values), by its naming column (namer)."""
+        c = self.namer(t)
         return f"{qi(c['name'])} = {value(c, n * 10 + rnd + self.salt)}"
 
     def at(self, t, n):
@@ -326,8 +334,16 @@ class Rounds:
         return f"DELETE FROM {self.tbl(t)} WHERE {self.at(t, n)};"
 
     def plan(self, rnd, part):
-        """[(table, sql, op)] for one round and part, parents first (deletes, of rows nothing refers to, in any order)."""
-        out = []
+        """[(table, sql, op)] for one round and part, parents first (deletes, of rows nothing refers to, in any order).
+        self.touched: each table's WHERE that holds the rows they change (the manifest's "touched")."""
+        out, self.touched = [], {}
+
+        def touch(t, where):   # None: the table's rows can't be bounded
+            w = self.touched.setdefault(t, [])
+            if where is None or w is None:
+                self.touched[t] = None
+            elif where not in w:
+                w.append(where)
         for t in self.m.order:
             d = self.m.t[t]
             ins = bool(d["keys"]) and bool(d["free"])
@@ -336,9 +352,12 @@ class Rounds:
             if not d["keys"]:   # append-only, unless --keyless-changes
                 s = {1: [1, 2], 2: [3], 3: [4] if part == "before" else [], 6: [5]}[rnd]
                 out += [(t, self.insert(t, n, rnd), "create") for n in s]
+                for n in s:
+                    touch(t, self.row(t, n, rnd))
                 ch = {2: [("update", 1, 1), ("delete", 2, 1)], 3: [("update", 3, 2)] if part == "after" else [],
                       6: [("delete", 4, 3)]}.get(rnd, []) if self.keyless_changes and d["upd"] is not None else []
                 for op, n, r in ch:   # (op, row n, the round that inserted it)
+                    touch(t, None if op == "update" and self.namer(t) is d["upd"] else self.row(t, n, r))
                     out.append((t, self.update(t, self.row(t, n, r), 5000 + 100 * rnd + n) if op == "update" else
                                 f"DELETE FROM {self.tbl(t)} WHERE {self.row(t, n, r)};", op))
                 continue
@@ -358,6 +377,7 @@ class Rounds:
             else:
                 s = [("update", 4)] if ins and upd else []
             for i, (op, n) in enumerate(s):
+                touch(t, self.first(t) if n == "first" else self.at(t, n))
                 if op == "create":
                     out.append((t, self.insert(t, n, rnd), op))
                 elif op == "delete":
@@ -365,6 +385,8 @@ class Rounds:
                 else:
                     where = self.first(t) if n == "first" else self.at(t, n)
                     out.append((t, self.update(t, where, 1000 * rnd + 100 * i + (7 if part == "after" else 0)), op))
+        self.touched = {t: self.touched[t] if t in self.touched and self.touched[t] is None
+                        else " OR ".join(f"({w})" for w in self.touched.get(t, [])) for t in self.m.order}
         return out
 
     def probe(self, rnd, part):
@@ -403,7 +425,7 @@ def cmd_round(m, a):
             add(exp, count(r.plan(n, "after")))
     steps = r.plan(a.n, a.part)
     print("\n".join(s for _, s, _ in steps))
-    write(a, {"expect": exp, "events": len(steps), "probe": r.probe(a.n, a.part)})
+    write(a, {"expect": exp, "events": len(steps), "probe": r.probe(a.n, a.part), "touched": r.touched})
 
 
 def first_keyed(m):
