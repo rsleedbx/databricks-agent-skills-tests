@@ -133,7 +133,7 @@ class Start(unittest.TestCase):
         self.assertIsNone(src.dbs[0].t_ns)
 
     def test_sqlserver_capture_and_lsn_in_the_sources_database(self):
-        src, vm = run("sqlserver", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        src, vm = run("sqlserver", answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         self.assertTrue(vm.has(r"localhost/lfc-datagen-mssql"))
         self.assertTrue(vm.has(r"sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'orders'"))
         self.assertEqual(src.dbs[0].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
@@ -187,11 +187,11 @@ class AvailabilityGroup(unittest.TestCase):
     the readable secondary."""
 
     SYNC = (r"synchronization_state_desc", "synchronization_state_desc\nSYNCHRONIZED\n")
-    LSN = (r"fn_dblog", "lsn\n0000002a:00000110:0003\n")
+    LSN = (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")
 
     def test_the_secondary_is_published_and_each_database_joins_after_its_capture(self):
         src, vm = run("sqlserver", "--ag", "--nsrc", "2",
-                      answers=[self.SYNC, (r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+                      answers=[self.SYNC, (r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         start = vm.calls[0][0]
         primary, secondary = start.split(f"--name rlee-mssql-{E}-r ")
         self.assertNotIn("-p 30026:1433", primary)                               # the primary isn't published
@@ -202,7 +202,7 @@ class AvailabilityGroup(unittest.TestCase):
         self.assertTrue(vm.has(rf"exec -i rlee-mssql-{E}-r sh /lfc/sq.sh master\n[\s\S]*JOIN WITH"))
         for d in ("shop1", "shop2"):   # CDC, then the join, then T
             order = [vm.index(p) for p in (rf"USE \[{d}\];[\s\S]*sp_cdc_enable_table",
-                                           rf"ADD DATABASE \[{d}\]", rf"USE \[{d}\];\nSELECT MAX\(\[Current LSN\]\)")]
+                                           rf"ADD DATABASE \[{d}\]", rf"USE \[{d}\];\nSELECT log_end_lsn")]
             self.assertEqual(order, sorted(order))
         self.assertLess(vm.index(r"CREATE AVAILABILITY GROUP"), vm.index(r"ADD DATABASE \[shop1\]"))
         self.assertEqual(src.dbs[1].t_ns, 0x2a * 281474976710656 + 0x110 * 65536 + 3)
@@ -238,7 +238,7 @@ class OneDatabase(unittest.TestCase):
     def test_a_schema_a_source_in_one_database_one_t(self):
         lsns = iter(["lsn\n0000002a:00000110:0003\n", "lsn\n0000002a:00000200:0001\n"])
         src, vm = run("sqlserver", "--one-database", "--ag", "--nsrc", "2",
-                      answers=[AvailabilityGroup.SYNC, (r"fn_dblog", lambda: next(lsns))])
+                      answers=[AvailabilityGroup.SYNC, (r"dm_db_log_stats", lambda: next(lsns))])
         self.assertEqual([(d.database, d.schema) for d in src.dbs], [("shop", "shop1"), ("shop", "shop2")])
         self.assertTrue(vm.has(r"CREATE SCHEMA \[shop2\]"))
         self.assertTrue(vm.has(r"CREATE USER \[lfc_shop2\] WITHOUT LOGIN WITH DEFAULT_SCHEMA = \[shop2\]"))
@@ -262,7 +262,7 @@ class FillsAtOnce(unittest.TestCase):
     """Every source's tables, then the fills at once (FILL_AT_ONCE), then each one's audit, capture and T."""
 
     def test_every_fill_before_any_capture_and_the_image_checked_each_fill(self):
-        _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"fn_dblog", "lsn\n0000002a:00000110:0003\n")])
+        _, vm = run("sqlserver", "--nsrc", "3", answers=[(r"dm_db_log_stats", "lsn\n0000002a:00000110:0003\n")])
         fills = [vm.index(rf"fill\.py sqlserver dbo .*--database shop{i} ") for i in (1, 2, 3)]
         self.assertEqual([vm.has(rf"fill\.py sqlserver dbo .*--database shop{i} .*--seed {i - 1}\b") for i in (1, 2, 3)],
                          [True] * 3)   # each source's rows its own, the first's as before
