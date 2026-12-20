@@ -1893,10 +1893,15 @@ class IncrementalDigest(unittest.TestCase):
         from unittest import mock
         with tempfile.TemporaryDirectory() as w:
             v, claims, _, sig = self._v(w, {"a": "id = 1"}, base, fail_on=2)
-            with mock.patch.object(vm, "touched_digests", lambda *a: {"a": (1, 10)}):
+            seen = {}
+
+            def td(v_, db, specs, where):   # before (1, 10), after (2, 30) on every source
+                seen[db.i] = seen.get(db.i, 0) + 1
+                return {"a": (1, 10) if seen[db.i] == 1 else (2, 30)}
+            with mock.patch.object(vm, "touched_digests", td):
                 vm.round_(v, 1)
         self.assertEqual([n for n, ok, _ in claims], ["workload-1"])
-        self.assertEqual(v.src_base, {("a", "p1"): (sig, (100, 1000))})
+        self.assertEqual(v.src_base, {("a", "p1"): (sig, (101, 1020))})   # p1 moved; p2 failed: read again
 
     def test_another_rendering_is_read_again(self):
         base = {("a", "p1"): (100, 1000)}
@@ -1934,6 +1939,20 @@ class IncrementalDigest(unittest.TestCase):
             vm.source_check(v)
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("source-digest", False)])
         self.assertIn("1 of 2 table-source pairs differ: a p2: kept (100, 1000), read (100, 999)", claims[0][2])
+
+    def test_a_mismatch_on_a_kept_digest_reads_the_source_again(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, claims, _, sig = self._v(w, {}, {("a", "p1"): (100, 1000), ("a", "p2"): (100, 1000)})
+            v.src_on = lambda db, sql, srcq=False: f"g\tn\td\na\t100\t{1000 if db.i == 1 else 999}\n"
+            with open(v.file("schema.yaml"), "w") as f:
+                yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
+            got = {("a", "p1"): ((100, 1000), (100, 1000)), ("a", "p2"): ((100, 1000), (100, 999))}
+            vm.recheck(v, got, ["a"])
+            self.assertEqual(got[("a", "p2")], ((100, 999), (100, 999)))   # the source's own digest: equal
+            self.assertEqual(v.src_wrong, ["a p2: kept (100, 1000), read (100, 999)"])
+            v.src_kept = True
+            vm.source_check(v)
+        self.assertEqual([(n, ok) for n, ok, _ in claims], [("source-digest", False)])
 
     def test_bounded_casts_from_the_model_lengths(self):
         from types import SimpleNamespace

@@ -161,6 +161,7 @@ zerobus_debezium.vm.src_digest_sql: one UNION ALL on a source: each table's chec
 zerobus_debezium.vm.src_digest_rows: each table's checksum from src_digest_sql's output | text -> checksum
 zerobus_debezium.vm.digest_spec: a table's columns as lfc_medallion.checksum takes them, each text column with its declared length | run, columns -> columns
 zerobus_debezium.vm.rendering: a short name for a table's row text on the source; a baseline checksum holds only for its own | run, columns -> text
+zerobus_debezium.vm.recheck: the sources of silver tables that differ from a kept baseline checksum read again in full, a wrong baseline recorded | run, checksum [x] -> checksum
 zerobus_debezium.vm.source_check: once at the end, the baseline checksums the rounds kept against every source read in full | run [x] -> claim
 zerobus_debezium.vm.digests_at_t: each source table's baseline checksum at T, from the master's read-backs or read before round 1 | run, source master [x] -> read-backs
 zerobus_debezium.vm.on_sources: one step's call on every source, several at a time where the engine takes them, the results in the sources' order | run, call [x] -> each source's result

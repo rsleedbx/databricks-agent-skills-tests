@@ -101,12 +101,22 @@ WIDTH = {"int": 40, "dec": 60, "date": 20, "ts": 30, "tstz": 30, "time": 30, "bo
 BOUNDED_MOST = 8000
 
 
+def length(c: dict) -> int:
+    """A column's declared characters, 1 .. BOUNDED_MOST; 0 for none, or anything else (SQL Server's -1 for max)."""
+    n = c.get("length")
+    if isinstance(n, bool) or not str(n).strip().isdigit():
+        return 0
+    return int(n) if 0 < int(n) <= BOUNDED_MOST else 0
+
+
 def bounded(columns: list[dict]) -> bool:
-    """Every char and text column has a length and the row's text fits BOUNDED_MOST (the | between columns too)."""
+    """Every char and text column has a length and the row's text fits BOUNDED_MOST (the | between columns too). In
+    characters, which are bytes for the ASCII text the checksum takes (an nvarchar's other characters hash otherwise
+    already)."""
     total = len(columns) - 1
     for c in columns:
         k, _ = _kind(c)
-        n = WIDTH.get(k) if k in WIDTH else int(c.get("length") or 0)
+        n = WIDTH.get(k) if k in WIDTH else length(c)
         if not n:
             return False
         total += n
@@ -119,7 +129,7 @@ def row_text(columns: list[dict], engine: str) -> str:
     parts = []
     for c in columns:
         k, s = _kind(c)
-        x = r[k].format(c=r["q"].format(n=c["name"]), s=s, n="max" if wide else int(c.get("length") or 0))
+        x = r[k].format(c=r["q"].format(n=c["name"]), s=s, n="max" if wide else length(c))
         parts.append(r["null"].format(x=x))
     return r["join"].join(parts)
 
@@ -228,8 +238,8 @@ def from_databricks(types: dict, lengths: dict | None = None) -> list[dict]:
         kind = {"TINYINT": "tinyint", "SMALLINT": "smallint", "INT": "int", "INTEGER": "int", "BIGINT": "bigint",
                 "LONG": "bigint", "FLOAT": "float", "REAL": "real", "DOUBLE": "double", "DATE": "date",
                 "TIMESTAMP_NTZ": "timestamp", "TIMESTAMP": "timestamptz", "BOOLEAN": "boolean"}.get(u, "text")
-        n = (lengths or {}).get(name)
-        out.append({"name": name, "type": kind, **({"length": int(n)} if n and kind == "text" else {})})
+        n = length({"length": (lengths or {}).get(name)})
+        out.append({"name": name, "type": kind, **({"length": n} if n and kind == "text" else {})})
     return out
 
 

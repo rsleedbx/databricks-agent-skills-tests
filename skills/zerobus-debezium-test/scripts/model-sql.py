@@ -338,6 +338,12 @@ class Rounds:
         self.touched: each table's WHERE that holds the rows they change (the manifest's "touched")."""
         out, self.touched = [], {}
 
+        def named(t, n, r):   # a keyless row's WHERE, None without a column to name it by
+            try:
+                return self.row(t, n, r)
+            except SystemExit:
+                return None
+
         def touch(t, where):   # None: the table's rows can't be bounded
             w = self.touched.setdefault(t, [])
             if where is None or w is None:
@@ -353,11 +359,11 @@ class Rounds:
                 s = {1: [1, 2], 2: [3], 3: [4] if part == "before" else [], 6: [5]}[rnd]
                 out += [(t, self.insert(t, n, rnd), "create") for n in s]
                 for n in s:
-                    touch(t, self.row(t, n, rnd))
+                    touch(t, named(t, n, rnd))
                 ch = {2: [("update", 1, 1), ("delete", 2, 1)], 3: [("update", 3, 2)] if part == "after" else [],
                       6: [("delete", 4, 3)]}.get(rnd, []) if self.keyless_changes and d["upd"] is not None else []
                 for op, n, r in ch:   # (op, row n, the round that inserted it)
-                    touch(t, None if op == "update" and self.namer(t) is d["upd"] else self.row(t, n, r))
+                    touch(t, None if op == "update" and self.namer(t) is d["upd"] else named(t, n, r))
                     out.append((t, self.update(t, self.row(t, n, r), 5000 + 100 * rnd + n) if op == "update" else
                                 f"DELETE FROM {self.tbl(t)} WHERE {self.row(t, n, r)};", op))
                 continue

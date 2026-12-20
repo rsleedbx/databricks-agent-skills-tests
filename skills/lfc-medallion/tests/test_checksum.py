@@ -124,6 +124,13 @@ class Bounded(unittest.TestCase):
             self.assertEqual(checksum.row_text(checksum.from_databricks(types, {"name": 10}), engine),
                              checksum.row_text(checksum.from_databricks(types), engine))
 
+    def test_a_length_not_1_to_8000_is_none(self):
+        for n in (-1, 0, True, "max", 8001, None):
+            self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": n}), [{"name": "v", "type": "text"}], n)
+        self.assertIn("varchar(max)", checksum.row_text([{"name": "v", "type": "text", "length": -1}], "sqlserver"))
+        self.assertEqual(checksum.row_text([{"name": "v", "type": "text", "length": "max"}], "postgres"),
+                         checksum.row_text([{"name": "v", "type": "text"}], "postgres"))
+
     def test_a_length_on_a_number_is_ignored(self):
         self.assertEqual(checksum.from_databricks({"id": "BIGINT"}, {"id": 5}), [{"name": "id", "type": "bigint"}])
 

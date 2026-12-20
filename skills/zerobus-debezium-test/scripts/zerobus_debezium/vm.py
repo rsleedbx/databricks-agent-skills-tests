@@ -347,6 +347,7 @@ class Vm:
         self.src_base: dict = {}   # {(table, destination prefix): (rendering, (rows, digest))}: each source table's
         # digest now, kept up to date by the rounds (source_digests, round_)
         self.src_kept = False   # a round moved a baseline by its changed rows: source_check reads them all at the end
+        self.src_wrong: list = []   # kept digests a check found wrong when it read the source again (recheck)
         self.apps, self.app_ports = [], {}   # --app: each source's web container, its port (app.installer)
         self.plan, self.hist, self.appended = None, None, set()   # --plan: it, its history tables, its append ones
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
@@ -550,7 +551,12 @@ def digests_at_t(v: Vm, cloned: bool) -> None:
         return
     specs = {t["name"]: digest_spec(v, t["name"], t["columns"]) for t in v.model_tables
              if t["name"] in v.tables and not any(c.get("type") in TIMES for c in t["columns"])}
-    source_digests(v, specs, known=False)
+    try:
+        source_digests(v, specs, known=False)
+    except (RuntimeError, OSError, ValueError) as x:   # the baseline is a shortcut: without it the checks read in full
+        v.src_base.clear()
+        v.log(f"source digests at T failed, the checks read every source in full: {str(x)[:300]}")
+        return
     for db, f in zip(v.dbs, files):
         p = v.destp[db.i]
         v.write(f, "".join(f"{t}\t{b[0]}\t{b[1][0]}\t{b[1][1]}\n" for (t, q), b in sorted(v.src_base.items())
@@ -938,8 +944,11 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
         if not specs:   # no baseline to keep
             return changes(db, sql), {}
         p, got = v.destp[db.i], {}
-        with open(v.file(f"m{n}{part}-{db.i}.json")) as f:
-            touched = json.load(f).get("touched")   # None: a model-sql.py without it
+        try:
+            with open(v.file(f"m{n}{part}-{db.i}.json")) as f:
+                touched = json.load(f).get("touched")   # None: a model-sql.py without it
+        except (OSError, ValueError):   # its changes still run; its baselines are read again
+            touched = None
         # the tables whose baseline holds and whose changed rows the part bounds; a table not in touched, or "",
         # the part leaves alone (--only); every other one is read again
         held = {t: touched[t] for t in specs if touched and touched.get(t)
@@ -1996,10 +2005,12 @@ INCREMENTAL = ("sqlserver",)   # engines whose source digests the rounds keep up
 
 def digest_spec(v: Vm, t: str, cols: list) -> list:
     """Table t's columns (canonical) as lfc_medallion.checksum takes them, each text column with its declared length
-    (its own, else the model's): SQL Server casts it to varchar(length), not varchar(max)."""
+    (the model's, which made the table, else its own): SQL Server casts it to varchar(length), not varchar(max). The
+    model's first, so a table renders the same from the model's columns (the baseline at T) and the fetched ones."""
     from lfc_medallion import checksum
-    lengths = {c["name"]: c.get("length") for x in v.model_tables if x["name"] == t for c in x["columns"]}
-    lengths.update({c["name"]: c["length"] for c in cols if c.get("length")})
+    lengths = {c["name"]: c["length"] for c in cols if c.get("length")}
+    lengths.update({c["name"]: c["length"] for x in v.model_tables if x["name"] == t for c in x["columns"]
+                    if c.get("length")})
     return checksum.from_databricks({c["name"]: db_type(c) for c in cols}, lengths)
 
 
@@ -2092,6 +2103,7 @@ def source_check(v: Vm) -> None:
     not in a round's check."""
     if not getattr(v, "src_kept", False):
         return
+    wrong = getattr(v, "src_wrong", [])   # kept digests a round's check found wrong (recheck)
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
     kept = dict(v.src_base)
     specs = {t: digest_spec(v, t, cols[t]) for t in sorted({t for t, _ in kept}) if t in cols}
@@ -2102,10 +2114,10 @@ def source_check(v: Vm) -> None:
         return
     sig = {t: rendering(v, s) for t, s in specs.items()}
     checked = [(k, b[1]) for k, b in kept.items() if k[0] in sig and b[0] == sig[k[0]]]
-    bad = [f"{t} {p}: kept {d}, read {now.get((t, p))}" for (t, p), d in checked if now.get((t, p)) != d]
+    bad = wrong + [f"{t} {p}: kept {d}, read {now.get((t, p))}" for (t, p), d in checked if now.get((t, p)) != d]
     v.claim("source-digest", not bad, f"the source digests the rounds kept by their changed rows equal every source "
                                       f"read in full: {len(checked)} table-source pairs" if not bad else
-            f"{len(bad)} of {len(checked)} table-source pairs differ: " + "; ".join(bad[:5]))
+            f"{len(bad)} of {len(checked) + len(wrong)} table-source pairs differ: " + "; ".join(bad[:5]))
 
 
 def same_all(v: Vm, rnd, tables: list | None = None) -> None:
@@ -2136,6 +2148,7 @@ def same_all(v: Vm, rnd, tables: list | None = None) -> None:
                 v.claim(f"silver-{t}-{rnd}", False, f"not checked: digests failed {tries} times ({why}); row by row "
                                                    f"over {len(v.dbs)} source(s) is past ROW_BY_ROW_MOST")
             tables, got, fast = [t for t in tables if t not in fast], {}, []
+    recheck(v, got, fast)
     for t in tables:
         pairs = [got.get((t, v.destp[db.i])) for db in v.dbs]
         if t not in fast:
@@ -2146,6 +2159,30 @@ def same_all(v: Vm, rnd, tables: list | None = None) -> None:
         else:   # the first source that differs: its offending rows by bisection
             db = next(db for db, p in zip(v.dbs, pairs) if not (p and p[0] == p[1]))
             v.claim(f"silver-{t}-{rnd}", False, f"{db.database}.{db.schema}: {offending(v, db, t)}")
+
+
+def recheck(v: Vm, got: dict, fast: list) -> None:
+    """The tables whose silver differs from a source digest the rounds kept: those sources read again in full (got
+    updated), so a mismatch is the data's, not the baseline's; a kept digest the read disagrees with goes in
+    v.src_wrong (source_check fails on it)."""
+    base = getattr(v, "src_base", {})
+    bad = [k for k in got if k[0] in fast and got[k][0] != got[k][1] and k in base]
+    if not bad or v.s.engine not in INCREMENTAL:
+        return
+    kept = {k: v.src_base.pop(k)[1] for k in bad}
+    cols = {t["name"]: t["columns"] for t in schema_tables(v)}
+    try:
+        now = source_digests(v, {t: digest_spec(v, t, cols[t]) for t in sorted({t for t, _ in bad})})
+    except (RuntimeError, OSError, ValueError) as x:
+        v.log(f"the sources of {len(bad)} differing table-source pair(s) not read again: {str(x)[:200]}")
+        return
+    for k in bad:
+        if k in now:
+            got[k] = (now[k], got[k][1])
+            if now[k] != kept[k]:
+                v.src_wrong = [*getattr(v, "src_wrong", []), f"{k[0]} {k[1]}: kept {kept[k]}, read {now[k]}"]
+    v.log(f"{len(bad)} table-source pair(s) differed on a kept source digest, read again: "
+          f"{sum(got[k][0] == got[k][1] for k in bad)} equal now")
 
 
 def offending(v: Vm, db, t: str) -> str:
