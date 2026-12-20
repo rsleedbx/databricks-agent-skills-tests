@@ -2174,8 +2174,12 @@ def recheck(v: Vm, got: dict, fast: list) -> None:
     tables = sorted({k[0] for k in got if k[0] in fast and got[k][0] != got[k][1] and k in used})
     if not tables or v.s.engine not in INCREMENTAL:
         return
-    cols = {t["name"]: t["columns"] for t in schema_tables(v)}
-    specs = {t: digest_spec(v, t, cols[t]) for t in tables if t in cols}
+    try:
+        cols = {t["name"]: t["columns"] for t in schema_tables(v)}
+        specs = {t: digest_spec(v, t, cols[t]) for t in tables if t in cols}
+    except Exception as x:  # noqa: BLE001 -- the check goes on with the baseline as it is
+        v.log(f"the sources of {len(tables)} differing table(s) not read again: {str(x)[:200]}")
+        return
     kept = {k: v.src_base.pop(k) for k in [k for k in v.src_base if k[0] in specs]}
     try:
         now = source_digests(v, specs)
