@@ -677,7 +677,8 @@ class Silver(unittest.TestCase):
     def test_a_shared_snapshot_needs_silver_a_group(self):
         from zerobus_debezium import settings
         for bad in (("--silver-by", "source"), ("--snap", "remote_query"), ("--silver", "pipeline")):
-            s = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", *bad)
+            s = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc",
+                      "2", *bad)   # by_group's settings otherwise: each refused for its own
             self.assertIn("SHARED_SNAPSHOT", settings.check(s), bad)
         ok = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc", "2")
         self.assertNotIn("SHARED_SNAPSHOT", settings.check(ok))

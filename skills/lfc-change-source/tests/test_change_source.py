@@ -523,6 +523,15 @@ class Intake(unittest.TestCase):
         self.assertEqual((got["rows"], got["by"], got["how"]),
                          (7, {"p1.d.s1": 3, "p2.d.s2": 4}, "csv files copied, shared"))
 
+    def test_files_but_none_in_a_source_folder_is_refused(self):
+        from lfc_change_source import intake
+
+        def sql(q):
+            rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(1,)] if q.endswith("LIMIT 1") else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        with self.assertRaises(ValueError):
+            intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
+
     def test_no_sources_to_take_is_refused(self):
         from lfc_change_source import intake
         with self.assertRaises(ValueError):
