@@ -516,21 +516,17 @@ class Intake(unittest.TestCase):
                                   {"header": "true"}, binhex=True, sources=["p1.d.s1", "p2.d.s2"])
         q = next(x for x in seen if x.startswith("CREATE OR REPLACE TABLE"))
         self.assertIn("`c`.`s_snap`.`t` CLUSTER BY (_source) COMMENT 'lfc_change_source intake: one table", q)
-        self.assertIn(r"AS SELECT regexp_extract(_metadata.file_path, '/Volumes/c/s/v/t/([^/]+)/', 1) AS _source, "
-                      "CAST(`id` AS BIGINT) AS `id`", q)                 # the folder under the table's: its source
+        self.assertIn(r"AS SELECT regexp_extract(_metadata.file_path, '.*/t/([^/]+)/', 1) AS _source, "
+                      "CAST(`id` AS BIGINT) AS `id`", q)                 # the folder after the last /t/: its source
         self.assertTrue(q.endswith("IN ('p1.d.s1', 'p2.d.s2')"))         # only the sources asked for
         self.assertIn("read_files('/Volumes/c/s/v/t', format => 'csv'", q)   # every source's folder at once
         self.assertEqual((got["rows"], got["by"], got["how"]),
                          (7, {"p1.d.s1": 3, "p2.d.s2": 4}, "csv files copied, shared"))
 
-    def test_a_file_outside_a_source_folder_is_refused(self):
+    def test_no_sources_to_take_is_refused(self):
         from lfc_change_source import intake
-
-        def sql(q):
-            rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(2,)] if "= ''" in q else []
-            return types.SimpleNamespace(collect=lambda: rows)
         with self.assertRaises(ValueError):
-            intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS)
+            intake.shared_files(self.session(have=["id"])[0], "/V/t", "csv", "c.s.t", self.COLS, sources=[])
 
     def test_no_shared_files_is_an_empty_table_with_its_source(self):
         from lfc_change_source import intake

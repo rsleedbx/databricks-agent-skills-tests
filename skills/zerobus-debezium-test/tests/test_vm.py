@@ -679,6 +679,8 @@ class Silver(unittest.TestCase):
         for bad in (("--silver-by", "source"), ("--snap", "remote_query"), ("--silver", "pipeline")):
             s = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", *bad)
             self.assertIn("SHARED_SNAPSHOT", settings.check(s), bad)
+        ok = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc", "2")
+        self.assertNotIn("SHARED_SNAPSHOT", settings.check(ok))
 
     def test_a_shared_snapshot_table_from_the_snapshot_list(self):
         with tempfile.TemporaryDirectory() as w:
