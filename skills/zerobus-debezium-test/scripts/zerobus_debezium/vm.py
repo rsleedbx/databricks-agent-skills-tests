@@ -1954,19 +1954,19 @@ def same_all(v: Vm, rnd, tables: list | None = None) -> None:
             and t not in getattr(v, "appended", ())]
     got: dict = {}
     if fast:
-        why, tries = "", 1 + len(DIGEST_WAITS)
+        why, tries = None, 1 + len(DIGEST_WAITS)   # why: None once digests() answered
         for k, wait in enumerate((0, *DIGEST_WAITS)):
             time.sleep(wait)
             try:
-                got, why = digests(v, fast), ""
+                got, why = digests(v, fast), None
                 break
             except (RuntimeError, OSError, ValueError) as x:
-                why = str(x)[:300]
+                why = (str(x) or type(x).__name__)[:300]
                 v.log(f"digests, try {k + 1} of {tries}: {why}")
-        if why and len(fast) * len(v.dbs) <= ROW_BY_ROW_MOST:
+        if why is not None and len(fast) * len(v.dbs) <= ROW_BY_ROW_MOST:
             v.log("digests: row by row instead")
             got, fast = {}, []
-        elif why:
+        elif why is not None:
             for t in fast:
                 v.claim(f"silver-{t}-{rnd}", False, f"not checked: digests failed {tries} times ({why}); row by row "
                                                    f"over {len(v.dbs)} source(s) is past ROW_BY_ROW_MOST")

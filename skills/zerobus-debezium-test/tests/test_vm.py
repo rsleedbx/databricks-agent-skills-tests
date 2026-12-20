@@ -1829,34 +1829,42 @@ class OnSources(unittest.TestCase):
 class DigestsFailing(unittest.TestCase):
     """same_all when digests() fails: tried again, then row by row only while that stays small."""
 
-    def _run(self, fails, nsrc):
+    def _run(self, fails, nsrc, error=RuntimeError("UC_CLIENT_EXCEPTION 504")):
         from types import SimpleNamespace
         from unittest import mock
-        claims, rowwise, calls = [], [], [0]
+        claims, rowwise, calls, self.waits = [], [], [0], []
 
         def digests(v, fast):
             calls[0] += 1
             if calls[0] <= fails:
-                raise RuntimeError("UC_CLIENT_EXCEPTION 504")
+                raise error
             return {(t, v.destp[db.i]): ((3, 9), (3, 9)) for t in fast for db in v.dbs}
         dbs = [SimpleNamespace(i=i, database="tpce", schema=f"tpce{i}") for i in range(1, nsrc + 1)]
         v = SimpleNamespace(s=parse("--engine", "sqlserver"), tables=["a", "b"], dbs=dbs,
                             destp={db.i: f"p{db.i}" for db in dbs}, log=lambda m: None,
                             claim=lambda n, ok, t: claims.append((n, ok, t)))
         with mock.patch.object(vm, "schema_tables", lambda v: [{"name": "a", "columns": []}, {"name": "b", "columns": []}]), \
-                mock.patch.object(vm, "digests", digests), mock.patch.object(vm.time, "sleep", lambda s: None), \
+                mock.patch.object(vm, "digests", digests), mock.patch.object(vm.time, "sleep", self.waits.append), \
                 mock.patch.object(vm, "same", lambda v, t, rnd: rowwise.append(t)):
             vm.same_all(v, 2)
         return claims, rowwise, calls[0]
 
     def test_a_failure_that_passes_is_tried_again(self):
         claims, rowwise, calls = self._run(fails=2, nsrc=200)
-        self.assertEqual((calls, rowwise), (3, []))
+        self.assertEqual((calls, rowwise, self.waits), (3, [], [0, 30, 120]))
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("silver-a-2", True), ("silver-b-2", True)])
 
     def test_still_failing_few_pairs_go_row_by_row(self):
         claims, rowwise, calls = self._run(fails=9, nsrc=3)
         self.assertEqual((calls, rowwise, claims), (3, ["a", "b"], []))
+        half = vm.ROW_BY_ROW_MOST // 2                                     # 2 tables: exactly the most, then one past
+        self.assertEqual(self._run(fails=9, nsrc=half)[1], ["a", "b"])
+        self.assertEqual(self._run(fails=9, nsrc=half + 1)[1], [])
+
+    def test_a_failure_without_a_message_is_still_a_failure(self):
+        claims, rowwise, _ = self._run(fails=9, nsrc=200, error=OSError())
+        self.assertEqual([ok for _, ok, _ in claims], [False, False])
+        self.assertIn("digests failed 3 times (OSError)", claims[0][2])
 
     def test_still_failing_many_pairs_fail_saying_why(self):
         claims, rowwise, _ = self._run(fails=9, nsrc=200)
