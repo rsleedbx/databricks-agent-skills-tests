@@ -197,12 +197,22 @@ class TableGroup(unittest.TestCase):
         self.assertIn("CREATE OR REPLACE TABLE `c`.`s`.`t__ck` DEEP CLONE `c`.`s`.`t`", seen)
         self.assertEqual(got["snapshot_table"], {"p1.d.s1": "`c`.`s`.`t__ck`", "p2.d.s2": "`c`.`s`.`t__ck`"})
         self.assertEqual((got["kind"], got["position"]), ("lsn", '{"p1.d.s1": "12", "p2.d.s2": "9"}'))
-        t = replace(group(), snapshot_table=got["snapshot_table"], position=to)   # the next build reads each its own
-        self.assertIn("FROM `c`.`s`.`t__ck` WHERE `_source` = 'p2.d.s2'", t.snapshot_sql)
+        t = replace(group(), snapshot_table=got["snapshot_table"], position=to)   # one read, each member's own rows
+        self.assertEqual(t.snapshot_sql, "SELECT `_source`, `id`, `v` FROM `c`.`s`.`t__ck` WHERE `_source` IN "
+                                         "('p1.d.s1', 'p2.d.s2')")
+
         seen.clear()
         land.trim(session(seen), LOG, {"p1.d.s1.t": "12", "p2.d.s2.t": "9"}, "lsn", None)   # one DELETE
         self.assertEqual(len(seen), 1)
         self.assertIn("try_element_at(map('p1.d.s1.t', 12, 'p2.d.s2.t', 9), destination)", seen[0])
+
+    def test_a_shared_snapshot_is_read_once_beside_a_members_own(self):
+        snap = {"p1.d.s1": "`c`.`snap`.`t`", "p2.d.s2": "`c`.`snap`.`t`", "p3.d.s3": "`c`.`s_snap3`.`t`"}
+        sql = replace(group(), snapshot_table=snap).snapshot_sql
+        self.assertEqual(sql.count("FROM `c`.`snap`.`t`"), 1)
+        self.assertIn("WHERE `_source` IN ('p1.d.s1', 'p2.d.s2')", sql)
+        self.assertIn("SELECT 'p3.d.s3' AS `_source`", sql)   # its own table: no WHERE
+        self.assertNotIn("s_snap3`.`t` WHERE", sql)
 
     def _group_upkeep(self, rows, events, keys):
         """flowthrough.upkeep over group(): its numbers from since() (both members' snapshot tables, events after each

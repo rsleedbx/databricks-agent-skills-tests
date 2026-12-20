@@ -3,7 +3,7 @@ lfc_log_silver.combine.current_sql: a table's current rows: the snapshot's rows 
 lfc_log_silver.silver.Table: a silver spec: a change source, its silver method, only_changed, snapshot table and position, shared group, versions flag and the snapshot's columns | change source, silver method, snapshot table, position -> silver spec
 lfc_log_silver.silver.Table.current_sql: the spec's current rows up to `to` through combine's one rule | silver spec, position -> sql text
 lfc_log_silver.silver.Table.snapshot_exprs: each column as the snapshot table gives it (typed: cast to the source's type), a column it lacks as its default else NULL; untyped, None when it has every column | silver spec -> sql text
-lfc_log_silver.silver.Table.snapshot_sql: the SELECT that reads the snapshot table with its columns aligned, or None with no snapshot table | silver spec -> sql text
+lfc_log_silver.silver.Table.snapshot_sql: the SELECT that reads the snapshot table with its columns aligned, a table group's members a snapshot table at a time (a shared snapshot read once), or None with no snapshot table | silver spec -> sql text
 lfc_log_silver.silver.Table.snapshot_from: what a FROM reads the snapshot as: its table, or snapshot_sql's projection when it lacks a column | silver spec -> sql text
 lfc_log_silver.silver.aligned: the specs with their snapshot table's columns read, one DESCRIBE a snapshot table | session, silver spec, [snapshot table] -> silver spec
 lfc_log_silver.silver.keyed: the change source as silver keys it: a keyless one with before images keyed by its whole row, else as it is | change source -> change source

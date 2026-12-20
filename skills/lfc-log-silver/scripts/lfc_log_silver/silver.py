@@ -114,24 +114,32 @@ class Table:
         return [(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" if typed else _q(c)) if not have or c.lower() in have else
                 f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}" for c, ty in self.src.columns.items()]
 
-    def _member_snapshot(self, source: str, table: str) -> str:
-        """One member's snapshot rows, with its _source, each column as the group's (one it lacks: its default). A
-        table several members share is the group's own copy (its checkpoint): the member's rows, by _source."""
+    def _member_snapshot(self, source, table: str) -> str:
+        """Members' snapshot rows in one snapshot table, each with its _source, each column as the group's (one it
+        lacks: its default). source: one member, or several sharing the table (a shared snapshot, the group's
+        checkpoint), read once. A table several members share holds every one's rows: theirs taken by _source."""
         from lfc_change_source.group_log import SOURCE
-        have = set((self.snapshot_columns or {}).get(source, ()))
+        sources = [source] if isinstance(source, str) else sorted(source)
+        have = set((self.snapshot_columns or {}).get(sources[0], ()))   # one table: the same columns for each
         defaults = getattr(self.src, "defaults", {}) or {}
-        cols = [f"{_lit(source)} AS {_q(SOURCE)}"] + [
+        cols = [f"{_lit(sources[0])} AS {_q(SOURCE)}" if len(sources) == 1 else _q(SOURCE)] + [
             _q(c) if not have or c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
             for c, ty in self.src.columns.items() if c != SOURCE]
-        shared = list((self.snapshot_table or {}).values()).count(table) > 1
-        return f"SELECT {', '.join(cols)} FROM {table}" + (f" WHERE {_q(SOURCE)} = {_lit(source)}" if shared else "")
+        if list((self.snapshot_table or {}).values()).count(table) == 1:   # the member's own table
+            return f"SELECT {', '.join(cols)} FROM {table}"
+        where = f"= {_lit(sources[0])}" if len(sources) == 1 else f"IN ({', '.join(_lit(x) for x in sources)})"
+        return f"SELECT {', '.join(cols)} FROM {table} WHERE {_q(SOURCE)} {where}"
 
     @property
     def snapshot_sql(self) -> str | None:
         if not self.snapshot_table:
             return None
         if isinstance(self.snapshot_table, dict):   # a table group's: every member's snapshot as one
-            return " UNION ALL ".join(self._member_snapshot(m, x) for m, x in self.snapshot_table.items() if x)
+            by: dict = {}   # {snapshot table: its members}: a table several share read once
+            for m, x in self.snapshot_table.items():
+                if x:
+                    by.setdefault(x, []).append(m)
+            return " UNION ALL ".join(self._member_snapshot(ms, x) for x, ms in by.items())
         cols = self.snapshot_exprs()
         return f"SELECT {'*' if cols is None else ', '.join(cols)} FROM {self.snapshot_table}"
 
