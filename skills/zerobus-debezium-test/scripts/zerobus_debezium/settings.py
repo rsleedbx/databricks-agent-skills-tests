@@ -24,7 +24,10 @@ from zerobus_debezium import snaps  # noqa: E402
 
 ENGINES = ("cockroachdb", "yugabytedb", "postgres", "mysql", "sqlserver", "oracle", "db2", "informix")
 # rounds 4 and 5 change the schema; these engines' capture needs more than an ALTER to follow one
-NO_SCHEMA_CHANGE = ("sqlserver", "oracle", "db2", "informix")
+NO_SCHEMA_CHANGE = ("oracle", "db2", "informix")
+# ROUNDS=3 unless given: SQL Server's capture follows an ALTER through a new capture instance (vm.new_capture),
+# not yet in a run of rounds 4 and 5
+ROUNDS_3 = NO_SCHEMA_CHANGE + ("sqlserver",)
 # where the schema comes from by default: the model (statschema's schema.yaml in the Volume) where no UC connection
 # type reads the engine (vm.SCHEMA_MODEL); the others' through the run's UC connection
 SCHEMA_VOLUME = ("db2", "informix")
@@ -53,6 +56,9 @@ class Settings:
     empty: bool = False
     nsrc: int = 1
     rounds: str = "5"
+    # the tables the change rounds touch (model-sql.py round --only, with their foreign key parents), comma-separated;
+    # "": every table. The rest stay idle: a round with most tables unchanged (lfc-log-silver silver.idle)
+    round_tables: str = ""
     app: str | None = None
     app_rounds: int = 2
     plan: str = "none"
@@ -171,7 +177,7 @@ def parse(argv: list[str]) -> Settings:
     given = {k: v for k, v in vars(_parser().parse_args(argv)).items() if v is not None}
     e = given.get("engine", Settings.engine)
     d: dict = {"src_image": vm_engines.get(e).image,
-               "rounds": "3" if e in NO_SCHEMA_CHANGE else "5",
+               "rounds": "3" if e in ROUNDS_3 else "5",
                "sink": "kafka" if e == "yugabytedb" else "zerobus",
                # remote_query reads through the connection, so the schema comes through it too
                "schema_via": "volume" if e in SCHEMA_VOLUME and given.get("snap") not in REPLAY_SNAPS or given.get("lima")

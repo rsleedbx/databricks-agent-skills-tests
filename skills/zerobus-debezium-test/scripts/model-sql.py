@@ -417,7 +417,8 @@ def cmd_alter(m, a):
         t = first_keyed(m)
         man = {"table": t, "column": "lfc_r4", "value": "r4_set", "default": "none",
                "probe": f"destination LIKE '%.{fold(t)}' AND {vpath('value:after', fold('lfc_r4'))}::STRING = 'r4_set'"}
-        sql = (f"ALTER TABLE {r.tbl(t)} ADD COLUMN lfc_r4 VARCHAR(20) NOT NULL DEFAULT 'none';" if a.part == "ddl" else
+        add = "ADD" if a.dialect == "mssql" else "ADD COLUMN"   # SQL Server's ALTER TABLE has no COLUMN keyword
+        sql = (f"ALTER TABLE {r.tbl(t)} {add} lfc_r4 VARCHAR(20) NOT NULL DEFAULT 'none';" if a.part == "ddl" else
                f"UPDATE {r.tbl(t)} SET lfc_r4 = 'r4_set' WHERE {r.first(t)};")
     else:
         pick = None
@@ -447,8 +448,10 @@ def cmd_alter(m, a):
                 new, v = f"DECIMAL({p + 2},{s})", "9" * (p - s + 1) + ("." + "1" * s if s else "")
             else:
                 new, v = "BIGINT", "3000000000"
-            ddl.append(f"ALTER TABLE {r.tbl(t)} MODIFY COLUMN {qi(c['name'])} {new}{'' if c.get('nullable', True) and not c.get('not_null') else ' NOT NULL'};"
-                       if a.dialect == "mysql" else f"ALTER TABLE {r.tbl(t)} ALTER COLUMN {qi(c['name'])} TYPE {new};")
+            null = "" if c.get("nullable", True) and not c.get("not_null") else " NOT NULL"   # restated, or it's lost
+            ddl.append(f"ALTER TABLE {r.tbl(t)} MODIFY COLUMN {qi(c['name'])} {new}{null};" if a.dialect == "mysql" else
+                       f"ALTER TABLE {r.tbl(t)} ALTER COLUMN {qi(c['name'])} {new}{null};" if a.dialect == "mssql" else
+                       f"ALTER TABLE {r.tbl(t)} ALTER COLUMN {qi(c['name'])} TYPE {new};")
             man.update(retype={"column": c["name"], "to": new}, column=c["name"], value=v,
                        probe=f"destination LIKE '%.{fold(t)}' AND {vpath('value:after', fold(c['name']))}::STRING = '{v}'")
         sql = "\n".join(ddl) if a.part == "ddl" else (f"UPDATE {r.tbl(t)} SET {qi(c['name'])} = {man['value']} WHERE {r.first(t)};" if c else "")

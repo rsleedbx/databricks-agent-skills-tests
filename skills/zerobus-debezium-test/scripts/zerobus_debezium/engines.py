@@ -166,6 +166,14 @@ def _mssql_capture(conn, schema, tables, restart):
                     + f"EXEC sp_releaseapplock @Resource = N'{CAPTURE_LOCK}', @LockOwner = N'Session';\nGO\n")]
 
 
+def mssql_new_capture(schema: str, table: str, name: str) -> str:
+    """A table's next CDC capture instance, `name`, after an ALTER: an instance keeps the columns the table had when it
+    was made, and Debezium moves to the newer one once it reads past its start LSN (Debezium's online schema update).
+    SQL Server keeps two a table: a third is refused."""
+    return (f"EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'{table}', "
+            f"@role_name = NULL, @supports_net_changes = 0, @capture_instance = N'{name}';\n")
+
+
 # SQL Server's capture job, a database: its settings in msdb, and whether Agent runs it (its activity in Agent's
 # latest session: started and not stopped; sp_help_job's current_execution_status, without its result sets)
 _RUNNING = ("EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity a JOIN msdb.dbo.cdc_jobs c ON c.job_id = a.job_id "
