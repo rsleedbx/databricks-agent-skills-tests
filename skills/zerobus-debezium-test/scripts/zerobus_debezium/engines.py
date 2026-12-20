@@ -205,10 +205,11 @@ def mssql_capture_job(database: str, setting: str = "") -> str:
     return sql + CAPTURE_JOB_READ
 
 
-def mssql_capture_stop(databases: list[str]) -> str:
+def mssql_capture_stop(databases: list[str], must_stop: bool = False) -> str:
     """T-SQL: every running capture job asked to stop, each by its three-part name in its own TRY (a database offline
     or gone doesn't keep the others from stopping), then one wait,
-    STOP_WAIT at most for them all, until Agent says none of them runs. Each one's state: mssql_capture_job(database)."""
+    STOP_WAIT at most for them all, until Agent says none of them runs. Each one's state: mssql_capture_job(database).
+    must_stop: one still running after the wait is an error that says so (a SHUTDOWN after it would wait on its scan)."""
     q = lambda d: d.replace("]", "]]")
     db_id = lambda d: f"DB_ID(N'{d.replace(chr(39), chr(39) * 2)}')"
     running = _RUNNING.replace("c.database_id = DB_ID()", f"c.database_id IN ({', '.join(map(db_id, databases))})")
@@ -216,7 +217,9 @@ def mssql_capture_stop(databases: list[str]) -> str:
     return ("".join(f"BEGIN TRY IF {_RUNNING.replace('c.database_id = DB_ID()', 'c.database_id = ' + db_id(d))} "
                     f"EXEC [{q(d)}].sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH END CATCH;\n"
                     for d in databases)
-            + f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {running} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n")
+            + f"DECLARE @k int = 0;\nWHILE @k < {STOP_WAIT} AND {running} BEGIN WAITFOR DELAY '00:00:01'; SET @k += 1; END;\n"
+            + (f"IF {running} THROW 50000, N'a capture job still runs {STOP_WAIT} s after its stop', 1;\n"
+               if must_stop else ""))
 
 
 def _mssql_lsn(v: str) -> int:

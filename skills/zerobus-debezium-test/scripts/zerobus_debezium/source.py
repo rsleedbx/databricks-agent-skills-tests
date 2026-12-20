@@ -473,7 +473,7 @@ class Run:
             t = time.time()
         primary = self.nodes()[0][0]
         self.vm(f"{self.P} exec -i {primary} sh /lfc/sq.sh master",
-                engines.mssql_capture_stop(list(dict.fromkeys(db.database for db in src.dbs))))
+                engines.mssql_capture_stop(list(dict.fromkeys(db.database for db in src.dbs)), must_stop=True))
         step("capture stopped")
         for c, _ in self.nodes():
             self.vm(masters.shutdown(f"{self.P} exec -i {c} sh /lfc/sq.sh master"))

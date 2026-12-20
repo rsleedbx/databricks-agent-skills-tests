@@ -22,7 +22,7 @@ zerobus_debezium.source_master.refused: why settings can't take a source master 
 zerobus_debezium.source_master.clone_in: the shell that clones a source master's data, passwords and certificates for a run | source master, run [x] -> -
 zerobus_debezium.source_master.save_data: the shell that clones a stopped build's data, passwords and certificates into its source master | run, source master [x] -> -
 zerobus_debezium.engines.mssql_capture_job: the T-SQL that sets a database's CDC capture job (maxtrans, maxscans, pollinginterval), restarts it once Agent says it stopped, and reads its settings back | database, setting -> -
-zerobus_debezium.engines.mssql_capture_stop: the T-SQL that asks each database's capture job to stop, then waits once until Agent says none runs | databases -> -
+zerobus_debezium.engines.mssql_capture_stop: the T-SQL that asks each database's capture job to stop, then waits once until Agent says none runs (must_stop: one still running is an error) | databases, must_stop -> -
 zerobus_debezium.source.capture_job: a database's capture job read back, set and restarted only when not already running on the setting; a setting not read back running fails the run, an unreadable job without one is recorded | run, database, setting [x] -> capture job text
 zerobus_debezium.source.capture_jobs: each database's capture job set and read back into the source (SQL Server), before a build's master is saved and again at T | run, settings, source [x] -> -
 zerobus_debezium.source_master.fill_code: one hash of lfc-source-datagen's fill scripts, part of a source master's key | fill scripts [x] -> hash

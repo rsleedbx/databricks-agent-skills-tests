@@ -414,6 +414,7 @@ class SourceMaster(unittest.TestCase):
         order = [vm.index(p) for p in (r"EXEC \[shop\].sys.sp_cdc_stop_job @job_type = N'capture'(?s:.*)WHILE @k < 900",
                                        rf"SHUTDOWN;.*exec -i rlee-mssql-{E} sh", rf"SHUTDOWN;.*exec -i rlee-mssql-{E}-r sh")]
         self.assertEqual(order, sorted(order))   # the capture job, then the primary, then its secondary
+        self.assertTrue(vm.has(r"WHILE @k < 900 AND EXISTS(?s:.*)IF EXISTS(?s:.*)THROW 50000, N'a capture job still runs"))
 
         self.assertEqual(src.meta["ag_name"], f"ag{E}")
         self.assertFalse(vm.has(r"master\.json >/dev/null"))                     # master.json: after the read-backs
