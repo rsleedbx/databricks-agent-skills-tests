@@ -36,11 +36,12 @@ FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype}
         AND k.column_name = c.column_name
        WHERE c.table_schema = '{schema}' AND c.table_name <> 'audit'{hidden}"""
 # a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
-FETCH = ("SELECT table_name, ordinal_position, column_name,\n       CASE data_type "
-         + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
-         + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END, in_pk,"
-         + f"\n       COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
-         + f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')"
+# FETCH's Databricks type of a PostgreSQL-dialect data_type, and its literal default (FETCH_CATALOG's too)
+TYPE_CASE = ("CASE data_type " + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
+             + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END")
+DEFAULT_LITERAL = (f"COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
+                   f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')")
+FETCH = ("SELECT table_name, ordinal_position, column_name,\n       " + TYPE_CASE + ", in_pk,\n       " + DEFAULT_LITERAL
          + "\n     FROM remote_query('{conn}', database => '{db}', query => \"\n       " + FETCH_INNER
          + "\")\n     ORDER BY 1, 2")
 # several schemas of one database in one query (the sources of --one-database): FETCH's rows, each with its schema
@@ -51,16 +52,173 @@ FETCH_MANY = (FETCH.replace("SELECT table_name, ordinal_position,", "SELECT tabl
                                                         "c.table_name,", 1)
                        .replace("c.table_schema = '{schema}'", "c.table_schema IN ({schemas})"))
               .replace("ORDER BY 1, 2", "ORDER BY 1, 2, 3"))
+# SQL Server's catalog: every table's columns in one database, from its sys catalog views (indexed: linear in the
+# tables; information_schema's joins grew faster, 16 -> 219 -> 565 ms for 66, 660 and 1,320 tables). Three-part
+# names, so one statement reads every database (mssql_catalog). Its columns as information_schema.columns names them;
+# datetime_precision only where Debezium's unit depends on it (DATETIME, DATETIME2, TIME)
+_MSSQL_NUMERIC = "'tinyint', 'smallint', 'int', 'bigint', 'decimal', 'numeric', 'money', 'smallmoney'"
+MSSQL_CATALOG_DB = (
+    "SELECT N'{db}' AS table_catalog, s.name AS table_schema, t.name AS table_name, c.column_id AS ordinal_position, "
+    "c.name AS column_name, TYPE_NAME(c.system_type_id) AS data_type, "
+    f"CASE WHEN TYPE_NAME(c.system_type_id) IN ({_MSSQL_NUMERIC}, 'float', 'real') THEN c.precision END "
+    "AS numeric_precision, "
+    f"CASE WHEN TYPE_NAME(c.system_type_id) IN ({_MSSQL_NUMERIC}) THEN c.scale END AS numeric_scale, "
+    "CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END AS in_pk, dc.definition AS column_default, "
+    "CASE WHEN TYPE_NAME(c.system_type_id) IN ('datetime', 'datetime2', 'time') THEN c.scale END AS datetime_precision "
+    "FROM [{db}].sys.tables t JOIN [{db}].sys.schemas s ON s.schema_id = t.schema_id "
+    "JOIN [{db}].sys.columns c ON c.object_id = t.object_id "
+    "LEFT JOIN [{db}].sys.indexes i ON i.object_id = t.object_id AND i.is_primary_key = 1 "
+    "LEFT JOIN [{db}].sys.index_columns ic ON ic.object_id = t.object_id AND ic.index_id = i.index_id "
+    "AND ic.column_id = c.column_id "
+    "LEFT JOIN [{db}].sys.default_constraints dc ON dc.object_id = c.default_object_id "
+    "WHERE t.is_ms_shipped = 0 AND s.name IN ({schemas}) AND t.name NOT IN ('audit', 'systranschemas')")
+CATALOG_COLUMNS = ("table_catalog", "table_schema", "table_name", "ordinal_position", "column_name", "data_type",
+                   "numeric_precision", "numeric_scale", "in_pk", "column_default", "datetime_precision")
+
+
+# a server can hold thousands of databases and schemas: the catalog is read in three hops, each limited to what the
+# one before selected (the databases, then their schemas, then those schemas' tables and columns), each hop a few
+# statements of at most CATALOG_BATCH databases however many there are
+CATALOG_BATCH = 100
+MSSQL_DATABASES = "SELECT name FROM sys.databases WHERE state_desc = 'ONLINE' AND name IN ({databases}) ORDER BY 1"
+MSSQL_SCHEMAS_DB = ("SELECT N'{db}' AS table_catalog, s.name AS table_schema, COUNT(*) AS tables "
+                    "FROM [{db}].sys.schemas s JOIN [{db}].sys.tables t ON t.schema_id = s.schema_id "
+                    "WHERE t.is_ms_shipped = 0 AND s.name IN ({schemas}) GROUP BY s.name")
+
+
+def _names(xs) -> str:
+    return ", ".join("N'" + x.replace("'", "''") + "'" for x in xs)
+
+
+def batches(scope: dict, per: int = CATALOG_BATCH) -> list[dict]:
+    """scope ({database: [schemas]}) in pieces of at most per databases."""
+    items = list(scope.items())
+    return [dict(items[i:i + per]) for i in range(0, len(items), per)]
+
+
+def mssql_databases(scope: dict) -> str:
+    """Hop 1: which of scope's databases the server has, online."""
+    return MSSQL_DATABASES.format(databases=_names(scope))
+
+
+def mssql_schemas(scope: dict) -> str:
+    """Hop 2: the scope's schemas that have tables, with how many, in one statement for its databases."""
+    return "\nUNION ALL\n".join(MSSQL_SCHEMAS_DB.format(db=d, schemas=_names(ss)) for d, ss in scope.items())
+
+
+def mssql_catalog(scope: dict) -> str:
+    """Hop 3: every table's columns (CATALOG_COLUMNS) of the scope's schemas ({database: [schemas]}), in one T-SQL
+    statement for its databases: the host's and the connection's read of a SQL Server source's catalog."""
+    return "\nUNION ALL\n".join(MSSQL_CATALOG_DB.format(db=d, schemas=_names(ss)) for d, ss in scope.items())
+
+
+# PostgreSQL's and YugabyteDB's catalog, in one database (a query can't reach another): pg_catalog, its columns as
+# information_schema.columns gives them (its data_type and numeric precision from the same expressions and functions)
+PG_DATABASES = "SELECT datname FROM pg_database WHERE datallowconn AND datname IN ({databases}) ORDER BY 1"
+PG_SCHEMAS = ("SELECT current_database() AS table_catalog, n.nspname AS table_schema, count(*) AS tables "
+              "FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid AND c.relkind IN ('r', 'p') "
+              "WHERE n.nspname IN ({schemas}) GROUP BY n.nspname")
+PG_CATALOG = (
+    "SELECT current_database()::text AS table_catalog, n.nspname::text AS table_schema, c.relname::text AS table_name, "
+    "a.attnum::int AS ordinal_position, a.attname::text AS column_name, "
+    "(CASE WHEN t.typtype = 'd' THEN CASE WHEN bt.typelem <> 0 AND bt.typlen = -1 THEN 'ARRAY' "
+    "WHEN nbt.nspname = 'pg_catalog' THEN format_type(t.typbasetype, NULL) ELSE 'USER-DEFINED' END "
+    "ELSE CASE WHEN t.typelem <> 0 AND t.typlen = -1 THEN 'ARRAY' WHEN nt.nspname = 'pg_catalog' "
+    "THEN format_type(a.atttypid, NULL) ELSE 'USER-DEFINED' END END)::text AS data_type, "
+    "information_schema._pg_numeric_precision(information_schema._pg_truetypid(a.*, t.*), "
+    "information_schema._pg_truetypmod(a.*, t.*))::int AS numeric_precision, "
+    "information_schema._pg_numeric_scale(information_schema._pg_truetypid(a.*, t.*), "
+    "information_schema._pg_truetypmod(a.*, t.*))::int AS numeric_scale, "
+    "CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary "
+    "AND a.attnum = ANY (i.indkey)) THEN 1 ELSE 0 END AS in_pk, "
+    "(CASE WHEN a.attgenerated = '' THEN pg_get_expr(ad.adbin, ad.adrelid) END)::text AS column_default, "
+    "NULL::int AS datetime_precision "
+    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
+    "JOIN pg_type t ON t.oid = a.atttypid JOIN pg_namespace nt ON nt.oid = t.typnamespace "
+    "LEFT JOIN pg_type bt ON t.typtype = 'd' AND bt.oid = t.typbasetype "
+    "LEFT JOIN pg_namespace nbt ON nbt.oid = bt.typnamespace "
+    "LEFT JOIN pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum "
+    "WHERE c.relkind IN ('r', 'v', 'f', 'p') AND n.nspname IN ({schemas}) AND c.relname <> 'audit'")
+# CockroachDB's, every database in one statement (a query reaches the others by name): its information_schema
+# (CockroachDB builds it from its descriptors), its hidden rowid left out
+CRDB_SCHEMAS_DB = ("SELECT '{db}' AS table_catalog, table_schema, count(*) AS tables FROM {db}.information_schema.tables "
+                   "WHERE table_type = 'BASE TABLE' AND table_schema IN ({schemas}) GROUP BY table_schema")
+CRDB_CATALOG_DB = (
+    "SELECT '{db}' AS table_catalog, c.table_schema, c.table_name, c.ordinal_position, c.column_name, c.data_type, "
+    "c.numeric_precision, c.numeric_scale, CASE WHEN k.column_name IS NULL THEN 0 ELSE 1 END AS in_pk, "
+    "c.column_default, NULL::INT AS datetime_precision "
+    "FROM {db}.information_schema.columns c "
+    "LEFT JOIN {db}.information_schema.table_constraints tc ON tc.table_schema = c.table_schema "
+    "AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY' "
+    "LEFT JOIN {db}.information_schema.key_column_usage k ON k.constraint_schema = tc.constraint_schema "
+    "AND k.table_name = tc.table_name AND k.constraint_name = tc.constraint_name AND k.column_name = c.column_name "
+    "WHERE c.table_schema IN ({schemas}) AND c.table_name <> 'audit' AND c.is_hidden = 'NO'")
+CATALOG_ENGINES = ("sqlserver", "cockroachdb", "postgres", "yugabytedb")
+PER_DATABASE = ("postgres", "yugabytedb")   # a query reaches only its own database: hops 2 and 3 a database
+
+
+def _lits(xs) -> str:
+    return ", ".join("'" + x.replace("'", "''") + "'" for x in xs)
+
+
+def hops(engine: str, scope: dict) -> list[list[tuple[str, str]]]:
+    """The catalog's three hops for scope ({database: [schemas]}): each a list of (database to run in, statement),
+    a statement a CATALOG_BATCH of databases (SQL Server, CockroachDB: three-part names) or a database (PostgreSQL,
+    YugabyteDB: a query reaches only its own), each limited to its scope: the databases, their schemas with tables,
+    those schemas' columns (CATALOG_COLUMNS)."""
+    if engine not in CATALOG_ENGINES:
+        raise ValueError(f"no catalog hops for {engine}")
+    if engine == "sqlserver":
+        return [[(next(iter(b)), f(b)) for b in batches(scope)] for f in (mssql_databases, mssql_schemas, mssql_catalog)]
+    first = [(next(iter(b)), PG_DATABASES.format(databases=_lits(b))) for b in batches(scope)]
+    if engine in PER_DATABASE:   # one statement for every database (every schema of the scope: a database holds only
+        # its own), so one shell loop runs it in each; the rows are kept to the scope's (database, schema) after
+        every = _lits(sorted({x for ss in scope.values() for x in ss}))
+        return [first, [(d, PG_SCHEMAS.format(schemas=every)) for d in scope],
+                [(d, PG_CATALOG.format(schemas=every)) for d in scope]]
+    return [first] + [[(next(iter(b)), "\nUNION ALL\n".join(f.format(db=d, schemas=_lits(ss)) for d, ss in b.items()))
+                       for b in batches(scope)] for f in (CRDB_SCHEMAS_DB, CRDB_CATALOG_DB)]
+
+
+# the catalog through the UC connection, in one remote_query: each column's database, schema, table, ordinal, name,
+# Databricks type, 1 in the key, a literal default and its digits of fraction
+FETCH_CATALOG = ("SELECT table_catalog, table_schema, table_name, ordinal_position, column_name,\n       " + TYPE_CASE
+                 + ", in_pk,\n       " + DEFAULT_LITERAL + ", datetime_precision"
+                 + "\n     FROM remote_query('{conn}', database => '{db}', query => \"SELECT c.table_catalog, "
+                 "c.table_schema, c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, "
+                 "c.numeric_precision, c.numeric_scale, c.in_pk, c.column_default, c.datetime_precision FROM ({catalog}) c"
+                 "\")\n     ORDER BY 1, 2, 3, 4")
+
+
+def by_source(rows) -> dict:
+    """{(database, schema): ([(table, ordinal, column, type, in_pk, default)], {(table, column): digits})} of
+    FETCH_CATALOG's rows: each source's schema rows and its temporal columns' digits of fraction."""
+    out: dict = {}
+    for r in rows:
+        cols, prec = out.setdefault((r[0], r[1]), ([], {}))
+        cols.append(tuple(r[2:8]))
+        if r[8] is not None:
+            prec[(r[2], r[4])] = int(r[8])
+    return out
+
+
+def catalog_tables(text: str) -> dict:
+    """{(database, schema): [its tables, sorted]} of mssql_catalog's rows as the client prints them (tab-separated, a
+    header first): the host's one read of every source's tables."""
+    out: dict = {}
+    for line in text.splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) >= 3 and f[0].strip():
+            out.setdefault((f[0].strip(), f[1].strip()), set()).add(f[2].strip())
+    return {k: sorted(v) for k, v in out.items()}
+
+
 # SQL Server's DATETIME, DATETIME2 and TIME digits of fraction (information_schema has them, the type names don't):
 # Debezium sends 0 to 3 as milliseconds, 4 to 6 as microseconds, 7 as nanoseconds
 FETCH_MSSQL_PRECISION = """SELECT table_name, column_name, datetime_precision FROM remote_query('{conn}', database => '{db}',
        query => "SELECT table_name AS table_name, column_name AS column_name, datetime_precision AS datetime_precision
        FROM information_schema.columns WHERE table_schema = '{schema}' AND data_type IN ('datetime', 'datetime2', 'time')")"""
-FETCH_MSSQL_PRECISION_MANY = (FETCH_MSSQL_PRECISION
-                              .replace("SELECT table_name, column_name,", "SELECT table_schema, table_name, column_name,", 1)
-                              .replace('query => "SELECT table_name AS', 'query => "SELECT table_schema AS table_schema, '
-                                                                        'table_name AS', 1)
-                              .replace("table_schema = '{schema}'", "table_schema IN ({schemas})"))
 # every column name of several schemas of one database: a table group's members there, in one query however many
 FETCH_NAMES = """SELECT table_schema, table_name, column_name FROM remote_query('{conn}', database => '{db}',
        query => "SELECT c.table_schema AS table_schema, c.table_name AS table_name, c.column_name AS column_name
@@ -190,13 +348,6 @@ def by_schema(rows, schemas: list[str]) -> dict:
     for r in rows:
         out.setdefault(r[0], []).append(tuple(r[1:]))
     return out
-
-
-def precision_many(wh, conn: str, database: str, schemas: list[str]) -> dict:
-    """{schema: {(table, column): digits of fraction}} of SQL Server's temporal columns, every schema in one query."""
-    q = FETCH_MSSQL_PRECISION_MANY.format(conn=conn, db=database, schemas=", ".join(f"'{s}'" for s in schemas))
-    return {s: {(r[0], r[1]): int(r[2]) for r in rs if r[2] is not None}
-            for s, rs in by_schema(wh.sql(q).collect(), schemas).items()}
 
 
 def keys(cols: dict) -> dict:

@@ -25,7 +25,7 @@ class Triggers(unittest.TestCase):
         for schema in ("dbo", ""):   # SQL Server: dbo, a source's own database's
             self.assertIn("CREATE TABLE dbo.audit", audit.triggers("sqlserver", TABLES, schema=schema))
         one = audit.triggers("sqlserver", TABLES, schema="tpce2")   # one database, a schema a source
-        self.assertIn("WHERE table_schema = 'tpce2'", one)
+        self.assertIn("WHERE t.schema_id = SCHEMA_ID('tpce2')", one)   # sys.tables: indexed, not information_schema
         self.assertNotIn("dbo", one)
 
     def test_model_engines_get_three_triggers_per_table(self):

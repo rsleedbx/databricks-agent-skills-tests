@@ -897,12 +897,30 @@ def round1(v: Vm) -> None:
 def fetch_schemas(v: Vm, evolve: bool = False) -> None:
     """Every source's canonical schema through the connection (schema-<i>.yaml and .tsv), then their union
     (schema.yaml, .tsv); evolve: the tables whose union changed into changed/<table>.yaml, their names changed.txt.
-    Through the connection, the engines on FETCH read one query a database for all its sources' schemas (FETCH_MANY),
-    so the number of queries doesn't grow with the sources of one database."""
+    Through the connection, never a query a source: the catalog's third hop (FETCH_CATALOG: columns and digits of
+    fraction; the host took the first two), a query a CATALOG_BATCH of databases (SQL Server, CockroachDB) or a
+    database (PostgreSQL, YugabyteDB); the other engines on FETCH one query a database (FETCH_MANY)."""
     many = (v.s.schema_via != "volume" and v.s.engine not in SCHEMA_MODEL
             and v.s.engine not in ("oracle", "mysql"))
     got, prec = {}, {}
-    if many:
+    if many and v.s.engine in remote_schema.CATALOG_ENGINES:   # the catalog's third hop (the host took all
+        # three): every source's columns and digits of fraction, a remote_query a CATALOG_BATCH of databases
+        # (PostgreSQL, YugabyteDB: a database, the connection's)
+        scope: dict[str, list[str]] = {}
+        for db in v.dbs:
+            scope.setdefault(db.database, []).append(db.schema)
+        pairs = {(d, x) for d, ss in scope.items() for x in ss}
+        for d, q in remote_schema.hops(v.s.engine, scope)[2]:
+            for (cd, x), (cols, digits) in remote_schema.by_source(v.q(remote_schema.FETCH_CATALOG.format(
+                    conn=v.conn, db=d, catalog=q, dtype=DTYPE.get(v.s.engine, "c.data_type")))).items():
+                if (cd, x) in pairs:
+                    got.setdefault(cd, {})[x] = cols
+                    prec.setdefault(cd, {})[x] = digits
+        for d, ss in scope.items():
+            for x in ss:
+                got.setdefault(d, {}).setdefault(x, [])
+                prec.setdefault(d, {}).setdefault(x, {})
+    elif many:
         groups: dict[str, list[str]] = {}
         for db in v.dbs:
             groups.setdefault(db.database, []).append(db.schema)
@@ -911,8 +929,6 @@ def fetch_schemas(v: Vm, evolve: bool = False) -> None:
             got[database] = remote_schema.by_schema(v.q(FETCH_MANY.format(
                 conn=v.conn, db=database, schemas=listed, hidden=HIDDEN.get(v.s.engine, ""),
                 dtype=DTYPE.get(v.s.engine, "c.data_type"))), schemas)
-            if v.s.engine == "sqlserver":   # DATETIME, DATETIME2 and TIME: their digits of fraction (7 by default)
-                prec[database] = remote_schema.precision_many(v.wh, v.conn, database, schemas)
     for db in v.dbs:
         v.use(db.i)
         if v.s.engine in SCHEMA_MODEL:
