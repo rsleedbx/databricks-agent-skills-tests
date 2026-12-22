@@ -38,18 +38,24 @@ def ssh_argv(addr: str, key: str, user: str, *remote: str, extra: tuple = (), ti
             "-o", f"ConnectTimeout={timeout_s}", "-o", "ServerAliveInterval=20", *extra, f"{user}@{addr}", *remote]
 
 
+PODMAN_LOCKED = "database is locked"   # Podman's own state store busy (libpod), before the command runs
+
+
 def run_retrying(run, argv: list[str], input: str | None = None, waits=WAITS, sleep=None,
                  **kw) -> subprocess.CompletedProcess:
     """run(argv, input=..., **kw) (subprocess.run's signature), tried again after each wait while ssh itself fails
-    (exit 255) for a reason other than a refused key; the last result."""
+    (exit 255) for a reason other than a refused key, or Podman couldn't open its own state (PODMAN_LOCKED: several
+    runs' podman calls at once; the command never started); the last result."""
     for wait in (*waits, None):
         p = run(argv, input=input, **kw)
         err = p.stderr or ""
         if isinstance(err, bytes):   # a binary run (files_get)
             err = err.decode(errors="replace")
-        if p.returncode != 255 or "Permission denied" in err or wait is None:
+        locked = p.returncode and PODMAN_LOCKED in err
+        if (p.returncode != 255 or "Permission denied" in err) and not locked or wait is None:
             return p
-        print(f"ssh failed ({argv[-1] if argv else ''}); retrying in {wait}s", file=sys.stderr)
+        print(f"{'podman state locked' if locked else 'ssh failed'} ({argv[-1] if argv else ''}); retrying in "
+              f"{wait}s", file=sys.stderr)
         (sleep or time.sleep)(wait)
     return p
 

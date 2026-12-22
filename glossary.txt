@@ -49,6 +49,8 @@ cursor family: a gateway cursor's family, cdc or ct: positions order only agains
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
 snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
 shared snapshot: one snapshot table a table holding every source's rows at T, each row's source in _source, each source at its own T (not: union snapshot, combined snapshot)
+synthetic source: N sources of one schema made by synth_sql on the warehouse, no database: each row a function of (source, table, key, version), its snapshot files and change events written in SQL (not: fake source, mock source)
+expected state: the rows a synthetic source's tables hold after a round, computed from the same function (what a check compares silver with instead of reading a source)
 snapshot method: how a table's snapshot is taken: qbc, jdbc, remote_query, volume, object_store or transport
 snapshot bytes: a table's snapshot size in bytes
 silver schema: a quoted catalog.schema holding a source's silver tables, its silver state and its flowthrough state

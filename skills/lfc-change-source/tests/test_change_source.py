@@ -519,7 +519,9 @@ class Intake(unittest.TestCase):
         self.assertIn(r"AS SELECT regexp_extract(_metadata.file_path, '.*/t/([^/]+)/', 1) AS _source, "
                       "CAST(`id` AS BIGINT) AS `id`", q)                 # the folder after the last /t/: its source
         self.assertTrue(q.endswith("IN ('p1.d.s1', 'p2.d.s2')"))         # only the sources asked for
-        self.assertIn("read_files('/Volumes/c/s/v/t', format => 'csv'", q)   # every source's folder at once
+        self.assertIn("read_files('/Volumes/c/s/v/t/{p1.d.s1,p2.d.s2}', format => 'csv'", q)   # only theirs, at once
+        self.assertEqual(intake.folders_glob("/V/t", ["a b"]), "/V/t")   # a name a glob can't take: the folder, WHERE
+        self.assertEqual(intake.folders_glob("/V/t/", None), "/V/t/")
         self.assertEqual((got["rows"], got["by"], got["how"]),
                          (7, {"p1.d.s1": 3, "p2.d.s2": 4}, "csv files copied, shared"))
 
@@ -528,6 +530,8 @@ class Intake(unittest.TestCase):
 
         def sql(q):
             loose = q.endswith("= '' LIMIT 1")   # the probe: rows in no source's folder
+            if loose:   # it reads the table's own files, every folder of them
+                self.assertIn("FROM read_files('/V/t', format => 'csv'", q)
             rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(1,)] if loose and outside else []
             return types.SimpleNamespace(collect=lambda: rows)
         outside = True
@@ -536,6 +540,39 @@ class Intake(unittest.TestCase):
         outside = False   # only other sources' folders: an empty snapshot, as asked
         got = intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
         self.assertEqual((got["rows"], got["by"]), (0, {}))
+
+    def test_one_sources_rows_replaced_the_others_kept(self):
+        from lfc_change_source import intake
+        seen, counts = [], iter([[(5, 9)], [(6, 9)]])   # its rows and the others', before and after
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("DESCRIBE QUERY"):
+                return types.SimpleNamespace(collect=lambda: [(c,) for c in ("id", "d", "b")])
+            rows = next(counts) if q.startswith("SELECT count_if") else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        got = intake.replace_source(types.SimpleNamespace(sql=sql), "/Volumes/c/s/v/reload/t", "csv", "c.s_snap.t",
+                                    self.COLS, "p2.d.s2", {"header": "true"}, binhex=True)
+        q = next(x for x in seen if x.startswith("INSERT INTO"))
+        self.assertTrue(q.startswith("INSERT INTO `c`.`s_snap`.`t` REPLACE WHERE _source = 'p2.d.s2' "
+                                     "SELECT 'p2.d.s2' AS _source, CAST(`id` AS BIGINT) AS `id`"), q)
+        self.assertIn("read_files('/Volumes/c/s/v/reload/t', format => 'csv'", q)
+        self.assertTrue(q.endswith(r"regexp_extract(_metadata.file_path, '.*/t/([^/]+)/', 1) = 'p2.d.s2'"), q)
+        self.assertEqual((got["deleted"], got["rows"], got["others_before"], got["others"]), (5, 6, 9, 9))
+
+    def test_no_files_for_a_reload_deletes_its_rows(self):
+        from lfc_change_source import intake
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("DESCRIBE QUERY"):
+                raise RuntimeError("[CANNOT_INFER_EMPTY_SCHEMA] no files")
+            return types.SimpleNamespace(collect=lambda: [(5, 9)] if q.startswith("SELECT count_if") else [])
+        got = intake.replace_source(types.SimpleNamespace(sql=sql), "/V/reload/t", "csv", "c.s.t", self.COLS, "p2")
+        self.assertIn("DELETE FROM `c`.`s`.`t` WHERE _source = 'p2'", seen)
+        self.assertFalse(any(q.startswith("INSERT") for q in seen))
+        self.assertEqual(got["how"], "no csv files: p2's rows deleted")
 
     def test_no_sources_to_take_is_refused(self):
         from lfc_change_source import intake

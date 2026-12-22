@@ -151,6 +151,32 @@ class Settings:
     # SNAP=files: every source's snapshot of a table in one table of <schema>_snap, by _source (a table group's shared
     # snapshot), not one a source in <schema>_snap<i>
     shared_snapshot: bool = False
+    # --shared-snapshot: source i loaded again, the others left as they are: its T' and files taken after round 1, put
+    # in after round 2 (its rows swapped in the shared snapshot, its merged rows deleted, its position and floor moved
+    # back to T'), so round 3's checks need round 2's changes to it read again from the log. 0: none
+    reload_source: int = 0
+    # synthetic sources (zerobus_debezium.synth_source, lfc_change_source.synth_sql) instead of the VM's database,
+    # Debezium and Zerobus: the model at SF for every source, written in SQL on the warehouse; no VM used
+    synth: bool = False
+    synth_seed: int = 0   # --synth: the values' seed (the same seed, the same rows)
+    # --synth: a round's events a table a source (lfc_change_source synth_sql.Spec): new keys (rising, past the
+    # snapshot's), snapshot keys updated (spread by hash), keys the round before created updated (from round 2)
+    synth_creates: int = 3
+    synth_snapshot_updates: int = 1
+    synth_recent_updates: int = 0
+    # --synth --phase 2: rounds after silver's first (2: round 2 only; more: rounds 3.. like round 2, no gold)
+    synth_rounds: int = 2
+    # silver's round tables OPTIMIZEd after every k-th round (0: never); with --silver-cluster it reclusters them
+    silver_optimize_every: int = 0
+    # --synth: a file of table<TAB>rows, each source's rows a table (a real fill's counts-<i>.tsv); "": the model's rule
+    synth_rows: str = ""
+    # --synth: a shape file (synth_source.read_shape): the tables (a model table's columns each, copies to make up a
+    # count), rows, row widths and events a round a tenant are its, not the model's at --sf
+    synth_shape: str = ""
+    # --synth: <catalog>.<schema> of a source master, every run's snapshot files kept (synth_source: a source's files
+    # are the same in every run of the same generating SQL, whatever N): a run writes only the sources it lacks, and
+    # its snapshot is loaded from there. "": each run writes all of them into its own volume
+    synth_master: str = ""
 
 
 def changes_wait(s: Settings) -> int:
@@ -286,6 +312,26 @@ def check(s: Settings) -> str:
     if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or not by_group(s)):
         return ("SHARED_SNAPSHOT: SNAP=files with silver a group (by_group's settings, not SILVER_BY=source) only so "
                 "far: a source's own silver reads its snapshot table whole")
+    if s.reload_source and (not s.shared_snapshot or s.phase < 3 or not 0 < s.reload_source <= s.nsrc
+                            or s.engine not in ("mysql", "sqlserver", "oracle", "informix", "db2")):
+        return ("RELOAD_SOURCE: a source 1..NSRC with --shared-snapshot and PHASE=3 (round 3 after the reload), on an "
+                "engine whose files export.py writes (export_csv) only so far")
+    if s.synth and (s.engine != "sqlserver" or not s.one_database or s.snap != "files" or s.phase not in (1, 2)
+                    or s.reload_source or s.app or s.mix or s.rounds != "3"):
+        return ("SYNTH: SQL Server's shape (--engine sqlserver --one-database --snap files), --phase 1 or 2, a model "
+                "(not --app or --mix), no --reload-source only so far: rounds 1 and 2 are written, round 3 restarts "
+                "producers it doesn't have")
+    if (s.synth_rounds != 2 or s.synth_creates != 3 or s.synth_snapshot_updates != 1 or s.synth_recent_updates) \
+            and (not s.synth or s.phase != 2 or s.synth_rounds < 2 or not 0 <= s.synth_creates < 1000
+                 or s.synth_snapshot_updates < 0 or s.synth_recent_updates < 0):
+        return ("SYNTH_ROUNDS, SYNTH_CREATES, SYNTH_SNAPSHOT_UPDATES, SYNTH_RECENT_UPDATES: with --synth --phase 2; "
+                "rounds 2 or more, creates 0 to 999, updates 0 or more")
+    if s.synth_shape and (not s.synth or s.synth_rows):
+        return "SYNTH_SHAPE: with --synth, not with --synth-rows (the shape gives the rows)"
+    if s.silver_optimize_every < 0:
+        return "SILVER_OPTIMIZE_EVERY: 0 (never) or a round count"
+    if s.synth_master and (not s.synth or not re.fullmatch(r"[A-Za-z0-9_]+\.[A-Za-z0-9_]+", s.synth_master)):
+        return "SYNTH_MASTER: with --synth, a <catalog>.<schema> (letters, digits, _)"
     if s.capture_job and (s.engine != "sqlserver" or not re.fullmatch(r"\d+,\d+,\d+", s.capture_job)):
         return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):
