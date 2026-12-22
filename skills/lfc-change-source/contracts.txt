@@ -35,7 +35,8 @@ lfc_change_source.synth_sql.gateway_entry: a synthetic source's table as a gatew
 lfc_change_source.synth_sql.gateway_schema: a synthetic source's table's schema file as a gateway writes it into its staging, and its path there | spec, table, source -> path, file text
 lfc_change_source.synth_sql.gateway_cursor: a gateway's cursor text of a position, 20 digits, ordered as text | - -> cursor
 lfc_change_source.synth_sql.net_sql: a change-tracking table's events as change tracking reports them, each key's net change a round with its last version | - -> sql text
-lfc_change_source.synth_sql.gateway_sql: a round's events of a table, the synthetic sources one gateway carries, written as that gateway's change file in its staging | - -> sql text
+lfc_change_source.synth_sql.gateway_line_sql: a round's events of a table, the synthetic sources one gateway carries, as that gateway's change lines with their positions | - -> sql text
+lfc_change_source.synth_sql.gateway_sql: a round's change lines of some tables, the synthetic sources one gateway carries, written as one change file in its staging | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
 lfc_change_source.synth_source.canonical: a statschema model's tables as a source catalog's canonical schema, generation rules left out | model tables -> tables
 lfc_change_source.synth_source.read_shape: each table of a sizing file: its model table, rows, row width, pad and change events a round | sizing file [x] -> {table: sizes}
@@ -49,6 +50,7 @@ lfc_change_source.synth_source.SynthSource.snapshot_folders: the table-source fo
 lfc_change_source.synth_source.SynthSource.round: a round's change events into the events table and from it what the producer writes | round, producer -> events table [x]
 lfc_change_source.synth_source.ZerobusLog.write: a round's events of every table into the change log, as Debezium's Zerobus sink writes them | events table [x] -> change log [x]
 lfc_change_source.synth_source.GatewayStaging.setup: every synthetic source's schema files in its gateway's staging | spec -> schema files [x]
+lfc_change_source.synth_source.GatewayStaging.keys: a gateway's key column ids for each of its tables, as its schema files give them, from the spec | spec, gateway -> {table id: key column ids}
 lfc_change_source.synth_source.GatewayStaging.write: a round's change files, one a table and gateway, in each gateway's staging | events table [x] -> change files [x]
 lfc_change_source.synth_source.SynthSource.so_far: every synthetic source's change events by table and operation up to a round | events table [x] -> {source: {table: {operation: events}}}
 lfc_change_source.synth_source.SynthSource.digests: each table-source's checksum of the expected state after a round | events table [x] -> {(table, prefix): checksum}

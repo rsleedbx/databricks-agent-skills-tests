@@ -183,10 +183,19 @@ class GatewayStaging:
         return len(files)
 
     def write(self, src: SynthSource, n: int) -> None:
-        """Round n's change files: one a table and gateway, its sources in it, AT_ONCE at once."""
-        jobs = [(t, root, srcs) for root, srcs in self.gateways.values() for t in src.spec.tables]
+        """Round n's change files: each gateway's, synth_sql.GATEWAY_TABLES_A_FILE tables a file (a statement), its
+        sources' lines in it, AT_ONCE at once."""
+        names, k = sorted(src.spec.tables), synth_sql.GATEWAY_TABLES_A_FILE
+        jobs = [(names[i:i + k], root, srcs) for root, srcs in self.gateways.values() for i in range(0, len(names), k)]
         with ThreadPoolExecutor(AT_ONCE) as pool:
             list(pool.map(lambda j: src.run(synth_sql.gateway_sql(src.spec, j[0], src.events, n, j[2], j[1])), jobs))
+
+    def keys(self, src: SynthSource, gateway: str) -> dict:
+        """The gateway's keys as land.gateway_keys gives them from its schema files ({table id: [key column ids]}),
+        from the spec (no read of its staging: its schema files are the spec's)."""
+        from .land import gateway_keys
+        return gateway_keys({(i, t): synth_sql.gateway_entry(src.spec, t, i) for i in self.gateways[gateway][1]
+                             for t in src.spec.tables})
 
 
 class Master:

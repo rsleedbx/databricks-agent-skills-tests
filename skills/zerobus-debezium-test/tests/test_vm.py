@@ -892,7 +892,8 @@ class Silver(unittest.TestCase):
             seen.clear()
             vm.round_(v, 1)
             dirs = sorted(q.split("'")[1] for q in seen if q.startswith("INSERT OVERWRITE DIRECTORY"))
-            self.assertEqual(dirs, sorted(f"{r}/cdc/r000001-customers" for r in roots))
+            self.assertEqual(dirs, sorted(f"{r}/cdc/r000001-0000" for r in roots))
+            self.assertEqual(sorted(v.gateway_keys), sorted(synth_source.gateways(v)))   # each gateway's keys, once
             self.assertEqual(len([q for q in seen if q.startswith(f"COPY INTO {v.log_table}")]), 2)   # a gateway each
             src = vm.sources(v, 3)["customers"]
             self.assertIsInstance(src, GatewayLog)

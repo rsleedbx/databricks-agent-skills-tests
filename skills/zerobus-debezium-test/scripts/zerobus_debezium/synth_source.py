@@ -164,9 +164,13 @@ def round_(v, n: int, part: str = "before") -> None:
     producer gateway: each gateway's change files, landed into it); then the manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
     src = driver(v)
     src.round(n, producer(v))
-    if gateway(v):   # each gateway's new change files into the log, as its reader lands them
+    if gateway(v):   # each gateway's new change files into the log, as its reader lands them (COPY INTO), keyed
+        staging = producer(v)
+        keys = getattr(v, "gateway_keys", None) or {}
         for g, (root, _) in gateways(v).items():
-            land.gateway_keyed(v.wh, root, v.log_table, g)
+            keys.setdefault(g, staging.keys(src, g))   # from the spec, once a run: no read of its schema files
+            land.gateway(v.wh, root, v.log_table, g, keys=keys[g])
+        v.gateway_keys = keys
     have = src.so_far(n)
     for i in range(1, v.s.nsrc + 1):
         v.write(f"m{n}{part}-{i}.json", json.dumps({"expect": have.get(i - 1, {}), "probe": "TRUE"}))

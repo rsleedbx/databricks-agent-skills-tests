@@ -337,12 +337,12 @@ def net_sql(events: str, table, rnd: int | None = None, upto: int | None = None)
             f"FROM {events} WHERE {where} GROUP BY src, tbl, round, k")
 
 
-def gateway_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list, root: str) -> str:
-    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as that gateway's change file
-    under its staging root: <root>/cdc/r<round>-<table>/, JSON lines of table_id (uoid, catalog, schema, name), cursor
-    (sequence: the position, 20 digits, ordered as text), txnID, operation (INSERT, UPDATE, DELETE) and data by column
-    id, every column (a delete's too, as a gateway sends it). A change-tracking table (Spec.capture): each key's net
-    change of the round (net_sql), its row at its last version; else every change (CDC)."""
+def gateway_line_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list) -> str:
+    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as its change lines: (n, line), each
+    line a JSON text of table_id (uoid, catalog, schema, name), cursor (sequence: the position, 20 digits, ordered as
+    text), txnID, operation (INSERT, UPDATE, DELETE) and data by column id, every column (a delete's too, as a gateway
+    sends it; a NULL in it). A change-tracking table (Spec.capture): each key's net change of the round (net_sql), its
+    row at its last version; else every change (CDC)."""
     t = sorted(spec.tables).index(table)
     allp = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({allp}), e.src + 1)"
@@ -352,13 +352,24 @@ def gateway_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list, root:
     tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
            f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)})")
     src = f"({net_sql(events, table, rnd)})" if spec.capture.get(table) == CT else events
-    return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{table}')} USING JSON "
-            "OPTIONS ('ignoreNullFields' = 'false') "
-            f"SELECT {tid} AS table_id, named_struct('sequence', lpad(CAST(e.n AS STRING), 20, '0'), 'formatVersion', 0) "
-            f"AS cursor, CAST(e.n AS STRING) AS txnID, CASE e.operation WHEN 'create' THEN 'INSERT' WHEN 'update' THEN "
-            f"'UPDATE' ELSE 'DELETE' END AS operation, named_struct({data}) AS data "
-            f"FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
-            f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)}) ORDER BY e.n")
+    line = (f"to_json(named_struct('table_id', {tid}, 'cursor', named_struct('sequence', lpad(CAST(e.n AS STRING), 20, "
+            f"'0'), 'formatVersion', 0), 'txnID', CAST(e.n AS STRING), 'operation', CASE e.operation WHEN 'create' "
+            f"THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END, 'data', named_struct({data})), "
+            "map('ignoreNullFields', 'false'))")
+    return (f"SELECT e.n AS n, {line} AS line FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
+            f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)})")
+
+
+GATEWAY_TABLES_A_FILE = 15   # a change file's tables (one statement): a gateway's files mix its tables, as a real one's
+
+
+def gateway_sql(spec: Spec, tables: list, events: str, rnd: int, srcs: list, root: str) -> str:
+    """Round rnd's change file of a gateway carrying the sources srcs, for these tables: their change lines
+    (gateway_line_sql) in position order, as JSON lines (text), in <root>/cdc/r<round>-<the first table's index>/."""
+    first = min(sorted(spec.tables).index(t) for t in tables)
+    lines = " UNION ALL ".join(gateway_line_sql(spec, t, events, rnd, srcs) for t in tables)
+    return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{first:04d}')} USING TEXT "
+            f"SELECT line FROM ({lines}) ORDER BY n")
 
 
 def expected_sql(spec: Spec, table: str, events: str, upto: int) -> str:

@@ -51,7 +51,10 @@ class SynthSourceTest(unittest.TestCase):
                          ["/Volumes/c/s/g1/g1/metadata"] * 3 + ["/Volumes/c/s/g2/g2/metadata"] * 3)
         self.src.round(2, gw)
         files = sorted(q.split("'")[1] for q in self.ran if q.startswith("INSERT OVERWRITE DIRECTORY"))
-        self.assertEqual(files, sorted(f"/Volumes/c/s/{g}/{g}/cdc/r000002-{t}" for g in ("g1", "g2") for t in ("a", "b", "none")))
+        self.assertEqual(files, [f"/Volumes/c/s/{g}/{g}/cdc/r000002-0000" for g in ("g1", "g2")])   # a file a gateway
+        keys = gw.keys(self.src, "g2")   # from the spec: source 1's tables, their key column ids
+        self.assertEqual(keys, {synth_sql.gateway_entry(self.src.spec, t, 1)["id"]: [synth_sql.GATEWAY_COLUMN.format(
+            t=sorted(self.src.spec.tables).index(t), c=0)] for t in ("a", "b", "none")})
 
     def test_so_far_counts_a_change_tracking_table_as_it_reports(self):
         asked = []
