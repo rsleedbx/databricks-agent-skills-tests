@@ -619,5 +619,21 @@ class IntakeTables(unittest.TestCase):
                          [("`c`.`s`.`a`", 7, "table"), ("`c`.`s`.`b`", 7, "table"), ("`c`.`s`.`c`", 7, "table")])
 
 
+class Pipeline(unittest.TestCase):
+    def test_no_event_log_yet_is_no_reports(self):   # a pipeline just created: event_log() raises until it has one
+        from lfc_change_source import pipeline
+
+        def wh(err):
+            def sql(q):
+                if "event_log('p')" not in q or "timestamp >= '2026-12-22T00:00:00.000Z'" not in q:
+                    raise AssertionError(q)
+                raise RuntimeError(err)
+            return types.SimpleNamespace(sql=sql)
+        self.assertEqual(pipeline.flows_caught_up(wh("[EVENT_LOG_UNAVAILABLE] No event logs available"), "p",
+                                                  "2026-12-22T00:00:00.000Z"), [])
+        with self.assertRaises(RuntimeError):   # any other error is the caller's
+            pipeline.flows_caught_up(wh("PERMISSION_DENIED"), "p", "2026-12-22T00:00:00.000Z")
+
+
 if __name__ == "__main__":
     unittest.main()
