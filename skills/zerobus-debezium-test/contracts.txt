@@ -21,9 +21,8 @@ zerobus_debezium.source_master.key: what a source master must match to stand for
 zerobus_debezium.source_master.refused: why settings can't take a source master ('' when they can) | settings -> refusal
 zerobus_debezium.source_master.clone_in: the shell that clones a source master's data, passwords and certificates for a run | source master, run [x] -> -
 zerobus_debezium.source_master.save_data: the shell that clones a stopped build's data, passwords and certificates into its source master | run, source master [x] -> -
-zerobus_debezium.source_master.stop_capture: the T-SQL that stops each database's CDC capture job before a build's nodes shut down | databases -> -
 zerobus_debezium.engines.mssql_capture_job: the T-SQL that sets a database's CDC capture job (maxtrans, maxscans, pollinginterval), restarts it once Agent says it stopped, and reads its settings back | database, setting -> -
-zerobus_debezium.engines.mssql_capture_stop: the T-SQL that asks each database's capture job to stop, then waits once until Agent says none runs | databases -> -
+zerobus_debezium.engines.mssql_capture_stop: the T-SQL that asks each database's capture job to stop, then waits once until Agent says none runs (must_stop: one still running is an error) | databases, must_stop -> -
 zerobus_debezium.source.capture_job: a database's capture job read back, set and restarted only when not already running on the setting; a setting not read back running fails the run, an unreadable job without one is recorded | run, database, setting [x] -> capture job text
 zerobus_debezium.source.capture_jobs: each database's capture job set and read back into the source (SQL Server), before a build's master is saved and again at T | run, settings, source [x] -> -
 zerobus_debezium.source_master.fill_code: one hash of lfc-source-datagen's fill scripts, part of a source master's key | fill scripts [x] -> hash
@@ -155,7 +154,8 @@ zerobus_debezium.vm.decide: one decider for the run: its control tables, each so
 zerobus_debezium.vm.planned_method: a table's snapshot method in the plan in force, else the run's | run, plan -> snapshot method
 zerobus_debezium.vm.plan_snapshots: every source table's snapshot table by the plan's snapshot method, one call a method a source (the routes' workspace.snapshot), each recorded for the Runs page | run, plan, connection [x] -> snapshot table
 zerobus_debezium.vm.source_label: a source's name in the control tables, no dot in it | run -> source
-zerobus_debezium.vm.digests: every table's checksum at each source and in its silver, one query a few dozen tables on each side | run [x] -> checksum
+zerobus_debezium.vm.digests: every table's checksum at each source and in its silver, one query a few dozen tables on each side, the sources at once | run [x] -> checksum
+zerobus_debezium.vm.on_sources: one step's call on every source, several at a time where the engine takes them, the results in the sources' order | run, call [x] -> each source's result
 zerobus_debezium.vm.same_all: every silver table against the source by checksum, a table that differs named with its offending rows, one the checksum can't take compared row by row | run [x] -> claim
 zerobus_debezium.vm.offending: the rows a silver table differs from its source in, by checksum bisection | run, source [x] -> key rows
 zerobus_debezium.vm.dashboard_first: the run's one dashboard on its schema as soon as its first plan is there (the config pages), deployed again after the first silver round (its silver state's views) | run [x] -> dashboard

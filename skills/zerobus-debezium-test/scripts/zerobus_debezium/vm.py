@@ -387,7 +387,11 @@ class Vm:
 
     def src(self, text: str, srcq: bool = False) -> str:
         """SQL on the current source, its TSV with a header row (srcq: unqualified names in its database)."""
-        return self.r.sql(text, self.db.database, self.db.schema, "srcq" if srcq else "src")
+        return self.src_on(self.db, text, srcq)
+
+    def src_on(self, db, text: str, srcq: bool = False) -> str:
+        """src() on source db, not the current one: what a step running its sources at once (on_sources) calls."""
+        return self.r.sql(text, db.database, db.schema, "srcq" if srcq else "src")
 
     def py(self, script: str, *args: str, input: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
         p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, script), *args], input=input, text=True,
@@ -396,10 +400,12 @@ class Vm:
             raise RuntimeError(f"{script}: {(p.stderr or p.stdout).strip()[-400:]}")
         return p
 
-    def msql(self, *args: str, schema: str | None = None) -> str:
-        """model-sql.py on the model (the rounds' changes) or a source's schema (schema: its file)."""
-        pre = () if "--prefix" in args else ("--prefix", self.db.schema if self.s.engine in ("sqlserver", "db2")
-                                             else self.db.database)   # SQL Server's client is in the database; Db2's
+    def msql(self, *args: str, schema: str | None = None, db=None) -> str:
+        """model-sql.py on the model (the rounds' changes) or a source's schema (schema: its file), for source db (the
+        current one when not given)."""
+        db = db or self.db
+        pre = () if "--prefix" in args else ("--prefix", db.schema if self.s.engine in ("sqlserver", "db2")
+                                             else db.database)   # SQL Server's client is in the database; Db2's
         # sources are schemas of LFCDB
         return self.py("model-sql.py", schema or self.model_yaml, *args, *pre, "--dialect", SQLD[self.s.engine]).stdout
 
@@ -431,16 +437,36 @@ class Vm:
 
 
 # --- source: made, filled, T ------------------------------------------------------------------------------------------
-def counts(v: Vm) -> list[tuple[str, int]]:
+def counts(v: Vm, db=None) -> list[tuple[str, int]]:
+    """Each model table's rows on source db (the current one when not given)."""
     qt, named = QUOTE.get(v.s.engine, '"'), {x.upper(): x for x in v.tables}   # as the source names it
     sql = "".join(f"SELECT '{named.get(t['name'].upper(), t['name'])}' AS tbl, COUNT(*) AS n FROM {qt}{t['name']}{qt};\n"
                   for t in v.model_tables)
     out = []
-    for x in v.src(sql, srcq=True).splitlines():
+    for x in v.src_on(db or v.db, sql, srcq=True).splitlines():
         p = x.split("\t")
         if len(p) == 2 and p[1].isdigit() and p[0] != "tbl":
             out.append((p[0], int(p[1])))
     return out
+
+
+SOURCE_AT_ONCE = 8   # a step's calls on its sources at once, on an engine that takes them (source.FILL_TOGETHER)
+
+
+def on_sources(v: Vm, fn, at_once: int | None = None) -> list:
+    """fn(db) for every source, at_once at a time (not given: calls on the sources themselves, SOURCE_AT_ONCE on an
+    engine that takes them together, else one), each call in the trace under the step; the results in v.dbs' order,
+    every call ended before the first failure is raised. fn names its source (src_on, msql(db=)), never v.use: the
+    current source is the run's one."""
+    if at_once is None:
+        at_once = SOURCE_AT_ONCE if v.s.engine in source.FILL_TOGETHER else 1
+    k = min(at_once, len(v.dbs))
+    if k <= 1:
+        return [fn(db) for db in v.dbs]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(k) as ex:
+        futs = [ex.submit(tracing.child(fn), db) for db in v.dbs]
+    return [f.result() for f in futs]
 
 
 @tracing.traced()
@@ -460,28 +486,37 @@ def make_source(v: Vm) -> None:
     if src.cloned:   # the master's read-backs: its data is the same as when they were read
         master_files(v, src)
     filled, nt = [], len(v.model_tables)
-    for db in v.dbs:
-        v.use(db.i)
-        if src.cloned:
-            c = [(x.split("\t")[0], int(x.split("\t")[1])) for x in v.read(f"counts-{db.i}.tsv").splitlines() if x]
-            filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (
-                " ".join(f"{t}={k}" for t, k in c) if nt <= 20 else f"{nt} tables, {sum(k for _, k in c)} rows"))
-            continue
-        c = counts(v)
+
+    def label(db, c) -> str:
+        return f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (
+            " ".join(f"{t}={k}" for t, k in c) if nt <= 20 else f"{nt} tables, {sum(k for _, k in c)} rows")
+
+    def read_back(db) -> tuple[list, str]:
+        """A build's source db: its rows counted, then its key maxima (new keys come after them) and its rows at T
+        (the history check's); (counts, what's wrong with them, "" when nothing)."""
+        c = counts(v, db)
         v.write(f"counts-{db.i}.tsv", "".join(f"{t}\t{k}\n" for t, k in c))
         if len(c) != nt:
-            v.claim("model-fill", False, f"{db.database}: rows counted in {len(c)} of {nt} tables")
-            raise Stop("model-fill", 1)
+            return c, f"{db.database}: rows counted in {len(c)} of {nt} tables"
         if s.empty and any(k for _, k in c) or not s.empty and not all(k for _, k in c):
-            v.claim("model-fill", False, f"{db.database}: " + " ".join(f"{t}={k}" for t, k in c))
-            raise Stop("model-fill", 1)
-        v.write(f"state-{db.i}.tsv", v.src(v.msql("state")))   # the key maxima: new keys come after them
+            return c, f"{db.database}: " + " ".join(f"{t}={k}" for t, k in c)
+        v.write(f"state-{db.i}.tsv", v.src_on(db, v.msql("state", db=db)))
         if s.engine != "cockroachdb":   # its rows at T for the history check, now: it can't read as of T later
             model = {x["name"].upper(): x["name"] for x in v.model_tables}   # Oracle's: the model's, folded
             for t in v.tables:
-                v.write(f"snapT-{db.i}-{t}.tsv", v.src(v.msql("select", model.get(t.upper(), t), "--side", "source")))
-        filled.append(f"{db.database}.{db.schema if s.one_database else ''}".rstrip(".") + ": " + (" ".join(f"{t}={k}" for t, k in c) if nt <= 20 else
-                                             f"{nt} tables, {sum(k for _, k in c)} rows"))
+                v.write(f"snapT-{db.i}-{t}.tsv", v.src_on(db, v.msql("select", model.get(t.upper(), t), "--side",
+                                                                     "source", db=db)))
+        return c, ""
+    built = [] if src.cloned else on_sources(v, read_back)   # every source's at once, SOURCE_AT_ONCE at a time
+    for k, db in enumerate(v.dbs):
+        if src.cloned:
+            c = [(x.split("\t")[0], int(x.split("\t")[1])) for x in v.read(f"counts-{db.i}.tsv").splitlines() if x]
+        else:
+            c, bad = built[k]
+            if bad:
+                v.claim("model-fill", False, bad)
+                raise Stop("model-fill", 1)
+        filled.append(label(db, c))
     v.use(1)
     if src.master and not src.cloned:   # a build: the read-backs into the master, then master.json (it's done)
         master_save(v, src)
@@ -845,19 +880,21 @@ def expected(v: Vm, part: str) -> str:
 def round_(v: Vm, n: int, part: str = "before") -> None:
     """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json. Each source's values
     are its own (--tenant), so a change applied to another source shows in that source's digest. --round-tables: only
-    those tables (and their foreign key parents) change."""
-    for db in v.dbs:
-        v.use(db.i)
+    those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
+    own, in its own transaction."""
+    def one(db) -> str:
         sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
                      "--manifest", v.file(f"m{n}{part}-{db.i}.json"), "--tenant", str(db.i - 1),
                      *(["--keyless-changes"] if v.s.before else []),   # silver finds a keyless row by its row before
-                     *(["--only", v.s.round_tables] if v.s.round_tables else []))
+                     *(["--only", v.s.round_tables] if v.s.round_tables else []), db=db)
         try:
-            v.src(sql)
+            v.src_on(db, sql)
+            return ""
         except (RuntimeError, OSError) as x:
-            v.claim(f"workload-{n}{'' if part == 'before' else '-' + part}", False,
-                    f"the round's changes failed on {LABEL[v.s.engine]}, {db.database}: {str(x)[:200]}")
-    v.use(1)
+            return f"the round's changes failed on {LABEL[v.s.engine]}, {db.database}: {str(x)[:200]}"
+    for bad in on_sources(v, one):
+        if bad:
+            v.claim(f"workload-{n}{'' if part == 'before' else '-' + part}", False, bad)
 
 
 @tracing.traced()
@@ -1247,16 +1284,7 @@ def plan_snapshots(v: Vm) -> None:
                 v.log(f"snapshot_runs: {str(x)[:200]}")
             v.log(f"{how} snapshot of {db.database}.{db.schema}: {len(group)} table(s) {got['state']} in "
                   f"{got.get('seconds')}s")
-    at_once = min(SNAPSHOT_AT_ONCE, len(v.dbs))
-    if at_once > 1:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(at_once) as ex:
-            futs = [ex.submit(tracing.child(one_source), db) for db in v.dbs]
-        for f in futs:
-            f.result()   # the first failure (its claim made) raised once all have ended
-    else:
-        for db in v.dbs:
-            one_source(db)
+    on_sources(v, one_source, SNAPSHOT_AT_ONCE)   # the first failure (its claim made) raised once all have ended
 
 
 SNAPSHOT_AT_ONCE = 8   # the sources' snapshots at once (each its own pipeline or job, or reads on the warehouse)
@@ -1810,17 +1838,8 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
             shards(v, part)
             v.last_to[db.i] = to
         at_once = min(SILVER_AT_ONCE, len(v.dbs)) if v.s.silver == "merge" else 1   # AUTO CDC: its deploy once
-        if v.s.silver_by == "group":
-            pass
-        elif at_once > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(at_once) as ex:
-                futs = [ex.submit(tracing.child(one_source), db) for db in v.dbs]
-            for f in futs:
-                f.result()   # the first error raised once all have ended
-        else:
-            for db in v.dbs:
-                one_source(db)
+        if v.s.silver_by != "group":
+            on_sources(v, one_source, at_once)   # the first error raised once all have ended
         if todo:
             st, err = silver_pipeline.run(v, todo, v.s.silver_wait)
             if st != "COMPLETED":
@@ -1890,6 +1909,10 @@ def cmp_rows(v: Vm, t: str, frm: str | None = None, where: str = "") -> tuple[bo
 # with a time of day (silver keeps it as text), is compared row by row (cmp_rows)
 DIGEST = {"sqlserver": "sqlserver", "postgres": "postgres", "cockroachdb": "postgres", "yugabytedb": "postgres"}
 DIGEST_CHUNK = 50   # tables a UNION ALL query
+DIGEST_WAITS = (30, 120)   # seconds before digests() is tried again: a warehouse's Unity Catalog call has failed for a
+# minute (504, DEADLINE_EXCEEDED)
+ROW_BY_ROW_MOST = 200   # (table, source) pairs a failed digests() is checked row by row for; past it, each table's
+# claim fails, saying why (row by row over 200 sources x 33 tables ran over six hours without one table done)
 
 
 def digests(v: Vm, tables: list) -> dict:
@@ -1909,34 +1932,45 @@ def digests(v: Vm, tables: list) -> dict:
                                  f"{checksum.query(spec[t], 'databricks', f'{v.T}.`{t}`', by='_source')})" for t in part)
         for r in v.q(dbx):
             out.setdefault((r[0], r[1]), [None, (int(r[2]), int(r[3] or 0))])
-        for db in v.dbs:
-            v.use(db.i)
-            src = " UNION ALL ".join(checksum.query(spec[t], DIGEST[v.s.engine], f"{open_}{t}{close}", label=t)
-                                     for t in part)
-            for line in v.src(src + ";\n", srcq=True).splitlines()[1:]:
+        src = " UNION ALL ".join(checksum.query(spec[t], DIGEST[v.s.engine], f"{open_}{t}{close}", label=t)
+                                 for t in part) + ";\n"
+        for db, text in zip(v.dbs, on_sources(v, lambda db, q=src: v.src_on(db, q, srcq=True))):   # the sources at once
+            for line in text.splitlines()[1:]:
                 x = line.split("\t")
                 if len(x) == 3 and x[1].strip().isdigit():
                     got = out.setdefault((x[0], v.destp[db.i]), [None, (0, 0)])
                     got[0] = (int(x[1]), int(x[2] or 0))
-    v.use(1)
     return {k: (a, b) for k, (a, b) in out.items()}
 
 
 def same_all(v: Vm, rnd, tables: list | None = None) -> None:
     """Every table's silver against the source (same()'s claims, silver-<table>-<round>): by digests() where it can,
-    a table whose rows and digest match on every source passing at once, one that doesn't (or a table digests can't
-    take, or digests failing) checked row by row (same), which says which rows differ."""
+    a table whose rows and digest match on every source passing at once, one that doesn't by bisection (offending),
+    a table digests can't take row by row (same). digests failing is tried again (DIGEST_WAITS); still failing, its
+    tables go row by row while that's ROW_BY_ROW_MOST (table, source) pairs at most, else each one's claim fails."""
     tables = list(v.tables if tables is None else tables)
     times = {t["name"] for t in schema_tables(v) if any(c.get("type") in TIMES for c in t["columns"])}
     fast = [t for t in tables if v.s.engine in DIGEST and t not in times and t not in getattr(v, "left_out", ())
             and t not in getattr(v, "appended", ())]
     got: dict = {}
     if fast:
-        try:
-            got = digests(v, fast)
-        except (RuntimeError, OSError, ValueError) as x:
-            v.log(f"digests: {str(x)[:300]}; row by row instead")
+        why, tries = None, 1 + len(DIGEST_WAITS)   # why: None once digests() answered
+        for k, wait in enumerate((0, *DIGEST_WAITS)):
+            time.sleep(wait)
+            try:
+                got, why = digests(v, fast), None
+                break
+            except (RuntimeError, OSError, ValueError) as x:
+                why = (str(x) or type(x).__name__)[:300]
+                v.log(f"digests, try {k + 1} of {tries}: {why}")
+        if why is not None and len(fast) * len(v.dbs) <= ROW_BY_ROW_MOST:
+            v.log("digests: row by row instead")
             got, fast = {}, []
+        elif why is not None:
+            for t in fast:
+                v.claim(f"silver-{t}-{rnd}", False, f"not checked: digests failed {tries} times ({why}); row by row "
+                                                   f"over {len(v.dbs)} source(s) is past ROW_BY_ROW_MOST")
+            tables, got, fast = [t for t in tables if t not in fast], {}, []
     for t in tables:
         pairs = [got.get((t, v.destp[db.i])) for db in v.dbs]
         if t not in fast:
@@ -2009,11 +2043,8 @@ def gold(v: Vm, rnd, observe: bool = False) -> None:
                                  "plan is pinned, so gold waits for it")
         return
     a = []
-    for db in v.dbs:
-        v.use(db.i)
-        lines = v.src(v.gold_q + ";", srcq=True).splitlines()[1:]
-        a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in lines]
-    v.use(1)
+    for db, text in zip(v.dbs, on_sources(v, lambda db: v.src_on(db, v.gold_q + ";", srcq=True))):
+        a += [x if v.s.nsrc == 1 else f"{v.destp[db.i]}\t{x}" for x in text.splitlines()[1:]]
     v.pending = {**(v.pending or {}), "rnd": rnd, "want": sorted_lines(by_value("\n".join(a))), "observe": observe}
     if "future" not in v.pending:   # no refresh running (silver failed): the MV as it is
         settle(v)
