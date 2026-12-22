@@ -11,7 +11,9 @@ Start at [the tested starting point](#the-tested-starting-point). The plan's gro
 many destinations, the n:1 views and the checks already work across sources, and the table there says which code does
 each part. Then do the tasks [S1](#s1-a-group-change-source-each-member-from-its-own-range) to
 [S7](#s7-a-round-only-for-groups-with-new-events) in order, then S8 and S9: with silver a group, they're the costs
-that still grow with the number of sources ([what grows with what](#what-grows-with-what)). Each is one change with
+that still grow with the number of sources ([what grows with what](#what-grows-with-what)). Then
+[S11](#s11-one-shared-snapshot-for-every-source): the snapshot goes straight into one table a table group too, so the
+log and the snapshot are both shared. Each is one change with
 its own check. The rules:
 - the plan stays the one decider (lfc-routing `rounds.run_round`, `routing.from_plan`);
 - every entry point (vm, the routes, the bundle) takes the same path;
@@ -23,8 +25,9 @@ its own check. The rules:
 
 ## Architecture
 
-Every source's changes are in one change log, each destination named `<prefix>.<database>.<schema>.<table>`, and each
-source's snapshot is a table of its own. Silver becomes one schema for the run. Each table group gets one silver table
+Every source's changes are in one change log, each destination named `<prefix>.<database>.<schema>.<table>`, and
+every source's snapshot of a table is in one snapshot table, each row's source in `_source`, each source at its own T
+(S11; before it, a snapshot table a source). Silver becomes one schema for the run. Each table group gets one silver table
 and one history, keyed by `_source` and the table's key. They're built from the group's snapshots, then kept up to
 date from the group's destinations by one MERGE a round, each member read from its own kept position up to its own
 newest event. Terms: [glossary.txt](../glossary.txt) (silver schema, n:1 schema, change source, checksum).
@@ -34,13 +37,14 @@ The diagram shows one table group; the same holds for each group. Dashed: what g
 ```mermaid
 flowchart LR
   log[("change log<br/>destinations p1.t ... pN.t")]
-  snaps[("snapshot tables<br/>snap1.t ... snapN.t")]
+  snaps[("shared snapshot t<br/>_source, each source at its own T")]
   plan["routing plan<br/>group t: members p1.t ... pN.t,<br/>one cell"]
   src["group change source<br/>each member: its destination,<br/>its own range, its _source"]
   silver[("silver t<br/>shared cell's view, or a table<br/>key: _source + t's key")]
   hist[("t__history<br/>key: _source + key, __START_AT")]
   dash["one dashboard,<br/>checks by _source"]
   old[("silver1.t ... silverN.t,<br/>their histories, an n:1 view")]
+  oldsnap[("snap1.t ... snapN.t")]
   plan --> src
   log --> src
   snaps --> src
@@ -48,6 +52,7 @@ flowchart LR
   src -->|"one MERGE a round"| hist
   silver --> dash
   old -.->|"replaced"| silver
+  oldsnap -.->|"replaced (S11)"| snaps
 ```
 
 ## What to implement
@@ -328,6 +333,50 @@ silver took 57 s against 132 s, by query history from its first statement to its
 - a group's rows are the same as each member's own read (offline, and on a run's log);
 - in a run, a group MERGE's planning time stays about the same from 10 sources to 20.
 
+#### S11. One shared snapshot for every source
+
+**Why:** with the log shared and silver a group, the snapshot was the one part still kept a source: a snapshot table a
+source table (G x N tables, 60,000 at the target), and a first build whose read names every member. One snapshot table
+a table group, each row's source in `_source`, makes the snapshot's statements and tables G, not G x N, and the first
+build one read a table. Each source keeps its own T, so one source can be loaded again without the others.
+
+**Effort:** Medium.
+
+**Change:**
+- lfc-change-source `intake.shared_files`: every source's files of a table, `<volume>/<table>/<_source>/`, copied once
+  into one table with `_source` (the folder each file is in) first, then the source's columns typed as `files()` types
+  them, `CLUSTER BY (_source)`.
+- zerobus-debezium-test `snapshot-intake.py --shared <catalog>.<schema>` and vm `--shared-snapshot` (with
+  `--snap files`): the run's snapshot tables in `<schema>_snap`, one a table; `_snapshot.tsv` names each source's
+  snapshot table, which `vm.snapshots` gives silver. Sources whose schemas differ are refused (one table a source
+  then).
+- lfc-log-silver `Table.snapshot_sql`: members whose snapshot table is the same table are read once, `WHERE _source
+  IN (...)` (`_shared_snapshot`); a group's checkpoint, which every member shares, reads the same way.
+- One source loaded again (its schema reloaded, its silver lost), the rest left as they are:
+  1. its files under a path of their own, with the T they were taken at;
+  2. its rows swapped in the shared snapshot table, one atomic replace a table:
+     `INSERT INTO <snapshot table> REPLACE WHERE _source = '<source>' SELECT ...`;
+  3. its rows deleted from the group's table (`_latest_merged_<group>`): its changes up to its new T are in the
+     snapshot now;
+  4. its member's snapshot position moved to its new T, so the next MERGE skips its events at or before it. The other
+     members' positions and rows aren't touched.
+
+**Found in testing** (statschema:TPC-E, 2 sources, SQL Server availability group, one database, silver a group,
+`--snap files`; a run with a snapshot table a source beside it):
+- both runs passed 76 of 76 checks: silver equal to both sources in every round;
+- 33 snapshot tables against 66, loaded in 128 s against 235 s (one statement a table);
+- a reload of source 2 on the kept run: with its rows deleted from the group's table, 31 of its 33 tables differed
+  from the source and source 1's 33 were equal; after its rows were read again and swapped in with `REPLACE WHERE`
+  (33 tables, 91 s, one at a time), all 66 table-source pairs were equal. The swap deleted only source 2's rows. At
+  this size both sources' rows were in one file, so source 1's rows were copied into the new file (`numCopiedRows`).
+- Not run: step 4, a round after the reload (the run had no round after it).
+
+**Done when:**
+- a run with `--shared-snapshot` has G snapshot tables, and its checks equal a run's with a table a source;
+- the first build's snapshot read names each shared table once;
+- a reload of one source, then a round of changes on every source: every table equal to every source, and the other
+  sources' rows in the snapshot table unchanged.
+
 ### Experiments
 
 #### S10. History and merged tables clustered by `_source` and key
@@ -344,6 +393,23 @@ So nothing could be pruned, and the data's size isn't what the MERGE's seconds g
 **Try it when:** a run's history holds many files a table. A group's history keeps every member's rows, so that
 comes with more rows kept a member or with more members. Then compare the files pruned and the seconds with and
 without the clustering.
+
+#### S12. The gateway's snapshot as files, read by Auto Loader
+
+**Why:** S11 reads files a run exported itself. A gateway that writes each source's snapshot as Parquet, under the
+same `<table>/<_source>/` layout with each file's T beside it, would let Auto Loader load the shared snapshot: no
+snapshot pipeline a source (and no 1,000-table limit a pipeline), and a reload picked up as new files in a new
+folder.
+
+**Effort:** Medium, once the gateway's output is known.
+
+**Try it when:** these are answered, from the gateway's docs or its team:
+- whether it writes to a path chosen per source and per reload;
+- whether it records the snapshot's position (T) with the files;
+- how long its snapshot takes at thousands of tables: a few seconds a table, as a `remote_query` read takes, would
+  keep the snapshot's time growing with G x N.
+
+Then compare one N run's snapshot time and first build with S11's export.
 
 ## Background
 
@@ -386,3 +452,4 @@ A round's costs grow with four things:
 | `routing_observed` and `routing_plan` rows | G × N rows | S8: statements by size |
 | A group statement's planning | N (G × N for the shared cell's) | S9 |
 | History rows a MERGE reads | R (every member's) | S10, an experiment |
+| Snapshot tables, and the first build's snapshot read | G × N | S11: G |

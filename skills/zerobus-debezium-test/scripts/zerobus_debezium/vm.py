@@ -1108,7 +1108,9 @@ def sources_yaml(v: Vm) -> str:
     snapshot was taken (snapshot_method, the snapshot registry's name)."""
     s, n = v.s, v.n
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
-                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}", replays_ns: {v.replay}, '
+                   f'snapshot_table: "{s.catalog}.'
+                   f'{n.shared_snapshot_schema() if s.shared_snapshot else n.snapshot_schema(db.i)}", '
+                   f'snapshot_shared: {"true" if s.shared_snapshot else "false"}, replays_ns: {v.replay}, '
                    f'before: {"true" if s.before else "false"}, '
                    f'snapshot_method: {snaps.SNAP_METHOD.get(s.snap, s.snap)}}}\n' for db in v.dbs)
     return (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): destination = <prefix>.<table>\n"
@@ -1169,11 +1171,18 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
     # table read through the connection instead)
     t0, args = time.time(), []
     planned = s.snap in PLANNED_SNAPS and v.conn   # the plan reads each table (--mode table): no db.schema to name
+    if s.shared_snapshot:   # one table a source table for every source
+        sch = n.shared_snapshot_schema()
+        v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of every source, a "
+                 f"table each, by _source (zerobus_debezium.vm run {n.epoch})'")
+        v.snap_schemas.append(sch)
+        args += ["--shared", f"{s.catalog}.{sch}"]
     for db in v.dbs:
         sch = n.snapshot_schema(db.i)
-        v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of source {db.i} "
-                 f"(zerobus_debezium.vm run {n.epoch})'")
-        v.snap_schemas.append(sch)
+        if not s.shared_snapshot:
+            v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of source "
+                     f"{db.i} (zerobus_debezium.vm run {n.epoch})'")
+            v.snap_schemas.append(sch)
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
         if rq and s.snap == "remote_query" and not planned:   # Oracle's database: the PDB (remote_query's service_name)
             args[-1] += f"={PDB if s.engine == 'oracle' else db.database}.{db.schema}"
@@ -1199,7 +1208,9 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
     for x in p.stdout.splitlines():
         h = json.loads(x).get("how")
         hows[h] = hows.get(h, 0) + 1
-    v.claim("snapshot-contract", True, f"{len(rows)} Delta tables in {n.schema}_snap<i> ("
+    where = f"{len({r[4] for r in rows if len(r) > 4})} Delta tables shared in {n.shared_snapshot_schema()}, " \
+        f"{len(rows)} table-source pairs" if s.shared_snapshot else f"{len(rows)} Delta tables in {n.schema}_snap<i>"
+    v.claim("snapshot-contract", True, f"{where} ("
                                        f"{', '.join(f'{k} {h}' for h, k in hows.items())}), "
                                        f"{sum(int(r[3]) for r in rows)} rows, in {int(time.time() - t0)}s: silver "
                                        f"reads tables only")
@@ -1494,9 +1505,10 @@ def t_position(v: Vm, i: int) -> str:
 def snapshots(v: Vm, i: int) -> dict:
     """{table: {snapshot_table, position}}: intake's Delta table of source i's rows as of T (_snapshot.tsv: those with
     rows), at T; a table without one is built from the log alone."""
-    have = {r.split("\t")[0] for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]}
+    rows = [r.split("\t") for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]]
     sch = destination.q(v.s.catalog, v.n.snapshot_schema(i))
-    return {t["name"]: {"snapshot_table": f"{sch}.`{t['name']}`" if t["name"] in have else None,
+    have = {r[0]: r[4] if len(r) > 4 and r[4] else f"{sch}.`{r[0]}`" for r in rows}   # its table, else the source's
+    return {t["name"]: {"snapshot_table": have.get(t["name"]),
                         "position": Position(v.e.seq, t_position(v, i))}
             for t in schema_tables(v)}
 
@@ -1751,6 +1763,9 @@ def settle_silver_by(v: Vm) -> None:
         except ValueError as x:
             why = str(x)[:200]
     import dataclasses
+    if why and v.s.shared_snapshot:   # a source's own silver would read every source's rows
+        v.claim("silver-by", False, f"--shared-snapshot needs silver a group, and it can't be: {why}")
+        raise Stop("silver-by", 1)
     v.s = dataclasses.replace(v.s, silver_by="source" if why else "group")
     v.r.s = v.s
     v.observe("silver-by", f"{v.s.silver_by}" + (f": by source for {why}" if why else ": every table a table group"))
@@ -2739,7 +2754,8 @@ def leftovers(v: Vm) -> None:
     v.producers = got.split()
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
-    v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
+    v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)] + \
+        ([n.shared_snapshot_schema()] if v.s.shared_snapshot else [])   # --cleanup takes the run's own flags
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
     v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
         if v.s.snap == "qbc" else []

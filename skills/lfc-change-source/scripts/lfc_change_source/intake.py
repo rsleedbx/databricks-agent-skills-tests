@@ -9,6 +9,8 @@ text decoding, no folder listing. One function a kind of arrival; each returns {
   files(path, fmt, ...)       any files read_files reads (Parquet, CSV with its options, JSON) copied once into a
                               table, each column typed as the source's (Debezium's text and number encodings decoded,
                               lfc_change_source.debezium): an export in a Volume, a changefeed's initial scan
+  shared_files(path, fmt, ...) every source's files of one table (path/<_source>/...) copied once into one table, with
+                              _source first: a table group's shared snapshot (silver reads each member by _source)
   gateway(staging, ...)       a gateway's snapshot in its staging (columns by id) copied once into a table by name,
                               with its position (the gateway's cursor at the snapshot: changes after it apply)
   remote_query(session, conn, ...) a source table read once through a UC connection's remote_query on the SQL
@@ -142,6 +144,47 @@ def files(session, path: str, fmt: str, target: str, columns: list, options: dic
         return _done(session, target, t0, f"no {fmt} files: empty")
     _copy(session, _reader(path, fmt, options), have, target, columns, binhex, how=f"{fmt} files copied")
     return _done(session, target, t0, f"{fmt} files copied")
+
+
+SHARED_COMMENT = ("lfc_change_source intake: one table's snapshot for every source that has it ({how}), each row's "
+                  "source in _source (the folder its file was in), then the source's column names and types, taken "
+                  "once. A table group's silver starts from it, each member from its own rows and position. Not for "
+                  "queries: the silver table of the same name is the table's current rows.")
+
+
+def shared_files(session, path: str, fmt: str, target: str, columns: list, options: dict | None = None,
+                 binhex: bool = False, sources: list | None = None) -> dict:
+    """Every source's files of one table, path/<_source>/..., copied once into one table `target`: _source (the
+    folder under path each file is in) first, then each column typed as files() types it, clustered by _source; only
+    the folders `sources` names (None: every one; a file in no source's folder has none and is left out). files()'s
+    result and "by": {_source: rows}. No files at all: an empty table."""
+    import re
+    if sources is not None and not sources:
+        raise ValueError(f"{path}: no sources to take")
+    t0, target = time.time(), quoted(target)
+    cols = ", ".join(f"{_q(c['name'])} {c['type']}" for c in columns)
+    about = _lit(SHARED_COMMENT.format(how=f"{fmt} files copied"))
+    try:
+        have = file_columns(session, path, fmt, options)
+    except Exception as e:   # no source had rows at T
+        if "CANNOT_INFER_EMPTY_SCHEMA" not in str(e) and "PATH_NOT_FOUND" not in str(e) and "not exist" not in str(e):
+            raise
+        session.sql(f"CREATE OR REPLACE TABLE {target} (_source STRING, {cols}) CLUSTER BY (_source) "
+                    f"COMMENT {about}").collect()
+        return {**_done(session, target, t0, f"no {fmt} files: empty"), "by": {}}
+    leaf = path.rstrip("/").rsplit("/", 1)[-1]   # the folder after the path's last /<table>/ (a URI's own spelling)
+    src = f"regexp_extract(_metadata.file_path, {_lit('.*/' + re.escape(leaf) + '/([^/]+)/')}, 1)"
+    reader = _reader(path, fmt, options)
+    sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
+    only = f" WHERE {src} IN ({', '.join(_lit(x) for x in sources)})" if sources is not None else f" WHERE {src} <> ''"
+    session.sql(f"CREATE OR REPLACE TABLE {target} CLUSTER BY (_source) COMMENT {about} AS "
+                f"SELECT {src} AS _source, {sel} FROM {reader}{only}").collect()
+    by = {r[0]: int(r[1]) for r in session.sql(f"SELECT _source, count(*) FROM {target} GROUP BY _source").collect()}
+    if not by and session.sql(f"SELECT 1 FROM {reader} WHERE {src} = '' LIMIT 1").collect():   # no source folder
+        raise ValueError(f"{path}: rows in files that aren't in a source's folder (<table>/<_source>/): files "
+                         "directly in the table's folder, or paths that spell the table's folder otherwise")
+    return {"table": target, "rows": sum(by.values()), "seconds": round(time.time() - t0, 1),
+            "how": f"{fmt} files copied, shared", "by": by}
 
 
 def remote_query(session, connection: str, database: str, source_table: str, target: str, columns: list,

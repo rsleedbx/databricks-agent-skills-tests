@@ -144,6 +144,9 @@ def dbz_sources(w, p: dict) -> list:
     have = snapshotted(w, part["volume"])
     out = []
     for s in _read_yaml(w, f"{part['volume']}/_sources.yaml")["sources"]:
+        if s.get("snapshot_shared"):
+            raise ValueError(f"{s['prefix']}: a shared snapshot (every source's rows in one table, by _source): "
+                             "lfc-fanin reads a snapshot table a source")
         sources, extra = {}, {}
         for t, cols in schema.items():
             tem = {c["name"]: ctype(c) for c in cols if ctype(c) in TEMPORAL}

@@ -148,6 +148,9 @@ class Settings:
     # restarted on them) once set up, before round 1; "": as the source has it (defaults 500, 10, 5). Read back
     # either way (capture-job)
     capture_job: str = ""
+    # SNAP=files: every source's snapshot of a table in one table of <schema>_snap, by _source (a table group's shared
+    # snapshot), not one a source in <schema>_snap<i>
+    shared_snapshot: bool = False
 
 
 def changes_wait(s: Settings) -> int:
@@ -280,6 +283,9 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
+    if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or not by_group(s)):
+        return ("SHARED_SNAPSHOT: SNAP=files with silver a group (by_group's settings, not SILVER_BY=source) only so "
+                "far: a source's own silver reads its snapshot table whole")
     if s.capture_job and (s.engine != "sqlserver" or not re.fullmatch(r"\d+,\d+,\d+", s.capture_job)):
         return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):

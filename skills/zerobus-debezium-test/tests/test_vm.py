@@ -674,6 +674,23 @@ class Silver(unittest.TestCase):
             self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
             self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
 
+    def test_a_shared_snapshot_needs_silver_a_group(self):
+        from zerobus_debezium import settings
+        for bad in (("--silver-by", "source"), ("--snap", "remote_query"), ("--silver", "pipeline")):
+            s = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc",
+                      "2", *bad)   # by_group's settings otherwise: each refused for its own
+            self.assertIn("SHARED_SNAPSHOT", settings.check(s), bad)
+        ok = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc", "2")
+        self.assertNotIn("SHARED_SNAPSHOT", settings.check(ok))
+
+    def test_a_shared_snapshot_table_from_the_snapshot_list(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, nsrc=2)
+            with open(os.path.join(w, "_snapshot.tsv"), "w") as f:
+                f.write("".join(f"customers\t{v.destp[i]}\ttable\t5\t`c`.`s_snap`.`customers`\n" for i in (1, 2)))
+            for i in (1, 2):
+                self.assertEqual(vm.snapshots(v, i)["customers"]["snapshot_table"], "`c`.`s_snap`.`customers`")
+
     def test_postgres_sources_are_ordered_by_lsn_with_no_replay_window(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="postgres")
@@ -1244,6 +1261,22 @@ class ObjectStore(unittest.TestCase):
             self.assertEqual(src(bad)[3], (), bad)
         with self.assertRaises(SystemExit):
             si["main"](["--profile", "p", "--warehouse", "w", "--mode", "remote_query", "--connection", "c",
+                        "--source", "p=c.s=/t/x.yaml", "--out", "/dev/null"])
+
+    def test_snapshot_intake_shared_refuses_differing_schemas(self):
+        import runpy
+        from types import SimpleNamespace
+        si = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "scripts", "snapshot-intake.py"))
+        with tempfile.TemporaryDirectory() as w:
+            for i, extra in ((1, ""), (2, "  - {name: x, type: int}\n")):
+                with open(os.path.join(w, f"s{i}.yaml"), "w") as f:
+                    f.write("tables:\n- name: t\n  columns:\n  - {name: id, type: long}\n" + extra)
+            a = SimpleNamespace(source=[f"p{i}=c.s=" + os.path.join(w, f"s{i}.yaml") for i in (1, 2)],
+                                volume="/V", format="csv", shared="c.snap", binhex=False)
+            with self.assertRaises(SystemExit):
+                si["shared"](None, a, {})
+        with self.assertRaises(SystemExit):   # --shared is files' only
+            si["main"](["--profile", "p", "--warehouse", "w", "--mode", "table", "--shared", "c.s",
                         "--source", "p=c.s=/t/x.yaml", "--out", "/dev/null"])
 
     def test_replay_reads_keep_before_images_and_claim_history(self):

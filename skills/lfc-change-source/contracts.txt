@@ -9,6 +9,7 @@ lfc_change_source.comments.describe: a table's type, comment and column comments
 lfc_change_source.comments.ensure: a table made before its comments given them, a statement only for what differs | session, comment [x] -> sql text
 lfc_change_source.cdc_log.ensure_comments: the change log's column comments (and a table's own) given when it lacks them | session, change log [x] -> sql text
 lfc_change_source.snapshot.export: the snapshot export a snapshot method's files are for an engine, none for a query | snapshot method, engine -> snapshot export
+lfc_change_source.intake.shared_files: every source's snapshot files of one table copied once into one snapshot table, each row's source in _source from its folder | session, [snapshot files], columns -> [snapshot table], {_source: rows}
 lfc_change_source.intake.tables: Delta tables already there used as they are, every one's rows counted in a few queries | session, [snapshot table] -> snapshot table
 lfc_change_source.group_log.GroupLog.of: a table group's change source from its members (CdcLog only), one change log, the same keys, every member's columns, each column read alike | {_source: change source} -> group change source
 lfc_change_source.group_log.GroupLog.changes_sql: every member's change events in one scan of the change log, each member after its own position up to its own, with _source | member positions -> sql text

@@ -48,6 +48,7 @@ group change source: a change source over a table group's members: _source and t
 cursor family: a gateway cursor's family, cdc or ct: positions order only against their own family's
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
 snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
+shared snapshot: one snapshot table a table holding every source's rows at T, each row's source in _source, each source at its own T (not: union snapshot, combined snapshot)
 snapshot method: how a table's snapshot is taken: qbc, jdbc, remote_query, volume, object_store or transport
 snapshot bytes: a table's snapshot size in bytes
 silver schema: a quoted catalog.schema holding a source's silver tables, its silver state and its flowthrough state
