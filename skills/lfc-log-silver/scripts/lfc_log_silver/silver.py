@@ -243,7 +243,7 @@ def _q(name: str) -> str:
 CLUSTER_MAX = 4   # Delta liquid clustering takes at most 4 columns
 # The merge, history and shared tables clustered by their key (a shared table by destination, then k) when built:
 # a MERGE then reads only the files holding the keys it touches. Off: a round touching every source touches every
-# file either way, and the build sorts (TPC-E synth, N=200/400: no file skipped, the round 0-9% slower). Set by the
+# file either way, and the build sorts (TPC-E synth: no file skipped, the round no faster). Set by the
 # caller (zerobus_debezium --silver-cluster).
 CLUSTER = False
 # How a MERGE matches a target row's key to a change's: <=> (NULL matches NULL: a key column may hold NULL) or =
@@ -787,7 +787,7 @@ def _group_where(one, dests: list, after, to, floors: dict) -> str:
 def _floor_lookups(dests: list, ahead: dict, lookup, member: str) -> list:
     """The floors ahead of their member's position as map lookups: by member for a member whose every destination has
     the same one (a shared snapshot: one position a source), by destination for the rest. A map a destination is
-    members x tables entries (60k at 1,818 x 33: 351 s to plan, the plan growing faster than its entries); by
+    members x tables entries (its planning time growing faster than its entries); by
     member, members entries."""
     of: dict = {}
     for d, s in dests:

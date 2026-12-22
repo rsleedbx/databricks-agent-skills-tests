@@ -125,7 +125,7 @@ def setup(v) -> None:
         if s.synth_master:
             mark_done(v, s.synth_master, v.snap_root, [(t, v.destp[i + 1]) for t, i in part])
     v.snap_s = v.up_s = int(time.time() - t0)
-    if s.synth_master:   # the master's record: listing its files reads every source's (60k folders: ~20 min)
+    if s.synth_master:   # the master's record: listing its files reads every source's (one folder a table a source)
         have = done | {(t, v.destp[i + 1]) for t, i in jobs}
         seen = "recorded whole in the master's synth_done"
     else:

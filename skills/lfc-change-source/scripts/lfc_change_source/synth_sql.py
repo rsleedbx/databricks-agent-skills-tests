@@ -111,8 +111,8 @@ def row_sql(spec: Spec, table: str, src: str, k: str, ver: str) -> str:
     return ", ".join(f"{value_sql(spec, table, c, src, k, ver)} AS {_q(c['name'])}" for c in spec.tables[table])
 
 
-ROWS_A_FILE = 1_000_000   # a snapshot folder's rows a file: range()'s own split is the warehouse's (32 at SF 0.001:
-#                          ~14 KB files, and listing a run's 400 x 33 folders took 41 s a table)
+ROWS_A_FILE = 1_000_000   # a snapshot folder's rows a file: range()'s own split is the warehouse's (many tiny files
+#                          at a small SF, and listing a run's folders grows with every file in them)
 
 
 def snapshot_sql(spec: Spec, table: str, i: int, path: str, fmt: str = "parquet") -> str:
