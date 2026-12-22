@@ -184,9 +184,13 @@ class TableGroup(unittest.TestCase):
                         and "schema_drift" not in q)
         self.assertEqual(merges, ["`c`.`s`.`_latest_merged_0`", "`c`.`s`.`t__history`"])
         self.assertEqual(sum(q.startswith("SELECT destination, max(") for q in seen), 1)   # one check for all four
-        self.assertFalse([q for q in seen if "_latest_merged_1" in q])   # no DESCRIBE or key check for the idle cell
+        self.assertFalse([q for q in seen if "_latest_merged_1" in q and not q.startswith("UPDATE")])   # no DESCRIBE
+        # or key check for the idle cell
         save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
-        self.assertNotIn("u__history", save)   # an idle one's position stays where it was
+        self.assertNotIn("u__history", save)   # an idle one isn't written: its last write's rows and time stay
+        moved = [q for q in seen if q.startswith("UPDATE `c`.`s`._log_silver")]   # its position moves to `to`
+        self.assertEqual(moved, ["UPDATE `c`.`s`._log_silver SET kind = 'lsn', position = '{\"p1.d.s1\": \"12\", "
+                                 "\"p2.d.s2\": \"10\"}' WHERE target IN ('_latest_merged_1', 'u__history')"])
         self.assertEqual((got["shared"]["done"], got["history"]["done"]), (1, 1))
 
     def test_a_checkpoint_is_the_groups_one_table_each_member_at_its_own(self):   # S6
@@ -277,6 +281,17 @@ class TableGroupShared(unittest.TestCase):
         self.assertEqual(q.count("NOT EXISTS"), 2)   # each member's snapshot rows its own
         self.assertNotIn("data:`_source`", q)
 
+    def test_a_shared_snapshot_is_one_branch_whatever_the_members(self):
+        shared = "`c`.`snap`.`t`"
+        t = replace(group(), method="shared", group="0", snapshot_table={"p1.d.s1": shared, "p2.d.s2": shared})
+        q = silver.shared_view_sql(t, "`c`.`s`", "`c`.`s`.`t`")
+        self.assertEqual(q.count("NOT EXISTS"), 1)   # one anti join for every member, not one a member
+        self.assertIn(f"SELECT `_source`, `id`, `v` FROM {shared} WHERE `_source` IN ('p1.d.s1', 'p2.d.s2')", q)
+        self.assertIn("WHERE x.destination = concat(s.`_source`, '.t') AND ", q)
+        odd = silver._member_match([("a.t", "p1"), ("b.t", "p2")], "_source")   # destinations not <_source>.t
+        self.assertEqual(odd, "x.destination IN ('a.t', 'b.t') AND CASE x.destination WHEN 'a.t' THEN 'p1' "
+                              "WHEN 'b.t' THEN 'p2' END = s.`_source`")
+
     def test_a_round_is_one_merge_and_no_view(self):
         seen = []
         t = replace(group(), method="shared", group="0")
@@ -327,6 +342,24 @@ class SharedGroupRead(unittest.TestCase):
         self.assertIn("greatest(try_element_at(map('p1.d.s1', 9, 'p2.d.s2', NULL), substring_index(destination, '.', 3)),"
                       " try_element_at(map('p2.d.s2.u', 7), destination))", q)
         self.assertNotIn("'p1.d.s1.t', 5", q)
+
+    def test_a_first_round_s_floors_map_by_member_when_its_tables_agree(self):
+        m = "substring_index(destination, '.', 3)"
+        floors = {"p1.d.s1.t": Position("lsn", "5"), "p1.d.s1.u": Position("lsn", "5"),   # one snapshot position
+                  "p2.d.s2.t": Position("lsn", "7"), "p2.d.s2.u": Position("lsn", "8")}   # its tables apart
+        q = silver.shared_changes_sql(self.groups(), {"p1.d.s1": None, "p2.d.s2": None},
+                                      {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "12")}, floors)
+        self.assertIn(f"greatest(NULL, try_element_at(map('p1.d.s1', 5), {m}), "
+                      "try_element_at(map('p2.d.s2.t', 7, 'p2.d.s2.u', 8), destination))", q)
+
+    def test_a_first_round_s_floors_grow_with_members_not_tables_times_members(self):
+        def size(k):
+            ms = tuple(f"p{i}.d.s" for i in range(k))
+            ts = tuple(f"t{j}" for j in range(30))
+            floors = {f"{x}.{t}": Position("lsn", "3") for x in ms for t in ts}
+            to = {x: Position("lsn", "9") for x in ms}
+            return len(silver.shared_changes_sql(self.groups(ms, ts), {x: None for x in ms}, to, floors))
+        self.assertLess(size(40) - size(20), 20 * 120)
 
     def test_sql_grows_with_members_not_tables_times_members(self):
         def size(k):
@@ -1021,6 +1054,120 @@ class TableComments(unittest.TestCase):
         h = history.build_sql(replace(t, history=True), "`c`.`s`.`t__history`", at)
         self.assertTrue(h.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t__history` COMMENT 'lfc_log_silver: the SCD"))
 
+    def test_an_open_version_reads_only_its_key_without_a_replay_window(self):
+        from dataclasses import replace
+
+        from lfc_log_silver import history
+        at = Position("gateway_cursor", "04")
+        t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at, history=True)
+        h = history.merge_sql(t, "`c`.`s`.`t__history`", at, at)
+        self.assertIn("SELECT h.`id`, CAST(NULL AS STRING) AS `v`, 'upsert' AS _op", h)
+        w = replace(t, src=replace(t.src, replays_ns=5))   # a replay window compares rows: every column read
+        self.assertIn("SELECT h.`id`, h.`v`, 'upsert' AS _op", history.merge_sql(w, "`c`.`s`.`t__history`", at, at))
+
+    def test_a_merge_names_its_touched_keys_on_the_target_when_few(self):
+        import types
+
+        from lfc_log_silver import history
+        at = Position("gateway_cursor", "04")
+        t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at, history=True)
+        self.assertEqual(history.key_filter_sql(t, [(3,), (1,), (3,)]),
+                         "h.`id` IN (CAST('1' AS INT), CAST('3' AS INT))")
+        h = history.merge_sql(t, "`c`.`s`.`t__history`", at, at, "h.`id` IN (CAST('1' AS INT))")
+        self.assertIn("WHERE h.__END_AT IS NULL AND h.`id` IN (CAST('1' AS INT))", h)   # the open versions' scan
+        self.assertIn("ON h.`id` <=> s.`id` AND h.`id` IN (CAST('1' AS INT)) AND h.__START_AT = s.p", h)
+        self.assertNotIn(" IN (CAST", history.merge_sql(t, "`c`.`s`.`t__history`", at, at))
+        rows = {"few": [(1,), (2,)], "many": [(i,) for i in range(4)], "null": [(None,)], "none": []}
+        asked = []
+
+        def sql(q):
+            asked.append(q)
+            n = next(k for k in rows if f"/*{k}*/" in q)
+            return types.SimpleNamespace(collect=lambda: rows[n])
+        tables = {}
+        for n in rows:
+            s2 = types.SimpleNamespace(keys=t.src.keys, columns=t.src.columns,
+                                       changes_sql=lambda a, b, n=n: f"SELECT 1 /*{n}*/")
+            tables[n] = types.SimpleNamespace(src=s2)
+        got = history.key_filters(types.SimpleNamespace(sql=sql), tables, {n: at for n in rows}, at, 3, threads=1)
+        self.assertEqual(got, {"few": "h.`id` IN (CAST('1' AS INT), CAST('2' AS INT))"})   # many: past 3; NULL; none
+        self.assertTrue(all(q.endswith("LIMIT 4") for q in asked))
+
+    def test_keys_match_null_safe_unless_set_to_equal(self):
+        from lfc_log_silver import history
+        at = Position("gateway_cursor", "04")
+        t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at, history=True)
+        self.assertIn("t.`id` <=> c.`id`", silver.merge_sql(t.src, "`c`.`s`.`t`", at, at))
+        self.assertIn("h.`id` <=> s.`id`", history.merge_sql(t, "`c`.`s`.`t__history`", at, at))
+        silver.KEY_EQ = "="
+        try:
+            self.assertIn("t.`id` = c.`id`", silver.merge_sql(t.src, "`c`.`s`.`t`", at, at))
+            h = history.merge_sql(t, "`c`.`s`.`t__history`", at, at)
+            self.assertIn("h.`id` = s.`id`", h)
+            self.assertIn("h.`id` = k.`id`", h)   # the touched keys' open versions too
+            self.assertNotIn("`id` <=>", h)
+        finally:
+            silver.KEY_EQ = "<=>"
+
+    def test_key_clustering_is_an_option(self):
+        from lfc_log_silver import history
+        at = Position("gateway_cursor", "04")
+        t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at, history=True)
+        self.assertNotIn("CLUSTER BY", silver.build_sql(t, "`c`.`s`.`t`", at))
+        silver.CLUSTER = True
+        try:
+            self.assertIn("`t` CLUSTER BY (`id`) COMMENT", silver.build_sql(t, "`c`.`s`.`t`", at))
+            self.assertIn("`t__history` CLUSTER BY (`id`) COMMENT", history.build_sql(t, "`c`.`s`.`t__history`", at))
+            self.assertEqual(silver.cluster_by(["a", "b", "c", "d", "e"]), "CLUSTER BY (`a`, `b`, `c`, `d`) ")
+            self.assertEqual(silver.cluster_by([]), "")
+        finally:
+            silver.CLUSTER = False
+
+    def test_a_history_can_be_versions_and_ends_under_a_view(self):   # history.ENDS: a round rewrites only ends
+        from lfc_log_silver import history
+        at, to = Position("lsn", "4"), Position("lsn", "9")
+        t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at, history=True)
+        t = replace(t, src=replace(t.src, seq="lsn"))
+        self.assertIsInstance(history.build_sql(t, "`c`.`s`.`t__history`", at), str)   # off: one table
+        history.ENDS = True
+        try:
+            v, e, view = history.build_sql(t, "`c`.`s`.`t__history`", at)
+            self.assertTrue(v.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t__history_versions` COMMENT "))
+            self.assertIn("AS SELECT p AS __START_AT, `id`, `v` FROM", v)
+            self.assertTrue(e.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t__history_ends` COMMENT "))
+            self.assertIn("AS SELECT `id`, p AS __START_AT, e AS __END_AT FROM", e)
+            self.assertIn("FROM `c`.`s`.`t__history_versions` UNION ALL", e)   # ends from the versions' keys
+            self.assertEqual(view.split(" COMMENT ")[0], "CREATE OR REPLACE VIEW `c`.`s`.`t__history`")
+            self.assertTrue(view.endswith("SELECT v.`id`, v.`v`, v.__START_AT, e.__END_AT FROM "
+                                          "`c`.`s`.`t__history_versions` v JOIN `c`.`s`.`t__history_ends` e ON "
+                                          "v.`id` <=> e.`id` AND v.__START_AT = e.__START_AT"), view)
+            ins, m = history.merge_sql(t, "`c`.`s`.`t__history`", at, to)
+            self.assertTrue(ins.startswith("MERGE INTO `c`.`s`.`t__history_versions` v USING "), ins)
+            self.assertIn("ON v.`id` <=> s.`id` AND v.__START_AT = s.p AND v.__START_AT > 4 WHEN NOT MATCHED THEN "
+                          "INSERT (__START_AT, `id`, `v`) VALUES (s.p, s.`id`, s.`v`)", ins)
+            self.assertNotIn("WHEN MATCHED", ins)   # only appended to
+            self.assertTrue(m.startswith("MERGE INTO `c`.`s`.`t__history_ends` h USING "), m)
+            self.assertIn("FROM `c`.`s`.`t__history_ends` h LEFT SEMI JOIN", m)   # the open versions: from ends
+            self.assertIn("INSERT (`id`, __START_AT, __END_AT) VALUES (s.`id`, s.p, s.e)", m)
+            self.assertNotIn("__history`", m)
+            grp = {"a": Position("lsn", "7"), "b": Position("lsn", "5")}   # a group's: its least member position
+            self.assertEqual(history._floor(t, grp), "5")
+            self.assertIsNone(history._floor(t, {"a": None, "b": Position("lsn", "5")}))
+            w = replace(t, src=replace(t.src, replays_ns=5))   # a replay check reads whole rows: one table
+            self.assertIsInstance(history.merge_sql(w, "`c`.`s`.`t__history`", at, to), str)
+        finally:
+            history.ENDS = False
+
+    def test_a_statement_list_runs_in_order(self):
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            return types.SimpleNamespace(collect=lambda: [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": len(q)})])
+        got = silver._each(types.SimpleNamespace(sql=sql), {"x": ["a", "bb"], "y": "ccc"}, 1)
+        self.assertEqual(seen, ["a", "bb", "ccc"])
+        self.assertEqual({n: r[0] for n, r in got.items()}, {"x": 2, "y": 3})
+
     def test_existing_tables_get_the_comment_of_their_route(self):
         routes = [("a", json.dumps({"silver": "shared", "history": False})),
                   ("b", json.dumps({"silver": "merge_changed", "history": True})), ("c", json.dumps({"silver": "?"}))]
@@ -1212,6 +1359,22 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
                        Position("lsn", "9"), threads=1)
         # its drift first: its chunk failed, then its own MERGE: held back, its position not saved
         self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "'t'" in q])
+
+    def test_a_shared_members_drift_reads_from_its_groups_position(self):   # its own stays at its first build's
+        from lfc_change_source.cdc_log import CdcLog
+        src = CdcLog("pg1", LOG, "t", "pg1.s.t", ["id"], {"id": "INT", "n": "INT"}, seq="lsn", cast="TRY_CAST")
+        kept = {"t": ("lsn", "5"), "_latest_merged_0": ("lsn", "8")}
+        to = Position("lsn", "9")
+        shared = silver.Table(src, "shared", group="0")
+        got = silver.drift_found(None, {"t": shared}, "`c`.`s`", to, kept)["t"]
+        self.assertEqual(got, silver.drift_found(None, {"t": shared}, "`c`.`s`", to, {"t": ("lsn", "8")})["t"])
+        self.assertNotEqual(got, silver.drift_found(None, {"t": shared}, "`c`.`s`", to, {"t": ("lsn", "5")})["t"])
+        merged = silver.Table(src, "merge")   # a merged table: its own position
+        self.assertEqual(silver.drift_found(None, {"t": merged}, "`c`.`s`", to, kept)["t"],
+                         silver.drift_found(None, {"t": merged}, "`c`.`s`", to, {"t": ("lsn", "5")})["t"])
+        new = silver.drift_found(None, {"t": shared}, "`c`.`s`", to, {"t": ("lsn", "5")})["t"]   # no group's yet
+        self.assertEqual(new, silver.drift_found(None, {"t": shared}, "`c`.`s`", to, {"t": ("lsn", "5"),
+                                                 "_latest_merged_0": ("lsn", None)})["t"])
 
     def test_one_tables_drift_failure_holds_back_only_that_table(self):   # review: a chunk's failure, then each alone
         from lfc_change_source.cdc_log import CdcLog

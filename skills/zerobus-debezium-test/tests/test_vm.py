@@ -786,8 +786,11 @@ class Silver(unittest.TestCase):
         from zerobus_debezium import settings
         base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
         heavy = ("--synth-rounds", "5", "--synth-creates", "300", "--synth-recent-updates", "100",
-                 "--silver-optimize-every", "2")
+                 "--silver-optimize-every", "2", "--silver-cluster", "--silver-history-ends")
         self.assertFalse(settings.check(parse(*base, "--synth", *heavy)))
+        self.assertTrue(parse(*base, "--synth", *heavy).silver_history_ends)
+        import lfc_log_silver.history
+        self.assertIs(vm.silver_history, lfc_log_silver.history)   # what main sets ENDS on: the module, not vm.history
         for bad in (heavy[:2], ("--synth", "--synth-rounds", "1"), ("--synth", "--synth-creates", "1000")):
             self.assertIn("SYNTH_ROUNDS", settings.check(parse(*base, *bad)) or "", bad)
         from types import SimpleNamespace

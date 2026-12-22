@@ -140,6 +140,21 @@ class Settings:
     # one history a table group in the run's own schema, every source a member, each from its own position); not
     # given: settled at the first silver round (vm.settle_silver_by: by_group, and every table makes a group)
     silver_by: str = ""
+    # silver's merge, history and shared tables clustered by their key (lfc_log_silver silver.CLUSTER); off: as built
+    silver_cluster: bool = False
+    # silver's MERGEs match keys with = instead of <=> (lfc_log_silver silver.KEY_EQ): key columns never NULL
+    silver_key_equal: bool = False
+    # a history MERGE names up to this many touched keys as literals on the target (lfc_log_silver silver.KEY_FILTER;
+    # 0: off): the warehouse skips the files whose key ranges miss them
+    silver_key_filter: int = 0
+    # each history kept as an append-only versions table and a narrow ends table the round MERGEs, <t>__history a view
+    # joining them (lfc_log_silver history.ENDS): a round rewrites only the ends' files
+    silver_history_ends: bool = False
+    # the change log read once a round into a slice the round's reads take (lfc_log_silver log_slice.MODE): "" off,
+    # "round" the slice made anew from the whole log, "files" kept and MERGEd from the log files written since its
+    # last read, less --silver-log-slice-margin seconds (a file written before a read began can commit after it)
+    silver_log_slice: str = ""
+    silver_log_slice_margin: int = 600
     # SQL Server: a source master on the VM's JuiceFS (/mnt/jfs/masters/vm/<name>): the source set up once (each
     # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
     # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run

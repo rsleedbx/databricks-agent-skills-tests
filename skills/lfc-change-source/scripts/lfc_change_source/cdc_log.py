@@ -52,6 +52,32 @@ def position_of(kind: str, n) -> str:
 RESOLVED = {"hlc": "value:resolved::STRING"}
 EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark
 
+# a round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds
+# every event of its destinations past their floors, up to the round's `to` at least (lfc_log_silver log_slice writes
+# them and clears this after the round). A read takes its log's slice only when the slice holds all it wants (read_from)
+SLICES: dict = {}
+
+
+def _at_or_past(kind: str, a, b) -> bool:
+    """Position value a is at or after b (text kinds compared as text)."""
+    return str(a) >= str(b) if kind in TEXT else int(a) >= int(b)
+
+
+def read_from(fq: str, kind: str, starts: list, to) -> str:
+    """The table a read of log `fq` takes: its round slice (SLICES) when the slice holds every event the read wants,
+    else the log. starts: [(destination, the position the read is after)], every destination it reads; one with no
+    position (from the log's start), a destination the slice lacks or a position before its floor: the log. A read
+    to the latest (to None: a view's, which outlives the round) never takes it."""
+    s = SLICES.get(fq)
+    if not s or s[1] != kind or not starts or to is None:
+        return fq
+    table, _, floors = s
+    for d, p in starts:
+        f = floors.get(d)
+        if p is None or f is None or p.kind != kind or not _at_or_past(kind, p.value, f):
+            return fq
+    return table
+
 # the change log's table and column comments, for both its shapes (land.ensure_log's: a gateway's files landed, a
 # changefeed's; producer.zerobus_log_sql's: Debezium through Zerobus): what a person or Genie reads about a column
 LOG_COMMENT = ("Append-only change log: one row per change event of a source table, for every source table it carries "
@@ -172,7 +198,7 @@ class CdcLog:
         none = "CAST(NULL AS STRUCT<kind: STRING, col: STRING>)"
         found = f"filter(concat(array({', '.join(items) or none}), {new}), x -> x IS NOT NULL)"
         return (f"SELECT destination, d.kind AS kind, d.col AS col, {seq} AS seq, substr(to_json(value:after), 1, 500) "
-                f"AS sample FROM {self.fq} LATERAL VIEW explode({found}) e AS d WHERE {self._where(after, to)} AND "
+                f"AS sample FROM {self._from(after, to)} LATERAL VIEW explode({found}) e AS d WHERE {self._where(after, to)} AND "
                 "value:after IS NOT NULL AND NOT is_variant_null(value:after)")
 
     def column_values(self) -> dict:
@@ -204,6 +230,18 @@ class CdcLog:
     def position_sql(self, p: Position | None) -> str | None:
         """A position as a SQL literal of this source's kind (None: None)."""
         return self._kind(p)
+
+    def starts(self, after) -> list:
+        """[(destination, position)] a read after `after` starts each of its destinations from."""
+        return [(self.destination, None if isinstance(after, dict) else after)]
+
+    def _from(self, after, to) -> str:
+        """The table a read after `after` up to `to` takes: the log, or its round slice when that holds the read's
+        events (read_from); a keyless table's always the log (the slice keeps one copy of an event the log holds twice,
+        which a keyless table's rows would count), and so is any other kind of log's (its own events and positions)."""
+        if type(self) not in SLICED or not self.keys:
+            return self.fq
+        return read_from(self.fq, self.seq, self.starts(after), to)
 
     def _cols(self) -> str:
         return ", ".join(self.column_exprs())
@@ -265,10 +303,10 @@ class CdcLog:
         row, so none is given for it. changes_sql's columns."""
         seq = SEQUENCES[self.seq]
         where = self._where(after, to)
-        return (f"SELECT {self._cols()}, '{UPSERT}' AS {OP}, named_struct('v', {seq}, 'o', 1) AS {SEQ} FROM {self.fq} "
+        return (f"SELECT {self._cols()}, '{UPSERT}' AS {OP}, named_struct('v', {seq}, 'o', 1) AS {SEQ} FROM {self._from(after, to)} "
                 f"WHERE {where} AND operation <> 'delete' AND {self.ROW} IS NOT NULL AND NOT is_variant_null({self.ROW}) "
                 f"UNION ALL SELECT {self._before_cols()}, '{DELETE}' AS {OP}, "
-                f"named_struct('v', {seq}, 'o', 0) AS {SEQ} FROM {self.fq} WHERE {where} AND operation <> 'create' AND "
+                f"named_struct('v', {seq}, 'o', 0) AS {SEQ} FROM {self._from(after, to)} WHERE {where} AND operation <> 'create' AND "
                 "value:before IS NOT NULL AND NOT is_variant_null(value:before)")
 
     def before_sql(self, after: Position | None, to: Position | None) -> str:
@@ -283,7 +321,7 @@ class CdcLog:
                "is_variant_null(value:before) THEN 1 END")
         return (f"SELECT * EXCEPT (_n, _s, _o) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} ORDER BY _s, _o)"
                 f" AS _n FROM (SELECT {cols}, {was} AS _was, {seq} AS _s, CASE operation WHEN 'delete' THEN 0 ELSE 1 "
-                f"END AS _o FROM {self.fq} WHERE {self._where(after, to)})) WHERE _n = 1")
+                f"END AS _o FROM {self._from(after, to)} WHERE {self._where(after, to)})) WHERE _n = 1")
 
     def changes_sql(self, after: Position | None, to: Position | None) -> str:
         """Its events after `after` up to `to` (None: from the start, to the latest); _seq: the source's order, then
@@ -292,7 +330,7 @@ class CdcLog:
         where = [self._where(after, to)]
         return (f"SELECT {self._cols()}, CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
                 f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
-                f"FROM {self.fq} WHERE {' AND '.join(where)}")
+                f"FROM {self._from(after, to)} WHERE {' AND '.join(where)}")
 
     def watermark(self, session, kind: str | None = None) -> Position | None:
         """The latest event's position for this table (the log is append-only: every earlier event is in), or, for a
@@ -315,6 +353,9 @@ class CdcLog:
         rows = session.sql(f"SELECT count(*), count(DISTINCT {what}) FROM {self.fq} "
                            f"WHERE destination = '{self.destination}' AND {EVENT}{cut}").collect()
         return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)
+
+
+SLICED = {CdcLog}   # the kinds of log read through a round slice (GroupLog adds itself)
 
 
 def build(session, schema: str, snapshot: list, steps: list, columns: list[str], keys: list[str]):

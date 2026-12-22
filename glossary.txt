@@ -59,6 +59,8 @@ silver method: how lfc-log-silver keeps a silver table: shared, view, merge, aut
 silver cell: routing's name for how a silver table is kept (shared, view, merge_round, merge_changed, auto_cdc), made a silver method by method_of
 silver spec: an lfc_log_silver silver.Table: a change source with its silver method, snapshot table, position, shared group and versions flag
 silver state: _log_silver's rows: per silver table (or shared group) its kept position, its snapshot table and its last write
+log slice: a round's events of one change log past each destination's floor, in _log_slice_<hash> of the silver schema, read once a round instead of the log by every read it holds (lfc_log_silver log_slice) (not: cache, snapshot)
+floor: the least position any of a round's reads of a destination is after: a log slice holds its events past it
 round summary: what one silver round did: per silver method its tables, those done and the seconds
 shared group: small tables kept in one table, _latest_merged_<group> (destination, k, data VARIANT: each changed key's latest row merged from the change log), with a typed view each over it and its snapshot
 versions table: a keyed silver table's every version (SCD type 2), <table>__history with __START_AT and __END_AT

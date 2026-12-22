@@ -240,6 +240,28 @@ def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
+CLUSTER_MAX = 4   # Delta liquid clustering takes at most 4 columns
+# The merge, history and shared tables clustered by their key (a shared table by destination, then k) when built:
+# a MERGE then reads only the files holding the keys it touches. Off: a round touching every source touches every
+# file either way, and the build sorts (TPC-E synth, N=200/400: no file skipped, the round 0-9% slower). Set by the
+# caller (zerobus_debezium --silver-cluster).
+CLUSTER = False
+# How a MERGE matches a target row's key to a change's: <=> (NULL matches NULL: a key column may hold NULL) or =
+# (key columns never NULL, as a source's primary key: a plain equality the warehouse may skip files by). Set by the
+# caller (zerobus_debezium --silver-key-equal).
+KEY_EQ = "<=>"
+# A history MERGE's touched keys named as literals on the target, up to this many (0: off): history.key_filters
+# reads them first; past it (most files touched either way) or with a NULL key, no filter. Set by the caller
+# (zerobus_debezium --silver-key-filter).
+KEY_FILTER = 0
+
+
+def cluster_by(keys) -> str:
+    """A table's CLUSTER BY clause on its key (its first CLUSTER_MAX columns) when CLUSTER; "" when not, or for a
+    keyless table."""
+    return f"CLUSTER BY ({', '.join(_q(k) for k in list(keys)[:CLUSTER_MAX])}) " if CLUSTER and keys else ""
+
+
 def _lit(text: str) -> str:
     return "'" + str(text).replace("'", "''") + "'"
 
@@ -382,6 +404,17 @@ def _save(session, schema: str, rows: list) -> None:
         session.sql(q)
 
 
+def _advance(session, schema: str, names: list, to) -> None:
+    """The quiet targets' kept positions moved to `to` (idle() read their range and found no event in it), so the
+    next round reads them, and the log slice holds them, from here, not from their last write; their last write's
+    rows, seconds and time stay as they were. One UPDATE for the round."""
+    if not names:
+        return
+    kind, pos = _at(to)
+    session.sql(f"UPDATE {schema}.{STATE} SET kind = {_lit(kind)}, position = {_lit(pos)} WHERE target IN "
+                f"({', '.join(_lit(n) for n in sorted(names))})")
+
+
 def view_sql(t: Table, target: str) -> str:
     cols = ", ".join(_q(c) for c in t.src.columns)
     return f"CREATE OR REPLACE VIEW {target} COMMENT {_lit(TABLE_COMMENTS['view'])} AS SELECT {cols} FROM ({t.current_sql()})"
@@ -391,7 +424,8 @@ def build_sql(t: Table, target: str, to=None) -> str:
     """A merge table built from its current rows up to `to` (the position it is then kept at: a change after it is
     the next round's)."""
     cols = ", ".join(_q(c) for c in t.src.columns)
-    return (f"CREATE OR REPLACE TABLE {target} COMMENT {_lit(TABLE_COMMENTS['merge'])} AS SELECT {cols} FROM "
+    return (f"CREATE OR REPLACE TABLE {target} {cluster_by(t.src.keys)}COMMENT {_lit(TABLE_COMMENTS['merge'])} AS "
+            f"SELECT {cols} FROM "
             f"({t.current_sql(to)})")
 
 
@@ -436,7 +470,7 @@ def merge_sql(src, target: str, after, to) -> str:
     """Each key's last change after `after` up to `to` into the silver table: deletes, then updates and inserts."""
     from lfc_change_source.contract import DELETE, OP, last_change_sql
     cols = list(src.columns)
-    on = " AND ".join(f"t.{_q(k)} <=> c.{_q(k)}" for k in src.keys)
+    on = " AND ".join(f"t.{_q(k)} {KEY_EQ} c.{_q(k)}" for k in src.keys)
     sets = ", ".join(f"t.{_q(c)} = c.{_q(c)}" for c in cols if c not in src.keys)
     names = ", ".join(_q(c) for c in cols)
     vals = ", ".join(f"c.{_q(c)}" for c in cols)
@@ -447,19 +481,26 @@ def merge_sql(src, target: str, after, to) -> str:
 
 
 def _each(session, statements: dict, threads: int, failed: list | None = None) -> dict:
-    """{name: statement} run `threads` at once: {name: (affected rows or None, seconds)}. failed: a statement that
-    raises is left out and its (name, error) added there, the others still run; else the first error raises."""
+    """{name: statement} run `threads` at once: {name: (affected rows or None, seconds)}; a statement may be a list,
+    run in order (its last one's rows). failed: a statement that raises is left out and its (name, error) added there,
+    the others still run; else the first error raises."""
+    def run(sql):
+        r = None
+        for q in [sql] if isinstance(sql, str) else sql:
+            r = session.sql(q).collect()
+        return r
+
     def one(item):
         name, sql = item
         t0 = time.time()
         if failed is not None:
             try:
-                r = session.sql(sql).collect()
+                r = run(sql)
             except Exception as e:   # noqa: BLE001  the caller saves what completed, then raises it
                 failed.append((name, e))
                 return name, None
         else:
-            r = session.sql(sql).collect()
+            r = run(sql)
         n = None
         try:
             n = int(r[0].asDict().get("num_affected_rows")) if r else 0
@@ -579,7 +620,7 @@ def idle(session, targets: dict, to, kept: dict) -> set:
     it has both table groups and single tables): its destinations' newest events, a table group's from each member's
     earliest kept position up to its own `to`, then each target's compared with its own position (_read_from says
     which targets are never idle)."""
-    from lfc_change_source.cdc_log import EVENT, SEQUENCES, TEXT
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES, SLICED, TEXT, read_from
     reads = {n: _read_from(srcs, _after(kept, n, to), to) for n, srcs in targets.items()}
     want = {n: r for n, r in reads.items() if r is not None}
 
@@ -604,7 +645,10 @@ def idle(session, targets: dict, to, kept: dict) -> set:
             else:
                 hi = "'" + str(to.value).replace("'", "") + "'" if kind in TEXT else str(int(to.value))
                 where = f"destination IN ({', '.join(_lit(d) for d, _ in dests)}) AND {seq} <= {hi}"
-            rows = session.sql(f"SELECT destination, max({seq}) FROM {fq} WHERE {where} AND {EVENT} "
+            # the round slice when it holds every read's events (each from its own position: read_from)
+            got = read_from(fq, kind, [(x[1], x[3]) for x in part], to) if all(
+                type(x[4]) in SLICED and x[4].keys for x in part) else fq
+            rows = session.sql(f"SELECT destination, max({seq}) FROM {got} WHERE {where} AND {EVENT} "
                                "GROUP BY destination").collect()
             newest.update({(fq, r[0]): r[1] for r in rows if r[1] is not None})
 
@@ -660,11 +704,12 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
                          f"{bad[:5]}")
     seq = SEQUENCES[one.seq]
     dests = [x for m in members for x in _member_dests(m)]
+    log = _sliced(members, after, to)
     if isinstance(after, dict) or isinstance(to, dict):   # table groups: each member from its own range and floor
         return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
                 f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
                 f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
-                f"FROM {one.fq} WHERE {_group_where(one, dests, after, to, floors or {})} AND {EVENT}")
+                f"FROM {log} WHERE {_group_where(one, dests, after, to, floors or {})} AND {EVENT}")
     lo, hi = one.position_sql(after), one.position_sql(to)
     where = [f"destination IN ({', '.join(_lit(d) for d, _ in dests)})", EVENT] + \
         ([f"{seq} > {lo}"] if lo is not None else []) + ([f"{seq} <= {hi}"] if hi is not None else [])
@@ -677,8 +722,18 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
     return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
             f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
             f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
-            f"FROM {one.fq} WHERE {' AND '.join(where)}")
+            f"FROM {log} WHERE {' AND '.join(where)}")
 
+
+
+def _sliced(srcs: list, after, to) -> str:
+    """The table reads of these sources (one log) after `after` up to `to` take: their log, or its round slice when
+    it holds every event they want (cdc_log.read_from; a source another kind of log, or keyless: the log)."""
+    from lfc_change_source.cdc_log import SLICED, read_from
+    one = srcs[0]
+    if any(type(m) not in SLICED or not m.keys for m in srcs):
+        return one.fq
+    return read_from(one.fq, one.seq, [x for m in srcs for x in m.starts(after)], to)
 
 
 def _group_where(one, dests: list, after, to, floors: dict) -> str:
@@ -717,7 +772,7 @@ def _group_where(one, dests: list, after, to, floors: dict) -> str:
     ahead = {d: lit(floors[d]) for d, s in dests if floors.get(d) is not None
              and (member_at(after, s) is None or later(floors[d], member_at(after, s)))}
     if ahead:   # a member's snapshot past its position (its first rounds): its own floor
-        lo = f"greatest({lo or 'NULL'}, {lookup(ahead, 'destination')})"
+        lo = f"greatest({', '.join([lo or 'NULL'] + _floor_lookups(dests, ahead, lookup, member))})"
     hi = lookup({s: lit(member_at(to, s)) for s in names}, member)
     tables = list(dict.fromkeys(d[len(s) + 1:] for d, s in dests))
     if {(s, d[len(s) + 1:]) for d, s in dests} == {(s, t) for s in names for t in tables}:
@@ -727,6 +782,20 @@ def _group_where(one, dests: list, after, to, floors: dict) -> str:
     else:   # a member lacks a table, or has one only in another group: every destination named
         where = [f"destination IN ({', '.join(_lit(d) for d, _ in dests)})"]
     return " AND ".join(where + [b for b in (bound(lo, ">"), bound(hi, "<=")) if b])
+
+
+def _floor_lookups(dests: list, ahead: dict, lookup, member: str) -> list:
+    """The floors ahead of their member's position as map lookups: by member for a member whose every destination has
+    the same one (a shared snapshot: one position a source), by destination for the rest. A map a destination is
+    members x tables entries (60k at 1,818 x 33: 351 s to plan, the plan growing faster than its entries); by
+    member, members entries."""
+    of: dict = {}
+    for d, s in dests:
+        of.setdefault(s, []).append(d)
+    whole = {s: ahead[ds[0]] for s, ds in of.items()
+             if all(d in ahead for d in ds) and len({ahead[d] for d in ds}) == 1}
+    rest = {d: v for d, v in ahead.items() if dict(dests).get(d) not in whole}
+    return [x for x in (lookup(whole, member) if whole else None, lookup(rest, "destination") if rest else None) if x]
 
 
 def _latest(a, b, later):
@@ -794,15 +863,32 @@ def _group_view_sql(t: Table, schema: str, target: str) -> str:
     live = (f"SELECT {case}, {cols} FROM {g} WHERE destination IN ({', '.join(_lit(d) for d, _ in dests)}) "
             "AND NOT coalesce(deleted, false)")
     snaps = t.snapshot_table if isinstance(t.snapshot_table, dict) else {}
-    parts = [live]
+    by: dict = {}   # {snapshot table: [(destination, _source)]}: a table the members share read in one branch
     for d, sname in dests:
-        if not snaps.get(sname):
-            continue
-        same = " AND ".join(f"{e} <=> s.{_q(c)}" for c, e in t.src.stored_key_values("x.k").items())
-        typed = ", ".join(f"CAST(s.{_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
-        parts.append(f"SELECT {typed} FROM ({t._member_snapshot(sname, snaps[sname])}) s WHERE NOT EXISTS "
-                     f"(SELECT 1 FROM {g} x WHERE x.destination = {_lit(d)} AND {same})")
+        if snaps.get(sname):
+            by.setdefault(snaps[sname], []).append((d, sname))
+    same = " AND ".join(f"{e} <=> s.{_q(c)}" for c, e in t.src.stored_key_values("x.k").items())
+    typed = ", ".join(f"CAST(s.{_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
+    parts = [live]
+    for table, ms in by.items():
+        snap = t._member_snapshot(ms[0][1] if len(ms) == 1 else [s for _, s in ms], table)
+        parts.append(f"SELECT {typed} FROM ({snap}) s WHERE NOT EXISTS "
+                     f"(SELECT 1 FROM {g} x WHERE {_member_match(ms, SOURCE)} AND {same})")
     return f"CREATE OR REPLACE VIEW {target} COMMENT {_lit(TABLE_COMMENTS['shared'])} AS {' UNION ALL '.join(parts)}"
+
+
+def _member_match(ms: list, source: str) -> str:
+    """A group's row x is a snapshot row s's member (SQL), ms its [(destination, _source)] sharing one snapshot table:
+    one member its destination; several, x.destination from s's _source (one anti join for all of them, not one a
+    member: a view's cost and size stay flat in members): <_source><suffix> when every member's destination is, else
+    by a CASE over the destinations."""
+    if len(ms) == 1:
+        return f"x.destination = {_lit(ms[0][0])}"
+    suffix = ms[0][0][len(ms[0][1]):] if ms[0][0].startswith(ms[0][1]) else None
+    if suffix is not None and all(d == s + suffix for d, s in ms):
+        return f"x.destination = concat(s.{_q(source)}, {_lit(suffix)})"
+    case = "CASE x.destination " + " ".join(f"WHEN {_lit(d)} THEN {_lit(s)}" for d, s in ms) + " END"
+    return f"x.destination IN ({', '.join(_lit(d) for d, _ in ms)}) AND {case} = s.{_q(source)}"
 
 
 def _groups(tables: dict) -> dict:
@@ -953,7 +1039,8 @@ def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
     t0 = time.time()
     floors = {d: p for m in members.values() for d, p in _floors(m).items()}
     cur = last_change_sql(shared_changes_sql([m.src for m in members.values()], None, to, floors), ["destination", "k"])
-    session.sql(f"CREATE OR REPLACE TABLE {_target(schema, SHARED.format(group=g))} CLUSTER BY (destination) AS "
+    by = cluster_by(["destination", "k"]) or "CLUSTER BY (destination) "
+    session.sql(f"CREATE OR REPLACE TABLE {_target(schema, SHARED.format(group=g))} {by}AS "
                 f"SELECT destination, k, data, {OP} = '{DELETE}' AS deleted FROM ({cur})").collect()
     from lfc_change_source import comments
     comments.ensure(session, _target(schema, SHARED.format(group=g)), SHARED_COMMENTS, SHARED_COMMENT)   # REPLACE drops them
@@ -1165,7 +1252,10 @@ def drift_found(session, tables: dict, schema: str, to, kept: dict | None = None
     kept = kept if kept is not None else positions(session, schema)
 
     def found(n, t):
-        after = _after(kept, n, to)   # a table group's: member positions
+        # a table group's: member positions. A shared group's member keeps no position of its own past its first
+        # build (its group's MERGE saves the group's): from the group's, else each round would read its log from there
+        g = SHARED.format(group=t.group) if t.method == "shared" and getattr(t, "group", "") else None
+        after = _after(kept, g if g and kept.get(g, (None, None))[1] is not None else n, to)
         dests = _member_dests(t.src) if hasattr(t.src, "members") else [(None, None)]
         who = (_lit(t.src.name) if dests[0][1] is None else
                "CASE destination " + " ".join(f"WHEN {_lit(d)} THEN {_lit(m)}" for d, m in dests) + " END")
@@ -1209,6 +1299,16 @@ DRIFT_CHUNK = 50   # tables one drift MERGE takes
 
 def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False,
         source_columns: dict | None = None) -> dict:
+    """_round(), its log slices (log_slice.MODE) read for it and cleared after it."""
+    from . import log_slice
+    try:
+        return _round(session, tables, schema, to, threads, first, source_columns)
+    finally:
+        log_slice.clear()
+
+
+def _round(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False,
+           source_columns: dict | None = None) -> dict:
     """One round for every table by its method: shared groups built (with their views) on the first round, one MERGE
     a group after it; views created on the first round (and again after a schema change); merged tables built on the
     first round, merged after it (only_changed: only those with events past their position; rebuilt from the log
@@ -1219,6 +1319,10 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
         ensure_state(session, schema)
     st = state(session, schema)       # one read a round: every kept position and snapshot table
     kept = positions(session, schema, st)
+    if not first:   # the log once: each read below takes its slice when that holds the events it wants
+        from . import log_slice
+        with tracing.span("log_slice", mode=log_slice.MODE):
+            log_slice.update(session, tables, schema, kept, to)
     mine = {n: t for n, t in tables.items() if t.method != "auto_cdc"}
     # every table's drift, AUTO CDC's too (its pipeline applies it, this records it): an AUTO CDC table keeps no
     # position here, so its drift is read from the log's start each round (the MERGE leaves what it has as it was)
@@ -1268,6 +1372,7 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
         **{n + history.SUFFIX: [t.src] for n, t in hist.items()}}, to, kept)
     done = (build_shared(session, by["shared"], schema, to, threads) if first else
             apply_shared(session, by["shared"], schema, to, threads, rejoin, quiet)) if by["shared"] else {}
+    ran = {SHARED.format(group=g) for g in done}   # the quiet targets left as they are: positions moved after
     remade = [n for n in moved if n in by["shared"]]   # a member's new columns: its view over the group, again
     if remade:
         _each(session, {n: shared_view_sql(by["shared"][n], schema, _target(schema, n)) for n in remade}, threads)
@@ -1325,6 +1430,9 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
               + [(n, *_at(to), r, s) for (k, n), (r, s) in done.items() if k == "history"])
         if failed:
             raise failed[0][1]
+        # a round with no failure: the quiet targets it left as they were (no event in their range) now kept at `to`
+        ran |= {n for k, n in done if k != "drift"}
+        _advance(session, schema, [q for q in quiet if q not in ran and kept.get(q, (None, None))[1] is not None], to)
     took = round(time.time() - t1, 1)
     out["merge"] = {"tables": len(by["merge"]), "done": sum(k == "merge" for k, _ in done), "seconds": took}
     out["history"] = {"tables": len(hist), "done": sum(k == "history" for k, _ in done), "seconds": took}

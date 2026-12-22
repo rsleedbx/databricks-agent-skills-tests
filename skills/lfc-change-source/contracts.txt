@@ -30,3 +30,6 @@ lfc_change_source.synth_sql.snapshot_table_sql: every synthetic source's rows of
 lfc_change_source.synth_sql.round_sql: a round's change events of every table and synthetic source into the events table | - -> sql text
 lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
+lfc_change_source.cdc_log.read_from: the table a read of a change log takes: its log slice when that holds every event the read wants (each destination at or past its floor, up to the round's position), else the change log | change log, destination, position -> table name
+lfc_change_source.cdc_log.CdcLog.starts: the destination and position a read after a position starts from | position -> destination, position
+lfc_change_source.group_log.GroupLog.starts: each member's destination and the position its read after member positions starts from | member positions -> destination, position

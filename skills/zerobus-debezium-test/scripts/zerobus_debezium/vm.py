@@ -147,6 +147,8 @@ from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver import history as silver_history  # noqa: E402  (vm.history is the history check)
+from lfc_log_silver import log_slice  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
@@ -1324,7 +1326,7 @@ SNAPSHOT_AT_ONCE = 8   # the sources' snapshots at once (each its own pipeline o
 # the replay window: a producer's restart re-sends events within minutes, under new ts_ns
 REPLAY_NS = 10 * 60 * 10**9
 CODE = [os.path.join(SKILLS, "lfc-log-silver", "scripts", "lfc_log_silver", f) for f in
-        ("flowthrough.py", "silver.py", "history.py", "combine.py")] + \
+        ("flowthrough.py", "silver.py", "history.py", "combine.py", "log_slice.py")] + \
        [os.path.join(SKILLS, "lfc-change-source", "scripts", "lfc_change_source", "cdc_log.py")]
 
 
@@ -2334,7 +2336,8 @@ def optimize(v: Vm, n: int) -> None:
     t0 = time.time()
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(lambda t: v.wh.sql(f"OPTIMIZE {v.T}.`{t}`"), names))
-    v.observe(f"optimize-{n}", f"{len(names)} tables OPTIMIZEd in {int(time.time() - t0)}s")
+    v.observe(f"optimize-{n}", f"{len(names)} tables OPTIMIZEd in {int(time.time() - t0)}s"
+                               f"{' (reclustered: --silver-cluster)' if v.s.silver_cluster else ''}")
 
 
 def silver_round3(v: Vm) -> None:
@@ -2942,6 +2945,13 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
     import dataclasses
     s = dataclasses.replace(s, catalog=catalog, prefix=s.prefix or names.prefix_of(me), keep=s.keep and epoch is None)
     wh = Warehouse(s.warehouse, api) if s.warehouse else Warehouse.pick(api)
+    silver.CLUSTER = s.silver_cluster
+    silver.KEY_EQ = "=" if s.silver_key_equal else "<=>"
+    silver.KEY_FILTER = s.silver_key_filter
+    silver_history.ENDS = s.silver_history_ends
+    if s.silver_log_slice not in log_slice.MODES:
+        raise SystemExit(f"--silver-log-slice {s.silver_log_slice!r}: one of {', '.join(m or '(off)' for m in log_slice.MODES)}")
+    log_slice.MODE, log_slice.MARGIN = s.silver_log_slice, s.silver_log_slice_margin
     n = names.of(s.prefix, s.engine, s.model, epoch or int(time.time()))
     work = tempfile.mkdtemp(prefix="dbz-vm-")
     os.chmod(work, 0o700)
