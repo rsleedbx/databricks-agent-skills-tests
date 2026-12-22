@@ -31,6 +31,20 @@ lfc_change_source.synth_sql.round_sql: a round's change events of every table an
 lfc_change_source.synth_sql.key_span: how many keys apart a table's new keys are from one round to the next, for its creates a round | - -> key count
 lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
+lfc_change_source.synth_source.canonical: a statschema model's tables as a source catalog's canonical schema, generation rules left out | model tables -> tables
+lfc_change_source.synth_source.read_shape: each table of a sizing file: its model table, rows, row width, pad and change events a round | sizing file [x] -> {table: sizes}
+lfc_change_source.synth_source.shaped: a sizing file's tables as model tables, each a copy of its model table's columns with its pad | model tables, sizes -> model tables
+lfc_change_source.synth_source.rows_at: each table's rows a synthetic source has at a scale, by the model's rule | model tables, scale -> {table: rows}
+lfc_change_source.synth_source.spec_of: the synth_sql spec of N synthetic sources: their tables, rows, prefixes and change events a round | tables, rows, prefixes, sizes -> spec
+lfc_change_source.synth_source.master_key: the synthetic master's folder for a spec, a hash of every table's generating SQL | spec, model, scale -> folder name
+lfc_change_source.synth_source.SynthSource.snapshot_jobs: every table with rows of every synthetic source, but the folders already written | written folders -> [(table, source)]
+lfc_change_source.synth_source.SynthSource.write_snapshots: each table-source's snapshot files under a root, at once, a batch recorded as written | root, jobs -> snapshot files [x]
+lfc_change_source.synth_source.SynthSource.snapshot_folders: the table-source folders under a root that hold parquet | snapshot files [x] -> {(table, prefix)}
+lfc_change_source.synth_source.SynthSource.round: a round's change events into the events table and from it into the change log | round -> events table [x], change log [x]
+lfc_change_source.synth_source.SynthSource.so_far: every synthetic source's change events by table and operation up to a round | events table [x] -> {source: {table: {operation: events}}}
+lfc_change_source.synth_source.SynthSource.digests: each table-source's checksum of the expected state after a round | events table [x] -> {(table, prefix): checksum}
+lfc_change_source.synth_source.Master.open: the synthetic master's folder for a spec and the table-source folders already written whole, its volume and record made when missing | spec [x] -> folder, written folders
+lfc_change_source.synth_source.Master.mark_done: table-source folders recorded as written whole in the synthetic master | folders -> synthetic master [x]
 lfc_change_source.cdc_log.read_from: the table a read of a change log takes: its log slice when that holds every event the read wants (each destination at or past its floor, up to the round's position), else the change log | change log, destination, position -> table name
 lfc_change_source.cdc_log.CdcLog.starts: the destination and position a read after a position starts from | position -> destination, position
 lfc_change_source.group_log.GroupLog.starts: each member's destination and the position its read after member positions starts from | member positions -> destination, position
