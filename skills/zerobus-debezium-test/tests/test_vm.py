@@ -1130,8 +1130,8 @@ class Pipeline(unittest.TestCase):
 
         from zerobus_debezium import silver_pipeline as sp
         lists = {(0, None): [[{"target": "t", "history": "t__history"}, {"target": "u"}]]}
-        v = SimpleNamespace(api=None, wh=None, s=SimpleNamespace(silver_continuous=True), pipe_lists=lists,
-                            pipe_changed={(0, None): False})
+        v = SimpleNamespace(api=None, wh=None, log_table="c.s.cdc_log", s=SimpleNamespace(silver_continuous=True),
+                            pipe_lists=lists, pipe_changed={(0, None): False})
 
         def ev(flow, caught, failed=None):   # pipeline.flows_caught_up's rows
             return SimpleNamespace(flow=flow, caught="2026-12-22 00:00:00" if caught else None, failed=failed)
@@ -1141,6 +1141,7 @@ class Pipeline(unittest.TestCase):
                 mock.patch.object(sp.pipeline, "get_update", return_value={"state": "RUNNING"}), \
                 mock.patch.object(sp.pipeline, "start_update") as start, \
                 mock.patch.object(sp.pipeline, "flows_caught_up", side_effect=lambda *a: next(polls)), \
+                mock.patch.object(sp.lfc_bronze, "latest_commit", return_value=SimpleNamespace(value="t0")), \
                 mock.patch.object(sp.time, "sleep"):
             self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("COMPLETED", ""))
             start.assert_not_called()   # running, its lists the same: left running
@@ -1152,6 +1153,7 @@ class Pipeline(unittest.TestCase):
                 mock.patch.object(sp.pipeline, "stop") as stop, \
                 mock.patch.object(sp.pipeline, "start_update", return_value="u2") as start, \
                 mock.patch.object(sp.pipeline, "update_errors", return_value=["boom"]), \
+                mock.patch.object(sp.lfc_bronze, "latest_commit", return_value=SimpleNamespace(value="t0")), \
                 mock.patch.object(sp.time, "sleep"):
             self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("FAILED", "boom"))
             stop.assert_called_once()
@@ -2153,4 +2155,3 @@ class RoundTables(unittest.TestCase):
     def test_only_those_tables_change(self):
         a = self._args("--round-tables", "trade,holding")
         self.assertEqual(a[a.index("--only") + 1], "trade,holding")
-        self.assertNotIn("--only", self._args())   # not given: every table

@@ -18,7 +18,7 @@ import json
 import os
 import time
 
-from lfc_change_source import jobs, pipeline
+from lfc_change_source import jobs, lfc_bronze, pipeline
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
@@ -149,8 +149,9 @@ def run_continuous(v, todo: dict, timeout: int) -> tuple:
     again when its lists changed or a table is to be fully refreshed: the source reads its list at an update's
     start), then waited for until every change flow has caught up with the log (caught_up): ("COMPLETED", "") or the
     update's state and its errors, a failed flow's, or TIMEOUT. v.pipe_s: the seconds to catch up."""
-    from datetime import UTC, datetime
-    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"   # the round's events are in
+    # the change log's latest commit: a flow's report after it has read the round's events. Not the clock now: a
+    # running flow may have read them before the round got here, and an idle flow reports no backlog again
+    since = lfc_bronze.latest_commit(v.wh, v.log_table, lfc_bronze.TS).value
     t0, ups = time.time(), {}
     for key, (pid, r) in todo.items():
         u = pipeline.newest_update(v.api, pid)
