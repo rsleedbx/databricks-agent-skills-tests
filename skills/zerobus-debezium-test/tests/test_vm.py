@@ -1130,19 +1130,17 @@ class Pipeline(unittest.TestCase):
 
         from zerobus_debezium import silver_pipeline as sp
         lists = {(0, None): [[{"target": "t", "history": "t__history"}, {"target": "u"}]]}
-        v = SimpleNamespace(api=None, s=SimpleNamespace(silver_continuous=True), pipe_lists=lists,
+        v = SimpleNamespace(api=None, wh=None, s=SimpleNamespace(silver_continuous=True), pipe_lists=lists,
                             pipe_changed={(0, None): False})
 
-        def ev(flow, backlog, status="RUNNING"):
-            return {"event_type": "flow_progress", "timestamp": "2026-12-22T00:00:00.000Z",
-                    "origin": {"flow_name": f"c.s.{flow}"},
-                    "details": {"flow_progress": {"status": status, "metrics": {"backlog_bytes": backlog}}}}
-        polls = iter([[ev("t_changes", 0), ev("t__history_changes", 512)],
-                      [ev("t__history_changes", 0), ev("u_changes", 0), ev("u_snapshot", 9)]])
+        def ev(flow, caught, failed=None):   # pipeline.flows_caught_up's rows
+            return SimpleNamespace(flow=flow, caught="2026-12-22 00:00:00" if caught else None, failed=failed)
+        polls = iter([[ev("t_changes", True), ev("t__history_changes", False)],
+                      [ev("t__history_changes", True), ev("u_changes", True), ev("u_snapshot", False)]])
         with mock.patch.object(sp.pipeline, "newest_update", return_value="u1"), \
                 mock.patch.object(sp.pipeline, "get_update", return_value={"state": "RUNNING"}), \
                 mock.patch.object(sp.pipeline, "start_update") as start, \
-                mock.patch.object(sp.pipeline, "events_since", side_effect=lambda *a: next(polls)), \
+                mock.patch.object(sp.pipeline, "flows_caught_up", side_effect=lambda *a: next(polls)), \
                 mock.patch.object(sp.time, "sleep"):
             self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("COMPLETED", ""))
             start.assert_not_called()   # running, its lists the same: left running

@@ -114,16 +114,18 @@ def update_errors(api, pid: str, update_id: str, limit: int = 20) -> list:
             if (e.get("origin") or {}).get("update_id") == update_id]
 
 
-def events_since(api, pid: str, since: str, page: int = 100):
-    """The pipeline's events at or after `since` (an ISO time, UTC, e.g. 2026-12-22T06:06:17.953Z), newest first,
-    page by page (the API takes its filter on the first page only: the next ones by page token)."""
-    path, token = f"/api/2.0/pipelines/{pid}/events", None
-    while True:
-        r = api.get(path, max_results=page, **({"page_token": token} if token else {"filter": f"timestamp >= '{since}'"}))
-        yield from r.get("events") or []
-        token = r.get("next_page_token")
-        if not token:
-            return
+def flows_caught_up(wh, pid: str, since: str) -> list:
+    """Each flow's first report at or after `since` (an ISO time, UTC, e.g. 2026-12-22T06:06:17.953Z) of no backlog
+    (flow_progress backlog_bytes 0), and its first FAILED one, from the pipeline's event log (event_log(), on the
+    warehouse wh: the REST events API lists no METRICS events, and those carry the backlog): rows of flow (its
+    name's last part, lower case), caught (that time or None), failed (that event's message or None)."""
+    q = f"""SELECT lower(element_at(split(origin.flow_name, '[.]'), -1)) AS flow,
+         min(CASE WHEN details:flow_progress.metrics.backlog_bytes = 0 THEN timestamp END) AS caught,
+         min(CASE WHEN details:flow_progress.status = 'FAILED' THEN coalesce(message, 'FAILED') END) AS failed
+       FROM event_log('{pid.replace("'", "")}')
+       WHERE event_type = 'flow_progress' AND timestamp >= '{since.replace("'", "")}' AND origin.flow_name IS NOT NULL
+       GROUP BY 1"""
+    return wh.sql(q).collect()
 
 
 def newest_update(api, pid: str) -> str:

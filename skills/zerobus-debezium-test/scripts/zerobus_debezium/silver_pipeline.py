@@ -132,20 +132,15 @@ def flows(v, key: tuple) -> set:
 
 
 def caught_up(v, pid: str, want: set, since: str, seen: dict) -> str:
-    """Which change flows in `want` have caught up with the log, into seen ({flow: the event's time}, kept across
-    calls): a flow_progress event of it at or after `since` (the round's start, after its events were in the log)
-    with no backlog (backlog_bytes 0: the Delta source's bytes not yet read, at that report). "" or the first failed
-    flow's name and message."""
-    for e in pipeline.events_since(v.api, pid, since):
-        if e.get("event_type") != "flow_progress":
-            continue
-        name = ((e.get("origin") or {}).get("flow_name") or "").rsplit(".", 1)[-1].lower()
-        d = (e.get("details") or {}).get("flow_progress") or {}
-        if d.get("status") == "FAILED":
-            return f"{name}: FAILED {e.get('message', '')[:200]}"
-        m = d.get("metrics") or {}
-        if name in want and name not in seen and m.get("backlog_bytes") == 0:
-            seen[name] = e.get("timestamp")
+    """Which change flows in `want` have caught up with the log, into seen ({flow: the report's time}, kept across
+    calls): a flow_progress report of it at or after `since` (the round's start, after its events were in the log)
+    with no backlog (backlog_bytes 0: the Delta source's bytes not yet read; pipeline.flows_caught_up). "" or the
+    first failed flow's name and message."""
+    for r in pipeline.flows_caught_up(v.wh, pid, since):
+        if r.failed is not None:
+            return f"{r.flow}: FAILED {str(r.failed)[:200]}"
+        if r.flow in want and r.caught is not None:
+            seen.setdefault(r.flow, str(r.caught))
     return ""
 
 
