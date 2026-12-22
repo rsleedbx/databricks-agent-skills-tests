@@ -65,6 +65,11 @@ class Reads(unittest.TestCase):
         self.assertIn(f"FROM {LOG}", one(keys=()).rows_sql(P(6), P(9)))   # keyless: the log holds its duplicates
         gw = from_gateway("gw", LOG, {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}, "a.dbo.t")
         self.assertNotIn(SL, gw.changes_sql(None, None))
+        g = lambda v: Position("gateway_cursor", v)   # noqa: E731
+        self.assertNotIn(SL, gw.changes_sql(g("00000000000000000006"), g("00000000000000000009")))   # another kind
+        cdc_log.SLICES[LOG] = (SL, "gateway_cursor", {"a.dbo.t": "00000000000000000005"})
+        self.assertIn(f"FROM {SL}", gw.changes_sql(g("00000000000000000006"), g("00000000000000000009")))   # its kind
+        self.assertIn(f"FROM {LOG}", gw.changes_sql(g("00000000000000000004"), g("00000000000000000009")))   # before it
         self.assertEqual(t.watermark.__name__, "watermark")   # the newest event: always the log (not changed here)
 
     def test_a_group_takes_the_slice_only_when_every_member_is_held(self):
@@ -186,6 +191,29 @@ class Writes(unittest.TestCase):
         self.assertEqual(cdc_log.SLICES, {})
         log_slice.MODE = ""
         self.assertEqual(log_slice.update(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", {}, P(9)), {})
+
+    def test_a_log_of_two_position_kinds_is_read_as_it_is(self):
+        gw = from_gateway("gw", LOG, {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}, "g.dbo.t")
+        tables = {"t": silver.Table(one("a", "t"), "merge"), "u": silver.Table(gw, "merge")}
+        kept = {"t": ("lsn", "5"), "u": ("gateway_cursor", "00000000000000000005")}
+        seen = []
+        log_slice.MODE = "round"
+        try:
+            got = log_slice.update(types.SimpleNamespace(sql=lambda q: seen.append(q) or ok(q)), tables, "`c`.`s`",
+                                   kept, P(9))
+        finally:
+            log_slice.MODE = ""
+        self.assertEqual((got, seen, cdc_log.SLICES), ({}, [], {}))   # one slice a log: neither kind takes it
+        one_kind = {"u": silver.Table(gw, "merge")}
+        log_slice.MODE = "round"
+        try:
+            got = log_slice.update(types.SimpleNamespace(sql=ok), one_kind, "`c`.`s`", {"u": kept["u"]},
+                                   Position("gateway_cursor", "00000000000000000009"))
+        finally:
+            log_slice.MODE = ""
+        self.assertEqual(list(got), [LOG])   # a gateway's log alone: sliced
+        self.assertEqual(cdc_log.SLICES[LOG][1], "gateway_cursor")
+        log_slice.clear()
 
     def test_a_kept_slice_reads_its_marker_then_merges(self):
         tables = {"t": silver.Table(one("a", "t"), "merge")}

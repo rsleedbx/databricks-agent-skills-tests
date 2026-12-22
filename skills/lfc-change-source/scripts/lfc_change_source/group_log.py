@@ -275,8 +275,8 @@ SLICED.add(GroupLog)
 @dataclass(repr=False, eq=False)
 class GatewayGroupLog(GroupLog):
     """A table group of a gateway's members (GatewayLog: rows by column id under value:data, the key landed as an
-    array of each key column's value as text, land.gateway_key_sql). Read from the log, not a round slice (as its
-    members are: not in SLICED). Made with GroupLog.of."""
+    array of each key column's value as text, land.gateway_key_sql); a round slice holds its events as it holds its
+    members' (SLICED). Made with GroupLog.of."""
     ROW = "value:data"
 
     def stored_key_values(self, col: str = "k") -> dict:
@@ -284,3 +284,6 @@ class GatewayGroupLog(GroupLog):
         doesn't cast: GatewayLog.stored_key_values)."""
         own = [k for k in self.keys if k != SOURCE]
         return {c: f"try_variant_get(parse_json({col}), '$[{i}]', '{self.columns[c]}')" for i, c in enumerate(own)}
+
+
+SLICED.add(GatewayGroupLog)

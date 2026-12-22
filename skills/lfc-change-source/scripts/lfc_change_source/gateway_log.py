@@ -9,7 +9,7 @@ transport is read one way.
 """
 from __future__ import annotations
 
-from .cdc_log import CdcLog
+from .cdc_log import SLICED, CdcLog
 from .contract import Position, quote
 
 
@@ -23,6 +23,9 @@ class GatewayLog(CdcLog):
         # when it doesn't cast: a shared table holds other tables' keys too, by place as well (another type at i), and
         # a planner may read them before the destination filter drops them (a strict cast fails the read)
         return {c: f"try_variant_get(parse_json({col}), '$[{i}]', '{self.columns[c]}')" for i, c in enumerate(self.keys)}
+
+
+SLICED.add(GatewayLog)   # its events are a landed log's rows: a round slice holds them as it holds Debezium's
 
 
 def from_gateway(name: str, log: str, entry: dict, destination: str) -> "GatewayLog":

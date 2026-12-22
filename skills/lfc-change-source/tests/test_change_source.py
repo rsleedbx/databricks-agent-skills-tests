@@ -246,7 +246,7 @@ class GroupLog(unittest.TestCase):
                                                               ("v", "DECIMAL(8,2)", "C3")]}
         g = G.of({s: from_gateway(s, self.LOG, {**entry, "id": f"T_{s}"}, f"{s}.t") for s in ("db.s1", "db.s2")})
         self.assertIsInstance(g, GatewayGroupLog)
-        self.assertNotIn(type(g), SLICED)   # read from the log, as its members are
+        self.assertIn(type(g), SLICED)   # a round slice holds it, as it holds its members
         self.assertEqual(g.row_sql(), "value:data")
         self.assertEqual(g.keys, ["_source", "id", "sym"])
         self.assertEqual(g.stored_key_values(), {"id": "try_variant_get(parse_json(k), '$[0]', 'BIGINT')",
