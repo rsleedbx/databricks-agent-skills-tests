@@ -51,11 +51,14 @@ def _part(target: str, suffix: str) -> str:
 
 
 def _floor(t, after) -> str | None:
-    """A literal every change after `after` is past (the least member position), None when a member has none."""
+    """A literal every change after `after` is past (the least member position), None when a member has none (or
+    a group's member is missing from `after`)."""
     from lfc_change_source.cdc_log import TEXT
     ps = list(after.values()) if isinstance(after, dict) else [after]
     if not ps or any(p is None for p in ps):
         return None
+    if isinstance(after, dict) and any(m not in after for m in getattr(t.src, "members", {})):
+        return None   # a member with no position (new to the group) reads from the log's start
     least = min(ps, key=(lambda p: p.value) if t.src.seq in TEXT else (lambda p: int(p.value)))
     return t.src.position_sql(least)
 
@@ -214,11 +217,19 @@ def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
              f"VALUES (s.p, {', '.join('s.' + _q(c) for c in t.src.columns)})"), merge]
 
 
+def _round_trips(ty: str) -> bool:
+    """A key type whose value, as text, casts back to itself (integers, STRING, DECIMAL); a timestamp's, a float's, a
+    date's or a binary's may not, and its key then gets no literal filter."""
+    t = ty.upper()
+    return t in ("TINYINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "LONG", "STRING") or t.startswith("DECIMAL")
+
+
 def key_filter_sql(t, keys: list) -> str:
     """The condition a history's key columns meet for every touched key: each key column IN its touched values,
-    typed as the source's (a superset of the touched tuples); "" for none."""
+    typed as the source's (a superset of the touched tuples); "" for none, or a key type that doesn't round-trip
+    as text (_round_trips)."""
     from .silver import _lit
-    if not keys:
+    if not keys or not all(_round_trips(t.src.columns[c]) for c in t.src.keys):
         return ""
     parts = []
     for i, c in enumerate(t.src.keys):

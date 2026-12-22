@@ -1092,6 +1092,8 @@ class TableComments(unittest.TestCase):
         t = silver.Table(src(), "merge", snapshot_table=SNAP, position=at, history=True)
         self.assertEqual(history.key_filter_sql(t, [(3,), (1,), (3,)]),
                          "h.`id` IN (CAST('1' AS INT), CAST('3' AS INT))")
+        ts = replace(t, src=replace(t.src, columns={**t.src.columns, "id": "TIMESTAMP"}))   # text may not cast back
+        self.assertEqual(history.key_filter_sql(ts, [("2026-12-22 10:00:00",)]), "")
         h = history.merge_sql(t, "`c`.`s`.`t__history`", at, at, "h.`id` IN (CAST('1' AS INT))")
         self.assertIn("WHERE h.__END_AT IS NULL AND h.`id` IN (CAST('1' AS INT))", h)   # the open versions' scan
         self.assertIn("ON h.`id` <=> s.`id` AND h.`id` IN (CAST('1' AS INT)) AND h.__START_AT = s.p", h)
@@ -1172,6 +1174,9 @@ class TableComments(unittest.TestCase):
             grp = {"a": Position("lsn", "7"), "b": Position("lsn", "5")}   # a group's: its least member position
             self.assertEqual(history._floor(t, grp), "5")
             self.assertIsNone(history._floor(t, {"a": None, "b": Position("lsn", "5")}))
+            g = group()   # a member missing from the positions (new to the group) reads from the start: no floor
+            self.assertIsNone(history._floor(g, {"p1.d.s1": Position("lsn", "5")}))
+            self.assertIsNotNone(history._floor(g, {"p1.d.s1": Position("lsn", "5"), "p2.d.s2": Position("lsn", "4")}))
             w = replace(t, src=replace(t.src, replays_ns=5))   # a replay check reads whole rows: one table
             self.assertIsInstance(history.merge_sql(w, "`c`.`s`.`t__history`", at, to), str)
         finally:

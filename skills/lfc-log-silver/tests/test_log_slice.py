@@ -152,8 +152,10 @@ class Writes(unittest.TestCase):
         # its floor gone back (b), its destinations changed (c), new (d): the whole log
         self.assertIn("map('b', 5, 'c', 5, 'd', 5), substring_index(destination", whole)
         self.assertNotIn("file_modification_time", whole)
-        self.assertIn("PARTITION BY destination, operation, value:source:lsn::BIGINT, key::STRING, idempotency_key", q)
-        self.assertIn("s.idempotency_key <=> n.idempotency_key", q)
+        self.assertIn("PARTITION BY destination, operation, value:source:lsn::BIGINT, key::STRING, idempotency_key, "
+                      "md5(to_json(value))", q)   # two events alike in all but their value are two
+        self.assertIn("s.idempotency_key <=> n.idempotency_key AND (n.operation = 'lfc_slice' OR "
+                      "md5(to_json(s.value)) = md5(to_json(n.value)))", q)   # the marker matched by its place
         self.assertIn("WHEN NOT MATCHED BY SOURCE AND NOT coalesce(s.value:source:lsn::BIGINT > "
                       "try_element_at(map('a', 5, 'b', 5, 'c', 5, 'd', 5), substring_index(s.destination, '.', 1)), false) "
                       "THEN DELETE", q)

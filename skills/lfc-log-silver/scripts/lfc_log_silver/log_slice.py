@@ -13,8 +13,11 @@ MODE (zerobus_debezium --silver-log-slice):
              MARGIN seconds: a file written before a read began can commit after it), drops those at or below their
              floor and keeps a marker row (destination '', operation 'lfc_slice': the read's time and floors). A file
              read again (the margin, a compaction's rewrite) adds nothing: an event is matched by its destination,
-             operation, position, key and idempotency key. A destination new to the slice, or whose floor went back,
-             is read from the whole log.
+             operation, position, key, idempotency key and whole value. A destination new to the slice, or whose floor
+             went back, is read from the whole log. The trade-off: a file that commits more than MARGIN after it was
+             written is never read (the files are chosen by their write time, which the warehouse skips files by);
+             a log with row tracking could choose them by commit version (_metadata.row_commit_version) exactly, if
+             the warehouse skips files by it.
 
 A floor is looked up by member (<member>.<schema>.<table>: the floor most of its destinations have, one map entry a member,
 as silver's group reads do) and, for a destination behind it (a table no change moves), by destination (keyed).
@@ -211,8 +214,10 @@ def files_sql(fq: str, kind: str, target: str, f: dict, old: tuple, columns: dic
     if fresh:
         parts.append(f"SELECT * FROM {fq} WHERE {EVENT} AND {seq} > {bound(kind, f, fresh)}")
     idem = ", idempotency_key" if "idempotency_key" in columns else ""
+    # an event's identity: its destination, operation, position, key (idempotency key) and its whole value, so two
+    # events alike in all the rest are two; one written twice (a file read again) is one
     events = (f"SELECT * FROM ({' UNION ALL '.join(parts)}) QUALIFY ROW_NUMBER() OVER (PARTITION BY destination, "
-              f"operation, {seq}, key::STRING{idem} ORDER BY destination) = 1")
+              f"operation, {seq}, key::STRING{idem}, md5(to_json(value)) ORDER BY destination) = 1")
     floors = json.dumps({"m": {m: [str(v), f["sig"][m]] for m, v in f["m"].items()},
                          "d": {d: str(v) for d, v in f["d"].items()}}, separators=(",", ":"))
     mark = {"destination": "''", "operation": _lit(MARK),
@@ -220,7 +225,8 @@ def files_sql(fq: str, kind: str, target: str, f: dict, old: tuple, columns: dic
                      f"{_lit(floors)}, '}}'))"}
     row = ", ".join(f"{mark.get(c) or f'CAST(NULL AS {ty})'} AS `{c}`" for c, ty in columns.items())
     on = (f"s.destination = n.destination AND s.operation = n.operation AND {_seq(kind, 's.')} <=> {_seq(kind, 'n.')} "
-          "AND s.key::STRING <=> n.key::STRING" + (" AND s.idempotency_key <=> n.idempotency_key" if idem else ""))
+          "AND s.key::STRING <=> n.key::STRING" + (" AND s.idempotency_key <=> n.idempotency_key" if idem else "") +
+          f" AND (n.operation = {_lit(MARK)} OR md5(to_json(s.value)) = md5(to_json(n.value)))")   # the marker: by place
     keep = f"coalesce({_seq(kind, 's.')} > {bound(kind, f, None, 's.')}, false)"
     return (f"MERGE INTO {target} s USING ({events} UNION ALL SELECT {row}) n ON {on} "
             f"WHEN MATCHED AND s.operation = {_lit(MARK)} THEN UPDATE SET s.value = n.value "
