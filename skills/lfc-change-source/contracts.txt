@@ -32,6 +32,7 @@ lfc_change_source.synth_sql.key_span: how many keys apart a table's new keys are
 lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
 lfc_change_source.synth_sql.gateway_entry: a synthetic source's table as a gateway's schema file gives it: its table id, columns by column id, keys | spec, table, source -> schema entry
 lfc_change_source.synth_sql.gateway_schema: a synthetic source's table's schema file as a gateway writes it into its staging, and its path there | spec, table, source -> path, file text
+lfc_change_source.synth_sql.gateway_cursor: a gateway's cursor text of a position, 20 digits, ordered as text | - -> cursor
 lfc_change_source.synth_sql.gateway_sql: a round's events of a table, the synthetic sources one gateway carries, written as that gateway's change file in its staging | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
 lfc_change_source.synth_source.canonical: a statschema model's tables as a source catalog's canonical schema, generation rules left out | model tables -> tables

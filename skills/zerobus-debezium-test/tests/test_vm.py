@@ -851,6 +851,54 @@ class Silver(unittest.TestCase):
             self.assertFalse([x for x in asked if "binaryFile" in x])   # no listing of the master's files
             self.assertIn("1 of 2 table-source folders from source master", observed[-1])
 
+    def test_synthetic_sources_through_gateways_staging(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from lfc_change_source.gateway_log import GatewayLog
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2",
+                "--nsrc", "3")
+        gw = ("--synth", "--synth-producer", "gateway", "--synth-gateways", "2")
+        self.assertFalse(settings.check(parse(*base, *gw)))
+        for bad in (gw[1:], (*gw[:-1], "4"), (*gw, "--log-partition", "table"), ("--synth", "--synth-gateways", "2"),
+                    ("--synth", "--synth-producer", "kafka")):
+            self.assertIn("SYNTH_PRODUCER", settings.check(parse(*base, *bad)) or "", bad)
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, nsrc=3, engine="sqlserver", args=("--one-database", "--snap", "files", *gw, "--nsrc", "3"))
+            seen, put = [], []
+
+            def sql(q, **kw):
+                seen.append(q)
+                return SimpleNamespace(collect=lambda: [])
+            v.wh = SimpleNamespace(sql=sql)
+            v.model_tables = [{"name": "customers", "row_count": 5, "columns": [
+                {"name": "id", "type": "long", "primary_key": True}, {"name": "tier", "type": "string"}]}]
+            v.write = lambda name, text: open(os.path.join(w, name), "w").write(text)   # schema.yaml: sources() reads it
+            v.link, v.me, v.api, v.vol = (lambda *a: None), "me", mock.Mock(host="h"), "/V"
+            v.claim = v.observe = lambda *a: None
+            v.upload = lambda p, b: put.append(p)
+            v.q = lambda q: []
+            with mock.patch.object(synth_source, "uc"):
+                synth_source.setup(v)
+            self.assertEqual(v.destp, {i: f"{v.n.model}.{v.n.database(i)}" for i in (1, 2, 3)})   # <database>.<schema>
+            self.assertEqual(v.e.seq, "gateway_cursor")
+            self.assertFalse([q for q in seen if "target_table" in q])   # no Zerobus log: the landed log's
+            self.assertTrue([q for q in seen if q.startswith(f"CREATE TABLE IF NOT EXISTS {v.log_table}") and "gateway" in q])
+            roots = [r for r, _ in synth_source.gateways(v).values()]
+            self.assertEqual([s for _, s in synth_source.gateways(v).values()], [[0, 2], [1]])   # source i on (i-1) % 2
+            self.assertEqual(sorted({p.split("/metadata/")[0] for p in put}), sorted(roots))   # each in its own staging
+            self.assertEqual(len(put), 3)   # a schema file a source's table
+            seen.clear()
+            vm.round_(v, 1)
+            dirs = sorted(q.split("'")[1] for q in seen if q.startswith("INSERT OVERWRITE DIRECTORY"))
+            self.assertEqual(dirs, sorted(f"{r}/cdc/r000001-customers" for r in roots))
+            self.assertEqual(len([q for q in seen if q.startswith(f"COPY INTO {v.log_table}")]), 2)   # a gateway each
+            src = vm.sources(v, 3)["customers"]
+            self.assertIsInstance(src, GatewayLog)
+            self.assertEqual(src.destination, f"{v.destp[3]}.customers")
+            self.assertEqual(vm.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
+
     def test_the_runs_sources_say_each_step_that_differs_by_them(self):
         from types import SimpleNamespace
         from unittest import mock

@@ -298,6 +298,11 @@ def gateway_schema(spec: Spec, table: str, i: int) -> tuple:
     return f"metadata/table_schemas/{e['id']}/target_schema.0.json", json.dumps(doc, indent=2)
 
 
+def gateway_cursor(n: int) -> str:
+    """A gateway's cursor of position n: 20 digits, so text orders it (gateway_sql's, synth.gateway's)."""
+    return f"{int(n):020d}"
+
+
 def _gateway_value(c: dict, v: str) -> str:
     """A typed value as a gateway's change line holds it (synth.gateway): a decimal, date or timestamp as text, a
     binary as base64, the rest as they are."""

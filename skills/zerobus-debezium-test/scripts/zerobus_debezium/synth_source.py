@@ -13,13 +13,16 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 
 import yaml
-from lfc_change_source import synth_sql
+from lfc_change_source import land, synth_sql
+from lfc_change_source.cdc_log import SEQUENCES
 from lfc_change_source.producer import zerobus_log_sql
 from lfc_change_source.synth_source import (
     AT_ONCE,
     SHAPE,
+    GatewayStaging,
     Master,
     SynthSource,
     ZerobusLog,
@@ -43,6 +46,28 @@ def driver(v) -> SynthSource:
     return SynthSource(v.synth, f"{v.T}.{EVENTS}", run=lambda q: v.wh.sql(q), rows=lambda q: v.q(q))
 
 
+def gateway(v) -> bool:
+    """--synth-producer gateway: the sources' events through gateways' staging."""
+    return v.s.synth_producer == "gateway"
+
+
+def gateways(v) -> dict:
+    """{gateway: (its staging's root, [source indexes])}: gateway g's own volume gw_staging_<g> in the run's schema, its
+    folder <gateway id> (as a gateway pipeline's staging volume holds <its id>/), source i on (i - 1) % SYNTH_GATEWAYS."""
+    s, n = v.s, v.n
+    out = {}
+    for g in range(1, s.synth_gateways + 1):
+        gid = f"{n.prefix}-gw{g}-{n.epoch}"
+        out[gid] = (f"/Volumes/{s.catalog}/{n.schema}/gw_staging_{g}/{gid}",
+                    [i for i in range(s.nsrc) if i % s.synth_gateways == g - 1])
+    return out
+
+
+def producer(v):
+    """What a round writes: the change log (ZerobusLog) or each gateway's change files (GatewayStaging)."""
+    return GatewayStaging(gateways(v), put=v.upload) if gateway(v) else ZerobusLog(v.log_table)
+
+
 def setup(v) -> None:
     """The sources, as vm's later steps read them: v.dbs at T (every source the same T), the tables, schema.yaml
     and each source's schema-<i>.yaml and counts-<i>.tsv; the schema and change log; the volume and every source's
@@ -56,6 +81,10 @@ def setup(v) -> None:
     if s.synth_rows:   # a real fill's counts (the model's rule doesn't know its parents' caps)
         with open(os.path.expanduser(s.synth_rows)) as f:
             rows.update({t: int(k) for t, k in (x.split("\t") for x in f.read().splitlines() if x.strip())})
+    if gateway(v):   # a gateway names a table <database>.<schema>.<table>; its cursor orders its events (as text)
+        v.destp = {i: ".".join(source.db_names(s, n, i)) for i in range(1, s.nsrc + 1)}
+        v.e, v.seqx, v.replay = replace(v.e, seq="gateway_cursor"), SEQUENCES["gateway_cursor"], 0
+        v.LOGQ = f"(SELECT *, {v.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {v.log_table})"
     v.synth = spec_of(tables, rows, [v.destp[i] for i in range(1, s.nsrc + 1)], shape, seed=s.synth_seed,
                       creates=s.synth_creates, snapshot_updates=s.synth_snapshot_updates,
                       recent_updates=s.synth_recent_updates)
@@ -73,8 +102,17 @@ def setup(v) -> None:
                                 f"{f' (rows from {s.synth_rows})' if s.synth_rows else ''}")
     uc.create_schema(v.api, s.catalog, n.schema)
     v.link(f"schema {s.catalog}.{n.schema}", f"{v.api.host}/explore/data/{s.catalog}/{n.schema}")
-    for q in zerobus_log_sql(v.log_table, v.me, s.log_partition == "table")[:1]:   # the change log's table (no producer to grant to)
-        v.wh.sql(q)
+    if gateway(v):   # the log the gateways' change files land in, and each gateway's staging with its schema files
+        land.ensure_log(v.wh, v.log_table)
+        for g, (root, srcs) in gateways(v).items():
+            v.wh.sql(f"CREATE VOLUME IF NOT EXISTS {v.T}.{root.split('/')[4]} COMMENT 'Synthetic gateway {g}''s "
+                     f"staging: schema files and change files of sources {', '.join(str(i + 1) for i in srcs)}'")
+        k = producer(v).setup(driver(v))
+        v.observe("gateway-staging", f"{s.synth_gateways} gateway(s), {k} schema files in their staging: "
+                                     + ", ".join(r for r, _ in gateways(v).values())[:300])
+    else:
+        for q in zerobus_log_sql(v.log_table, v.me, s.log_partition == "table")[:1]:   # the change log's table (no producer to grant to)
+            v.wh.sql(q)
     v.wh.sql(f"CREATE VOLUME IF NOT EXISTS {v.T}.{n.volume} COMMENT 'Snapshot as of T, one folder per source table, "
              "then one per source (synthetic)'")
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}", f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
@@ -108,13 +146,22 @@ def setup(v) -> None:
 
 
 def round_(v, n: int, part: str = "before") -> None:
-    """Round n's change events, every table and source, into the events table and from it the change log; then the
-    manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
+    """Round n's change events, every table and source, into the events table and from it the change log (--synth-
+    producer gateway: each gateway's change files, landed into it); then the manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
     src = driver(v)
-    src.round(n, ZerobusLog(v.log_table))
+    src.round(n, producer(v))
+    if gateway(v):   # each gateway's new change files into the log, as its reader lands them
+        for g, (root, _) in gateways(v).items():
+            land.gateway_keyed(v.wh, root, v.log_table, g)
     have = src.so_far(n)
     for i in range(1, v.s.nsrc + 1):
         v.write(f"m{n}{part}-{i}.json", json.dumps({"expect": have.get(i - 1, {}), "probe": "TRUE"}))
+
+
+def gateway_entry(v, i: int, table: str) -> dict | None:
+    """Source i's (1-based) table as its gateway's schema file gives it (synth_sql.gateway_entry), or None: no
+    gateway."""
+    return synth_sql.gateway_entry(v.synth, table, i - 1) if gateway(v) else None
 
 
 def digests(v, spec_of: dict, tables: list, upto: int, checksum) -> dict:

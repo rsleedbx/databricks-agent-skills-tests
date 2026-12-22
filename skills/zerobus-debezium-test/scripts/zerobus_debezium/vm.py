@@ -146,6 +146,8 @@ from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # no
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
+from lfc_change_source import gateway_log  # noqa: E402
+from lfc_change_source.synth_sql import gateway_cursor  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402  (vm.history is the history check)
 from lfc_log_silver import log_slice  # noqa: E402
@@ -1467,6 +1469,11 @@ def sources(v: Vm, i: int) -> dict:
     replay has its event's LSN)."""
     out = {}
     for t in schema_tables(v):
+        entry = sources_of(v).gateway_entry(v, i, t["name"])
+        if entry:   # a gateway's events: its columns by id, its cursor
+            out[t["name"]] = gateway_log.from_gateway(v.destp[i], v.moved.get(t["name"], v.log_table), entry,
+                                                      f"{v.destp[i]}.{t['name']}")
+            continue
         cols = {c["name"]: db_type(c) for c in t["columns"]}
         ins = t["name"] in getattr(v, "appended", ())   # --plan's append: its inserts kept (no key, no before images: appended)
         out[t["name"]] = CdcLog(
@@ -1536,6 +1543,8 @@ def t_position(v: Vm, i: int) -> str:
     the slot, so each replays over the snapshot, each key's last winning)."""
     if v.s.engine == "yugabytedb" and v.e.seq == "lsn":
         return position_of("lsn", 0)
+    if v.e.seq == "gateway_cursor":   # a gateway's: its cursor's text at T (synth_sql.gateway_cursor)
+        return gateway_cursor(v.dbs[i - 1].t_ns)
     return position_of(v.e.seq, v.dbs[i - 1].t_ns)
 
 
@@ -2936,6 +2945,9 @@ class VmSources:
     def later_rounds(self, v: Vm) -> list:
         return []
 
+    def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
+        return None
+
 
 class SynthSources:
     """--synth: synthetic sources (synth_source), nothing on the VM: every method VmSources has, its own (not
@@ -2958,6 +2970,10 @@ class SynthSources:
     def later_rounds(self, v: Vm) -> list:
         """--synth-rounds: rounds 3.. as round 2."""
         return [(f"round-{k}", lambda v, k=k: synth_round(v, k)) for k in range(3, v.s.synth_rounds + 1)]
+
+    def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
+        """--synth-producer gateway: source i's table as its gateway's schema file gives it, else None."""
+        return synth_source.gateway_entry(v, i, table)
 
 
 VM_SOURCES, SYNTH_SOURCES = VmSources(), SynthSources()
