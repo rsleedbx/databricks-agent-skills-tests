@@ -114,6 +114,26 @@ def update_errors(api, pid: str, update_id: str, limit: int = 20) -> list:
             if (e.get("origin") or {}).get("update_id") == update_id]
 
 
+def flows_caught_up(wh, pid: str, since: str) -> list:
+    """Each flow's first report at or after `since` (an ISO time, UTC, e.g. 2026-12-22T06:06:17.953Z) of no backlog
+    (flow_progress backlog_bytes 0), and its first FAILED one, from the pipeline's event log (event_log(), on the
+    warehouse wh: the REST events API lists no METRICS events, and those carry the backlog): rows of flow (its
+    name's last part, lower case), caught (that time or None), failed (that event's message or None); none while
+    the pipeline has no event log yet (just created: EVENT_LOG_UNAVAILABLE)."""
+    q = f"""SELECT lower(element_at(split(origin.flow_name, '[.]'), -1)) AS flow,
+         min(CASE WHEN details:flow_progress.metrics.backlog_bytes = 0 THEN timestamp END) AS caught,
+         min(CASE WHEN details:flow_progress.status = 'FAILED' THEN coalesce(message, 'FAILED') END) AS failed
+       FROM event_log('{pid.replace("'", "")}')
+       WHERE event_type = 'flow_progress' AND timestamp >= '{since.replace("'", "")}' AND origin.flow_name IS NOT NULL
+       GROUP BY 1"""
+    try:
+        return wh.sql(q).collect()
+    except Exception as x:  # noqa: BLE001 -- only a log not there yet is "no reports"; the rest raise
+        if "EVENT_LOG_UNAVAILABLE" in str(x):
+            return []
+        raise
+
+
 def newest_update(api, pid: str) -> str:
     """The id of the pipeline's latest update ("" when it has none)."""
     ups = list_updates(api, pid, 1)

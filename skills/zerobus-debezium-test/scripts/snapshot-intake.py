@@ -50,7 +50,8 @@ def source_of(spec: str, rq: bool = True) -> tuple:
 
 def shared(wh, a, opts: dict) -> list:
     """--shared: one table a source table in a.shared for every --source (intake.shared_files over
-    <volume>/<table>/, _source each file's folder, the prefix); _snapshot.tsv's lines, one a source a table."""
+    <volume>/<table>/, _source each file's folder, the prefix); _snapshot.tsv's lines, one a source a table. --replace:
+    the one --source's rows in those tables replaced by its files there (intake.replace_source), the others' kept."""
     import yaml
     specs = [source_of(x, False) for x in a.source]
     tables = []
@@ -61,6 +62,13 @@ def shared(wh, a, opts: dict) -> list:
         raise SystemExit("--shared: the sources' schemas differ (tables or columns); one snapshot table a source then")
     lines = []
     for t, cols in tables[0].items():
+        if a.replace:
+            p = specs[0][0]
+            got = intake.replace_source(wh, f"{a.volume}/{t}", a.format, f"{a.shared}.{t}", columns(cols), p, opts,
+                                        a.binhex)
+            print(json.dumps({"source": p, **got}), flush=True)
+            lines.append(f"{t}\t{p}\ttable\t{got['rows']}\t{got['table']}\n")
+            continue
         got = intake.shared_files(wh, f"{a.volume}/{t}", a.format, f"{a.shared}.{t}", columns(cols), opts, a.binhex,
                                   [p for p, *_ in specs])
         print(json.dumps({"source": "*", **got}), flush=True)
@@ -85,11 +93,15 @@ def main(argv=None) -> None:
     ap.add_argument("--source", action="append", required=True, help="<prefix>=<catalog>.<schema>=<schema.yaml>[=<database>.<schema>] (remote_query: an absolute "
                     "schema.yaml path)")
     ap.add_argument("--shared", help="files: <catalog>.<schema> for one table a source table, every source's rows in it")
+    ap.add_argument("--replace", action="store_true",
+                    help="with --shared and one --source: its rows replaced by its files (a reload), the others kept")
     ap.add_argument("--out", required=True, help="_snapshot.tsv to write")
     a = ap.parse_args(argv)
     rq = a.mode == "remote_query"
     if a.shared and a.mode != "files":
         ap.error("--shared takes --mode files")
+    if a.replace and (not a.shared or len(a.source) != 1):
+        ap.error("--replace takes --shared and one --source")
     if rq and (not a.connection or not all(source_of(x)[3] for x in a.source)):
         ap.error("--mode remote_query takes --connection and --source <prefix>=<c>.<s>=<schema.yaml>=<db>.<schema>")
     import yaml

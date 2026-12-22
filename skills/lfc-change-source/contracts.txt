@@ -10,6 +10,8 @@ lfc_change_source.comments.ensure: a table made before its comments given them, 
 lfc_change_source.cdc_log.ensure_comments: the change log's column comments (and a table's own) given when it lacks them | session, change log [x] -> sql text
 lfc_change_source.snapshot.export: the snapshot export a snapshot method's files are for an engine, none for a query | snapshot method, engine -> snapshot export
 lfc_change_source.intake.shared_files: every source's snapshot files of one table copied once into one snapshot table, each row's source in _source from its folder | session, [snapshot files], columns -> [snapshot table], {_source: rows}
+lfc_change_source.intake.folders_glob: a snapshot folder as a glob of only the named sources' folders under it, or the folder itself when none is named or a name is not glob-safe | snapshot folder, source names -> snapshot folder
+lfc_change_source.intake.replace_source: one source's rows in a shared snapshot table replaced by its files taken again, the others' untouched | session, [snapshot files], [snapshot table], source -> [snapshot table], {rows, deleted, others}
 lfc_change_source.intake.tables: Delta tables already there used as they are, every one's rows counted in a few queries | session, [snapshot table] -> snapshot table
 lfc_change_source.group_log.GroupLog.of: a table group's change source from its members (CdcLog only), one change log, the same keys, every member's columns, each column read alike | {_source: change source} -> group change source
 lfc_change_source.group_log.GroupLog.changes_sql: every member's change events in one scan of the change log, each member after its own position up to its own, with _source | member positions -> sql text
@@ -20,3 +22,14 @@ lfc_change_source.group_log.member_at: a member's own position from member posit
 lfc_change_source.group_log.position_text: a position as _log_silver keeps it, member positions as one JSON object | member positions -> text
 lfc_change_source.group_log.position_from: position_text's reverse | position kind, text -> member positions
 lfc_change_source.group_log.kind_of: the one position kind of a position or of member positions | member positions -> position kind
+lfc_change_source.synth_sql.db_type: a statschema column's Databricks type | - -> type
+lfc_change_source.synth_sql.value_sql: one column's typed value of a synthetic source's row (source, key, version) | - -> sql text
+lfc_change_source.synth_sql.row_sql: every column's typed value of a synthetic source's row | - -> sql text
+lfc_change_source.synth_sql.snapshot_sql: one synthetic source's rows of a table at T written as snapshot files | - -> sql text
+lfc_change_source.synth_sql.snapshot_table_sql: every synthetic source's rows of a table at T as one shared snapshot table | - -> sql text
+lfc_change_source.synth_sql.round_sql: a round's change events of every table and synthetic source into the events table | - -> sql text
+lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
+lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
+lfc_change_source.cdc_log.read_from: the table a read of a change log takes: its log slice when that holds every event the read wants (each destination at or past its floor, up to the round's position), else the change log | change log, destination, position -> table name
+lfc_change_source.cdc_log.CdcLog.starts: the destination and position a read after a position starts from | position -> destination, position
+lfc_change_source.group_log.GroupLog.starts: each member's destination and the position its read after member positions starts from | member positions -> destination, position

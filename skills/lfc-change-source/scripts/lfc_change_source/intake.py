@@ -158,33 +158,78 @@ def shared_files(session, path: str, fmt: str, target: str, columns: list, optio
     folder under path each file is in) first, then each column typed as files() types it, clustered by _source; only
     the folders `sources` names (None: every one; a file in no source's folder has none and is left out). files()'s
     result and "by": {_source: rows}. No files at all: an empty table."""
-    import re
     if sources is not None and not sources:
         raise ValueError(f"{path}: no sources to take")
     t0, target = time.time(), quoted(target)
     cols = ", ".join(f"{_q(c['name'])} {c['type']}" for c in columns)
     about = _lit(SHARED_COMMENT.format(how=f"{fmt} files copied"))
-    try:
-        have = file_columns(session, path, fmt, options)
-    except Exception as e:   # no source had rows at T
-        if "CANNOT_INFER_EMPTY_SCHEMA" not in str(e) and "PATH_NOT_FOUND" not in str(e) and "not exist" not in str(e):
-            raise
+    read = _shared_reader(session, path, fmt, columns, options, binhex, sources)
+    if read is None:   # no source had rows at T
         session.sql(f"CREATE OR REPLACE TABLE {target} (_source STRING, {cols}) CLUSTER BY (_source) "
                     f"COMMENT {about}").collect()
         return {**_done(session, target, t0, f"no {fmt} files: empty"), "by": {}}
-    leaf = path.rstrip("/").rsplit("/", 1)[-1]   # the folder after the path's last /<table>/ (a URI's own spelling)
-    src = f"regexp_extract(_metadata.file_path, {_lit('.*/' + re.escape(leaf) + '/([^/]+)/')}, 1)"
-    reader = _reader(path, fmt, options)
-    sel = ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}" for c in columns)
+    src, reader, sel = read
     only = f" WHERE {src} IN ({', '.join(_lit(x) for x in sources)})" if sources is not None else f" WHERE {src} <> ''"
     session.sql(f"CREATE OR REPLACE TABLE {target} CLUSTER BY (_source) COMMENT {about} AS "
                 f"SELECT {src} AS _source, {sel} FROM {reader}{only}").collect()
     by = {r[0]: int(r[1]) for r in session.sql(f"SELECT _source, count(*) FROM {target} GROUP BY _source").collect()}
-    if not by and session.sql(f"SELECT 1 FROM {reader} WHERE {src} = '' LIMIT 1").collect():   # no source folder
+    whole = _reader(path, fmt, options)   # the table's every file: one outside a source's folder is in no glob
+    if not by and session.sql(f"SELECT 1 FROM {whole} WHERE {src} = '' LIMIT 1").collect():   # no source folder
         raise ValueError(f"{path}: rows in files that aren't in a source's folder (<table>/<_source>/): files "
                          "directly in the table's folder, or paths that spell the table's folder otherwise")
     return {"table": target, "rows": sum(by.values()), "seconds": round(time.time() - t0, 1),
             "how": f"{fmt} files copied, shared", "by": by}
+
+
+GLOB_SAFE = r"[A-Za-z0-9_.$-]+"   # folder names a {a,b} glob takes as they are
+
+
+def folders_glob(path: str, folders: list | None) -> str:
+    """path/{a,b,...}: only those folders under path (a source master holds more sources than a run takes); path
+    itself when no folders are named or a name isn't glob-safe (the WHERE on _source still takes only them)."""
+    import re
+    if not folders or not all(re.fullmatch(GLOB_SAFE, f) for f in folders):
+        return path
+    return f"{path.rstrip('/')}/{{{','.join(folders)}}}"
+
+
+def _shared_reader(session, path: str, fmt: str, columns: list, options: dict | None, binhex: bool,
+                   folders: list | None = None):
+    """(the _source of a row, from its file's folder under path; the files' reader; the columns typed as files()
+    types them) for path/<_source>/... files, of the folders named only when given; None: no files there."""
+    import re
+    leaf = path.rstrip("/").rsplit("/", 1)[-1]   # the folder after the path's last /<table>/ (a URI's own spelling)
+    path = folders_glob(path, folders)
+    try:
+        have = file_columns(session, path, fmt, options)
+    except Exception as e:
+        if "CANNOT_INFER_EMPTY_SCHEMA" not in str(e) and "PATH_NOT_FOUND" not in str(e) and "not exist" not in str(e):
+            raise
+        return None
+    src = f"regexp_extract(_metadata.file_path, {_lit('.*/' + re.escape(leaf) + '/([^/]+)/')}, 1)"
+    return src, _reader(path, fmt, options), ", ".join(f"{value_sql(c, have, binhex)} AS {_q(c['name'])}"
+                                                       for c in columns)
+
+
+def replace_source(session, path: str, fmt: str, target: str, columns: list, source: str,
+                   options: dict | None = None, binhex: bool = False) -> dict:
+    """One source's rows in a shared snapshot table `target` (shared_files') replaced by its files in
+    path/<source>/... (taken again, at a later T), one atomic INSERT ... REPLACE WHERE _source: the other sources'
+    rows aren't touched. No files: its rows deleted (it has none at that T). {table, rows (its rows now), seconds,
+    how, deleted (its rows before), others (the other sources' rows, after)}."""
+    t0, target, lit = time.time(), quoted(target), _lit(source)
+    before = session.sql(f"SELECT count_if(_source = {lit}), count_if(_source <> {lit}) FROM {target}").collect()[0]
+    read = _shared_reader(session, path, fmt, columns, options, binhex)
+    if read is None:
+        session.sql(f"DELETE FROM {target} WHERE _source = {lit}").collect()
+    else:
+        src, reader, sel = read
+        session.sql(f"INSERT INTO {target} REPLACE WHERE _source = {lit} SELECT {lit} AS _source, {sel} "
+                    f"FROM {reader} WHERE {src} = {lit}").collect()
+    after = session.sql(f"SELECT count_if(_source = {lit}), count_if(_source <> {lit}) FROM {target}").collect()[0]
+    return {"table": target, "rows": int(after[0]), "seconds": round(time.time() - t0, 1),
+            "how": f"{fmt} files, {source}'s rows replaced" if read else f"no {fmt} files: {source}'s rows deleted",
+            "deleted": int(before[0]), "others": int(after[1]), "others_before": int(before[1])}
 
 
 def remote_query(session, connection: str, database: str, source_table: str, target: str, columns: list,

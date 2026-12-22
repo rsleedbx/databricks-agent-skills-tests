@@ -23,6 +23,44 @@ COMMENT = ("lfc_log_silver: the SCD type 2 history of one source table (the silv
            "__END_AT the one it ended at (NULL: the current version; a delete ends it). Built from the table's snapshot "
            "and the log, then MERGEd each round with the changed keys; routing_plan.history says which tables keep "
            "one (a key that isn't the whole row).")
+# ENDS: a history kept in two tables, <t>__history a view joining them (the same columns, the same rows):
+# <t>__history_versions, each version's row and __START_AT, only ever appended to, and <t>__history_ends, each
+# version's key, __START_AT and __END_AT, the table a round MERGEs. A round then reads and rewrites the narrow ends
+# table's files, never the versions' rows (a MERGE's cost is the files holding its touched keys: with random updates,
+# every file); readers pay the join. For a source without replays (replays_ns 0: a replay check reads the open
+# version's whole row); the others keep one table. Set by the caller (zerobus_debezium --silver-history-ends); a
+# schema keeps the form it was built with (a table isn't replaced by a view).
+ENDS = False
+VERSIONS_SUFFIX, ENDS_SUFFIX = "_versions", "_ends"
+VERSIONS_COMMENT = ("lfc_log_silver: every version of one source table's rows (its <table>__history view joins this "
+                    "and <table>__history_ends): __START_AT the change-log position the version began at, then the "
+                    "row; only appended to.")
+ENDS_COMMENT = ("lfc_log_silver: when each version of one source table's rows ended (its <table>__history view joins "
+                "this and <table>__history_versions): the key, __START_AT and __END_AT (NULL: the current version; a "
+                "delete ends it); MERGEd each round with the changed keys.")
+
+
+def split(t) -> bool:
+    """Whether a table's history is kept as versions and ends (ENDS, a keyed source without replays)."""
+    return bool(ENDS and t.src.keys and not int(getattr(t.src, "replays_ns", 0) or 0))
+
+
+def _part(target: str, suffix: str) -> str:
+    """A history's part: its quoted name with `suffix` added (`c`.`s`.`t__history` -> `c`.`s`.`t__history_ends`)."""
+    return target[:-1] + suffix + "`"
+
+
+def _floor(t, after) -> str | None:
+    """A literal every change after `after` is past (the least member position), None when a member has none (or
+    a group's member is missing from `after`)."""
+    from lfc_change_source.cdc_log import TEXT
+    ps = list(after.values()) if isinstance(after, dict) else [after]
+    if not ps or any(p is None for p in ps):
+        return None
+    if isinstance(after, dict) and any(m not in after for m in getattr(t.src, "members", {})):
+        return None   # a member with no position (new to the group) reads from the log's start
+    least = min(ps, key=(lambda p: p.value) if t.src.seq in TEXT else (lambda p: int(p.value)))
+    return t.src.position_sql(least)
 
 
 def _q(n: str) -> str:
@@ -108,36 +146,114 @@ def build_sql(t, target: str, to) -> str:
         typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
                   f"{at_position(t, t.snapshot_from)} UNION ALL {changes}")
-    return (f"CREATE OR REPLACE TABLE {target} COMMENT '{sq(COMMENT)}' AS SELECT {cols}, "
-            "p AS __START_AT, e AS __END_AT "
-            f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
+    from .silver import KEY_EQ, cluster_by
+    if not split(t):
+        return (f"CREATE OR REPLACE TABLE {target} {cluster_by(t.src.keys)}COMMENT '{sq(COMMENT)}' AS SELECT {cols}, "
+                "p AS __START_AT, e AS __END_AT "
+                f"FROM ({_ended(t, _points(t, unreplayed(t, events)))})")
+    # versions (__START_AT first: in a file's statistics, which a round's insert skips files by), then ends from the
+    # versions' keys and the changes' deletes (narrow: only the keys read again), then the view
+    tv, te = _part(target, VERSIONS_SUFFIX), _part(target, ENDS_SUFFIX)
+    keys = ", ".join(_q(k) for k in t.src.keys)
+    on = " AND ".join(f"v.{_q(k)} {KEY_EQ} e.{_q(k)}" for k in t.src.keys)
+    pts = (f"SELECT {keys}, __START_AT AS p, 1 AS ver FROM {tv} UNION ALL SELECT {keys}, p, ver FROM "
+           f"({_points(t, changes)}) WHERE ver = 0")
+    return [(f"CREATE OR REPLACE TABLE {tv} COMMENT '{sq(VERSIONS_COMMENT)}' AS SELECT p AS __START_AT, {cols} FROM "
+             f"({_points(t, events)}) WHERE ver = 1"),
+            (f"CREATE OR REPLACE TABLE {te} {cluster_by(t.src.keys)}COMMENT '{sq(ENDS_COMMENT)}' AS SELECT {keys}, "
+             f"p AS __START_AT, e AS __END_AT FROM ({_ended(t, pts)})"),
+            (f"CREATE OR REPLACE VIEW {target} COMMENT '{sq(COMMENT)}' AS SELECT "
+             f"{', '.join('v.' + _q(c) for c in t.src.columns)}, v.__START_AT, e.__END_AT FROM {tv} v JOIN {te} e ON "
+             f"{on} AND v.__START_AT = e.__START_AT")]
 
 
-def merge_sql(t, target: str, after, to) -> str:
+def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     """A round: the changes after `after` up to `to`, with each touched key's open version, into the history (with
-    replays_ns, the touched keys' deletes in that window before `after` too, to tell a replayed delete)."""
+    replays_ns, the touched keys' deletes in that window before `after` too, to tell a replayed delete). known: a
+    condition on the target's key columns every touched key meets (key_filter_sql), on the open versions' scan and
+    in ON: the warehouse skips the files it rules out (a superset of the touched keys: no match is lost). A split
+    history (ENDS): two statements, run in order: the new versions inserted into its versions table (an insert-only
+    MERGE, which a rerun after a failure doesn't repeat, reading only the files with a version past the round's least
+    position), then the MERGE into its ends table (keys and positions only)."""
     from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT
     from lfc_change_source.group_log import shifted
+
+    from .silver import KEY_EQ as eq  # how a key matches (silver.KEY_EQ)
     keys = [_q(k) for k in t.src.keys]
     cols = ", ".join(_q(c) for c in t.src.columns)
     new = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(after, to)})"
     touched = f"SELECT DISTINCT {', '.join(keys)} FROM ({new})"
-    # each touched key's open version, as a version at its start (o 0: a new change at that position wins)
-    opened = (f"SELECT {', '.join('h.' + _q(c) for c in t.src.columns)}, '{UPSERT}' AS {OP}, "
-              f"named_struct('v', h.__START_AT, 'o', 0) AS {SEQ} FROM {target} h LEFT SEMI JOIN ({touched}) k ON "
-              f"{' AND '.join(f'h.{k} <=> k.{k}' for k in keys)} WHERE h.__END_AT IS NULL")
     w = int(getattr(t.src, "replays_ns", 0) or 0)
+    # each touched key's open version, as a version at its start (o 0: a new change at that position wins). Without
+    # a replay window its other columns are never read (it matches its own row: only its __END_AT is set), so only
+    # its key is: the scan reads the key columns, not every column of the touched files
+    keyed = set(t.src.keys)
+    parts = split(t)
+    into = _part(target, ENDS_SUFFIX) if parts else target
+    picks = [f"h.{_q(c)}" if w or c in keyed else f"CAST(NULL AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items()]
+    opened = (f"SELECT {', '.join(picks)}, '{UPSERT}' AS {OP}, "
+              f"named_struct('v', h.__START_AT, 'o', 0) AS {SEQ} FROM {into} h LEFT SEMI JOIN ({touched}) k ON "
+              f"{' AND '.join(f'h.{k} {eq} k.{k}' for k in keys)} WHERE h.__END_AT IS NULL"
+              + (f" AND {known}" if known else ""))
     prior = ""
     if w and after is not None:   # each member's window before its own position, for a group
         lo = shifted(after, -w)
         prior = (f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(lo, after)}) c LEFT SEMI JOIN ({touched}) k ON "
-                 f"{' AND '.join(f'c.{k} <=> k.{k}' for k in keys)}")
+                 f"{' AND '.join(f'c.{k} {eq} k.{k}' for k in keys)}")
     s = _ended(t, _points(t, unreplayed(t, new, prior, opened)))
-    on = " AND ".join(f"h.{k} <=> s.{k}" for k in keys)
-    return (f"MERGE INTO {target} h USING ({s}) s ON {on} AND h.__START_AT = s.p "
-            "WHEN MATCHED AND NOT (h.__END_AT <=> s.e) THEN UPDATE SET h.__END_AT = s.e "
-            f"WHEN NOT MATCHED THEN INSERT ({cols}, __START_AT, __END_AT) "
-            f"VALUES ({', '.join('s.' + _q(c) for c in t.src.columns)}, s.p, s.e)")
+    on = " AND ".join(f"h.{k} {eq} s.{k}" for k in keys) + (f" AND {known}" if known else "")
+    put = t.src.keys if parts else list(t.src.columns)
+    merge = (f"MERGE INTO {into} h USING ({s}) s ON {on} AND h.__START_AT = s.p "
+             "WHEN MATCHED AND NOT (h.__END_AT <=> s.e) THEN UPDATE SET h.__END_AT = s.e "
+             f"WHEN NOT MATCHED THEN INSERT ({', '.join(_q(c) for c in put)}, __START_AT, __END_AT) "
+             f"VALUES ({', '.join('s.' + _q(c) for c in put)}, s.p, s.e)")
+    if not parts:
+        return merge
+    floor = _floor(t, after)
+    von = (" AND ".join(f"v.{k} {eq} s.{k}" for k in keys) + " AND v.__START_AT = s.p"
+           + (f" AND v.__START_AT > {floor}" if floor else ""))
+    return [(f"MERGE INTO {_part(target, VERSIONS_SUFFIX)} v USING (SELECT {cols}, p FROM ({_points(t, new)}) "
+             f"WHERE ver = 1) s ON {von} WHEN NOT MATCHED THEN INSERT (__START_AT, {cols}) "
+             f"VALUES (s.p, {', '.join('s.' + _q(c) for c in t.src.columns)})"), merge]
+
+
+def _round_trips(ty: str) -> bool:
+    """A key type whose value, as text, casts back to itself (integers, STRING, DECIMAL); a timestamp's, a float's, a
+    date's or a binary's may not, and its key then gets no literal filter."""
+    t = ty.upper()
+    return t in ("TINYINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "LONG", "STRING") or t.startswith("DECIMAL")
+
+
+def key_filter_sql(t, keys: list) -> str:
+    """The condition a history's key columns meet for every touched key: each key column IN its touched values,
+    typed as the source's (a superset of the touched tuples); "" for none, or a key type that doesn't round-trip
+    as text (_round_trips)."""
+    from .silver import _lit
+    if not keys or not all(_round_trips(t.src.columns[c]) for c in t.src.keys):
+        return ""
+    parts = []
+    for i, c in enumerate(t.src.keys):
+        ty = t.src.columns[c]
+        vals = sorted({k[i] for k in keys}, key=str)
+        lits = [_lit(str(v)) if ty.upper() == "STRING" else f"CAST({_lit(str(v))} AS {ty})" for v in vals]
+        parts.append(f"h.{_q(c)} IN ({', '.join(lits)})")
+    return " AND ".join(parts)
+
+
+def key_filters(session, tables: dict, after_of: dict, to, most: int, threads: int = 16) -> dict:
+    """{table name: key_filter_sql} of the tables whose touched keys after their position up to `to` are at most
+    `most` and none NULL (one DISTINCT read of each table's changes, `threads` at once); the others left out."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(item):
+        n, t = item
+        keys = ", ".join(_q(k) for k in t.src.keys)
+        q = f"SELECT DISTINCT {keys} FROM ({t.src.changes_sql(after_of[n], to)}) LIMIT {most + 1}"
+        got = [tuple(r) for r in session.sql(q).collect()]
+        ok = got and len(got) <= most and all(v is not None for k in got for v in k)
+        return n, key_filter_sql(t, got) if ok else ""
+    with ThreadPoolExecutor(max(1, min(threads, len(tables)))) as pool:
+        return {n: f for n, f in pool.map(one, tables.items()) if f}
 
 
 def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False, rebuild=()) -> dict:
@@ -161,9 +277,11 @@ def statements(session, tables: dict, schema: str, to, first: bool = False, rebu
     built = {n for n in tables if first or kept.get(n + SUFFIX, (None, None))[1] is None or n in rebuild}
     tables = {**tables, **silver.aligned(session, {n: tables[n] for n in built})}
     tables = {n: t for n, t in tables.items() if n in built or n + SUFFIX not in quiet}
+    after_of = {n: silver._after(kept, n + SUFFIX, to) for n in tables}   # a group's: its member positions
+    merging = {n: t for n, t in tables.items() if not (first or after_of[n] is None or n in rebuild)}
+    known = key_filters(session, merging, after_of, to, silver.KEY_FILTER) if silver.KEY_FILTER and merging else {}
     for n, t in tables.items():
         target = silver._target(schema, n + SUFFIX)
-        after = silver._after(kept, n + SUFFIX, to)   # a group's: its member positions
-        stmts[n + SUFFIX] = (build_sql(t, target, to) if first or after is None or n in rebuild else
-                             merge_sql(t, target, after, to))
+        stmts[n + SUFFIX] = (merge_sql(t, target, after_of[n], to, known.get(n, "")) if n in merging else
+                             build_sql(t, target, to))
     return stmts

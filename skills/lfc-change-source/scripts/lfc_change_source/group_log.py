@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .cdc_log import EVENT, RESOLVED, SEQUENCES, TEXT, CdcLog
+from .cdc_log import EVENT, RESOLVED, SEQUENCES, SLICED, TEXT, CdcLog
 from .contract import Position, Stats, quote
 
 SOURCE = "_source"   # the member a row is of: its destination's prefix (the n:1 views' _source)
@@ -199,6 +199,11 @@ class GroupLog(CdcLog):
                            else f"({b} IS NULL OR {seq} {op} {b})")
         return " AND ".join(out) + f" AND {EVENT}"
 
+    def starts(self, after) -> list:
+        """[(destination, position)] each member's read after `after` starts from (member positions, or one Position
+        for every member)."""
+        return [(d, member_at(after, s)) for s, d in self.members.items()]
+
     def position_sql(self, p) -> str | None:
         """A position as SQL over a row with _source: a Position's literal, or member positions looked up by _source
         (_by_member; a member with none: before every change)."""
@@ -237,7 +242,7 @@ class GroupLog(CdcLog):
         none = "CAST(NULL AS STRUCT<kind: STRING, col: STRING>)"
         found = f"filter(concat(array({', '.join(items) or none}), {new}), x -> x IS NOT NULL)"
         return (f"SELECT destination, d.kind AS kind, d.col AS col, {seq} AS seq, substr(to_json(value:after), 1, 500) "
-                f"AS sample FROM {self.fq} LATERAL VIEW explode({found}) e AS d WHERE {self._where(after, to)} AND "
+                f"AS sample FROM {self._from(after, to)} LATERAL VIEW explode({found}) e AS d WHERE {self._where(after, to)} AND "
                 "value:after IS NOT NULL AND NOT is_variant_null(value:after)")
 
     def inserts_sql(self, after, to) -> str:
@@ -258,3 +263,6 @@ class GroupLog(CdcLog):
         rows = session.sql(f"SELECT count(*), count(DISTINCT destination, to_json(key)) FROM {self.fq} "
                            f"WHERE {self._where(after, None)}").collect()
         return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)
+
+
+SLICED.add(GroupLog)

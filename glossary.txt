@@ -49,6 +49,8 @@ cursor family: a gateway cursor's family, cdc or ct: positions order only agains
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
 snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
 shared snapshot: one snapshot table a table holding every source's rows at T, each row's source in _source, each source at its own T (not: union snapshot, combined snapshot)
+synthetic source: N sources of one schema made by synth_sql on the warehouse, no database: each row a function of (source, table, key, version), its snapshot files and change events written in SQL (not: fake source, mock source)
+expected state: the rows a synthetic source's tables hold after a round, computed from the same function (what a check compares silver with instead of reading a source)
 snapshot method: how a table's snapshot is taken: qbc, jdbc, remote_query, volume, object_store or transport
 snapshot bytes: a table's snapshot size in bytes
 silver schema: a quoted catalog.schema holding a source's silver tables, its silver state and its flowthrough state
@@ -57,6 +59,8 @@ silver method: how lfc-log-silver keeps a silver table: shared, view, merge, aut
 silver cell: routing's name for how a silver table is kept (shared, view, merge_round, merge_changed, auto_cdc), made a silver method by method_of
 silver spec: an lfc_log_silver silver.Table: a change source with its silver method, snapshot table, position, shared group and versions flag
 silver state: _log_silver's rows: per silver table (or shared group) its kept position, its snapshot table and its last write
+log slice: a round's events of one change log past each destination's floor, in _log_slice_<hash> of the silver schema, read once a round instead of the log by every read it holds (lfc_log_silver log_slice) (not: cache, snapshot)
+floor: the least position any of a round's reads of a destination is after: a log slice holds its events past it
 round summary: what one silver round did: per silver method its tables, those done and the seconds
 shared group: small tables kept in one table, _latest_merged_<group> (destination, k, data VARIANT: each changed key's latest row merged from the change log), with a typed view each over it and its snapshot
 versions table: a keyed silver table's every version (SCD type 2), <table>__history with __START_AT and __END_AT
@@ -66,7 +70,9 @@ source master: a test run's source as its setup left it (each node's data, passw
 capture job: SQL Server Agent's CDC job that reads a database's log into its change tables, one a database; its setting is maxtrans, maxscans and pollinginterval (not: capture process, log reader)
 calibration: a layer's maximum (a rate or a latency), measured on its own with its configuration before a scaling run, so a phase's slope can be read against it (not: benchmark, warm-up)
 measure: one row of a calibration: a setting's latency or a burst's rate (generic)
-auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination, target, keys, column SQL, logs and snapshot
+auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination (a table group's: its members' destinations), target, keys, column SQL, logs and snapshot
+change flow: an AUTO CDC flow reading the change log into a pipeline table (<target>_changes), beside its snapshot flow (<target>_snapshot) (not: log flow)
+caught up: a continuous pipeline's change flows each reporting no backlog (flow_progress backlog_bytes 0) after a round's events were in the log (not: idle, done)
 fk edges: per child table its foreign keys whose ON DELETE acts (CASCADE, SET NULL), from a schema document's fk_constraints
 flowthrough state: _flowthrough's rows: per table its saved table route, its change events when last counted, and when
 table route: lfc_routing's Route for one table: its table class, change log, shards, silver cell, shared group, why and snapshot method

@@ -140,6 +140,24 @@ class Settings:
     # one history a table group in the run's own schema, every source a member, each from its own position); not
     # given: settled at the first silver round (vm.settle_silver_by: by_group, and every table makes a group)
     silver_by: str = ""
+    # silver's merge, history and shared tables clustered by their key (lfc_log_silver silver.CLUSTER); off: as built
+    silver_cluster: bool = False
+    # silver's MERGEs match keys with = instead of <=> (lfc_log_silver silver.KEY_EQ): key columns never NULL
+    silver_key_equal: bool = False
+    # a history MERGE names up to this many touched keys as literals on the target (lfc_log_silver silver.KEY_FILTER;
+    # 0: off): the warehouse skips the files whose key ranges miss them
+    silver_key_filter: int = 0
+    # each history kept as an append-only versions table and a narrow ends table the round MERGEs, <t>__history a view
+    # joining them (lfc_log_silver history.ENDS): a round rewrites only the ends' files
+    silver_history_ends: bool = False
+    # the change log read once a round into a slice the round's reads take (lfc_log_silver log_slice.MODE): "" off,
+    # "round" the slice made anew from the whole log, "files" kept and MERGEd from the log files written since its
+    # last read, less --silver-log-slice-margin seconds (a file written before a read began can commit after it)
+    silver_log_slice: str = ""
+    silver_log_slice_margin: int = 600
+    # SILVER=pipeline: each pipeline continuous (it runs on; a round waits until its change flows have caught up with
+    # the log) rather than triggered (a round starts an update and waits for it to end)
+    silver_continuous: bool = False
     # SQL Server: a source master on the VM's JuiceFS (/mnt/jfs/masters/vm/<name>): the source set up once (each
     # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
     # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run
@@ -151,6 +169,32 @@ class Settings:
     # SNAP=files: every source's snapshot of a table in one table of <schema>_snap, by _source (a table group's shared
     # snapshot), not one a source in <schema>_snap<i>
     shared_snapshot: bool = False
+    # --shared-snapshot: source i loaded again, the others left as they are: its T' and files taken after round 1, put
+    # in after round 2 (its rows swapped in the shared snapshot, its merged rows deleted, its position and floor moved
+    # back to T'), so round 3's checks need round 2's changes to it read again from the log. 0: none
+    reload_source: int = 0
+    # synthetic sources (zerobus_debezium.synth_source, lfc_change_source.synth_sql) instead of the VM's database,
+    # Debezium and Zerobus: the model at SF for every source, written in SQL on the warehouse; no VM used
+    synth: bool = False
+    synth_seed: int = 0   # --synth: the values' seed (the same seed, the same rows)
+    # --synth: a round's events a table a source (lfc_change_source synth_sql.Spec): new keys (rising, past the
+    # snapshot's), snapshot keys updated (spread by hash), keys the round before created updated (from round 2)
+    synth_creates: int = 3
+    synth_snapshot_updates: int = 1
+    synth_recent_updates: int = 0
+    # --synth --phase 2: rounds after silver's first (2: round 2 only; more: rounds 3.. like round 2, no gold)
+    synth_rounds: int = 2
+    # silver's round tables OPTIMIZEd after every k-th round (0: never); with --silver-cluster it reclusters them
+    silver_optimize_every: int = 0
+    # --synth: a file of table<TAB>rows, each source's rows a table (a real fill's counts-<i>.tsv); "": the model's rule
+    synth_rows: str = ""
+    # --synth: a shape file (synth_source.read_shape): the tables (a model table's columns each, copies to make up a
+    # count), rows, row widths and events a round a tenant are its, not the model's at --sf
+    synth_shape: str = ""
+    # --synth: <catalog>.<schema> of a source master, every run's snapshot files kept (synth_source: a source's files
+    # are the same in every run of the same generating SQL, whatever N): a run writes only the sources it lacks, and
+    # its snapshot is loaded from there. "": each run writes all of them into its own volume
+    synth_master: str = ""
 
 
 def changes_wait(s: Settings) -> int:
@@ -283,16 +327,41 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
-    if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or not by_group(s)):
+    if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or not (by_group(s) or s.silver_by == "group")):
         return ("SHARED_SNAPSHOT: SNAP=files with silver a group (by_group's settings, not SILVER_BY=source) only so "
                 "far: a source's own silver reads its snapshot table whole")
+    if s.reload_source and (not s.shared_snapshot or s.phase < 3 or not 0 < s.reload_source <= s.nsrc
+                            or s.engine not in ("mysql", "sqlserver", "oracle", "informix", "db2")):
+        return ("RELOAD_SOURCE: a source 1..NSRC with --shared-snapshot and PHASE=3 (round 3 after the reload), on an "
+                "engine whose files export.py writes (export_csv) only so far")
+    if s.synth and (s.engine != "sqlserver" or not s.one_database or s.snap != "files" or s.phase not in (1, 2)
+                    or s.reload_source or s.app or s.mix or s.rounds != "3"):
+        return ("SYNTH: SQL Server's shape (--engine sqlserver --one-database --snap files), --phase 1 or 2, a model "
+                "(not --app or --mix), no --reload-source only so far: rounds 1 and 2 are written, round 3 restarts "
+                "producers it doesn't have")
+    if (s.synth_rounds != 2 or s.synth_creates != 3 or s.synth_snapshot_updates != 1 or s.synth_recent_updates) \
+            and (not s.synth or s.phase != 2 or s.synth_rounds < 2 or not 0 <= s.synth_creates < 1000
+                 or s.synth_snapshot_updates < 0 or s.synth_recent_updates < 0):
+        return ("SYNTH_ROUNDS, SYNTH_CREATES, SYNTH_SNAPSHOT_UPDATES, SYNTH_RECENT_UPDATES: with --synth --phase 2; "
+                "rounds 2 or more, creates 0 to 999, updates 0 or more")
+    if s.synth_shape and (not s.synth or s.synth_rows):
+        return "SYNTH_SHAPE: with --synth, not with --synth-rows (the shape gives the rows)"
+    if s.silver_optimize_every < 0:
+        return "SILVER_OPTIMIZE_EVERY: 0 (never) or a round count"
+    if s.synth_master and (not s.synth or not re.fullmatch(r"[A-Za-z0-9_]+\.[A-Za-z0-9_]+", s.synth_master)):
+        return "SYNTH_MASTER: with --synth, a <catalog>.<schema> (letters, digits, _)"
     if s.capture_job and (s.engine != "sqlserver" or not re.fullmatch(r"\d+,\d+,\d+", s.capture_job)):
         return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):
         return "SILVER_BY: source or group"
-    if s.silver_by == "group" and (s.silver != "merge" or s.split or s.placement or s.observe):
-        return ("SILVER_BY=group: SILVER=merge, without SPLIT, PLACEMENT or OBSERVE (a table group's one silver table "
-                "is kept by the plan's cells) only so far")
+    if s.silver_by == "group" and (s.silver not in ("merge", "pipeline") or s.split or s.placement or s.observe):
+        return ("SILVER_BY=group: SILVER=merge (a table group's one silver table kept by the plan's cells) or pipeline "
+                "(one AUTO CDC pipeline, n:1), without SPLIT, PLACEMENT or OBSERVE only so far")
+    if s.silver_continuous and s.silver != "pipeline":
+        return "SILVER_CONTINUOUS: SILVER=pipeline (its AUTO CDC pipelines) only"
+    if s.silver == "pipeline" and s.silver_by == "group" and s.silver_log_slice:
+        return "SILVER_LOG_SLICE: MERGE's reads; SILVER=pipeline's flows stream the log"
+
     if s.ag and (s.engine != "sqlserver" or s.schema_via != "connection" or s.sink != "zerobus"):
         return ("AG: SQL Server with Debezium Server, its schema through the connection (the connection and Debezium "
                 "read the secondary) only")
