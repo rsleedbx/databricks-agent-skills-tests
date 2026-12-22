@@ -114,6 +114,18 @@ def update_errors(api, pid: str, update_id: str, limit: int = 20) -> list:
             if (e.get("origin") or {}).get("update_id") == update_id]
 
 
+def events_since(api, pid: str, since: str, page: int = 100):
+    """The pipeline's events at or after `since` (an ISO time, UTC, e.g. 2026-12-22T06:06:17.953Z), newest first,
+    page by page (the API takes its filter on the first page only: the next ones by page token)."""
+    path, token = f"/api/2.0/pipelines/{pid}/events", None
+    while True:
+        r = api.get(path, max_results=page, **({"page_token": token} if token else {"filter": f"timestamp >= '{since}'"}))
+        yield from r.get("events") or []
+        token = r.get("next_page_token")
+        if not token:
+            return
+
+
 def newest_update(api, pid: str) -> str:
     """The id of the pipeline's latest update ("" when it has none)."""
     ups = list_updates(api, pid, 1)

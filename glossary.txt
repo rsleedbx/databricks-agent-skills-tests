@@ -70,7 +70,9 @@ source master: a test run's source as its setup left it (each node's data, passw
 capture job: SQL Server Agent's CDC job that reads a database's log into its change tables, one a database; its setting is maxtrans, maxscans and pollinginterval (not: capture process, log reader)
 calibration: a layer's maximum (a rate or a latency), measured on its own with its configuration before a scaling run, so a phase's slope can be read against it (not: benchmark, warm-up)
 measure: one row of a calibration: a setting's latency or a burst's rate (generic)
-auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination, target, keys, column SQL, logs and snapshot
+auto cdc lists: the table lists pipelines/auto_cdc_from_log.py reads: per table its destination (a table group's: its members' destinations), target, keys, column SQL, logs and snapshot
+change flow: an AUTO CDC flow reading the change log into a pipeline table (<target>_changes), beside its snapshot flow (<target>_snapshot) (not: log flow)
+caught up: a continuous pipeline's change flows each reporting no backlog (flow_progress backlog_bytes 0) after a round's events were in the log (not: idle, done)
 fk edges: per child table its foreign keys whose ON DELETE acts (CASCADE, SET NULL), from a schema document's fk_constraints
 flowthrough state: _flowthrough's rows: per table its saved table route, its change events when last counted, and when
 table route: lfc_routing's Route for one table: its table class, change log, shards, silver cell, shared group, why and snapshot method

@@ -1808,11 +1808,12 @@ def group_extra(v: Vm) -> dict:
     return out
 
 
-def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
+def group_round(v: Vm, tos: dict, refresh: list | None = None, todo: dict | None = None) -> dict:
     """SILVER_BY=group: one FlowThrough step for every source (lfc_log_silver flowthrough.step over table groups, in
     the run's own schema): each table group's one silver table and history, every member from its own position up to
     its newest event (tos: {source: position}); refresh: those tables built again from their snapshots and the log.
-    The step's result."""
+    SILVER=pipeline: the run's one AUTO CDC pipeline on the step's lists (key (0, None): every table group's members,
+    n:1), into todo. The step's result."""
     srcs, extra = group_sources(v), group_extra(v)
     to = {v.destp[db.i]: tos[db.i] for db in v.dbs}
     routes = None if v.plan_now is None else routing.from_plan(v.plan_now.get("tables") or {},
@@ -1826,6 +1827,9 @@ def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
     mine = [t for t in refresh or [] if t in srcs]
     if mine:   # each by its route: a shared one's group rebuilt, a view made again
         flowthrough.rebuild(v.wh, sch, srcs, mine, to, extra=extra)
+    if todo is not None and (ran["auto_cdc"] or (0, None) in v.pipes):   # n:1 AUTO CDC: one pipeline, every member
+        todo[(0, None)] = silver_pipeline.keep(v, (0, None), sch.replace("`", "").split(".", 1)[1], ran["auto_cdc"],
+                                               mine)
     for db in v.dbs:
         v.last_to[db.i] = tos[db.i]
     return ran
@@ -1848,7 +1852,7 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
         v.plan_now = decide(v)   # one routing round over every source: what this round carries out
         feed_moved(v, tos)
         if v.s.silver_by == "group":   # one step: every source a member of each table group
-            group_round(v, tos, refresh)
+            group_round(v, tos, refresh, todo)
 
         def one_source(db):   # a source's FlowThrough step (its shards' at once)
             every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
@@ -2733,6 +2737,8 @@ def park(v: Vm) -> list[str]:
 def cleanup(v: Vm) -> None:
     if v.s.synth:   # nothing on the VM: the Databricks side only
         v.producers = []
+    if v.s.silver_continuous:   # a continuous pipeline runs on until stopped: kept, not running
+        silver_pipeline.stop_all(v)
     if v.s.keep:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
         for x in v.links:

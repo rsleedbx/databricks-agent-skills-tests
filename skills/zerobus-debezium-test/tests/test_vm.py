@@ -1104,15 +1104,17 @@ class Pipeline(unittest.TestCase):
         old = silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update
         silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
         silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
-        v = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "a", "history": "a_history"},
-                                                              {"target": "b", "history": "b_history"}]]})
+        triggered = SimpleNamespace(silver_continuous=False)
+        v = SimpleNamespace(api=None, s=triggered, pipe_lists={(1, None): [[{"target": "a", "history": "a_history"},
+                                                                            {"target": "b", "history": "b_history"}]]})
         try:
             self.assertEqual(silver_pipeline.run(v, {(1, None): ("P", ["a", "a_history"])}, 60), ("COMPLETED", ""))
         finally:
             silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
         self.assertEqual(bodies, [(["a", "a_history"], {"refresh_selection": ["b", "b_history"]})])
-        upper = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "TELLER", "history": "TELLER_history"},
-                                                                  {"target": "BRANCH"}]]})
+        upper = SimpleNamespace(api=None, s=triggered, pipe_lists={(1, None): [[{"target": "TELLER",
+                                                                                 "history": "TELLER_history"},
+                                                                                {"target": "BRANCH"}]]})
         bodies.clear()
         silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
         silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
@@ -1121,6 +1123,43 @@ class Pipeline(unittest.TestCase):
         finally:
             silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
         self.assertEqual(bodies, [(["teller", "teller_history"], {"refresh_selection": ["branch"]})])
+
+    def test_continuous_waits_for_every_change_flow_to_catch_up(self):   # --silver-continuous
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from zerobus_debezium import silver_pipeline as sp
+        lists = {(0, None): [[{"target": "t", "history": "t__history"}, {"target": "u"}]]}
+        v = SimpleNamespace(api=None, s=SimpleNamespace(silver_continuous=True), pipe_lists=lists,
+                            pipe_changed={(0, None): False})
+
+        def ev(flow, backlog, status="RUNNING"):
+            return {"event_type": "flow_progress", "timestamp": "2026-12-22T00:00:00.000Z",
+                    "origin": {"flow_name": f"c.s.{flow}"},
+                    "details": {"flow_progress": {"status": status, "metrics": {"backlog_bytes": backlog}}}}
+        polls = iter([[ev("t_changes", 0), ev("t__history_changes", 512)],
+                      [ev("t__history_changes", 0), ev("u_changes", 0), ev("u_snapshot", 9)]])
+        with mock.patch.object(sp.pipeline, "newest_update", return_value="u1"), \
+                mock.patch.object(sp.pipeline, "get_update", return_value={"state": "RUNNING"}), \
+                mock.patch.object(sp.pipeline, "start_update") as start, \
+                mock.patch.object(sp.pipeline, "events_since", side_effect=lambda *a: next(polls)), \
+                mock.patch.object(sp.time, "sleep"):
+            self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("COMPLETED", ""))
+            start.assert_not_called()   # running, its lists the same: left running
+        self.assertEqual(sp.flows(v, (0, None)), {"t_changes", "t__history_changes", "u_changes"})
+        v.pipe_changed = {(0, None): True}   # a list changed: stopped and started again
+        with mock.patch.object(sp.pipeline, "newest_update", return_value="u1"), \
+                mock.patch.object(sp.pipeline, "get_update", side_effect=[{"state": "RUNNING"}, {"state": "CANCELED"},
+                                                                          {"state": "FAILED"}]), \
+                mock.patch.object(sp.pipeline, "stop") as stop, \
+                mock.patch.object(sp.pipeline, "start_update", return_value="u2") as start, \
+                mock.patch.object(sp.pipeline, "update_errors", return_value=["boom"]), \
+                mock.patch.object(sp.time, "sleep"):
+            self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("FAILED", "boom"))
+            stop.assert_called_once()
+            start.assert_called_once()
+        self.assertIn("SILVER_CONTINUOUS", settings.check(parse("--engine", "sqlserver", "--silver", "merge",
+                                                                "--silver-continuous")))
 
     def test_an_updates_error_names_its_exception(self):   # the update's event says FAILED, its exception why
         from types import SimpleNamespace
@@ -1805,10 +1844,12 @@ class PlanSnapshots(unittest.TestCase):
 class SilverByGroup(unittest.TestCase):
     """SILVER_BY=group: one silver table a table group in the run's schema, every source a member."""
 
-    def test_merge_only_so_far(self):
+    def test_merge_or_pipeline_only_so_far(self):
         ok = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2", "--silver-by", "group")
         self.assertEqual(settings.check(ok), "")
-        for extra in (("--silver", "pipeline"), ("--pipes", "2", "--split"), ("--observe", "2")):
+        self.assertEqual(settings.check(parse("--engine", "sqlserver", "--silver", "pipeline", "--nsrc", "2",
+                                              "--silver-by", "group")), "")   # n:1 AUTO CDC: one pipeline
+        for extra in (("--silver", "composite"), ("--pipes", "2", "--split"), ("--observe", "2")):
             self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2",
                                                             "--silver-by", "group", *extra)), extra)
         self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver-by", "x")))

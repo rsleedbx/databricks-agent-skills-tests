@@ -1142,7 +1142,8 @@ def checkpoint(session, tables: dict, schema: str, to, into: str, threads: int =
 def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list:
     """The table lists for this skill's pipelines/auto_cdc_from_log.py, `per_pipeline` tables each (a pipeline takes
     at most 1,000 tables; its setup grows with its flows, paid once in continuous mode): [[{destination, target, keys,
-    exprs, seq, seq_type, logs[, history, replays_s][, snapshot]}]]; logs: the change logs its events are in (its own
+    exprs, seq, seq_type, logs[, history, replays_s][, snapshot]}]] (a table group, n:1: destinations, its members',
+    for destination, and its snapshot _group_snapshot's); logs: the change logs its events are in (its own
     after a move; a Moved source's both, each {fq, where}: the old up to the cut, the new after it); history: its SCD type 2 table (<target>_history, a keyed table with
     history), replays_s: the window a producer's restart re-sends events in (src.replays_ns), dropped from the
     history by idempotency key, key and row; a snapshot in place (snapshot_table) adds a flow streaming it in the
@@ -1160,12 +1161,16 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
             cut = src.new._kind(src.cut)
             logs = [{"fq": src.old.fq, "where": f"{SEQUENCES[src.seq]} <= {cut}"},
                     {"fq": src.new.fq, "where": f"{SEQUENCES[src.seq]} > {cut}"}]
-        item = {"destination": src.destination, "target": n, "keys": list(src.keys),
+        group = hasattr(src, "members")   # a table group (n:1): every member's events, keyed by _source and key
+        item = {**({"destinations": sorted(src.destinations)} if group else {"destination": src.destination}),
+                "target": n, "keys": list(src.keys),
                 "exprs": src.column_exprs(), "seq": SEQUENCES[src.seq],
                 "seq_type": "STRING" if src.seq in TEXT else "BIGINT", "logs": logs}
         if t.history and src.keys:
             item.update(history=n + SUFFIX, replays_s=int(getattr(src, "replays_ns", 0) or 0) // 10**9)
-        if t.snapshot_table:
+        if t.snapshot_table and group:
+            item["snapshot"] = _group_snapshot(n, t)
+        elif t.snapshot_table:
             item["snapshot"] = {"table": t.snapshot_table, "columns": list(t.src.columns),
                                 "position": "" if t.position is None else t.position.value}
             # typed as the change flow's columns (a column retyped since: AUTO CDC takes one type a column)
@@ -1189,7 +1194,7 @@ def at_snapshot(session, tables: dict) -> dict:
     out = {}
     for n, t in tables.items():
         if t.snapshot_table and at_position(t, t.snapshot_from) != t.snapshot_from:
-            name = t.snapshot_table
+            name = _one_snapshot(n, t)
             at = f"{name[:-1]}{AT}`" if name.endswith("`") else f"{name}{AT}"
             try:
                 rows = session.sql(f"DESCRIBE TABLE {at}").collect()
@@ -1200,6 +1205,42 @@ def at_snapshot(session, tables: dict) -> dict:
             t = replace(t, snapshot_table=at, snapshot_columns=cols)
         out[n] = t
     return out
+
+
+def _one_snapshot(n: str, t) -> str:
+    """The table's snapshot table: its own, or a table group's one shared table (every member's rows by _source, a
+    shared snapshot: AUTO CDC streams one table a group); members with snapshot tables of their own are refused."""
+    if not isinstance(t.snapshot_table, dict):
+        return t.snapshot_table
+    names = sorted({x for x in t.snapshot_table.values() if x})
+    if len(names) != 1:
+        raise ValueError(f"{n}: AUTO CDC n:1 streams one snapshot table a group, its members have {len(names)} "
+                         "(a shared snapshot: zerobus_debezium --shared-snapshot)")
+    return names[0]
+
+
+def _group_snapshot(n: str, t) -> dict:
+    """A table group's snapshot entry for auto_cdc_tables: its one table (_one_snapshot; a copy as of the position,
+    at_snapshot's: a str) streamed, the members' rows (where), each column typed as the group's (_source too: a
+    table of one member's rows has none, its name; a column it lacks, its default), each row at its member's position
+    (position_sql: looked up by _source)."""
+    from lfc_change_source.group_log import SOURCE
+    table = _one_snapshot(n, t)
+    cols = t.snapshot_columns
+    have = set(next(iter(cols.values()), ())) if isinstance(cols, dict) else set(cols)
+    defaults = getattr(t.src, "defaults", {}) or {}
+    exprs, where = [], None
+    for c, ty in t.src.columns.items():
+        if c == SOURCE and have and SOURCE not in have:   # one member's own table
+            exprs.append(f"{_lit(next(iter(t.snapshot_table)))} AS {_q(SOURCE)}")
+        elif not have or c.lower() in have:
+            exprs.append(f"CAST({_q(c)} AS {ty}) AS {_q(c)}")
+        else:
+            exprs.append(f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}")
+    if isinstance(t.snapshot_table, dict) and (not have or SOURCE in have):   # shared: these members' rows
+        where = f"{_q(SOURCE)} IN ({', '.join(_lit(m) for m in sorted(t.src.members))})"
+    return {"table": table, "columns": list(t.src.columns), "exprs": exprs, "where": where,
+            "position_sql": t.src.position_sql(t.position) if t.position is not None else ""}
 
 
 def auto_cdc_refresh(old: list, new: list) -> list:

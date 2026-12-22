@@ -155,6 +155,9 @@ class Settings:
     # last read, less --silver-log-slice-margin seconds (a file written before a read began can commit after it)
     silver_log_slice: str = ""
     silver_log_slice_margin: int = 600
+    # SILVER=pipeline: each pipeline continuous (it runs on; a round waits until its change flows have caught up with
+    # the log) rather than triggered (a round starts an update and waits for it to end)
+    silver_continuous: bool = False
     # SQL Server: a source master on the VM's JuiceFS (/mnt/jfs/masters/vm/<name>): the source set up once (each
     # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
     # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run
@@ -324,7 +327,7 @@ def check(s: Settings) -> str:
         return "SNAP=jdbc: --change-source-package <the lfc_change_source wheel or archive the snapshot job installs>"
     if s.one_database and (s.engine != "sqlserver" or s.sink != "zerobus" or s.dbz_shards > 1 or s.placement):
         return ("ONE_DATABASE: SQL Server with Debezium Server, one server (no DBZ_SHARDS or PLACEMENT) only so far")
-    if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or not by_group(s)):
+    if s.shared_snapshot and (s.snap != "files" or s.silver_by == "source" or not (by_group(s) or s.silver_by == "group")):
         return ("SHARED_SNAPSHOT: SNAP=files with silver a group (by_group's settings, not SILVER_BY=source) only so "
                 "far: a source's own silver reads its snapshot table whole")
     if s.reload_source and (not s.shared_snapshot or s.phase < 3 or not 0 < s.reload_source <= s.nsrc
@@ -351,9 +354,14 @@ def check(s: Settings) -> str:
         return "CAPTURE_JOB: SQL Server only, maxtrans,maxscans,pollinginterval (for example 500,10,5)"
     if s.silver_by not in ("", "source", "group"):
         return "SILVER_BY: source or group"
-    if s.silver_by == "group" and (s.silver != "merge" or s.split or s.placement or s.observe):
-        return ("SILVER_BY=group: SILVER=merge, without SPLIT, PLACEMENT or OBSERVE (a table group's one silver table "
-                "is kept by the plan's cells) only so far")
+    if s.silver_by == "group" and (s.silver not in ("merge", "pipeline") or s.split or s.placement or s.observe):
+        return ("SILVER_BY=group: SILVER=merge (a table group's one silver table kept by the plan's cells) or pipeline "
+                "(one AUTO CDC pipeline, n:1), without SPLIT, PLACEMENT or OBSERVE only so far")
+    if s.silver_continuous and s.silver != "pipeline":
+        return "SILVER_CONTINUOUS: SILVER=pipeline (its AUTO CDC pipelines) only"
+    if s.silver == "pipeline" and s.silver_by == "group" and s.silver_log_slice:
+        return "SILVER_LOG_SLICE: MERGE's reads; SILVER=pipeline's flows stream the log"
+
     if s.ag and (s.engine != "sqlserver" or s.schema_via != "connection" or s.sink != "zerobus"):
         return ("AG: SQL Server with Debezium Server, its schema through the connection (the connection and Debezium "
                 "read the secondary) only")

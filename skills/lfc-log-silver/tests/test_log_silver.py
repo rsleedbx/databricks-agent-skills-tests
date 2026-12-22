@@ -900,6 +900,25 @@ class Round(unittest.TestCase):
         self.assertEqual(silver.auto_cdc_refresh([[item]], new), ["a", "a__history"])   # b: new, built at once
         self.assertEqual(silver.auto_cdc_refresh(new, new), [])
 
+    def test_auto_cdc_a_table_group_is_one_entry_keyed_by_source(self):   # n:1: one pipeline table, every member
+        from dataclasses import replace
+        g = group()
+        shared = replace(g, method="auto_cdc", history=False,
+                         snapshot_table={m: "`c`.`snaps`.`t`" for m in g.src.members},
+                         snapshot_columns={m: ("_source", "id", "v") for m in g.src.members})
+        item = silver.auto_cdc_tables({"t": shared})[0][0]
+        self.assertEqual(item["destinations"], ["p1.d.s1.t", "p2.d.s2.t"])
+        self.assertNotIn("destination", item)
+        self.assertEqual(item["keys"], ["_source", "id"])
+        self.assertTrue(item["exprs"][0].endswith("AS `_source`"))
+        snap = item["snapshot"]
+        self.assertEqual(snap["table"], "`c`.`snaps`.`t`")
+        self.assertEqual(snap["where"], "`_source` IN ('p1.d.s1', 'p2.d.s2')")   # the members' rows of the shared table
+        self.assertEqual(snap["position_sql"], "try_element_at(map('p1.d.s1', 5, 'p2.d.s2', 4), `_source`)")
+        self.assertEqual(snap["exprs"][0], "CAST(`_source` AS STRING) AS `_source`")
+        with self.assertRaises(ValueError):   # each member its own snapshot table: one flow a member, refused
+            silver.auto_cdc_tables({"t": replace(g, method="auto_cdc", history=False)})
+
     def test_auto_cdc_moved_reads_each_log_on_its_side_of_the_cut(self):   # review: no overlap read twice
         from lfc_change_source.cdc_log import CdcLog
         from lfc_change_source.moved import Moved
