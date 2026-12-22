@@ -851,6 +851,28 @@ class Silver(unittest.TestCase):
             self.assertFalse([x for x in asked if "binaryFile" in x])   # no listing of the master's files
             self.assertIn("1 of 2 table-source folders from source master", observed[-1])
 
+    def test_the_runs_sources_say_each_step_that_differs_by_them(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        real, synth = SimpleNamespace(s=parse(*base)), SimpleNamespace(s=parse(*base, "--synth", "--synth-rounds", "4"))
+        self.assertIs(vm.sources_of(real), vm.VM_SOURCES)
+        self.assertIs(vm.sources_of(synth), vm.SYNTH_SOURCES)
+        steps = [{n for n in vars(c) if not n.startswith("_")} for c in (vm.VmSources, vm.SynthSources)]
+        self.assertEqual(steps[0], steps[1])   # each its own every step: none inherited from the other
+        self.assertTrue(vm.sources_of(real).on_vm)
+        self.assertFalse(vm.sources_of(synth).on_vm)
+        self.assertEqual(vm.sources_of(real).later_rounds(real), [])
+        self.assertEqual([n for n, _ in vm.sources_of(synth).later_rounds(synth)], ["round-3", "round-4"])
+        ran = []
+        with mock.patch.multiple(vm, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth"),
+                                 vm_round=lambda v, n, p: ran.append(f"vm {n}"),
+                                 synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
+            for v in (real, synth):
+                vm.sources_of(v).run(v, {})
+                vm.sources_of(v).round_(v, 2, "before")
+        self.assertEqual(ran, ["vm", "vm 2", "synth", "synth 2"])   # the module's functions, patched: by name
+
     def test_a_synthetic_round_writes_the_manifests_the_check_reads(self):
         import json
         from types import SimpleNamespace

@@ -175,3 +175,10 @@ zerobus_debezium.calibrate.timed: the T-SQL that runs a burst and waits until it
 zerobus_debezium.calibrate.job_text: a capture job's settings from its read-back row | read-back -> setting
 zerobus_debezium.calibrate.parse_settings: --setting values as (name, setting) | values -> settings
 zerobus_debezium.calibrate.main: the capture calibration from the command line | arguments -> measures
+zerobus_debezium.vm.sources_of: the run's sources as its settings say, the VM's databases or synthetic sources, each step that differs by them | run -> sources
+zerobus_debezium.vm.vm_run: a run's steps on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds | run [x] -> claims
+zerobus_debezium.vm.vm_round: a round's changes on each of the VM's sources at once, by model-sql.py | run [x] -> manifests
+zerobus_debezium.vm.synth_round_: a round's change events of every synthetic source into the change log, and its manifests | run [x] -> change log, manifests
+zerobus_debezium.vm.vm_schema: each VM source's schema into the volume, from the model, the host or the run's connection | run [x] -> schema.yaml
+zerobus_debezium.vm.synth_schema: the synthetic sources' schema, the model's, into the volume | run [x] -> schema.yaml
+zerobus_debezium.vm.vm_digests: every table's checksum at each VM source, one query a source through its client, the sources at once | run [x] -> checksum
