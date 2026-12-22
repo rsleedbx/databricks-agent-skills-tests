@@ -707,7 +707,7 @@ def make_destination(v: Vm) -> str:
                f"{v.api.host}/settings/workspace/identity-and-access/service-principals/{sp['id']}")
     v.go(f"umask 077; mkdir -p {v.rd} && cat > {v.rd}/zb.secret", secret)   # on stdin: no command line holds it
     del secret
-    destination.change_log(v.wh, s.catalog, n.schema, app)
+    destination.change_log(v.wh, s.catalog, n.schema, app, by_table=s.log_partition == "table")
     v.link(f"change log (bronze) {s.catalog}.{n.schema}.cdc_log",
            f"{v.api.host}/explore/data/{s.catalog}/{n.schema}/cdc_log")
     return app

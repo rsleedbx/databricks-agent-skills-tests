@@ -359,6 +359,10 @@ class Comments(unittest.TestCase):
             self.assertIn("`operation` STRING", ddl)
             self.assertIn("COMMENT 'What the event is: create (an insert), update, delete;", ddl)
             self.assertIn("CLUSTER BY (destination) COMMENT 'Append-only change log", ddl)
+        by_table = producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app", by_table=True)[0]
+        self.assertIn("`table_name` STRING GENERATED ALWAYS AS (element_at(split(destination, '[.]'), -1))", by_table)
+        self.assertIn("PARTITIONED BY (table_name) COMMENT 'Append-only change log", by_table)
+        self.assertNotIn("CLUSTER BY", by_table)
         self.assertLessEqual({"destination", "operation", "key", "value", "gateway", "file", "target_table",
                               "partition", "idempotency_key", "source_position", "headers"}, set(cdc_log.LOG_COMMENTS))
 

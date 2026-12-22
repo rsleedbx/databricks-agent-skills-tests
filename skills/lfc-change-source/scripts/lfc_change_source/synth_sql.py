@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 
 T0 = 1 << 48          # every source's snapshot position T (change_lsn 00000001:00000000:0000)
 ROUND_SPAN = 1 << 32  # a round's positions: T + round * ROUND_SPAN + its event's sequence
-KEY_SPAN = 1000       # a round's new keys: rows + round * KEY_SPAN + j (j < creates)
+KEY_SPAN = 1000       # a round's new keys: rows + round * KEY_SPAN + j (j < creates; more: key_span's)
+PLAN_VALUES = 1000    # a round's plan up to this many events a table a source as VALUES, more as range()s
 NULL_ONE_IN = 17      # a column that isn't a key is NULL in about one row of 17
 EPOCH_US = 946684800000000   # 2000-01-01, the first time a timestamp takes
 
@@ -168,30 +169,37 @@ def _round_insert(spec: Spec, rnd: int, events: str, names: list, creates: int, 
                   at: int) -> tuple:
     """round_sql's INSERT of the tables `names` with these counts, its positions after `at` events: (SQL, its
     events)."""
-    if not 0 <= creates < KEY_SPAN:
-        raise ValueError(f"creates: 0 to {KEY_SPAN - 1} a round (KEY_SPAN keys a round)")
-    base = KEY_SPAN * rnd
+    if creates < 0:
+        raise ValueError("creates: 0 or more a round")
+    ks = key_span(creates)
+    base = ks * rnd
     c = max(creates, 10)   # orders: the creates first, then the rest (the default's orders: 10 on)
     recent = min(recents, max(creates - 3, 0)) if rnd >= 2 else 0
     # a round's versions: rnd * span + offset (span 10 while the offsets fit: the default's values as before)
-    span = 10 if 5 + snaps + recent <= 10 else 10 * KEY_SPAN
-    # (key offset past rows + base, or None: a snapshot key by hash), operation, version offset, order in the round
-    plan = [(j, "create", 0, j) for j in range(creates)]
+    off = 5 + snaps + recent
+    span = 10 if off <= 10 else 10 * KEY_SPAN if off <= 10 * KEY_SPAN else 10 ** len(str(off))
+    # runs of (key offset past rows + base, or None: a snapshot key by hash; operation; version offset; its step;
+    # order in the round; count): the j-th of a run has key + j, version + j * step, order + j
+    runs = [(0, "create", 0, 0, 0, creates)]
     if creates >= 1:
-        plan += [(0, "update", 1, c), (0, "update", 2, c + 1)]
+        runs += [(0, "update", 1, 0, c, 1), (0, "update", 2, 0, c + 1, 1)]
     if creates >= 2:
-        plan += [(1, "delete", 0, c + 2)]
+        runs += [(1, "delete", 0, 0, c + 2, 1)]
     if creates >= 3:
-        plan += [(2, "delete", 0, c + 3), (2, "create", 3, c + 4)]
-    plan += [(None, "update", 4 + j, c + 10 + j) for j in range(snaps)]
+        runs += [(2, "delete", 0, 0, c + 3, 1), (2, "create", 3, 0, c + 4, 1)]
+    runs += [(None, "update", 4, 1, c + 10, snaps)]
     # the round before's 4th created key on (its first three were updated, deleted, deleted and created again)
-    plan += [(3 + j - KEY_SPAN, "update", 5 + snaps + j, c + 10 + snaps + j) for j in range(recent)]
-    if not plan:
+    runs += [(3 - ks, "update", 5 + snaps, 1, c + 10 + snaps, recent)]
+    runs = [r for r in runs if r[5] > 0]
+    if not runs:
         return "", 0
-    vals = ", ".join(f"({'NULL' if d is None else d}, {_lit(op)}, {v}, {o})" for d, op, v, o in plan)
+    per = sum(r[5] for r in runs)   # events a table a source
+    plan = _plan_sql(runs) if per > PLAN_VALUES else "VALUES " + ", ".join(
+        f"({'NULL' if d is None else d + j}, {_lit(op)}, {v + j * dv}, {o + j})"
+        for d, op, v, dv, o, n in runs for j in range(n)) + " AS p(d, op, v, o)"
     tables = ", ".join(f"({_lit(t)}, {int(spec.rows[t])})" for t in names)
-    keyed = sum(d is not None for d, _, _, _ in plan)   # an empty table has no snapshot key to update
-    n = len(spec.sources) * sum(len(plan) if int(spec.rows[t]) > 0 else keyed for t in names)
+    keyed = sum(n for d, _, _, _, _, n in runs if d is not None)   # an empty table has no snapshot key to update
+    n = len(spec.sources) * sum(per if int(spec.rows[t]) > 0 else keyed for t in names)
     first = f"{at} + " if at else ""
     return (
         f"INSERT INTO {events} SELECT s.id AS src, t.tbl, "
@@ -199,8 +207,21 @@ def _round_insert(spec: Spec, rnd: int, events: str, names: list, creates: int, 
         f"ELSE t.rows + {base} + p.d END AS k, p.op AS operation, {rnd} * {span} + p.v AS ver, "
         f"{T0} + {rnd} * {ROUND_SPAN} + ({first}row_number() OVER (ORDER BY t.tbl, s.id, p.o)) * 4 AS n, "
         f"{rnd} AS round "
-        f"FROM range({len(spec.sources)}) s, VALUES {tables} AS t(tbl, rows), VALUES {vals} AS p(d, op, v, o) "
+        f"FROM range({len(spec.sources)}) s, VALUES {tables} AS t(tbl, rows), {plan} "
         f"WHERE p.d IS NOT NULL OR t.rows > 0"), n
+
+
+def key_span(creates: int) -> int:
+    """A round's new keys of a table: KEY_SPAN, or the power of 10 above creates when it has KEY_SPAN or more (the
+    same every round of a run: a round's keys never reach the next one's)."""
+    return KEY_SPAN if creates < KEY_SPAN else 10 ** len(str(creates))
+
+
+def _plan_sql(runs: list) -> str:
+    """A round's plan (_round_insert's runs) as one range() a run: (SQL AS p(d, op, v, o))."""
+    parts = [f"SELECT {'CAST(NULL AS BIGINT)' if d is None else f'{d} + id'} AS d, {_lit(op)} AS op, "
+             f"{v} + id * {dv} AS v, {o} + id AS o FROM range({n})" for d, op, v, dv, o, n in runs]
+    return "(" + " UNION ALL ".join(parts) + ") AS p(d, op, v, o)"
 
 
 def _lsn(n: str) -> str:

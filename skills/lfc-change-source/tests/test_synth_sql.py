@@ -57,7 +57,22 @@ class SynthSql(unittest.TestCase):
         few = replace(SPEC, creates=5, recent_updates=20)
         self.assertEqual(plan(2, few).count("'update'"), 2 + 1 + 2)   # at most creates - 3 of the round before's
         with self.assertRaises(ValueError):
-            synth_sql.round_sql(replace(SPEC, creates=synth_sql.KEY_SPAN), 1, "e")
+            synth_sql.round_sql(replace(SPEC, creates=-1), 1, "e")
+
+    def test_a_round_past_the_values_is_ranges_its_keys_apart_a_round(self):   # x500 a tenant's events (a heavy shape)
+        from dataclasses import replace
+        huge = replace(SPEC, creates=312500, snapshot_updates=34500, recent_updates=43500)
+        self.assertEqual(synth_sql.key_span(999), synth_sql.KEY_SPAN)
+        self.assertEqual(synth_sql.key_span(312500), 1000000)   # a round's new keys below the next round's
+        q = synth_sql.round_sql(huge, 2, "e")[1]
+        self.assertNotIn("VALUES (0, 'create'", q)
+        self.assertIn("SELECT 0 + id AS d, 'create' AS op, 0 + id * 0 AS v, 0 + id AS o FROM range(312500)", q)
+        self.assertIn("SELECT CAST(NULL AS BIGINT) AS d, 'update' AS op, 4 + id * 1 AS v, 312510 + id AS o "
+                      "FROM range(34500)", q)
+        self.assertIn(f"SELECT {3 - 1000000} + id AS d, 'update' AS op, {5 + 34500} + id * 1 AS v", q)   # round 1's
+        self.assertIn("t.rows + 2000000 + p.d", q)
+        self.assertIn("2 * 100000 + p.v AS ver", q)   # versions apart a round: 5 + 34500 + 43500 of them
+        self.assertLess(len(q), 4000)   # one range a run, not a tuple an event
 
     def test_tables_with_their_own_counts_are_their_own_inserts_positions_after_each_other(self):
         from dataclasses import replace

@@ -18,7 +18,8 @@ import json
 import os
 import time
 
-from lfc_change_source import jobs, pipeline
+from lfc_change_source import jobs, lfc_bronze, pipeline
+from lfc_change_source.cdc_log import TABLE_PART
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
@@ -60,7 +61,8 @@ def spec(v, name: str, schema: str, tables_json: str) -> dict:
             "continuous": bool(v.s.silver_continuous),
             "development": True, "channel": "CURRENT",
             "libraries": [{"file": {"path": f"{f}/auto_cdc_from_log.py"}}],
-            "configuration": {"cdc.logs": v.log_table.replace("`", ""), "cdc.tables": f"/Workspace{tables_json}",
+            "configuration": {**({"cdc.log_partition": TABLE_PART} if v.s.log_partition == "table" else {}),
+                              "cdc.logs": v.log_table.replace("`", ""), "cdc.tables": f"/Workspace{tables_json}",
                               "cdc.package": f"/Workspace{f}/pkg"}}
 
 
@@ -149,8 +151,10 @@ def run_continuous(v, todo: dict, timeout: int) -> tuple:
     again when its lists changed or a table is to be fully refreshed: the source reads its list at an update's
     start), then waited for until every change flow has caught up with the log (caught_up): ("COMPLETED", "") or the
     update's state and its errors, a failed flow's, or TIMEOUT. v.pipe_s: the seconds to catch up."""
-    from datetime import UTC, datetime
-    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"   # the round's events are in
+    # the change log's latest commit of rows: a flow's report after it has read the round's events. Not the clock
+    # now (a running flow may have read them before the round got here, and an idle flow reports no backlog again),
+    # nor a later OPTIMIZE's (no flow reads it: none reports after it)
+    since = lfc_bronze.latest_commit(v.wh, v.log_table, lfc_bronze.TS, rows_only=True).value
     t0, ups = time.time(), {}
     for key, (pid, r) in todo.items():
         u = pipeline.newest_update(v.api, pid)

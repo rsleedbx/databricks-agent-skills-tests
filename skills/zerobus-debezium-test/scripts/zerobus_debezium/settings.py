@@ -158,6 +158,9 @@ class Settings:
     # SILVER=pipeline: each pipeline continuous (it runs on; a round waits until its change flows have caught up with
     # the log) rather than triggered (a round starts an update and waits for it to end)
     silver_continuous: bool = False
+    # the change log partitioned by table ("table": lfc_change_source producer.zerobus_log_sql by_table) instead of
+    # clustered by destination: an AUTO CDC change flow (SILVER=pipeline) reads only its table's files
+    log_partition: str = ""
     # SQL Server: a source master on the VM's JuiceFS (/mnt/jfs/masters/vm/<name>): the source set up once (each
     # node's data filled, triggers and change capture on, in the group; the checks' read-backs), cloned for each run
     # that names it (zerobus_debezium.source_master); a run whose master isn't there builds it. "": set up every run
@@ -357,6 +360,8 @@ def check(s: Settings) -> str:
     if s.silver_by == "group" and (s.silver not in ("merge", "pipeline") or s.split or s.placement or s.observe):
         return ("SILVER_BY=group: SILVER=merge (a table group's one silver table kept by the plan's cells) or pipeline "
                 "(one AUTO CDC pipeline, n:1), without SPLIT, PLACEMENT or OBSERVE only so far")
+    if s.log_partition not in ("", "table"):
+        return "LOG_PARTITION: table (or none)"
     if s.silver_continuous and s.silver != "pipeline":
         return "SILVER_CONTINUOUS: SILVER=pipeline (its AUTO CDC pipelines) only"
     if s.silver == "pipeline" and s.silver_by == "group" and s.silver_log_slice:

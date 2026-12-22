@@ -28,6 +28,7 @@ lfc_change_source.synth_sql.row_sql: every column's typed value of a synthetic s
 lfc_change_source.synth_sql.snapshot_sql: one synthetic source's rows of a table at T written as snapshot files | - -> sql text
 lfc_change_source.synth_sql.snapshot_table_sql: every synthetic source's rows of a table at T as one shared snapshot table | - -> sql text
 lfc_change_source.synth_sql.round_sql: a round's change events of every table and synthetic source into the events table | - -> sql text
+lfc_change_source.synth_sql.key_span: how many keys apart a table's new keys are from one round to the next, for its creates a round | - -> key count
 lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
 lfc_change_source.cdc_log.read_from: the table a read of a change log takes: its log slice when that holds every event the read wants (each destination at or past its floor, up to the round's position), else the change log | change log, destination, position -> table name

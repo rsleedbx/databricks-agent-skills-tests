@@ -45,6 +45,16 @@ def nothing_newer(error: Exception) -> bool:
     return NOTHING_NEWER in str(error)
 
 
+def latest_commit(session, fq: str, kind: str = KIND, rows_only: bool = False) -> Position:
+    """A Delta table's latest commit (fq quoted), as a version or (kind commit_ts) its time, with its offset.
+    rows_only: the latest that wrote rows (an OPTIMIZE, a tag or a property set after it is not)."""
+    col = "max(version)" if kind == KIND else "date_format(max(timestamp), \"yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX\")"
+    where = (" WHERE coalesce(CAST(operationMetrics['numOutputRows'] AS BIGINT), "
+             "CAST(operationMetrics['numTargetRowsInserted'] AS BIGINT), 0) > 0") if rows_only else ""
+    rows = session.sql(f"SELECT {col} AS v FROM (DESCRIBE HISTORY {fq}){where}").collect()
+    return Position(kind, str(rows[0][0]))
+
+
 @dataclass
 class Bronze:
     name: str                 # the source
@@ -83,9 +93,7 @@ class Bronze:
 
     def watermark(self, session, kind: str = KIND) -> Position:
         """Its latest commit, as a version or (kind commit_ts) its time."""
-        col = "max(version)" if kind == KIND else "date_format(max(timestamp), \"yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX\")"
-        rows = session.sql(f"SELECT {col} AS v FROM (DESCRIBE HISTORY {self.fq})").collect()
-        return Position(kind, str(rows[0][0]))
+        return latest_commit(session, self.fq, kind)
 
     def stats(self, session, after: Position | None) -> Stats:
         """Rows written since `after`, from the table's history (operation metrics): no data read."""

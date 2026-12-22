@@ -25,9 +25,10 @@ def endpoint(api) -> str:
     return f"https://{ws}.zerobus.{ms['region']}.{domain}"
 
 
-def change_log(wh, catalog: str, schema: str, principal: str, table: str = "cdc_log") -> str:
-    """The schema and the change log (if missing), and the grants the producer's service principal needs, directly on
-    the table and its parents (a token scoped to its tables may not see inherited grants). The log's quoted name."""
+def change_log(wh, catalog: str, schema: str, principal: str, table: str = "cdc_log", by_table: bool = False) -> str:
+    """The schema and the change log (if missing; by_table: partitioned by table, producer.zerobus_log_sql), and the
+    grants the producer's service principal needs, directly on the table and its parents (a token scoped to its
+    tables may not see inherited grants). The log's quoted name."""
     from lfc_change_source.producer import (
         zerobus_log_sql,  # here: a notebook imports endpoint() without it
     )
@@ -35,7 +36,7 @@ def change_log(wh, catalog: str, schema: str, principal: str, table: str = "cdc_
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {q(catalog, schema)}")
     wh.sql(f"GRANT USE CATALOG ON CATALOG {q(catalog)} TO `{principal}`")
     wh.sql(f"GRANT USE SCHEMA ON SCHEMA {q(catalog, schema)} TO `{principal}`")
-    for s in zerobus_log_sql(fq, principal):
+    for s in zerobus_log_sql(fq, principal, by_table):
         wh.sql(s)
     return fq
 

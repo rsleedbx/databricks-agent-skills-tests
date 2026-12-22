@@ -31,6 +31,7 @@ sys.path.insert(0, conf.get("cdc.package"))
 from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT  # noqa: E402
 
 LOGS = [x.strip() for x in conf.get("cdc.logs").split(",") if x.strip()]
+PART = conf.get("cdc.log_partition", "")   # the logs' partition column by table's name, if they have one
 with open(conf.get("cdc.tables")) as f:
     TABLES = json.load(f)
 
@@ -45,6 +46,9 @@ def changes(t: dict, unreplayed: bool = False):
     seq = f"named_struct('v', {t['seq']}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ}"
     dests = ["'" + d.replace("'", "") + "'" for d in t.get("destinations") or [t["destination"]]]   # a group's: every member's
     dest = f"destination = {dests[0]}" if len(dests) == 1 else f"destination IN ({', '.join(dests)})"
+    names = {d.strip("'").rsplit(".", 1)[-1] for d in dests}
+    if PART and len(names) == 1:   # a log partitioned by table: the stream reads only its table's files
+        dest = f"{PART} = '{names.pop()}' AND {dest}"
     # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) or a checkpoint's trim is
     # skipped, not a failed stream
     logs = [x if isinstance(x, dict) else {"fq": x} for x in t.get("logs") or LOGS]   # {fq, where}: a part of one
