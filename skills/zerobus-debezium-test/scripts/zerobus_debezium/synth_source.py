@@ -63,6 +63,16 @@ def gateways(v) -> dict:
     return out
 
 
+def captures(v, spec) -> dict:
+    """{table: "ct"} of the tables the gateways read by change tracking (--synth-capture): ct every keyed table, split
+    the keyed tables that don't grow (no creates a round), cdc none."""
+    how = v.s.synth_capture
+    if how == "cdc":
+        return {}
+    grows = {t for t in spec.tables if spec.changes.get(t, (spec.creates,))[0] > 0}
+    return {t: synth_sql.CT for t in spec.tables if spec.keys(t) and (how == "ct" or t not in grows)}
+
+
 def producer(v):
     """What a round writes: the change log (ZerobusLog) or each gateway's change files (GatewayStaging)."""
     return GatewayStaging(gateways(v), put=v.upload) if gateway(v) else ZerobusLog(v.log_table)
@@ -88,6 +98,7 @@ def setup(v) -> None:
     v.synth = spec_of(tables, rows, [v.destp[i] for i in range(1, s.nsrc + 1)], shape, seed=s.synth_seed,
                       creates=s.synth_creates, snapshot_updates=s.synth_snapshot_updates,
                       recent_updates=s.synth_recent_updates)
+    v.synth.capture = captures(v, v.synth) if gateway(v) else {}
     lsn = f"{synth_sql.T0 >> 48:08x}:{(synth_sql.T0 >> 16) & 0xFFFFFFFF:08x}:{synth_sql.T0 & 0xFFFF:04x}"
     v.dbs = [source.Db(i, *source.db_names(s, n, i), t_ns=synth_sql.T0, t_hlc=f"synthetic change_lsn {lsn}")
              for i in range(1, s.nsrc + 1)]
@@ -108,6 +119,9 @@ def setup(v) -> None:
             v.wh.sql(f"CREATE VOLUME IF NOT EXISTS {v.T}.{root.split('/')[4]} COMMENT 'Synthetic gateway {g}''s "
                      f"staging: schema files and change files of sources {', '.join(str(i + 1) for i in srcs)}'")
         k = producer(v).setup(driver(v))
+        ct = len(v.synth.capture)
+        v.observe("gateway-capture", f"--synth-capture {s.synth_capture}: {ct} table(s) by change tracking (each key's net "
+                                     f"change a round), {len(tables) - ct} by CDC (every change)")
         v.observe("gateway-staging", f"{s.synth_gateways} gateway(s), {k} schema files in their staging: "
                                      + ", ".join(r for r, _ in gateways(v).values())[:300])
     else:

@@ -131,10 +131,15 @@ class SynthSource:
         producer.write(self, n)
 
     def so_far(self, n: int) -> dict:
-        """{source index: {table: {operation: events}}} of rounds 1 to n."""
+        """{source index: {table: {operation: events}}} of rounds 1 to n, a change-tracking table's as change tracking
+        reports them (synth_sql.net_sql: each key's net change a round)."""
+        ct = [t for t in self.spec.tables if self.spec.capture.get(t) == synth_sql.CT]
+        q = f"SELECT src, tbl, operation, count(*) FROM {self.events} WHERE round <= {n}"
+        if ct:
+            q += (f" AND tbl NOT IN ({', '.join(synth_sql._lit(t) for t in ct)}) GROUP BY 1, 2, 3 UNION ALL "
+                  f"SELECT src, tbl, operation, count(*) FROM ({synth_sql.net_sql(self.events, ct, upto=n)}) ")
         have: dict = {}
-        for src, tbl, op, k in self.rows(f"SELECT src, tbl, operation, count(*) FROM {self.events} WHERE round <= {n} "
-                                         "GROUP BY 1, 2, 3"):
+        for src, tbl, op, k in self.rows(q + "GROUP BY 1, 2, 3"):
             have.setdefault(int(src), {}).setdefault(tbl, {})[op] = int(k)
         return have
 

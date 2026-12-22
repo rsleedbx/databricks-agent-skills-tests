@@ -109,7 +109,7 @@ class GroupLog(CdcLog):
             raise ValueError(f"{one.table}: a group's members are read alike, as a CdcLog reads or as a GatewayLog "
                              f"reads, not as {', '.join(sorted(r.__name__ for r in reads))}")
         make = GatewayGroupLog if GatewayLog in reads else cls   # a gateway's: rows by column id, keys as arrays
-        same = ("fq", "seq", "binhex", "replays_ns", "before", "cast")
+        same = ("fq", "seq", "binhex", "replays_ns", "before", "cast", "capture")
         bad = [s for s, m in members.items()
                if any(getattr(m, a) != getattr(one, a) for a in same) or list(m.keys) != list(one.keys)
                or m.row_sql() != one.row_sql() or m.table.lower() != one.table.lower()]
@@ -133,7 +133,7 @@ class GroupLog(CdcLog):
             raise ValueError(f"{one.table}: a column named {SOURCE} would be the group's own")
         return make(name="", fq=one.fq, table=one.table, destination="", keys=[SOURCE, *one.keys],
                    columns={SOURCE: "STRING", **cols}, seq=one.seq, shared=one.shared, binhex=one.binhex,
-                   cast=one.cast, replays_ns=one.replays_ns, before=one.before,
+                   cast=one.cast, replays_ns=one.replays_ns, before=one.before, capture=one.capture,
                    members={s: m.destination for s, m in members.items()}, parts=dict(members), **merged)
 
     def _cut(self) -> int | None:

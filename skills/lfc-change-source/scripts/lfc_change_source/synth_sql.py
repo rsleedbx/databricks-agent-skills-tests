@@ -45,6 +45,9 @@ class Spec:
     # a table's own (creates, snapshot_updates, recent_updates), in place of the three above (a sized shape)
     changes: dict = field(default_factory=dict)
     pads: dict = field(default_factory=dict)   # {table: n}: its PAD column, n characters (a row's width)
+    # {table: "ct"}: a gateway reads it by change tracking, each key's net change a read (net_sql); the rest CDC,
+    # every change
+    capture: dict = field(default_factory=dict)
     database: str = field(default="")
 
     def keys(self, table: str) -> list:
@@ -277,9 +280,10 @@ GATEWAY_TYPES = {"long": "LONG", "integer": "INTEGER", "short": "SHORT"}   # a s
 
 def gateway_entry(spec: Spec, table: str, i: int) -> dict:
     """Source i's table as gateway_staging.schemas() gives it: {"id", "columns": [(name, SQL type, column id)],
-    "keys"} (its catalog and schema: the source's prefix, <database>.<schema>)."""
+    "keys"} (its catalog and schema: the source's prefix, <database>.<schema>), and "capture": ct or cdc."""
     t = sorted(spec.tables).index(table)
     return {"id": GATEWAY_TABLE.format(src=i, t=t), "keys": [c["name"] for c in spec.keys(table)],
+            "capture": spec.capture.get(table, "cdc"),
             "columns": [(c["name"], db_type(c), GATEWAY_COLUMN.format(t=t, c=j))
                         for j, c in enumerate(spec.tables[table])]}
 
@@ -316,11 +320,29 @@ def _gateway_value(c: dict, v: str) -> str:
     return v
 
 
+CT = "ct"   # Spec.capture: change tracking
+
+
+def net_sql(events: str, table, rnd: int | None = None, upto: int | None = None) -> str:
+    """A change-tracking table's events as change tracking reports them, read once a round: each key's net change
+    a round (round rnd, or rounds up to upto), its last version and position: delete when its last change is one (a
+    key created and deleted within the round too); create when its first change in the round is a create (new to the
+    read); else update (it was there before and after). The events table's columns (src, tbl, k, operation, ver, n,
+    round). table: one, or a list of them."""
+    tbl = (f"tbl = {_lit(table)}" if isinstance(table, str) else f"tbl IN ({', '.join(_lit(t) for t in table)})")
+    where = tbl + (f" AND round = {int(rnd)}" if rnd is not None else "") + (
+        f" AND round <= {int(upto)}" if upto is not None else "")
+    return (f"SELECT src, tbl, k, CASE WHEN max_by(operation, n) = 'delete' THEN 'delete' WHEN min_by(operation, n) = "
+            f"'create' THEN 'create' ELSE 'update' END AS operation, max_by(ver, n) AS ver, max(n) AS n, round "
+            f"FROM {events} WHERE {where} GROUP BY src, tbl, round, k")
+
+
 def gateway_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list, root: str) -> str:
     """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as that gateway's change file
     under its staging root: <root>/cdc/r<round>-<table>/, JSON lines of table_id (uoid, catalog, schema, name), cursor
     (sequence: the position, 20 digits, ordered as text), txnID, operation (INSERT, UPDATE, DELETE) and data by column
-    id, every column (a delete's too, as a gateway sends it)."""
+    id, every column (a delete's too, as a gateway sends it). A change-tracking table (Spec.capture): each key's net
+    change of the round (net_sql), its row at its last version; else every change (CDC)."""
     t = sorted(spec.tables).index(table)
     allp = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({allp}), e.src + 1)"
@@ -329,12 +351,13 @@ def gateway_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list, root:
                      for j, c in enumerate(spec.tables[table]))
     tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
            f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)})")
+    src = f"({net_sql(events, table, rnd)})" if spec.capture.get(table) == CT else events
     return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{table}')} USING JSON "
             "OPTIONS ('ignoreNullFields' = 'false') "
             f"SELECT {tid} AS table_id, named_struct('sequence', lpad(CAST(e.n AS STRING), 20, '0'), 'formatVersion', 0) "
             f"AS cursor, CAST(e.n AS STRING) AS txnID, CASE e.operation WHEN 'create' THEN 'INSERT' WHEN 'update' THEN "
             f"'UPDATE' ELSE 'DELETE' END AS operation, named_struct({data}) AS data "
-            f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
+            f"FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
             f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)}) ORDER BY e.n")
 
 

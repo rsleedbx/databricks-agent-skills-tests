@@ -34,7 +34,7 @@ def from_gateway(name: str, log: str, entry: dict, destination: str) -> "Gateway
     cols = {c: t for c, t, _ in entry["columns"]}
     exprs = {c: f"value:data.{quote(cid)}::{t} AS {quote(c)}" for c, t, cid in entry["columns"]}
     return GatewayLog(name, log, destination.split(".")[-1], destination, list(entry["keys"]), cols,
-                      seq="gateway_cursor", exprs=exprs)
+                      seq="gateway_cursor", exprs=exprs, capture=entry.get("capture", ""))
 
 
 def build(session, schema: str, snapshot: list, steps: list, columns: list[str], keys: list[str]):

@@ -53,6 +53,16 @@ class SynthSourceTest(unittest.TestCase):
         files = sorted(q.split("'")[1] for q in self.ran if q.startswith("INSERT OVERWRITE DIRECTORY"))
         self.assertEqual(files, sorted(f"/Volumes/c/s/{g}/{g}/cdc/r000002-{t}" for g in ("g1", "g2") for t in ("a", "b", "none")))
 
+    def test_so_far_counts_a_change_tracking_table_as_it_reports(self):
+        asked = []
+        self.src.rows = lambda q: asked.append(q) or []
+        self.src.so_far(3)
+        self.assertNotIn("UNION ALL", asked[-1])   # no CT table: every event
+        self.src.spec.capture["b"] = synth_sql.CT
+        self.src.so_far(3)
+        self.assertIn("round <= 3 AND tbl NOT IN ('b') GROUP BY 1, 2, 3 UNION ALL", asked[-1])
+        self.assertIn(synth_sql.net_sql(self.src.events, ["b"], upto=3), asked[-1])
+
     def test_so_far_is_each_sources_events_by_table_and_operation(self):
         self.answers["src,"] = [(0, "a", "create", 3), (0, "a", "update", 2), (1, "b", "delete", 1)]
         self.assertEqual(self.src.so_far(2), {0: {"a": {"create": 3, "update": 2}}, 1: {"b": {"delete": 1}}})

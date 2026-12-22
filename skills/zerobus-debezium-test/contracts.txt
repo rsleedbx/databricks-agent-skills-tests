@@ -186,3 +186,4 @@ zerobus_debezium.synth_source.gateway: whether a synthetic run's sources write t
 zerobus_debezium.synth_source.gateways: each synthetic gateway's staging, its own volume's <gateway id> folder, and the sources it carries | run -> {gateway: (staging, sources)}
 zerobus_debezium.synth_source.producer: what a synthetic run's round writes: the change log, or each gateway's change files | run -> producer
 zerobus_debezium.synth_source.gateway_entry: a synthetic source's table as its gateway's schema file gives it, or none without gateways | run, source, table -> schema entry
+zerobus_debezium.synth_source.captures: the tables a synthetic run's gateways read by change tracking: every keyed table, or (split) the keyed tables that don't grow | run, spec -> {table: ct}

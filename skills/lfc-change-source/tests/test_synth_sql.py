@@ -113,7 +113,11 @@ class SynthSql(unittest.TestCase):
         self.assertEqual(path, f"metadata/table_schemas/{e['id']}/target_schema.0.json")
         got = gateway_staging.parse_schema(text)
         self.assertEqual(list(got), [("tpce", "tpce2", "t")])
-        self.assertEqual(got[("tpce", "tpce2", "t")], e)   # LONG read back as BIGINT, the key columns in order
+        self.assertEqual(got[("tpce", "tpce2", "t")], {k: v for k, v in e.items() if k != "capture"})   # LONG read
+        # back as BIGINT, the key columns in order; the file doesn't say how the table is captured (the entry does)
+        self.assertEqual(e["capture"], "cdc")
+        ct = synth_sql.Spec(SPEC.tables, SPEC.rows, gw.sources, capture={"t": synth_sql.CT})
+        self.assertEqual(synth_sql.gateway_entry(ct, "t", 1)["capture"], "ct")
         self.assertEqual(e["keys"], ["id", "sym"])
         self.assertNotEqual(e["id"], synth_sql.gateway_entry(gw, "t", 0)["id"])   # a table id a source
         self.assertEqual(e["columns"], synth_sql.gateway_entry(gw, "t", 0)["columns"])   # its column ids shared
@@ -129,6 +133,19 @@ class SynthSql(unittest.TestCase):
         self.assertIn("WHEN 'create' THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE'", q)
         self.assertIn("date_format(", q)                     # a timestamp as text, its microseconds
         self.assertIn("lpad(CAST(e.n AS STRING), 20, '0')", q)   # the cursor: ordered as text
+
+    def test_a_change_tracking_tables_change_file_is_each_keys_net_change_a_round(self):
+        gw = synth_sql.Spec(SPEC.tables, SPEC.rows, ["tpce.tpce1", "tpce.tpce2"], capture={"t": synth_sql.CT})
+        q = synth_sql.gateway_sql(gw, "t", "`c`.`s`.`_synth_events`", 2, [0, 1], "/V/g")
+        net = synth_sql.net_sql("`c`.`s`.`_synth_events`", "t", 2)
+        self.assertIn(f"FROM ({net}) e WHERE", q)   # its net changes, not every event
+        self.assertIn("CASE WHEN max_by(operation, n) = 'delete' THEN 'delete' WHEN min_by(operation, n) = 'create' "
+                      "THEN 'create' ELSE 'update' END AS operation, max_by(ver, n) AS ver, max(n) AS n", net)
+        self.assertTrue(net.endswith("WHERE tbl = 't' AND round = 2 GROUP BY src, tbl, round, k"))   # a key a round
+        cdc = synth_sql.gateway_sql(synth_sql.Spec(SPEC.tables, SPEC.rows, gw.sources), "t", "`c`.`s`.`_synth_events`",
+                                    2, [0, 1], "/V/g")
+        self.assertIn("FROM `c`.`s`.`_synth_events` e WHERE", cdc)   # CDC: every change
+        self.assertIn("tbl IN ('a', 'b') AND round <= 3", synth_sql.net_sql("ev", ["a", "b"], upto=3))
 
     def test_the_expected_state_leaves_out_a_deleted_key(self):
         q = synth_sql.expected_sql(SPEC, "t", "`c`.`s`.`_synth_events`", 2)

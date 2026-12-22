@@ -899,6 +899,25 @@ class Silver(unittest.TestCase):
             self.assertEqual(src.destination, f"{v.destp[3]}.customers")
             self.assertEqual(vm.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
 
+    def test_a_split_capture_is_ct_for_the_tables_that_dont_grow(self):
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2",
+                "--synth")
+        self.assertFalse(settings.check(parse(*base, "--synth-producer", "gateway", "--synth-capture", "split")))
+        for bad in (("--synth-capture", "split"), ("--synth-producer", "gateway", "--synth-capture", "both")):
+            self.assertIn("SYNTH_CAPTURE", settings.check(parse(*base, *bad)) or "", bad)   # Debezium: CDC only
+        key = [{"name": "id", "type": "long", "primary_key": True}]
+        spec = synth_sql.Spec({"trade": key, "customer": key, "notes": [{"name": "x", "type": "string"}]},
+                              {"trade": 9, "customer": 9, "notes": 9}, ["a.b"],
+                              changes={"trade": (300, 0, 87), "customer": (0, 69, 0), "notes": (0, 1, 0)})
+        how = lambda c: synth_source.captures(SimpleNamespace(s=SimpleNamespace(synth_capture=c)), spec)  # noqa: E731
+        self.assertEqual(how("split"), {"customer": "ct"})   # trade grows: CDC; notes has no key: CDC
+        self.assertEqual(how("ct"), {"trade": "ct", "customer": "ct"})
+        self.assertEqual(how("cdc"), {})
+
     def test_the_runs_sources_say_each_step_that_differs_by_them(self):
         from types import SimpleNamespace
         from unittest import mock
