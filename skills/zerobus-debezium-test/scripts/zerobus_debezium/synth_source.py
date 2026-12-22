@@ -22,6 +22,7 @@ from lfc_change_source.synth_source import (
     SHAPE,
     Master,
     SynthSource,
+    ZerobusLog,
     canonical,
     master_key,
     read_shape,
@@ -110,7 +111,7 @@ def round_(v, n: int, part: str = "before") -> None:
     """Round n's change events, every table and source, into the events table and from it the change log; then the
     manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
     src = driver(v)
-    src.round(n, v.log_table)
+    src.round(n, ZerobusLog(v.log_table))
     have = src.so_far(n)
     for i in range(1, v.s.nsrc + 1):
         v.write(f"m{n}{part}-{i}.json", json.dumps({"expect": have.get(i - 1, {}), "probe": "TRUE"}))

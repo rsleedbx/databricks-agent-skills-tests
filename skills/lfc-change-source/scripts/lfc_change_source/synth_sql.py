@@ -269,6 +269,70 @@ def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str) -> str:
             f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} ORDER BY e.n")
 
 
+# a gateway's ids (its schema files name each table and column by one): a table's per source, a column's shared by
+# every source's copy of the table (the same column in every source, as one change line's data holds it)
+GATEWAY_TABLE, GATEWAY_COLUMN = "T_synth_{src}_{t}", "C_synth_{t}_{c}"
+GATEWAY_TYPES = {"long": "LONG", "integer": "INTEGER", "short": "SHORT"}   # a schema file's names (sql_type's inverse)
+
+
+def gateway_entry(spec: Spec, table: str, i: int) -> dict:
+    """Source i's table as gateway_staging.schemas() gives it: {"id", "columns": [(name, SQL type, column id)],
+    "keys"} (its catalog and schema: the source's prefix, <database>.<schema>)."""
+    t = sorted(spec.tables).index(table)
+    return {"id": GATEWAY_TABLE.format(src=i, t=t), "keys": [c["name"] for c in spec.keys(table)],
+            "columns": [(c["name"], db_type(c), GATEWAY_COLUMN.format(t=t, c=j))
+                        for j, c in enumerate(spec.tables[table])]}
+
+
+def gateway_schema(spec: Spec, table: str, i: int) -> tuple:
+    """(its path under the gateway's root, its text): source i's table's schema file, metadata/table_schemas/<table
+    id>/target_schema.0.json, as a gateway writes it (gateway_staging.parse_schema reads it back)."""
+    e = gateway_entry(spec, table, i)
+    catalog, schema = spec.sources[i].split(".", 1)
+    cols = {c["name"]: c for c in spec.tables[table]}
+    doc = {"schemas": [{"catalog": catalog, "schema": schema, "tables": [{
+        "name": table, "uoid": e["id"], "objectType": "TABLE", "primaryKey": {"columns": e["keys"]},
+        "columns": [{"name": n, "type": GATEWAY_TYPES.get(cols[n]["type"], ty), "uoid": cid,
+                     "notNull": bool(cols[n].get("primary_key"))} for n, ty, cid in e["columns"]]}]}]}
+    import json
+    return f"metadata/table_schemas/{e['id']}/target_schema.0.json", json.dumps(doc, indent=2)
+
+
+def _gateway_value(c: dict, v: str) -> str:
+    """A typed value as a gateway's change line holds it (synth.gateway): a decimal, date or timestamp as text, a
+    binary as base64, the rest as they are."""
+    t = c["type"]
+    if t == "timestamp":
+        return f"date_format({v}, 'yyyy-MM-dd HH:mm:ss.SSSSSS')"
+    if t in ("decimal", "date"):
+        return f"CAST({v} AS STRING)"
+    if t == "binary":
+        return f"base64({v})"
+    return v
+
+
+def gateway_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list, root: str) -> str:
+    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as that gateway's change file
+    under its staging root: <root>/cdc/r<round>-<table>/, JSON lines of table_id (uoid, catalog, schema, name), cursor
+    (sequence: the position, 20 digits, ordered as text), txnID, operation (INSERT, UPDATE, DELETE) and data by column
+    id, every column (a delete's too, as a gateway sends it)."""
+    t = sorted(spec.tables).index(table)
+    allp = ", ".join(_lit(p) for p in spec.sources)
+    pre = f"element_at(array({allp}), e.src + 1)"
+    data = ", ".join(f"{_lit(GATEWAY_COLUMN.format(t=t, c=j))}, "
+                     f"{_gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.ver'))}"
+                     for j, c in enumerate(spec.tables[table]))
+    tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
+           f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)})")
+    return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{table}')} USING JSON "
+            "OPTIONS ('ignoreNullFields' = 'false') "
+            f"SELECT {tid} AS table_id, named_struct('sequence', lpad(CAST(e.n AS STRING), 20, '0'), 'formatVersion', 0) "
+            f"AS cursor, CAST(e.n AS STRING) AS txnID, CASE e.operation WHEN 'create' THEN 'INSERT' WHEN 'update' THEN "
+            f"'UPDATE' ELSE 'DELETE' END AS operation, named_struct({data}) AS data "
+            f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
+            f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)}) ORDER BY e.n")
+
+
 def expected_sql(spec: Spec, table: str, events: str, upto: int) -> str:
     """Every source's rows of a table after round upto, _source first: each snapshot key at its last version (none:
     0), each created key at its last, a key whose last event is a delete left out."""

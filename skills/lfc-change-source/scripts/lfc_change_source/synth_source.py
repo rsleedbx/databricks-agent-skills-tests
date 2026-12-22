@@ -7,7 +7,9 @@ no harness: statements run through `run`, queries through `rows` (each a callabl
     from lfc_change_source import synth_source as ss
     src = ss.SynthSource(spec, "`c`.`s`._synth_events", run=wh.sql, rows=lambda q: wh.sql(q).collect())
     src.write_snapshots("/Volumes/c/s/v", src.snapshot_jobs())   # every table-source folder, 16 at once
-    src.round(1, log="`c`.`s`.cdc_log")                           # round 1's events, into the change log
+    src.round(1, ss.ZerobusLog("`c`.`s`.cdc_log"))                # round 1's events, into the change log
+    gw = ss.GatewayStaging({"gw1": ("/Volumes/c/s/gw1/gw1", [0, 1])}, put=api.upload)   # or a gateway's staging
+    gw.setup(src); src.round(1, gw)                               # its schema files, then round 1's change files
     so_far = src.so_far(1)                                        # {source index: {table: {operation: count}}}
 """
 from __future__ import annotations
@@ -121,13 +123,12 @@ class SynthSource:
             f"_metadata.file_path, '/([^/]+)/[^/]+$', 1) FROM read_files('{root}', format => 'binaryFile', "
             "recursiveFileLookup => true, pathGlobFilter => '*.parquet')")}
 
-    def round(self, n: int, log: str) -> None:
-        """Round n's change events, every table and source, into the events table, and from it into the change log
-        as Debezium's Zerobus sink writes them (a statement a table, every source in it, AT_ONCE at once)."""
+    def round(self, n: int, producer) -> None:
+        """Round n's change events, every table and source, into the events table, and from it what the producer
+        writes (ZerobusLog: rows of the change log; GatewayStaging: each gateway's change files)."""
         for q in synth_sql.round_sql(self.spec, n, self.events):
             self.run(q)
-        with ThreadPoolExecutor(AT_ONCE) as pool:
-            list(pool.map(lambda t: self.run(synth_sql.log_sql(self.spec, t, self.events, n, log)), self.spec.tables))
+        producer.write(self, n)
 
     def so_far(self, n: int) -> dict:
         """{source index: {table: {operation: events}}} of rounds 1 to n."""
@@ -145,6 +146,42 @@ class SynthSource:
             f"{checksum.query(spec_of[t], 'databricks', f'({synth_sql.expected_sql(self.spec, t, self.events, upto)}) e', by='_source')})"
             for t in tables)
         return {(r[0], r[1]): (int(r[2]), int(r[3] or 0)) for r in self.rows(q)}
+
+
+class ZerobusLog:
+    """A producer of synthetic sources that writes the change log directly, as Debezium's Zerobus sink does."""
+
+    def __init__(self, log: str):
+        self.log = log
+
+    def write(self, src: SynthSource, n: int) -> None:
+        """Round n's events into the change log: a statement a table, every source in it, AT_ONCE at once."""
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(lambda t: src.run(synth_sql.log_sql(src.spec, t, src.events, n, self.log)), src.spec.tables))
+
+
+class GatewayStaging:
+    """A producer of synthetic sources as Lakeflow Connect gateways: each gateway's staging (its own folder, in its
+    own volume) gets its sources' schema files and each round's change files, for its reader to land
+    (land.gateway_keyed). gateways: {gateway: (its staging's root, [the source indexes it carries])}; put(path,
+    bytes): writes a file (the Files API)."""
+
+    def __init__(self, gateways: dict, put: Callable):
+        self.gateways, self.put = gateways, put
+
+    def setup(self, src: SynthSource) -> int:
+        """Every table's schema file of every source, in its gateway's staging, AT_ONCE at once: how many."""
+        files = [(f"{root}/{path}", text) for root, srcs in self.gateways.values() for i in srcs
+                 for path, text in (synth_sql.gateway_schema(src.spec, t, i) for t in src.spec.tables)]
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(lambda f: self.put(f[0], f[1].encode()), files))
+        return len(files)
+
+    def write(self, src: SynthSource, n: int) -> None:
+        """Round n's change files: one a table and gateway, its sources in it, AT_ONCE at once."""
+        jobs = [(t, root, srcs) for root, srcs in self.gateways.values() for t in src.spec.tables]
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(lambda j: src.run(synth_sql.gateway_sql(src.spec, j[0], src.events, n, j[2], j[1])), jobs))
 
 
 class Master:

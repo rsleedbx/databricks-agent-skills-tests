@@ -30,6 +30,9 @@ lfc_change_source.synth_sql.snapshot_table_sql: every synthetic source's rows of
 lfc_change_source.synth_sql.round_sql: a round's change events of every table and synthetic source into the events table | - -> sql text
 lfc_change_source.synth_sql.key_span: how many keys apart a table's new keys are from one round to the next, for its creates a round | - -> key count
 lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
+lfc_change_source.synth_sql.gateway_entry: a synthetic source's table as a gateway's schema file gives it: its table id, columns by column id, keys | spec, table, source -> schema entry
+lfc_change_source.synth_sql.gateway_schema: a synthetic source's table's schema file as a gateway writes it into its staging, and its path there | spec, table, source -> path, file text
+lfc_change_source.synth_sql.gateway_sql: a round's events of a table, the synthetic sources one gateway carries, written as that gateway's change file in its staging | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
 lfc_change_source.synth_source.canonical: a statschema model's tables as a source catalog's canonical schema, generation rules left out | model tables -> tables
 lfc_change_source.synth_source.read_shape: each table of a sizing file: its model table, rows, row width, pad and change events a round | sizing file [x] -> {table: sizes}
@@ -40,7 +43,10 @@ lfc_change_source.synth_source.master_key: the synthetic master's folder for a s
 lfc_change_source.synth_source.SynthSource.snapshot_jobs: every table with rows of every synthetic source, but the folders already written | written folders -> [(table, source)]
 lfc_change_source.synth_source.SynthSource.write_snapshots: each table-source's snapshot files under a root, at once, a batch recorded as written | root, jobs -> snapshot files [x]
 lfc_change_source.synth_source.SynthSource.snapshot_folders: the table-source folders under a root that hold parquet | snapshot files [x] -> {(table, prefix)}
-lfc_change_source.synth_source.SynthSource.round: a round's change events into the events table and from it into the change log | round -> events table [x], change log [x]
+lfc_change_source.synth_source.SynthSource.round: a round's change events into the events table and from it what the producer writes | round, producer -> events table [x]
+lfc_change_source.synth_source.ZerobusLog.write: a round's events of every table into the change log, as Debezium's Zerobus sink writes them | events table [x] -> change log [x]
+lfc_change_source.synth_source.GatewayStaging.setup: every synthetic source's schema files in its gateway's staging | spec -> schema files [x]
+lfc_change_source.synth_source.GatewayStaging.write: a round's change files, one a table and gateway, in each gateway's staging | events table [x] -> change files [x]
 lfc_change_source.synth_source.SynthSource.so_far: every synthetic source's change events by table and operation up to a round | events table [x] -> {source: {table: {operation: events}}}
 lfc_change_source.synth_source.SynthSource.digests: each table-source's checksum of the expected state after a round | events table [x] -> {(table, prefix): checksum}
 lfc_change_source.synth_source.Master.open: the synthetic master's folder for a spec and the table-source folders already written whole, its volume and record made when missing | spec [x] -> folder, written folders

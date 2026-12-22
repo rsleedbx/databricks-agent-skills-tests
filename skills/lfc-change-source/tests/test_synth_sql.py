@@ -105,6 +105,31 @@ class SynthSql(unittest.TestCase):
         self.assertIn("CASE WHEN e.operation = 'delete' THEN NULL", q)
         self.assertTrue(q.endswith("WHERE e.tbl = 't' AND e.round = 1 ORDER BY e.n"))
 
+    def test_a_gateways_schema_file_reads_back_as_its_entry(self):
+        from lfc_change_source import gateway_staging
+        gw = synth_sql.Spec(SPEC.tables, SPEC.rows, ["tpce.tpce1", "tpce.tpce2"])   # a gateway's: <database>.<schema>
+        path, text = synth_sql.gateway_schema(gw, "t", 1)
+        e = synth_sql.gateway_entry(gw, "t", 1)
+        self.assertEqual(path, f"metadata/table_schemas/{e['id']}/target_schema.0.json")
+        got = gateway_staging.parse_schema(text)
+        self.assertEqual(list(got), [("tpce", "tpce2", "t")])
+        self.assertEqual(got[("tpce", "tpce2", "t")], e)   # LONG read back as BIGINT, the key columns in order
+        self.assertEqual(e["keys"], ["id", "sym"])
+        self.assertNotEqual(e["id"], synth_sql.gateway_entry(gw, "t", 0)["id"])   # a table id a source
+        self.assertEqual(e["columns"], synth_sql.gateway_entry(gw, "t", 0)["columns"])   # its column ids shared
+
+    def test_a_rounds_change_file_a_gateway_and_table(self):
+        gw = synth_sql.Spec(SPEC.tables, SPEC.rows, ["tpce.tpce1", "tpce.tpce2"])
+        q = synth_sql.gateway_sql(gw, "t", "`c`.`s`.`_synth_events`", 3, [1], "/Volumes/c/s/gw2/gw2")
+        self.assertTrue(q.startswith("INSERT OVERWRITE DIRECTORY '/Volumes/c/s/gw2/gw2/cdc/r000003-t' USING JSON "
+                                     "OPTIONS ('ignoreNullFields' = 'false')"))   # a NULL column is in data
+        self.assertTrue(q.endswith("WHERE e.tbl = 't' AND e.round = 3 AND e.src IN (1) ORDER BY e.n"))
+        for col in synth_sql.gateway_entry(gw, "t", 1)["columns"]:
+            self.assertIn(f"'{col[2]}', ", q)   # data by column id
+        self.assertIn("WHEN 'create' THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE'", q)
+        self.assertIn("date_format(", q)                     # a timestamp as text, its microseconds
+        self.assertIn("lpad(CAST(e.n AS STRING), 20, '0')", q)   # the cursor: ordered as text
+
     def test_the_expected_state_leaves_out_a_deleted_key(self):
         q = synth_sql.expected_sql(SPEC, "t", "`c`.`s`.`_synth_events`", 2)
         self.assertIn("max_by(operation, n) AS op, max_by(ver, n) AS ver", q)

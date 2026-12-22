@@ -35,11 +35,23 @@ class SynthSourceTest(unittest.TestCase):
         self.assertEqual(marked, [[("a", "p1"), ("a", "p2"), ("b", "p1")], [("b", "p2")]])
 
     def test_a_round_is_its_events_then_a_log_insert_a_table(self):
-        self.src.round(1, "`c`.`s`.cdc_log")
+        self.src.round(1, ss.ZerobusLog("`c`.`s`.cdc_log"))
         self.assertEqual(self.ran[:len(synth_sql.round_sql(self.src.spec, 1, self.src.events))],
                          synth_sql.round_sql(self.src.spec, 1, self.src.events))
         logs = [q for q in self.ran if q.startswith("INSERT INTO `c`.`s`.cdc_log")]
         self.assertEqual(len(logs), 3)   # every table, every source in each
+
+    def test_gateways_get_their_sources_schema_files_and_a_change_file_a_table(self):
+        put = []
+        gw = ss.GatewayStaging({"g1": ("/Volumes/c/s/g1/g1", [0]), "g2": ("/Volumes/c/s/g2/g2", [1])},
+                               put=lambda p, b: put.append(p))
+        self.src.spec.sources[:] = ["tpce.tpce1", "tpce.tpce2"]
+        self.assertEqual(gw.setup(self.src), 6)   # 3 tables x 2 sources, each in its own gateway's staging
+        self.assertEqual(sorted(p.split("/table_schemas/")[0] for p in put),
+                         ["/Volumes/c/s/g1/g1/metadata"] * 3 + ["/Volumes/c/s/g2/g2/metadata"] * 3)
+        self.src.round(2, gw)
+        files = sorted(q.split("'")[1] for q in self.ran if q.startswith("INSERT OVERWRITE DIRECTORY"))
+        self.assertEqual(files, sorted(f"/Volumes/c/s/{g}/{g}/cdc/r000002-{t}" for g in ("g1", "g2") for t in ("a", "b", "none")))
 
     def test_so_far_is_each_sources_events_by_table_and_operation(self):
         self.answers["src,"] = [(0, "a", "create", 3), (0, "a", "update", 2), (1, "b", "delete", 1)]

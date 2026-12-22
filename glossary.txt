@@ -51,6 +51,9 @@ snapshot table: a Delta table of one source table's rows at a position, with the
 shared snapshot: one snapshot table a table holding every source's rows at T, each row's source in _source, each source at its own T (not: union snapshot, combined snapshot)
 synthetic source: N sources of one schema made by synth_sql on the warehouse, no database: each row a function of (source, table, key, version), its snapshot files and change events written in SQL (not: fake source, mock source)
 expected state: the rows a synthetic source's tables hold after a round, computed from the same function (what a check compares silver with instead of reading a source)
+staging: a Lakeflow Connect gateway's own folder in its own volume (<gateway id>/), one a gateway, every one of its tables': its schema files, snapshots and change files; the applier's task file in it (not: staging table)
+change file: a gateway's file under its staging's cdc/, JSON lines of every table's changes: table id, cursor, operation, data by column id
+schema file: a gateway's metadata/table_schemas/<table id>/target_schema.<n>.json in its staging: the table's columns, their column ids and types, its keys
 events table: a synthetic run's change events, a row each: source, table, key, operation, version, position, round (synth_sql.EVENTS)
 sizing file: a TSV of a synthetic run's tables, each a model table's columns, its rows a source, row width and change events a round (not: shape)
 synthetic master: every synthetic source's snapshot files of one spec kept in a volume, a folder a table a source, recorded once written whole (not: source master)
