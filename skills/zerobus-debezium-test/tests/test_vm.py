@@ -1160,6 +1160,14 @@ class Pipeline(unittest.TestCase):
             start.assert_called_once()
         self.assertIn("SILVER_CONTINUOUS", settings.check(parse("--engine", "sqlserver", "--silver", "merge",
                                                                 "--silver-continuous")))
+        self.assertIn("LOG_PARTITION", settings.check(parse("--engine", "sqlserver", "--log-partition", "key")))
+        self.assertEqual(settings.check(parse("--engine", "sqlserver", "--log-partition", "table")), "")
+        w = SimpleNamespace(log_table="`c`.`s`.`cdc_log`", s=SimpleNamespace(catalog="c", silver_continuous=True,
+                                                                            log_partition="table"))
+        with mock.patch.object(sp, "folder", return_value="/f"):   # the pipeline is told its log's partition column
+            self.assertEqual(sp.spec(w, "p", "s", "/x")["configuration"]["cdc.log_partition"], "table_name")
+            w.s.log_partition = ""
+            self.assertNotIn("cdc.log_partition", sp.spec(w, "p", "s", "/x")["configuration"])
 
     def test_an_updates_error_names_its_exception(self):   # the update's event says FAILED, its exception why
         from types import SimpleNamespace

@@ -108,7 +108,7 @@ def setup(v) -> None:
                                 f"{f' (rows from {s.synth_rows})' if s.synth_rows else ''}")
     uc.create_schema(v.api, s.catalog, n.schema)
     v.link(f"schema {s.catalog}.{n.schema}", f"{v.api.host}/explore/data/{s.catalog}/{n.schema}")
-    for q in zerobus_log_sql(v.log_table, v.me)[:1]:   # the change log's table (no producer to grant to)
+    for q in zerobus_log_sql(v.log_table, v.me, s.log_partition == "table")[:1]:   # the change log's table (no producer to grant to)
         v.wh.sql(q)
     v.wh.sql(f"CREATE VOLUME IF NOT EXISTS {v.T}.{n.volume} COMMENT 'Snapshot as of T, one folder per source table, "
              "then one per source (synthetic)'")

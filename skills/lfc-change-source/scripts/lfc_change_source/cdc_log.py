@@ -106,7 +106,10 @@ LOG_COMMENTS = {
     "source_position": "The record's source offset as JSON, as Debezium's sink sent it (the position is also in "
                        "value:source).",
     "headers": "The record's headers as JSON, as Debezium's sink sent them (empty when extended headers are off).",
+    "table_name": "The source table's name, the last part of destination (generated from it). A log partitioned by it: a reader of one table's events (all its sources') reads only that table's files.",
 }
+# a log partitioned by table (producer.zerobus_log_sql by_table): its partition column, destination's last part
+TABLE_PART = "table_name"
 
 
 def ensure_comments(session, log: str) -> list:

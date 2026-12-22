@@ -19,6 +19,7 @@ import os
 import time
 
 from lfc_change_source import jobs, lfc_bronze, pipeline
+from lfc_change_source.cdc_log import TABLE_PART
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
@@ -60,7 +61,8 @@ def spec(v, name: str, schema: str, tables_json: str) -> dict:
             "continuous": bool(v.s.silver_continuous),
             "development": True, "channel": "CURRENT",
             "libraries": [{"file": {"path": f"{f}/auto_cdc_from_log.py"}}],
-            "configuration": {"cdc.logs": v.log_table.replace("`", ""), "cdc.tables": f"/Workspace{tables_json}",
+            "configuration": {**({"cdc.log_partition": TABLE_PART} if v.s.log_partition == "table" else {}),
+                              "cdc.logs": v.log_table.replace("`", ""), "cdc.tables": f"/Workspace{tables_json}",
                               "cdc.package": f"/Workspace{f}/pkg"}}
 
 

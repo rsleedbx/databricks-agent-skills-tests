@@ -35,8 +35,9 @@ class Frame:
         return self
 
 
-def define(entries: list) -> tuple:
-    """(the pipeline's definitions, each view's reads) from these auto cdc lists entries."""
+def define(entries: list, extra: dict | None = None) -> tuple:
+    """(the pipeline's definitions, each view's reads) from these auto cdc lists entries (extra: more of the
+    pipeline's configuration)."""
     defs, reads = [], []
     dp = types.SimpleNamespace(
         view=lambda name: lambda fn: defs.append(("view", name, fn)),
@@ -47,7 +48,7 @@ def define(entries: list) -> tuple:
         path = os.path.join(d, "tables.json")
         with open(path, "w") as f:
             json.dump(entries, f)
-        conf = {"cdc.package": PACKAGE, "cdc.logs": "`c`.`s`.`log`", "cdc.tables": path}
+        conf = {"cdc.package": PACKAGE, "cdc.logs": "`c`.`s`.`log`", "cdc.tables": path, **(extra or {})}
         spark = types.SimpleNamespace(conf=types.SimpleNamespace(get=conf.get), readStream=stream)
         mods = {"pyspark": types.ModuleType("pyspark")}
         mods["pyspark"].pipelines = dp
@@ -91,6 +92,15 @@ class AutoCdcSource(unittest.TestCase):
         self.assertIn(("where", "`c`.`snaps`.`t`", "`_source` IN ('p1.d.s1', 'p2.d.s2')"), reads)
         snap = next(c for k, t, c in reads if k == "select" and t == "`c`.`snaps`.`t`")
         self.assertIn(f"named_struct('v', CAST({pos} AS BIGINT), 'o', 0) AS _seq", snap)
+
+    def test_a_log_partitioned_by_table_is_read_by_its_partition(self):   # the stream skips the other tables' files
+        group = {**ENTRY, "destinations": ["p1.d.s1.t", "p2.d.s2.t"], "keys": ["_source", "id"]}
+        _, reads = define([group], {"cdc.log_partition": "table_name"})
+        self.assertIn(("where", "`c`.`s`.`log`", "table_name = 't' AND destination IN ('p1.d.s1.t', 'p2.d.s2.t') "
+                                                 "AND operation <> 'resolved'"), reads)
+        _, reads = define([{**ENTRY, "destination": "p1.d.s1.t"}], {"cdc.log_partition": "table_name"})
+        self.assertIn(("where", "`c`.`s`.`log`", "table_name = 't' AND destination = 'p1.d.s1.t' "
+                                                 "AND operation <> 'resolved'"), reads)
 
 
 if __name__ == "__main__":
