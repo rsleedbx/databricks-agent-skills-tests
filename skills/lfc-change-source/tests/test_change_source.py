@@ -237,6 +237,26 @@ class GroupLog(unittest.TestCase):
         g = G.of({s: from_changefeed(s, self.LOG, f"{s}.d.t", ["id"], {"id": "INT"}) for s in ("a", "b")})
         self.assertEqual((g.seq, list(g.members)), ("hlc", ["a", "b"]))
 
+    def test_a_gateways_members_are_a_group_read_by_column_id(self):
+        from lfc_change_source.cdc_log import SLICED
+        from lfc_change_source.gateway_log import from_gateway
+        from lfc_change_source.group_log import GatewayGroupLog
+        from lfc_change_source.group_log import GroupLog as G
+        entry = {"id": "T", "keys": ["id", "sym"], "columns": [("id", "BIGINT", "C1"), ("sym", "STRING", "C2"),
+                                                              ("v", "DECIMAL(8,2)", "C3")]}
+        g = G.of({s: from_gateway(s, self.LOG, {**entry, "id": f"T_{s}"}, f"{s}.t") for s in ("db.s1", "db.s2")})
+        self.assertIsInstance(g, GatewayGroupLog)
+        self.assertNotIn(type(g), SLICED)   # read from the log, as its members are
+        self.assertEqual(g.row_sql(), "value:data")
+        self.assertEqual(g.keys, ["_source", "id", "sym"])
+        self.assertEqual(g.stored_key_values(), {"id": "try_variant_get(parse_json(k), '$[0]', 'BIGINT')",
+                                                 "sym": "try_variant_get(parse_json(k), '$[1]', 'STRING')"})   # no _source
+        self.assertIn("value:data.`C3`::DECIMAL(8,2) AS `v`", g.column_exprs())   # by column id, shared
+        other = {**entry, "columns": [("id", "BIGINT", "C1"), ("sym", "STRING", "C2"), ("v", "DECIMAL(8,2)", "C9")]}
+        with self.assertRaisesRegex(ValueError, "exprs"):   # a column read two ways: no group
+            G.of({"db.s1": from_gateway("db.s1", self.LOG, entry, "db.s1.t"),
+                  "db.s2": from_gateway("db.s2", self.LOG, other, "db.s2.t")})
+
     def test_drift_checks_each_member_against_its_own_columns(self):
         g = self.group({"id": "INT", "v": "STRING", "w": "INT"})   # only p2 has w (and a default for it)
         q = g.drift_sql(None, None)

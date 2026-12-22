@@ -13,7 +13,8 @@ lfc_change_source.intake.shared_files: every source's snapshot files of one tabl
 lfc_change_source.intake.folders_glob: a snapshot folder as a glob of only the named sources' folders under it, or the folder itself when none is named or a name is not glob-safe | snapshot folder, source names -> snapshot folder
 lfc_change_source.intake.replace_source: one source's rows in a shared snapshot table replaced by its files taken again, the others' untouched | session, [snapshot files], [snapshot table], source -> [snapshot table], {rows, deleted, others}
 lfc_change_source.intake.tables: Delta tables already there used as they are, every one's rows counted in a few queries | session, [snapshot table] -> snapshot table
-lfc_change_source.group_log.GroupLog.of: a table group's change source from its members (CdcLog only), one change log, the same keys, every member's columns, each column read alike | {_source: change source} -> group change source
+lfc_change_source.group_log.GroupLog.of: a table group's change source from its members (all read as a CdcLog reads, or all a gateway's GatewayLog), one change log, the same keys, every member's columns, each column read alike | {_source: change source} -> group change source
+lfc_change_source.group_log.GatewayGroupLog.stored_key_values: each key column of a gateway group's stored key, by its place in the landed key array | - -> sql text
 lfc_change_source.group_log.GroupLog.changes_sql: every member's change events in one scan of the change log, each member after its own position up to its own, with _source | member positions -> sql text
 lfc_change_source.group_log.GroupLog.position_sql: a position as SQL over a row with _source: one literal, or a CASE on _source for member positions | member positions -> sql text
 lfc_change_source.group_log.GroupLog.watermark: each member's newest event, or its newest resolved mark for a kind with one, one query | change log [x] -> member positions
