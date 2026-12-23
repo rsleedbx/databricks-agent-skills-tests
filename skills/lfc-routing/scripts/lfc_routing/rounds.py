@@ -17,6 +17,21 @@ from itertools import pairwise
 from . import shapes, tables
 
 OBSERVED = "routing_observed"
+OBSERVED_COLUMNS = (("round", "INT"), ("source", "STRING"), ("tbl", "STRING"), ("log", "STRING"), ("events", "BIGINT"),
+                    ("at", "DOUBLE"))
+OBSERVED_COMMENT = ("lfc_routing: what each routing round counted in the change logs, a row a source table a round "
+                    "(appended; a round run again replaces its rows): the table's events in its log when counted. A "
+                    "table's changes in a round are its events less the previous round's; the Plan page shows them as "
+                    "changes last round and changes a second. Empty until the first routing round.")
+OBSERVED_COMMENTS = {
+    "round": "The routing round that counted (routing_plan.round, routing_iteration.n).",
+    "source": "The source: its Unity Catalog connection's name, or an n:1 run's source name (as "
+              "introspection_runs.source).",
+    "tbl": "The source table, as the source's introspection names it (routing_plan.tbl names its table group).",
+    "log": "The change log its events were counted in (catalog.schema.table); NULL when no log was found for it.",
+    "events": "Every change event the log held for the table when counted, in total (not since the previous round).",
+    "at": "When it was counted, as Unix epoch seconds (DOUBLE; timestamp_seconds(at) gives the time).",
+}
 
 
 def observed(prev: dict, got: dict, now: float, logs: dict | None = None, round_: int | None = None) -> dict:
@@ -68,8 +83,9 @@ def flapping(proposed: dict, history: dict, rounds: int, changes: int) -> tuple:
 
 
 def ddl(schema: str) -> list:
-    return [f"CREATE TABLE IF NOT EXISTS {schema}.{OBSERVED} (round INT, source STRING, tbl STRING, log STRING, "
-            "events BIGINT, at DOUBLE) COMMENT 'lfc_routing: each round''s event count a table in its log'"]
+    cols = ", ".join(f"`{c}` {t} COMMENT '" + OBSERVED_COMMENTS[c].replace("'", "''") + "'" for c, t in OBSERVED_COLUMNS)
+    return [f"CREATE TABLE IF NOT EXISTS {schema}.{OBSERVED} ({cols}) COMMENT '"
+            + OBSERVED_COMMENT.replace("'", "''") + "'"]
 
 
 def _lit(v) -> str:

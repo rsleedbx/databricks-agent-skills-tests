@@ -955,12 +955,61 @@ class Silver(unittest.TestCase):
             v.write = lambda name, text: open(os.path.join(w, name), "w").write(text)
             v.q = lambda q: [(0, "customers", "create", 4), (1, "customers", "create", 4), (1, "customers", "delete", 2)]
             v.wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
+            said = []
+            v.log = said.append
             vm.round_(v, 1)
             self.assertEqual(v.synth_round, 1)
+            self.assertTrue(said and said[0].startswith("landing count skipped"))   # a record only: the round went on
             self.assertTrue(any(q.startswith(f"INSERT INTO {v.T}._synth_events") for q in seen))
             self.assertTrue(any(q.startswith(f"INSERT INTO {v.log_table} (target_table") for q in seen))
             m2 = json.load(open(os.path.join(w, "m1before-2.json")))
             self.assertEqual(m2["expect"], {"customers": {"create": 4, "delete": 2}})   # source 2's, by operation
+
+    def test_a_synthetic_round_records_what_it_landed_for_its_silver_round(self):
+        import json
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--nsrc", "2"))
+            v.synth = synth_sql.Spec({"customers": [{"name": "id", "type": "long", "primary_key": True}]},
+                                     {"customers": 5}, [v.destp[1], v.destp[2]])
+            v.tables = ["customers"]
+            v.write = lambda name, text: open(os.path.join(w, name), "w").write(text)
+            v.q = lambda q: [(0, "customers", "create", 4)]
+            v.log = lambda m: None
+
+            def hist(version, op, rows, size):
+                r = [None] * 14
+                r[0], r[4], r[13] = str(version), op, json.dumps({"numOutputRows": str(rows), "numOutputBytes": str(size)})
+                return r
+            history = [[hist(7, "CREATE TABLE", 0, 0)]]
+
+            def sql(q, **kw):
+                seen.append(q)
+                if q.startswith("DESCRIBE HISTORY"):
+                    rows = history[0][:1] if "LIMIT 1" in q else history[0]
+                    return SimpleNamespace(collect=lambda rows=rows: rows)
+                if q.startswith(f"INSERT INTO {v.log_table}"):
+                    history[0] = [hist(8, "WRITE", 8, 640)] + history[0]
+                return SimpleNamespace(collect=list)
+            v.wh = SimpleNamespace(sql=sql)
+            vm.round_(v, 1)
+            self.assertEqual(v.landing[1]["rows"], 8)
+            self.assertEqual(v.landing[1]["bytes"], 640)
+            self.assertGreaterEqual(v.landing[1]["seconds"], 0)
+
+    def test_a_shared_snapshot_s_runs_one_a_source_its_bytes_by_its_rows(self):
+        from zerobus_debezium import control
+        rows = control.intake_runs(
+            [{"source": "*", "table": "`c`.`s_snap`.`orders`", "rows": 30, "seconds": 4.0, "bytes": 3000,
+              "by": {"p1": 10, "p2": 20}},
+             {"source": "p1", "table": "`c`.`s_snap1`.`items`", "rows": 5, "seconds": 1.0, "bytes": 500}],
+            {"`c`.`s_snap`.`orders`": "orders", "`c`.`s_snap1`.`items`": "items"}, {"p1": "db1", "p2": "db2"}, "volume")
+        self.assertEqual([(r["source"], r["tbl"], r["rows"], r["bytes"], r["seconds"]) for r in rows],
+                         [("db1", "orders", 10, 1000, 4.0), ("db2", "orders", 20, 2000, 4.0),
+                          ("db1", "items", 5, 500, 1.0)])
+        self.assertEqual(rows[0]["snapshot_table"], "c.s_snap.orders")
 
     def test_a_shared_snapshot_table_from_the_snapshot_list(self):
         with tempfile.TemporaryDirectory() as w:

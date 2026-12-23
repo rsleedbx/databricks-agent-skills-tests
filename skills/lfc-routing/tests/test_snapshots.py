@@ -13,6 +13,49 @@ for s in ("lfc-routing", "lfc-change-source"):
 from lfc_routing import snapshots  # noqa: E402
 
 
+class Session:
+    """A warehouse whose snapshot_runs lacks the bytes column until it's added; records each statement."""
+
+    def __init__(self, old=False):
+        self.seen, self.old = [], old
+
+    def sql(self, q):
+        self.seen.append(q)
+        if q.startswith("INSERT") and self.old and not any(x.startswith("ALTER") for x in self.seen):
+            raise RuntimeError("[INSERT_COLUMN_ARITY_MISMATCH] or bytes cannot be resolved")
+        rows = []
+        if q.startswith("DESCRIBE"):
+            rows = [(c, t, "") for c, t in snapshots.RUNS_COLUMNS[:-1]] + [
+                ("", "", ""), ("# Detailed Table Information", "", ""), ("Type", "MANAGED", "")]
+        return type("R", (), {"collect": lambda _: rows})()
+
+
+class Records(unittest.TestCase):
+    def test_rows_written_by_column_name_with_bytes(self):
+        s = Session()
+        snapshots.record(s, "`c`.`s`", [{"source": "pg1", "tbl": "orders", "method": "volume", "status": "ok",
+                                         "rows": 10, "seconds": 2.5, "bytes": 4096}])
+        (q,) = s.seen
+        self.assertTrue(q.startswith("INSERT INTO `c`.`s`.snapshot_runs (`source`, `tbl`, `at`, `method`"))
+        self.assertIn("('pg1', 'orders', current_timestamp(), 'volume', 'ok', NULL, NULL, NULL, NULL, 10, 2.5, NULL, "
+                      "4096)", q)
+
+    def test_an_older_table_gets_its_bytes_column_once(self):
+        s = Session(old=True)
+        snapshots.record(s, "`c`.`s`", [{"source": "pg1", "tbl": "orders", "status": "ok"}])
+        alter = [q for q in s.seen if q.startswith("ALTER")]
+        self.assertEqual(len(alter), 1)
+        self.assertIn("ADD COLUMNS (`bytes` BIGINT COMMENT", alter[0])
+        self.assertEqual(sum(q.startswith("INSERT") for q in s.seen), 2)
+
+    def test_many_rows_go_in_statements_by_size(self):
+        rows = [{"source": f"s{i}", "tbl": "t" * 200, "status": "ok"} for i in range(30000)]
+        qs = snapshots.inserts("`c`.`s`", rows)
+        self.assertGreater(len(qs), 1)
+        self.assertTrue(all(len(q) < 4_100_000 for q in qs))
+        self.assertEqual(sum(q.count("current_timestamp()") for q in qs), 30000)
+
+
 class Snapshots(unittest.TestCase):
     def test_pick_small_tables_with_statistics(self):
         picked, skipped = snapshots.pick({"tables": [{"name": "region", "row_count": 5, "data_size_bytes": 8192},

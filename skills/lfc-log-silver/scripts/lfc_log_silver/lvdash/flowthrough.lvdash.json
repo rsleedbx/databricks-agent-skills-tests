@@ -102,14 +102,14 @@
    "name": "rounds",
    "displayName": "Silver rounds",
    "queryLines": [
-    "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ ORDER BY round"
+    "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, landed_rows, landed_bytes, landed_seconds, ROUND(try_divide(events, seconds), 1) AS silver_rows_per_s, ROUND(try_divide(landed_bytes, seconds), 0) AS silver_bytes_per_s, ROUND(try_divide(landed_rows, landed_seconds), 1) AS landing_rows_per_s, ROUND(try_divide(landed_bytes, landed_seconds), 0) AS landing_bytes_per_s, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ ORDER BY round"
    ]
   },
   {
    "name": "rounds_last",
    "displayName": "Silver rounds: the last 10",
    "queryLines": [
-    "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ WHERE round > (SELECT max(round) - 10 FROM __TABLE__rounds__) ORDER BY round"
+    "SELECT round, kind, started_at, seconds, tables, events, position_kind, position, methods, landed_rows, landed_bytes, landed_seconds, ROUND(try_divide(events, seconds), 1) AS silver_rows_per_s, ROUND(try_divide(landed_bytes, seconds), 0) AS silver_bytes_per_s, ROUND(try_divide(landed_rows, landed_seconds), 1) AS landing_rows_per_s, ROUND(try_divide(landed_bytes, landed_seconds), 0) AS landing_bytes_per_s, concat('round ', round, ' (', kind, ')') AS round_label FROM __TABLE__rounds__ WHERE round > (SELECT max(round) - 10 FROM __TABLE__rounds__) ORDER BY round"
    ]
   }
  ],
@@ -1681,6 +1681,34 @@
            "expression": "`events`"
           },
           {
+           "name": "landed_rows",
+           "expression": "`landed_rows`"
+          },
+          {
+           "name": "landed_bytes",
+           "expression": "`landed_bytes`"
+          },
+          {
+           "name": "landed_seconds",
+           "expression": "`landed_seconds`"
+          },
+          {
+           "name": "landing_rows_per_s",
+           "expression": "`landing_rows_per_s`"
+          },
+          {
+           "name": "landing_bytes_per_s",
+           "expression": "`landing_bytes_per_s`"
+          },
+          {
+           "name": "silver_rows_per_s",
+           "expression": "`silver_rows_per_s`"
+          },
+          {
+           "name": "silver_bytes_per_s",
+           "expression": "`silver_bytes_per_s`"
+          },
+          {
            "name": "position",
            "expression": "`position`"
           },
@@ -1723,6 +1751,34 @@
           "displayName": "New events"
          },
          {
+          "fieldName": "landed_rows",
+          "displayName": "Landed rows"
+         },
+         {
+          "fieldName": "landed_bytes",
+          "displayName": "Landed bytes"
+         },
+         {
+          "fieldName": "landed_seconds",
+          "displayName": "Landing seconds"
+         },
+         {
+          "fieldName": "landing_rows_per_s",
+          "displayName": "Landing rows/s"
+         },
+         {
+          "fieldName": "landing_bytes_per_s",
+          "displayName": "Landing bytes/s"
+         },
+         {
+          "fieldName": "silver_rows_per_s",
+          "displayName": "Silver rows/s"
+         },
+         {
+          "fieldName": "silver_bytes_per_s",
+          "displayName": "Silver bytes/s"
+         },
+         {
           "fieldName": "position",
           "displayName": "Position"
          },
@@ -1734,7 +1790,7 @@
        },
        "frame": {
         "showTitle": true,
-        "title": "Each round: its time from the landed log and snapshots to silver"
+        "title": "Each round: landing (changes into the change log) and silver (the landed log and snapshots to silver), rows and bytes a second"
        }
       }
      },

@@ -1,7 +1,8 @@
 """intake: every way a snapshot arrives, turned into the snapshot contract (docs/design-no-full-refresh.md): a Delta table
 with the source's column names and types, which every silver cell reads (lfc_log_silver Table.snapshot_table,
 zerobus-debezium-test's silver through _sources.yaml snapshot_table). Silver then reads tables only: no format, no
-text decoding, no folder listing. One function a kind of arrival; each returns {"table", "rows", "seconds", "how"}.
+text decoding, no folder listing. One function a kind of arrival; each returns {"table", "rows", "seconds", "how"},
+and "bytes" (the Delta table's size) when one statement reads it (tables(): none, a query a table at thousands).
 
   table(name)                 a Delta table already: a QBC pipeline's streaming table (qbc.py), the customer's own
   parquet_in_place(path, ...) CONVERT TO DELTA over Parquet files whose names and types are the source's: no copy
@@ -77,8 +78,23 @@ def _rows(session, table: str) -> int:
     return int(r[0][0]) if r else 0
 
 
+DETAIL_SIZE = 10   # DESCRIBE DETAIL's sizeInBytes, by place (a warehouse's rows are lists)
+
+
+def _bytes(session, table: str) -> int | None:
+    """The Delta table's size in bytes (DESCRIBE DETAIL's sizeInBytes, compressed Parquet); None for what has none
+    (a view, a table that isn't Delta)."""
+    try:
+        r = session.sql(f"DESCRIBE DETAIL {table}").collect()[0]
+        v = r.asDict().get("sizeInBytes") if hasattr(r, "asDict") else r[DETAIL_SIZE]
+        return None if v is None else int(v)
+    except Exception:  # noqa: BLE001 -- a size is a record only
+        return None
+
+
 def _done(session, table: str, t0: float, how: str) -> dict:
-    return {"table": table, "rows": _rows(session, table), "seconds": round(time.time() - t0, 1), "how": how}
+    return {"table": table, "rows": _rows(session, table), "seconds": round(time.time() - t0, 1), "how": how,
+            "bytes": _bytes(session, table)}
 
 
 def table(session, name: str) -> dict:
@@ -177,8 +193,9 @@ def shared_files(session, path: str, fmt: str, target: str, columns: list, optio
     if not by and session.sql(f"SELECT 1 FROM {whole} WHERE {src} = '' LIMIT 1").collect():   # no source folder
         raise ValueError(f"{path}: rows in files that aren't in a source's folder (<table>/<_source>/): files "
                          "directly in the table's folder, or paths that spell the table's folder otherwise")
-    return {"table": target, "rows": sum(by.values()), "seconds": round(time.time() - t0, 1),
-            "how": f"{fmt} files copied, shared", "by": by}
+    took = round(time.time() - t0, 1)   # the copy's own time: the size read after it isn't the load's
+    return {"table": target, "rows": sum(by.values()), "seconds": took, "how": f"{fmt} files copied, shared",
+            "by": by, "bytes": _bytes(session, target)}
 
 
 GLOB_SAFE = r"[A-Za-z0-9_.$-]+"   # folder names a {a,b} glob takes as they are
