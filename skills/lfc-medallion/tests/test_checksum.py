@@ -97,5 +97,47 @@ class Bisect(unittest.TestCase):
             self.assertTrue(checksum.bucket(BISECT_KEYS, engine, 3).endswith(", 1, 3)"), engine)
 
 
+class Bounded(unittest.TestCase):
+    """SQL Server casts a text column to varchar(its length), not varchar(max) (read as a LOB), while the row fits."""
+
+    def test_lengths_known_cast_bounded(self):
+        cols = checksum.from_databricks({"id": "BIGINT", "name": "STRING", "code": "STRING"}, {"name": 100, "code": 6})
+        t = checksum.row_text(cols, "sqlserver")
+        self.assertIn("CAST([name] AS varchar(100))", t)
+        self.assertIn("CAST([code] AS varchar(6))", t)
+        self.assertNotIn("max", t)
+
+    def test_a_length_missing_casts_every_text_to_max(self):
+        cols = checksum.from_databricks({"name": "STRING", "code": "STRING"}, {"name": 100})
+        t = checksum.row_text(cols, "sqlserver")
+        self.assertEqual(t.count("varchar(max)"), 2)
+
+    def test_a_row_past_8000_casts_to_max(self):
+        cols = checksum.from_databricks({"a": "STRING", "b": "STRING"}, {"a": 4000, "b": 4000})
+        self.assertIn("varchar(max)", checksum.row_text(cols, "sqlserver"))   # 8,001 with the |
+        cols = checksum.from_databricks({"a": "STRING", "b": "STRING"}, {"a": 4000, "b": 3999})
+        self.assertNotIn("varchar(max)", checksum.row_text(cols, "sqlserver"))
+
+    def test_other_engines_render_the_same_either_way(self):
+        types = {"id": "BIGINT", "name": "STRING"}
+        for engine in ("postgres", "databricks"):
+            self.assertEqual(checksum.row_text(checksum.from_databricks(types, {"name": 10}), engine),
+                             checksum.row_text(checksum.from_databricks(types), engine))
+
+    def test_a_length_not_1_to_8000_is_none(self):
+        self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": 10.0})[0]["length"], 10)
+        self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": " 12 "})[0]["length"], 12)
+        from decimal import Decimal
+        self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": Decimal("1000.00")})[0]["length"], 1000)
+        for n in (-1, 0, True, "max", 8001, None, 10.5, "\u00b2", 10 ** 400, 1e300, "9" * 5000, "nan"):
+            self.assertEqual(checksum.from_databricks({"v": "STRING"}, {"v": n}), [{"name": "v", "type": "text"}], n)
+        self.assertIn("varchar(max)", checksum.row_text([{"name": "v", "type": "text", "length": -1}], "sqlserver"))
+        self.assertEqual(checksum.row_text([{"name": "v", "type": "text", "length": "max"}], "postgres"),
+                         checksum.row_text([{"name": "v", "type": "text"}], "postgres"))
+
+    def test_a_length_on_a_number_is_ignored(self):
+        self.assertEqual(checksum.from_databricks({"id": "BIGINT"}, {"id": 5}), [{"name": "id", "type": "bigint"}])
+
+
 if __name__ == "__main__":
     unittest.main()

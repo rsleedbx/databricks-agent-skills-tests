@@ -15,7 +15,10 @@ type and engine), so every engine writes the same characters:
     NULL            chr(1) (the same character on both)
 A time of day is type "time" (the source's: Databricks keeps one as a timestamp or text, so the copy's type alone
 doesn't say), its time of day on each side whatever date a cast gives it (SQL Server's TIME as datetime2: 1900-01-01).
-Columns are joined with | in the given order. A Databricks session reads a TIMESTAMP_NTZ cast to TIMESTAMP in its own
+Columns are joined with | in the given order. A column's "length" (its declared characters, when known) lets SQL
+Server cast its text to varchar(length) instead of varchar(max), which it reads as a LOB, several times slower; a row
+with a column of no length, or wider than BOUNDED_MOST, casts every text column to varchar(max), as a concatenation of
+bounded varchars past 8,000 would be cut. A Databricks session reads a TIMESTAMP_NTZ cast to TIMESTAMP in its own
 time zone: run in UTC (PostgreSQL's EXTRACT(EPOCH) takes a timestamp without time zone as UTC).
 
     from lfc_medallion import checksum
@@ -81,11 +84,11 @@ RENDER = {
     # UTF-16); GROUP BY a column, as it has no GROUP BY 1
     "sqlserver": {
         "int": "CAST({c} AS varchar(40))", "dec": "CAST(CAST({c} AS decimal(38,{s})) AS varchar(60))",
-        "char": "RTRIM(CAST({c} AS varchar(max)))", "date": "CAST(DATEDIFF(day, '19700101', {c}) AS varchar(20))",
+        "char": "RTRIM(CAST({c} AS varchar({n})))", "date": "CAST(DATEDIFF(day, '19700101', {c}) AS varchar(20))",
         "ts": "CAST(DATEDIFF_BIG(microsecond, '19700101', CAST({c} AS datetime2)) AS varchar(30))",
         "tstz": "CAST(DATEDIFF_BIG(microsecond, '19700101', CAST(SWITCHOFFSET({c}, '+00:00') AS datetime2)) AS varchar(30))",
         "time": "CAST(DATEDIFF_BIG(microsecond, CAST('00:00:00' AS time), CAST({c} AS time)) AS varchar(30))",
-        "bool": "CASE WHEN {c} = 1 THEN '1' ELSE '0' END", "text": "CAST({c} AS varchar(max))",
+        "bool": "CASE WHEN {c} = 1 THEN '1' ELSE '0' END", "text": "CAST({c} AS varchar({n}))",
         "null": "COALESCE({x}, CHAR(1))", "join": " + '|' + ",
         "digest": "CAST(CAST(SUBSTRING(HASHBYTES('MD5', {t}), 1, 4) AS binary(4)) AS bigint)", "q": "[{n}]",
         "hex": "LOWER(CONVERT(varchar(32), HASHBYTES('MD5', {t}), 2))", "prefix": "SUBSTRING({h}, 1, {d})",
@@ -93,12 +96,45 @@ RENDER = {
 }
 
 
+# SQL Server's widest text of each kind but char and text (their casts above); a bounded concatenation holds 8,000
+WIDTH = {"int": 40, "dec": 60, "date": 20, "ts": 30, "tstz": 30, "time": 30, "bool": 1}
+BOUNDED_MOST = 8000
+
+
+def length(c: dict) -> int:
+    """A column's declared characters, 1 .. BOUNDED_MOST; 0 for none, or anything else (SQL Server's -1 for max)."""
+    n = c.get("length")
+    if n is None or isinstance(n, bool):
+        return 0
+    try:   # 12, "12", 12.0, Decimal("1000.00"); str() of a 5,000-digit int raises
+        text = str(n).strip()
+        f = float(text) if len(text) <= 20 else 0.0
+    except (ValueError, TypeError, OverflowError):
+        return 0
+    return int(f) if f.is_integer() and 1 <= f <= BOUNDED_MOST else 0
+
+
+def bounded(columns: list[dict]) -> bool:
+    """Every char and text column has a length and the row's text fits BOUNDED_MOST (the | between columns too). In
+    characters, which are bytes for the ASCII text the checksum takes (an nvarchar's other characters hash otherwise
+    already)."""
+    total = len(columns) - 1
+    for c in columns:
+        k, _ = _kind(c)
+        n = WIDTH.get(k) if k in WIDTH else length(c)
+        if not n:
+            return False
+        total += n
+    return total <= BOUNDED_MOST
+
+
 def row_text(columns: list[dict], engine: str) -> str:
     r = RENDER[engine]
+    wide = not bounded(columns)
     parts = []
     for c in columns:
         k, s = _kind(c)
-        x = r[k].format(c=r["q"].format(n=c["name"]), s=s)
+        x = r[k].format(c=r["q"].format(n=c["name"]), s=s, n="max" if wide else length(c))
         parts.append(r["null"].format(x=x))
     return r["join"].join(parts)
 
@@ -193,9 +229,10 @@ def diff(columns: list[dict], keys: list[dict], a: tuple, b: tuple, leaf_rows: i
             "queries": found["queries"] + 2}
 
 
-def from_databricks(types: dict) -> list[dict]:
+def from_databricks(types: dict, lengths: dict | None = None) -> list[dict]:
     """[{name, type, scale}] for checksum from {column: Databricks SQL type} (DESCRIBE's), in its order: a DECIMAL's
-    scale, a TIMESTAMP_NTZ as a wall time and a TIMESTAMP as an instant."""
+    scale, a TIMESTAMP_NTZ as a wall time and a TIMESTAMP as an instant. lengths: {column: its declared characters}
+    at the source (a STRING's "length", for SQL Server's bounded casts)."""
     out = []
     for name, t in types.items():
         u = t.strip().upper()
@@ -206,7 +243,8 @@ def from_databricks(types: dict) -> list[dict]:
         kind = {"TINYINT": "tinyint", "SMALLINT": "smallint", "INT": "int", "INTEGER": "int", "BIGINT": "bigint",
                 "LONG": "bigint", "FLOAT": "float", "REAL": "real", "DOUBLE": "double", "DATE": "date",
                 "TIMESTAMP_NTZ": "timestamp", "TIMESTAMP": "timestamptz", "BOOLEAN": "boolean"}.get(u, "text")
-        out.append({"name": name, "type": kind})
+        n = length({"length": (lengths or {}).get(name)})
+        out.append({"name": name, "type": kind, **({"length": n} if n and kind == "text" else {})})
     return out
 
 

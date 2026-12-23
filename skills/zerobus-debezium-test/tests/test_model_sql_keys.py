@@ -94,5 +94,24 @@ class Tenants(unittest.TestCase):
         self.assertEqual([x.split()[2] for x in same], ['s."trade_history"'])   # its every column a key's
         self.assertIn("('zzzzz4', 'r77', 260,", "\n".join(out["1"]))   # exchange's new key, values moved by 216
 
+class Touched(unittest.TestCase):
+    """The manifest's "touched": per table a WHERE on its key holding every row the round changes, before and after."""
+
+    def test_the_first_row_and_the_rounds_keys(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            state, man = os.path.join(d, "state.tsv"), os.path.join(d, "m.json")
+            with open(state, "w") as f:
+                f.write("exchange\tfirst:ex_id\tAMEX\nstatus_type\tfirst:st_id\tACTV\n")
+            model_sql("round", "1", "--state", state, "--prefix", "dbo", "--dialect", "mssql", "--only",
+                      "exchange,status_type", "--manifest", man)
+            with open(man) as f:
+                touched = json.load(f)["touched"]
+        self.assertEqual(sorted(touched), ["exchange", "status_type"])   # --only: the rest left alone
+        w = touched["exchange"]
+        self.assertIn("([ex_id] = 'AMEX')", w)   # round 1's update of the first row
+        self.assertEqual(sum(f"'zzzzz{n}'" in w for n in (1, 2, 3)), 3)   # its inserts and the delete of key 3
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -120,6 +120,7 @@ from __future__ import annotations
 
 import base64
 import decimal
+import hashlib
 import io
 import json
 import os
@@ -348,6 +349,11 @@ class Vm:
         self.exported = False   # an EXPORT to the store was sent: cleanup removes its files (store_files)
         self.producers, self.snap_schemas, self.gold, self.gold_q, self.qbc = [], [], "", "", []
         self.kafka = None   # SINK=kafka: the Kafka Connect worker (start_kafka)
+        self.src_base: dict = {}   # {(table, destination prefix): (rendering, (rows, digest))}: each source table's
+        # digest now, kept up to date by the rounds (source_digests, round_)
+        self.src_kept = False   # a round moved a baseline by its changed rows: source_check reads them all at the end
+        self.src_wrong: dict = {}   # {pair: what}: kept digests a check found wrong reading the source again (recheck)
+        self.src_used: set = set()   # the pairs the last source_digests took from the baseline
         self.apps, self.app_ports = [], {}   # --app: each source's web container, its port (app.installer)
         self.plan, self.hist, self.appended = None, None, set()   # --plan: it, its history tables, its append ones
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
@@ -523,6 +529,7 @@ def make_source(v: Vm) -> None:
                 raise Stop("model-fill", 1)
         filled.append(label(db, c))
     v.use(1)
+    digests_at_t(v, src.cloned)
     if src.master and not src.cloned:   # a build: the read-backs into the master, then master.json (it's done)
         master_save(v, src)
     how = (f"cloned from source master {s.source_master}" if src.cloned else
@@ -534,8 +541,38 @@ def make_source(v: Vm) -> None:
     v.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them
 
 
+def digests_at_t(v: Vm, cloned: bool) -> None:
+    """INCREMENTAL engines: each source table's digest at T (digest-<i>.tsv: table, rendering, rows, digest), the
+    baseline the rounds keep up to date (v.src_base): a clone's from its master's read-backs when it has them, else read
+    now, before round 1 and outside the rounds (a build's goes into the master). Over the model's columns: a table
+    whose fetched schema renders otherwise is read in full at its first check."""
+    if v.s.engine not in INCREMENTAL:
+        return
+    t0, files = time.time(), [f"digest-{db.i}.tsv" for db in v.dbs]
+    if cloned and all(os.path.exists(v.file(f)) for f in files):
+        for db, f in zip(v.dbs, files):
+            for x in (line.split("\t") for line in v.read(f).splitlines() if line):
+                v.src_base[(x[0], v.destp[db.i])] = (x[1], (int(x[2]), int(x[3])))
+        v.log(f"source digests at T: from the master ({len(v.src_base)} table-source pairs)")
+        return
+    specs = {t["name"]: digest_spec(v, t["name"], t["columns"]) for t in v.model_tables
+             if t["name"] in v.tables and not any(c.get("type") in TIMES for c in t["columns"])}
+    try:
+        source_digests(v, specs, known=False)
+    except Exception as x:  # noqa: BLE001 -- the baseline is a shortcut: without it the checks read in full
+        v.src_base.clear()
+        v.log(f"source digests at T failed, the checks read every source in full: {str(x)[:300]}")
+        return
+    for db, f in zip(v.dbs, files):
+        p = v.destp[db.i]
+        v.write(f, "".join(f"{t}\t{b[0]}\t{b[1][0]}\t{b[1][1]}\n" for (t, q), b in sorted(v.src_base.items())
+                           if q == p))
+    v.log(f"source digests at T: {len(specs)} table(s) x {len(v.dbs)} source(s) read in {int(time.time() - t0)}s")
+
+
 def master_files(v: Vm, src) -> None:
-    """--source-master, cloned: the master's read-backs (counts-, state-, snapT-<i>) into the run's work folder."""
+    """--source-master, cloned: the master's read-backs (counts-, state-, snapT-, digest-<i>) into the run's work
+    folder."""
     raw = v.go(source_master.read_files(src.master))
     with tarfile.open(fileobj=io.BytesIO(base64.b64decode(raw)), mode="r") as tar:
         for m in tar.getmembers():
@@ -893,20 +930,69 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
 
 
 def vm_round(v: Vm, n: int, part: str) -> None:
-    """round_ on the VM's sources: model-sql.py's round on each, at once (on_sources)."""
-    def one(db) -> str:
-        sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
-                     "--manifest", v.file(f"m{n}{part}-{db.i}.json"), "--tenant", str(db.i - 1),
-                     *(["--keyless-changes"] if v.s.before else []),   # silver finds a keyless row by its row before
-                     *(["--only", v.s.round_tables] if v.s.round_tables else []), db=db)
+    """round_ on the VM's sources: model-sql.py's round on each, at once (on_sources). Each source table's
+    baseline digest (v.src_base) moves by the rows the manifest's "touched" holds: their digest after the changes
+    less before; a table it can't bound, or a source whose read or changes fail, loses its baseline (read in full
+    at its next check)."""
+    specs = {}
+    if v.s.engine in INCREMENTAL and getattr(v, "src_base", None):
+        cols = {t["name"]: t["columns"] for t in schema_tables(v)} if os.path.exists(v.file("schema.yaml")) else \
+            {t["name"]: t["columns"] for t in v.model_tables}   # round 1 can come before the fetched schema
+        specs = {t: digest_spec(v, t, c) for t, c in cols.items()}
+    sig = {t: rendering(v, x) for t, x in specs.items()}
+
+    def changes(db, sql) -> str:   # what failed, "" when nothing
         try:
             v.src_on(db, sql)
             return ""
         except (RuntimeError, OSError) as x:
             return f"the round's changes failed on {LABEL[v.s.engine]}, {db.database}: {str(x)[:200]}"
-    for bad in on_sources(v, one):
+
+    def one(db) -> tuple:
+        """(what failed or "", {table: its baseline moved by the changed rows; None: to read again}). A thread
+        reads v.src_base and round_ changes it once every source is done."""
+        sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
+                     "--manifest", v.file(f"m{n}{part}-{db.i}.json"), "--tenant", str(db.i - 1),
+                     *(["--keyless-changes"] if v.s.before else []),   # silver finds a keyless row by its row before
+                     *(["--only", v.s.round_tables] if v.s.round_tables else []), db=db)
+        if not specs:   # no baseline to keep
+            return changes(db, sql), {}
+        p, got = v.destp[db.i], {}
+        try:
+            with open(v.file(f"m{n}{part}-{db.i}.json")) as f:
+                touched = json.load(f).get("touched")   # None: a model-sql.py without it
+        except (OSError, ValueError):   # its changes still run; its baselines are read again
+            touched = None
+        # the tables whose baseline holds and whose changed rows the part bounds; a table not in touched, or "",
+        # the part leaves alone (--only); every other one is read again
+        held = {t: touched[t] for t in specs if touched and touched.get(t)
+                and (v.src_base.get((t, p)) or ("",))[0] == sig[t]}
+        moved = {t: None for t in specs if t not in held and (touched is None or touched.get(t, "") != "")}
+        for when in ("before", "after"):
+            if when == "after":
+                bad = changes(db, sql)
+                if bad:
+                    return bad, {t: None for t in specs}
+            try:
+                got[when] = touched_digests(v, db, specs, held)
+            except (RuntimeError, OSError, ValueError) as x:
+                v.log(f"{db.database}.{db.schema}: the changed rows' digest {when} round {n} failed, the baseline is "
+                      f"read again: {str(x)[:200]}")
+                moved.update({t: None for t in held})
+                held = {}
+        for t in held:
+            b, a, (r0, d0) = got["before"].get(t), got["after"].get(t), v.src_base[(t, p)][1]
+            moved[t] = (sig[t], (r0 - b[0] + a[0], d0 - b[1] + a[1])) if b and a else None
+        return "", moved
+    for db, (bad, moved) in zip(v.dbs, on_sources(v, one)):
         if bad:
             v.claim(f"workload-{n}{'' if part == 'before' else '-' + part}", False, bad)
+        for t, b in moved.items():
+            if b is None:
+                v.src_base.pop((t, v.destp[db.i]), None)
+            else:
+                v.src_base[(t, v.destp[db.i])] = b
+                v.src_kept = True
 
 
 def synth_round_(v: Vm, n: int, part: str) -> None:
@@ -2008,14 +2094,95 @@ ROW_BY_ROW_MOST = 200   # (table, source) pairs a failed digests() is checked ro
 # claim fails, saying why (row by row over 200 sources x 33 tables ran over six hours without one table done)
 
 
+INCREMENTAL = ("sqlserver",)   # engines whose source digests the rounds keep up to date from the rows they change
+# (round_); on the others a trigger writes another table (PostgreSQL's, CockroachDB's and MySQL's audit tables)
+
+
+def digest_spec(v: Vm, t: str, cols: list) -> list:
+    """Table t's columns (canonical) as lfc_medallion.checksum takes them, each text column with its declared length
+    (the model's, which made the table, else its own): SQL Server casts it to varchar(length), not varchar(max). The
+    model's first, so a table renders the same from the model's columns (the baseline at T) and the fetched ones."""
+    from lfc_medallion import checksum
+    lengths = {c["name"]: c["length"] for c in cols if c.get("length")}
+    lengths.update({c["name"]: c["length"] for x in v.model_tables if x["name"] == t for c in x["columns"]
+                    if c.get("length")})
+    return checksum.from_databricks({c["name"]: db_type(c) for c in cols}, lengths)
+
+
+def rendering(v: Vm, spec: list) -> str:
+    """A short name for a table's row text on the source: a baseline holds only for the rendering it was read with."""
+    from lfc_medallion import checksum
+    return hashlib.md5(checksum.row_text(spec, DIGEST[v.s.engine]).encode()).hexdigest()[:12]
+
+
+def src_digest_sql(v: Vm, specs: dict, where: dict | None = None) -> str:
+    """One UNION ALL on a source: each table's rows and digest, where[t] its WHERE (all its rows without one)."""
+    from lfc_medallion import checksum
+    q = QUOTE.get(v.s.engine, '"')
+    open_, close = ("[", "]") if v.s.engine == "sqlserver" else (q, q)
+    return " UNION ALL ".join(checksum.query(s, DIGEST[v.s.engine], f"{open_}{t}{close}", where=(where or {}).get(t, ""),
+                                             label=t) for t, s in specs.items()) + ";\n"
+
+
+def src_digest_rows(text: str) -> dict:
+    """{table: (rows, digest)} from src_digest_sql's output through a source's client."""
+    out = {}
+    for line in text.splitlines()[1:]:
+        x = line.split("\t")
+        if len(x) == 3 and x[1].strip().isdigit():
+            out[x[0]] = (int(x[1]), int(x[2] or 0))
+    return out
+
+
+def touched_digests(v: Vm, db, specs: dict, where: dict) -> dict:
+    """{table: (rows, digest)} of the rows each table's WHERE holds on source db, DIGEST_CHUNK tables a query."""
+    out, names = {}, list(where)
+    for k in range(0, len(names), DIGEST_CHUNK):
+        part = {t: specs[t] for t in names[k:k + DIGEST_CHUNK]}
+        out.update(src_digest_rows(v.src_on(db, src_digest_sql(v, part, where), srcq=True)))
+    return out
+
+
+def source_digests(v: Vm, specs: dict, known: bool = True) -> dict:
+    """{(table, destination prefix): (rows, digest)} of every table in specs on every source now: from the baseline
+    the rounds kept (v.src_base) where it holds for the table's rendering on every source (known), else read, one
+    UNION ALL a DIGEST_CHUNK of tables on each source, the sources at once; what's read becomes the baseline
+    (INCREMENTAL engines)."""
+    sig = {t: rendering(v, s) for t, s in specs.items()}
+    out, read, other = {}, [], 0
+    v.src_used = getattr(v, "src_used", set())   # digests resets it once a check
+    for t in specs:
+        got = [v.src_base.get((t, v.destp[db.i])) for db in v.dbs]
+        if known and v.s.engine in INCREMENTAL and all(g and g[0] == sig[t] for g in got):
+            out.update({(t, v.destp[db.i]): g[1] for db, g in zip(v.dbs, got)})
+            v.src_used |= {(t, v.destp[db.i]) for db in v.dbs}
+            continue
+        read.append(t)
+        other += known and any(g and g[0] != sig[t] for g in got)
+    for k in range(0, len(read), DIGEST_CHUNK):
+        part = {t: specs[t] for t in read[k:k + DIGEST_CHUNK]}
+        sql = src_digest_sql(v, part)
+        for db, text in zip(v.dbs, on_sources(v, lambda db, q=sql: v.src_on(db, q, srcq=True))):   # the sources at once
+            for t, d in src_digest_rows(text).items():
+                if t in part:
+                    out[(t, v.destp[db.i])] = d
+                    if v.s.engine in INCREMENTAL:
+                        v.src_base[(t, v.destp[db.i])] = (sig[t], d)
+    if known and v.s.engine in INCREMENTAL:
+        v.log(f"source digests: {len(specs) - len(read)} of {len(specs)} table(s) from the baseline the rounds kept, "
+              f"{len(read)} read" + (f" ({other} with a baseline of another rendering)" if other else ""))
+    return out
+
+
 def digests(v: Vm, tables: list) -> dict:
     """{(table, destination prefix): ((rows, digest) at the source, (rows, digest) in silver)} for every table of every
     source, by lfc_medallion.checksum (COUNT(*) and the sum of each row's MD5 digest, the same on both engines): on
-    Databricks a UNION ALL over the run's n:1 views, each grouped by _source; on each source one UNION ALL over its
-    tables through its client. Only tables DIGEST can render (no time of day column)."""
+    Databricks a UNION ALL over the run's n:1 views, each grouped by _source; at the sources source_digests (the
+    baseline the rounds kept where it holds, else read). Only tables DIGEST can render (no time of day column)."""
     from lfc_medallion import checksum
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
-    spec = {t: checksum.from_databricks({c["name"]: db_type(c) for c in cols[t]}) for t in tables}
+    spec = {t: digest_spec(v, t, cols[t]) for t in tables}
+    v.src_used = set()   # the pairs this check took from the baseline (recheck's), over every chunk
     out: dict = {}
     for k in range(0, len(tables), DIGEST_CHUNK):
         part = tables[k:k + DIGEST_CHUNK]
@@ -2029,19 +2196,33 @@ def digests(v: Vm, tables: list) -> dict:
 
 
 def vm_digests(v: Vm, spec: dict, tables: list, checksum) -> dict:
-    """digests' source side on the VM's sources: {(table, prefix): (rows, digest)}, one UNION ALL over the tables on
-    each source through its client, the sources at once."""
-    q = QUOTE.get(v.s.engine, '"')
-    open_, close = ("[", "]") if v.s.engine == "sqlserver" else (q, q)
-    src = " UNION ALL ".join(checksum.query(spec[t], DIGEST[v.s.engine], f"{open_}{t}{close}", label=t)
-                             for t in tables) + ";\n"
-    out = {}
-    for db, text in zip(v.dbs, on_sources(v, lambda db, q=src: v.src_on(db, q, srcq=True))):   # the sources at once
-        for line in text.splitlines()[1:]:
-            x = line.split("\t")
-            if len(x) == 3 and x[1].strip().isdigit():
-                out[(x[0], v.destp[db.i])] = (int(x[1]), int(x[2] or 0))
-    return out
+    """digests' source side on the VM's sources: {(table, prefix): (rows, digest)} of tables, by source_digests (the
+    baseline the rounds kept where it holds, else read on each source, the sources at once)."""
+    return source_digests(v, {t: spec[t] for t in tables})
+
+
+def source_check(v: Vm) -> None:
+    """Once at the end, outside the rounds: the baseline the rounds kept by their changed rows (v.src_base) against
+    every source table read in full (claim source-digest); a change to a source the rounds didn't make shows here,
+    not in a round's check."""
+    wrong = getattr(v, "src_wrong", {})   # {pair: what}: kept digests a round's check found wrong (recheck)
+    if not getattr(v, "src_kept", False) and not wrong:
+        return
+    cols = {t["name"]: t["columns"] for t in schema_tables(v)}
+    kept = dict(v.src_base)
+    specs = {t: digest_spec(v, t, cols[t]) for t in sorted({t for t, _ in kept}) if t in cols}
+    try:
+        now = source_digests(v, specs, known=False)
+    except (RuntimeError, OSError, ValueError) as x:
+        v.claim("source-digest", False, f"the full read of the sources failed: {(str(x) or type(x).__name__)[:300]}")
+        return
+    sig = {t: rendering(v, s) for t, s in specs.items()}
+    checked = [(k, b[1]) for k, b in kept.items() if k[0] in sig and b[0] == sig[k[0]] and k not in wrong]
+    bad = [*wrong.values()] + [f"{t} {p}: kept {d}, read {now.get((t, p))}" for (t, p), d in checked
+                               if now.get((t, p)) != d]
+    v.claim("source-digest", not bad, f"the source digests the rounds kept by their changed rows equal every source "
+                                      f"read in full: {len(checked)} table-source pairs" if not bad else
+            f"{len(bad)} of {len(checked) + len(wrong)} table-source pairs differ: " + "; ".join(bad[:5]))
 
 
 def same_all(v: Vm, rnd, tables: list | None = None) -> None:
@@ -2072,6 +2253,7 @@ def same_all(v: Vm, rnd, tables: list | None = None) -> None:
                 v.claim(f"silver-{t}-{rnd}", False, f"not checked: digests failed {tries} times ({why}); row by row "
                                                    f"over {len(v.dbs)} source(s) is past ROW_BY_ROW_MOST")
             tables, got, fast = [t for t in tables if t not in fast], {}, []
+    recheck(v, got, fast)
     for t in tables:
         pairs = [got.get((t, v.destp[db.i])) for db in v.dbs]
         if t not in fast:
@@ -2084,12 +2266,47 @@ def same_all(v: Vm, rnd, tables: list | None = None) -> None:
             v.claim(f"silver-{t}-{rnd}", False, f"{db.database}.{db.schema}: {offending(v, db, t)}")
 
 
+def recheck(v: Vm, got: dict, fast: list) -> None:
+    """The tables whose silver differs from a source digest taken from the baseline (source_digests' v.src_used): the
+    table read again in full on every source (got updated), so a mismatch is the data's, not the baseline's; each
+    kept digest the read disagrees with goes in v.src_wrong (source_check fails on it). A failed read leaves the
+    baseline as it was."""
+    used = getattr(v, "src_used", set())
+    tables = sorted({k[0] for k in got if k[0] in fast and got[k][0] != got[k][1] and k in used})
+    if not tables or v.s.engine not in INCREMENTAL:
+        return
+    try:
+        cols = {t["name"]: t["columns"] for t in schema_tables(v)}
+        specs = {t: digest_spec(v, t, cols[t]) for t in tables if t in cols}
+    except Exception as x:  # noqa: BLE001 -- the baseline as it is; the bisection after meets the same schema
+        v.log(f"the sources of {len(tables)} differing table(s) not read again: {str(x)[:200]}")
+        return
+    kept = {k: v.src_base.pop(k) for k in [k for k in v.src_base if k[0] in specs]}
+    try:
+        now = source_digests(v, specs)
+    except Exception as x:  # noqa: BLE001 -- the baseline goes back as it was; the check goes on with it
+        v.src_base.update(kept)
+        v.log(f"the sources of {len(specs)} differing table(s) not read again: {str(x)[:200]}")
+        return
+    v.src_base.update({k: b for k, b in kept.items() if k not in now})   # a pair the read had no row for: as it was
+    wrong = getattr(v, "src_wrong", {})
+    for k, (_, d) in kept.items():
+        if k in now and now[k] != d:
+            wrong[k] = f"{k[0]} {k[1]}: kept {d}, read {now[k]}"
+    v.src_wrong = wrong
+    for k in got:
+        if k[0] in tables and k in now:
+            got[k] = (now[k], got[k][1])
+    v.log(f"{len(tables)} table(s) differed on a kept source digest, read again on every source: "
+          f"{sum(1 for k in got if k[0] in tables and got[k][0] == got[k][1])} pair(s) equal now")
+
+
 def offending(v: Vm, db, t: str) -> str:
     """Which rows of table t differ between source db and its silver (lfc_medallion.checksum.diff: bisection by the
     key's MD5 prefix, then the few buckets' rows), said in a line: keys missing from silver, extra, changed."""
     from lfc_medallion import checksum
     cols = {x["name"]: x["columns"] for x in schema_tables(v)}[t]
-    spec = checksum.from_databricks({c["name"]: db_type(c) for c in cols})
+    spec = digest_spec(v, t, cols)
     keyed = [c["name"] for c in cols if c.get("primary_key")]
     keys = [c for c in spec if c["name"] in keyed] or spec   # keyless: the whole row is its key
     qt = ("[", "]") if v.s.engine == "sqlserver" else (QUOTE.get(v.s.engine, '"'),) * 2
@@ -2317,6 +2534,7 @@ def silver_rounds(v: Vm) -> None:
             if name in HOOKED:
                 hook(v, int(name[-1]))
     with round_trace(v, "end"):
+        source_check(v)   # the rounds' kept source digests against the sources read in full
         settle(v)   # the last gold check
 
 
@@ -2643,6 +2861,8 @@ def new_capture(v: Vm, n: int, man: str) -> None:
 
 
 def alter(v: Vm, n: int, part: str, man: str | None = None) -> str:
+    """Round 4's or 5's SQL; a change the rounds' baselines can't follow, so they're all read again (v.src_base)."""
+    v.src_base.clear()
     args = ["alter", str(n), "--part", part, "--state", v.file(f"state-{v.i}.tsv")]
     args += ["--manifest", v.file(man)] if man else []
     args += ["--gold", v.gold_file] if n == 5 and v.gold_file else []
