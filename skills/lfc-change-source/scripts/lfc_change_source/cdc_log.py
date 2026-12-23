@@ -162,6 +162,9 @@ class CdcLog:
     # through the transport): a key's version at a replay snapshot's position is the row before its first change
     # after it (before_sql; lfc_log_silver history)
     before: bool = False
+    # how its source captures changes, when the transport can do either: "ct" (SQL Server change tracking: each key's
+    # net change a read, so a history of it keeps net versions, not every change) or "cdc"; "": the transport's own
+    capture: str = ""
 
     def __post_init__(self):
         if self.seq not in SEQUENCES:

@@ -146,6 +146,8 @@ from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # no
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
+from lfc_change_source import gateway_log  # noqa: E402
+from lfc_change_source.synth_sql import gateway_cursor  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402  (vm.history is the history check)
 from lfc_log_silver import log_slice  # noqa: E402
@@ -887,24 +889,11 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     are its own (--tenant), so a change applied to another source shows in that source's digest. --round-tables: only
     those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
     own, in its own transaction. --synth: synth_source's events, every source's in one statement a table."""
-    if v.s.synth:
-        try:   # what the round lands in the change log (the log's history), for _rounds' landed_*
-            before = land.log_version(v.wh, v.log_table)
-        except Exception as x:  # noqa: BLE001 -- a record only; the round goes on
-            v.log(f"landing count skipped: {str(x)[:200]}")
-            before = False
-        t0 = time.time()
-        synth_source.round_(v, n, part)
-        took = round(time.time() - t0, 1)
-        v.synth_round = n
-        if before is not False:
-            try:
-                got = land.landed(v.wh, v.log_table, before)
-                v.landing = {**getattr(v, "landing", {}), n: {"rows": got["rows"], "bytes": got["bytes"], "seconds": took}}
-            except Exception as x:  # noqa: BLE001 -- a record only
-                v.log(f"landing count skipped: {str(x)[:200]}")
-        return
+    sources_of(v).round_(v, n, part)
 
+
+def vm_round(v: Vm, n: int, part: str) -> None:
+    """round_ on the VM's sources: model-sql.py's round on each, at once (on_sources)."""
     def one(db) -> str:
         sql = v.msql("round", str(n), "--part", part, "--state", v.file(f"state-{db.i}.tsv"),
                      "--manifest", v.file(f"m{n}{part}-{db.i}.json"), "--tenant", str(db.i - 1),
@@ -918,6 +907,27 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     for bad in on_sources(v, one):
         if bad:
             v.claim(f"workload-{n}{'' if part == 'before' else '-' + part}", False, bad)
+
+
+def synth_round_(v: Vm, n: int, part: str) -> None:
+    """round_ on synthetic sources: synth_source's events, every source's in one statement a table; what the round
+    landed in the change log (the log's history: rows, bytes) and how long it took kept in v.landing[n], for _rounds'
+    landed_* (a gateway's: its change files written and copied in)."""
+    try:   # what the round lands in the change log (the log's history), for _rounds' landed_*
+        before = land.log_version(v.wh, v.log_table)
+    except Exception as x:  # noqa: BLE001 -- a record only; the round goes on
+        v.log(f"landing count skipped: {str(x)[:200]}")
+        before = False
+    t0 = time.time()
+    synth_source.round_(v, n, part)
+    took = round(time.time() - t0, 1)
+    v.synth_round = n
+    if before is not False:
+        try:
+            got = land.landed(v.wh, v.log_table, before)
+            v.landing = {**getattr(v, "landing", {}), n: {"rows": got["rows"], "bytes": got["bytes"], "seconds": took}}
+        except Exception as x:  # noqa: BLE001 -- a record only
+            v.log(f"landing count skipped: {str(x)[:200]}")
 
 
 @tracing.traced()
@@ -1151,13 +1161,24 @@ def contract(v: Vm, rq: bool) -> None:
     """The connection, each source's schema through it (Informix: the model), then the snapshot contract: a Delta
     table a source table in <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's
     remote_query."""
-    s = v.s
     v.upload(f"{v.vol}/_sources.yaml", sources_yaml(v).encode())
-    if s.synth:   # the model's schema, as synth_source.setup wrote it: no source to read it from
-        v.upload(f"{v.vol}/_schema/schema.yaml", v.read("schema.yaml").encode())
-        v.claim("schema-in-volume", True, f"statschema schema.yaml (the model {s.model}, synthetic sources) in "
-                                          f"{v.vol}/_schema: {brief(v)}")
-    elif s.engine in SCHEMA_MODEL or s.schema_via == "volume":   # the model in its names, or read on the host
+    sources_of(v).schema(v)   # schema-in-volume
+    snapshot_contract(v, rq)
+
+
+def synth_schema(v: Vm) -> None:
+    """contract's schema of synthetic sources: the model's, as synth_source.setup wrote it (no source to read it
+    from), into the volume."""
+    v.upload(f"{v.vol}/_schema/schema.yaml", v.read("schema.yaml").encode())
+    v.claim("schema-in-volume", True, f"statschema schema.yaml (the model {v.s.model}, synthetic sources) in "
+                                      f"{v.vol}/_schema: {brief(v)}")
+
+
+def vm_schema(v: Vm) -> None:
+    """contract's schema of the VM's sources: the model in the engine's names, read on the host, or each source's
+    through the run's connection (connection_schemas)."""
+    s = v.s
+    if s.engine in SCHEMA_MODEL or s.schema_via == "volume":   # the model in its names, or read on the host
         try:
             fetch_schemas(v)
         except (RuntimeError, OSError) as x:
@@ -1170,7 +1191,6 @@ def contract(v: Vm, rq: bool) -> None:
                                           f"{v.vol}/_schema: {brief(v)}")
     else:
         connection_schemas(v)
-    snapshot_contract(v, rq)
 
 
 def connection_schemas(v: Vm) -> None:
@@ -1229,7 +1249,7 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
             *(("--quote", "backtick") if s.engine == "mysql" else ()),
             *(("--db-option", "service_name") if s.engine == "oracle" else ())) if s.snap == "remote_query" else
            ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV,
-            *(("--binhex",) if s.engine in EXPORT_PY else ())) if s.engine in CSV_FILES and not s.synth else
+            *(("--binhex",) if s.engine in EXPORT_PY else ())) if s.engine in CSV_FILES and sources_of(v).on_vm else
            ("--mode", "files", "--volume", getattr(v, "snap_root", v.vol), "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
              "--out", v.file("_snapshot.tsv"), check=False)
@@ -1472,6 +1492,11 @@ def sources(v: Vm, i: int) -> dict:
     replay has its event's LSN)."""
     out = {}
     for t in schema_tables(v):
+        entry = sources_of(v).gateway_entry(v, i, t["name"])
+        if entry:   # a gateway's events: its columns by id, its cursor
+            out[t["name"]] = gateway_log.from_gateway(v.destp[i], v.moved.get(t["name"], v.log_table), entry,
+                                                      f"{v.destp[i]}.{t['name']}")
+            continue
         cols = {c["name"]: db_type(c) for c in t["columns"]}
         ins = t["name"] in getattr(v, "appended", ())   # --plan's append: its inserts kept (no key, no before images: appended)
         out[t["name"]] = CdcLog(
@@ -1541,6 +1566,8 @@ def t_position(v: Vm, i: int) -> str:
     the slot, so each replays over the snapshot, each key's last winning)."""
     if v.s.engine == "yugabytedb" and v.e.seq == "lsn":
         return position_of("lsn", 0)
+    if v.e.seq == "gateway_cursor":   # a gateway's: its cursor's text at T (synth_sql.gateway_cursor)
+        return gateway_cursor(v.dbs[i - 1].t_ns)
     return position_of(v.e.seq, v.dbs[i - 1].t_ns)
 
 
@@ -1988,8 +2015,6 @@ def digests(v: Vm, tables: list) -> dict:
     tables through its client. Only tables DIGEST can render (no time of day column)."""
     from lfc_medallion import checksum
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
-    q = QUOTE.get(v.s.engine, '"')
-    open_, close = ("[", "]") if v.s.engine == "sqlserver" else (q, q)
     spec = {t: checksum.from_databricks({c["name"]: db_type(c) for c in cols[t]}) for t in tables}
     out: dict = {}
     for k in range(0, len(tables), DIGEST_CHUNK):
@@ -1998,19 +2023,25 @@ def digests(v: Vm, tables: list) -> dict:
                                  f"{checksum.query(spec[t], 'databricks', f'{v.T}.`{t}`', by='_source')})" for t in part)
         for r in v.q(dbx):
             out.setdefault((r[0], r[1]), [None, (int(r[2]), int(r[3] or 0))])
-        if v.s.synth:   # the expected state after the last round written
-            for k, got in synth_source.digests(v, spec, part, getattr(v, "synth_round", 0), checksum).items():
-                out.setdefault(k, [None, (0, 0)])[0] = got
-            continue
-        src = " UNION ALL ".join(checksum.query(spec[t], DIGEST[v.s.engine], f"{open_}{t}{close}", label=t)
-                                 for t in part) + ";\n"
-        for db, text in zip(v.dbs, on_sources(v, lambda db, q=src: v.src_on(db, q, srcq=True))):   # the sources at once
-            for line in text.splitlines()[1:]:
-                x = line.split("\t")
-                if len(x) == 3 and x[1].strip().isdigit():
-                    got = out.setdefault((x[0], v.destp[db.i]), [None, (0, 0)])
-                    got[0] = (int(x[1]), int(x[2] or 0))
+        for k, got in sources_of(v).digests(v, spec, part, checksum).items():
+            out.setdefault(k, [None, (0, 0)])[0] = got
     return {k: (a, b) for k, (a, b) in out.items()}
+
+
+def vm_digests(v: Vm, spec: dict, tables: list, checksum) -> dict:
+    """digests' source side on the VM's sources: {(table, prefix): (rows, digest)}, one UNION ALL over the tables on
+    each source through its client, the sources at once."""
+    q = QUOTE.get(v.s.engine, '"')
+    open_, close = ("[", "]") if v.s.engine == "sqlserver" else (q, q)
+    src = " UNION ALL ".join(checksum.query(spec[t], DIGEST[v.s.engine], f"{open_}{t}{close}", label=t)
+                             for t in tables) + ";\n"
+    out = {}
+    for db, text in zip(v.dbs, on_sources(v, lambda db, q=src: v.src_on(db, q, srcq=True))):   # the sources at once
+        for line in text.splitlines()[1:]:
+            x = line.split("\t")
+            if len(x) == 3 and x[1].strip().isdigit():
+                out[(x[0], v.destp[db.i])] = (int(x[1]), int(x[2] or 0))
+    return out
 
 
 def same_all(v: Vm, rnd, tables: list | None = None) -> None:
@@ -2274,8 +2305,7 @@ def silver_rounds(v: Vm) -> None:
     """Silver's first run, then rounds 2 to 5 with their checks, a trace each (--trace)."""
     steps = [("round-1", silver_round1)] + ([("reload-take", reload_take)] if v.s.reload_source else []) + \
         [("round-2", silver_round2)] + ([("reload", reload)] if v.s.reload_source else [])
-    if v.s.synth:   # --synth-rounds: rounds 3.. as round 2
-        steps += [(f"round-{k}", lambda v, k=k: synth_round(v, k)) for k in range(3, v.s.synth_rounds + 1)]
+    steps += sources_of(v).later_rounds(v)
     if v.s.phase >= 3:   # --phase 2: silver and round 2, no gold
         steps += [("round-3", silver_round3)] + ([("move", move)] if v.s.move else [])
         steps += [("round-4", round4), ("round-5", round5),
@@ -2757,7 +2787,8 @@ def park(v: Vm) -> list[str]:
 
 @tracing.traced()
 def cleanup(v: Vm) -> None:
-    if v.s.synth:   # nothing on the VM: the Databricks side only
+    on_vm = sources_of(v).on_vm
+    if not on_vm:   # nothing on the VM: the Databricks side only
         v.producers = []
     if v.s.silver_continuous:   # a continuous pipeline runs on until stopped: kept, not running
         silver_pipeline.stop_all(v)
@@ -2765,13 +2796,13 @@ def cleanup(v: Vm) -> None:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
         for x in v.links:
             v.log(x)
-        for x in [] if v.s.synth else park(v):
+        for x in park(v) if on_vm else []:
             v.log(f"--keep: {x}")
         return
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
-    left = "-" if v.s.synth else "?"
+    left = "?" if on_vm else "-"
     try:
-        if v.s.synth:   # nothing was made there
+        if not on_vm:   # nothing was made there
             raise OSError("none (--synth)")
         v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.secondary} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
@@ -2856,9 +2887,12 @@ def report(v: Vm) -> str:
 
 def run(v: Vm) -> None:
     """The run's parts its settings take (modes.steps: --rounds 0, --phase 1 and 2 leave some out)."""
-    do = modes.steps(v.s)
-    if v.s.synth:
-        return synth_run(v, do)
+    return sources_of(v).run(v, modes.steps(v.s))
+
+
+def vm_run(v: Vm, do: dict) -> None:
+    """run on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds and
+    the parts after them."""
     with round_trace(v, "setup"):
         v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
         free_port(v)
@@ -2915,6 +2949,65 @@ def synth_run(v: Vm, do: dict) -> None:
         silver_rounds(v)
 
 
+class VmSources:
+    """A run's sources on the VM: its databases, their capture and producers. Each method calls the module's
+    function by name when it runs (a test's patch of vm takes)."""
+    on_vm = True   # containers, a run folder and producers on the VM (cleanup, leftovers, --keep's park)
+
+    def run(self, v: Vm, do: dict) -> None:
+        return vm_run(v, do)
+
+    def round_(self, v: Vm, n: int, part: str) -> None:
+        return vm_round(v, n, part)
+
+    def schema(self, v: Vm) -> None:
+        return vm_schema(v)
+
+    def digests(self, v: Vm, spec: dict, tables: list, checksum) -> dict:
+        return vm_digests(v, spec, tables, checksum)
+
+    def later_rounds(self, v: Vm) -> list:
+        return []
+
+    def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
+        return None
+
+
+class SynthSources:
+    """--synth: synthetic sources (synth_source), nothing on the VM: every method VmSources has, its own (not
+    inherited, so a step added there can't run the VM's here)."""
+    on_vm = False
+
+    def run(self, v: Vm, do: dict) -> None:
+        return synth_run(v, do)
+
+    def round_(self, v: Vm, n: int, part: str) -> None:
+        return synth_round_(v, n, part)
+
+    def schema(self, v: Vm) -> None:
+        return synth_schema(v)
+
+    def digests(self, v: Vm, spec: dict, tables: list, checksum) -> dict:
+        """The expected state after the last round written."""
+        return synth_source.digests(v, spec, tables, getattr(v, "synth_round", 0), checksum)
+
+    def later_rounds(self, v: Vm) -> list:
+        """--synth-rounds: rounds 3.. as round 2."""
+        return [(f"round-{k}", lambda v, k=k: synth_round(v, k)) for k in range(3, v.s.synth_rounds + 1)]
+
+    def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
+        """--synth-producer gateway: source i's table as its gateway's schema file gives it, else None."""
+        return synth_source.gateway_entry(v, i, table)
+
+
+VM_SOURCES, SYNTH_SOURCES = VmSources(), SynthSources()
+
+
+def sources_of(v) -> VmSources | SynthSources:
+    """The run's sources, as its settings say (--synth: synthetic)."""
+    return SYNTH_SOURCES if v.s.synth else VM_SOURCES
+
+
 def exports_later(v: Vm) -> bool:
     """The snapshot comes once Debezium streams (export.py's), not before the producers."""
     return v.s.engine in EXPORT_PY and v.s.snap == "files"
@@ -2929,7 +3022,7 @@ def leftovers(v: Vm) -> None:
     """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection,
     its query-based snapshot pipelines, its schemas and their dashboards, and --snap object_store's files (cleanup drops what isn't there quietly)."""
     n = v.n
-    got = "" if v.s.synth else v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E "
+    got = "" if not sources_of(v).on_vm else v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E "
                                     f"'^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' || true")
     v.producers = got.split()
     v.sp_id = destination.find_principal(v.api, n.principal)

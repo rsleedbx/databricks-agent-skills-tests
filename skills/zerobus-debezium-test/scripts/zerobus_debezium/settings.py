@@ -198,6 +198,15 @@ class Settings:
     # are the same in every run of the same generating SQL, whatever N): a run writes only the sources it lacks, and
     # its snapshot is loaded from there. "": each run writes all of them into its own volume
     synth_master: str = ""
+    # --synth: what the sources' producer writes: zerobus (the change log, directly, as Debezium's Zerobus sink) or
+    # gateway (each gateway's staging, its own volume: schema files and a round's change files, landed into the log
+    # each round by land.gateway_keyed, as a Lakeflow Connect gateway's)
+    synth_producer: str = "zerobus"
+    synth_gateways: int = 1   # --synth-producer gateway: how many, source i on gateway (i - 1) % SYNTH_GATEWAYS
+    # --synth-producer gateway: how the gateways capture each table: cdc (every change), ct (change tracking: each
+    # key's net change a read) or split (ct for the tables that don't grow, the dimensions; cdc for those that do,
+    # the busy facts). A table without a primary key is cdc either way (change tracking needs one)
+    synth_capture: str = "cdc"
 
 
 def changes_wait(s: Settings) -> int:
@@ -349,6 +358,14 @@ def check(s: Settings) -> str:
                 "rounds 2 or more, creates 0 to 999, updates 0 or more")
     if s.synth_shape and (not s.synth or s.synth_rows):
         return "SYNTH_SHAPE: with --synth, not with --synth-rows (the shape gives the rows)"
+    if s.synth_producer not in ("zerobus", "gateway") or (s.synth_producer == "gateway" and (
+            not s.synth or s.log_partition or not 1 <= s.synth_gateways <= s.nsrc)) or (
+            s.synth_producer == "zerobus" and s.synth_gateways != 1):
+        return ("SYNTH_PRODUCER: zerobus or gateway (with --synth, no LOG_PARTITION: the landed log is clustered by "
+                "destination); SYNTH_GATEWAYS: 1 to NSRC, with gateway")
+    if s.synth_capture not in ("cdc", "ct", "split") or (s.synth_capture != "cdc" and s.synth_producer != "gateway"):
+        return ("SYNTH_CAPTURE: cdc, ct or split; ct and split with --synth-producer gateway only (Debezium's SQL Server "
+                "connector reads CDC only)")
     if s.silver_optimize_every < 0:
         return "SILVER_OPTIMIZE_EVERY: 0 (never) or a round count"
     if s.synth_master and (not s.synth or not re.fullmatch(r"[A-Za-z0-9_]+\.[A-Za-z0-9_]+", s.synth_master)):

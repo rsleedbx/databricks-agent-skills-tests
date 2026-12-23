@@ -62,6 +62,12 @@ class Filtered(unittest.TestCase):
         land.gateway(s, ROOT, LOG, "gw", only=["db.s.d"])                                  # a second round
         self.assertEqual(s.reads(), [])
 
+    def test_a_writers_hidden_files_are_not_read(self):
+        old = int(time.time() * 1000) - 60_000
+        s = Session({f"{ROOT}/cdc/100/{n}": old for n in ("_SUCCESS", "_committed_1", "_started_1", ".x.crc", "part-0.json")})
+        land.gateway(s, ROOT, LOG, "gw", only=["db.s.d"])
+        self.assertEqual(s.reads(), [f"{ROOT}/cdc/100/part-0.json"])   # INSERT OVERWRITE DIRECTORY's, as COPY INTO skips
+
     def test_a_file_being_written_waits_and_one_the_log_has_is_not_read(self):
         now = int(time.time() * 1000)
         s = Session({f"{ROOT}/cdc/100/0": now - 60_000, f"{ROOT}/cdc/100/1": now, f"{ROOT}/cdc/100/2": now - 60_000})

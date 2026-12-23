@@ -101,11 +101,15 @@ class GroupLog(CdcLog):
         if not members:
             raise ValueError("a group needs members")
         one = next(iter(members.values()))
-        other = sorted({type(m).__name__ for m in members.values()
-                        if any(getattr(type(m), a) is not getattr(CdcLog, a) for a in READS)})
-        if other:   # their rows and keys are stored another way (GatewayLog: value:data, keys as arrays)
-            raise ValueError(f"{one.table}: a group's members are read as a CdcLog reads, not as {', '.join(other)}")
-        same = ("fq", "seq", "binhex", "replays_ns", "before", "cast")
+        from .gateway_log import GatewayLog
+        reads = {GatewayLog if isinstance(m, GatewayLog) else type(m) for m in members.values()}
+        other = sorted({r.__name__ for r in reads if r is not GatewayLog
+                        and any(getattr(r, a) is not getattr(CdcLog, a) for a in READS)})
+        if other or len({r is GatewayLog for r in reads}) > 1:   # rows and keys stored another way, or two ways
+            raise ValueError(f"{one.table}: a group's members are read alike, as a CdcLog reads or as a GatewayLog "
+                             f"reads, not as {', '.join(sorted(r.__name__ for r in reads))}")
+        make = GatewayGroupLog if GatewayLog in reads else cls   # a gateway's: rows by column id, keys as arrays
+        same = ("fq", "seq", "binhex", "replays_ns", "before", "cast", "capture")
         bad = [s for s, m in members.items()
                if any(getattr(m, a) != getattr(one, a) for a in same) or list(m.keys) != list(one.keys)
                or m.row_sql() != one.row_sql() or m.table.lower() != one.table.lower()]
@@ -127,9 +131,9 @@ class GroupLog(CdcLog):
                                          "every member reads a column alike")
         if SOURCE in cols:
             raise ValueError(f"{one.table}: a column named {SOURCE} would be the group's own")
-        return cls(name="", fq=one.fq, table=one.table, destination="", keys=[SOURCE, *one.keys],
+        return make(name="", fq=one.fq, table=one.table, destination="", keys=[SOURCE, *one.keys],
                    columns={SOURCE: "STRING", **cols}, seq=one.seq, shared=one.shared, binhex=one.binhex,
-                   cast=one.cast, replays_ns=one.replays_ns, before=one.before,
+                   cast=one.cast, replays_ns=one.replays_ns, before=one.before, capture=one.capture,
                    members={s: m.destination for s, m in members.items()}, parts=dict(members), **merged)
 
     def _cut(self) -> int | None:
@@ -266,3 +270,20 @@ class GroupLog(CdcLog):
 
 
 SLICED.add(GroupLog)
+
+
+@dataclass(repr=False, eq=False)
+class GatewayGroupLog(GroupLog):
+    """A table group of a gateway's members (GatewayLog: rows by column id under value:data, the key landed as an
+    array of each key column's value as text, land.gateway_key_sql); a round slice holds its events as it holds its
+    members' (SLICED). Made with GroupLog.of."""
+    ROW = "value:data"
+
+    def stored_key_values(self, col: str = "k") -> dict:
+        """The members' stored key (a JSON array in key order, without _source), each column typed (NULL when it
+        doesn't cast: GatewayLog.stored_key_values)."""
+        own = [k for k in self.keys if k != SOURCE]
+        return {c: f"try_variant_get(parse_json({col}), '$[{i}]', '{self.columns[c]}')" for i, c in enumerate(own)}
+
+
+SLICED.add(GatewayGroupLog)

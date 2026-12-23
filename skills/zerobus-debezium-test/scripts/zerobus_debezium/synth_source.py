@@ -1,77 +1,81 @@
-"""--synth: a run whose sources are synthetic (lfc_change_source.synth_sql) instead of the VM's database, Debezium
-and Zerobus. The run's names, change log, snapshot files, snapshot contract, silver and checks are vm's own; what a
-source would do is written in SQL on the warehouse: the model's tables at --sf for every source (setup), each
-round's change events into the change log with the manifests the changes' check reads (round_), and the expected
-state, the other side of each digest check (digests). No VM: nothing runs on it, nothing is left there.
+"""--synth: a run whose sources are synthetic (lfc_change_source.synth_source, synth_sql's SQL on the warehouse)
+instead of the VM's database, Debezium and Zerobus. The run's names, change log, snapshot files, snapshot contract,
+silver and checks are vm's own; this module only gives lfc_change_source.synth_source the run's: the model's tables at
+--sf for every source (setup), each round's change events into the change log with the manifests the changes' check
+reads (round_), and the expected state, the other side of each digest check (digests). No VM: nothing runs on it,
+nothing is left there.
 
 What it doesn't measure: a source's capture and Debezium's and Zerobus's delivery (changes-N says the events were
 written, not how fast they'd arrive), nor a source's export (the files are written by the warehouse).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import yaml
-
-from lfc_change_source import synth_sql
+from lfc_change_source import land, synth_sql
+from lfc_change_source.cdc_log import SEQUENCES
 from lfc_change_source.producer import zerobus_log_sql
+from lfc_change_source.synth_source import (
+    AT_ONCE,
+    SHAPE,
+    GatewayStaging,
+    Master,
+    SynthSource,
+    ZerobusLog,
+    canonical,
+    master_key,
+    read_shape,
+    rows_at,
+    shaped,
+    spec_of,
+)
 from lfc_rest import uc
+
 from zerobus_debezium import source
 
-AT_ONCE = 16   # snapshot files written at once (one statement a table a source)
-CANONICAL = {"varchar": "string", "text": "string", "bigint": "long", "int": "integer", "smallint": "short"}
+__all__ = ["SHAPE", "canonical", "digests", "master_key", "read_shape", "round_", "rows_at", "setup", "shaped"]
+EVENTS = "_synth_events"
 
 
-def canonical(model_tables: list) -> list:
-    """A statschema model's tables as the canonical schema a source's catalog gives (schema.yaml): its columns' names,
-    keys and types (varchar as string), the model's generation rules left out."""
-    out = []
-    for t in model_tables:
-        cols = []
-        for c in t["columns"]:
-            x = {"name": c["name"], "type": CANONICAL.get(c["type"], c["type"])}
-            x.update({k: c[k] for k in ("precision", "scale", "primary_key") if c.get(k) is not None})
-            cols.append(x)
-        out.append({"name": t["name"], "columns": cols})
+def driver(v) -> SynthSource:
+    """The run's synthetic sources on its warehouse: v.synth's spec, the events table in the run's schema."""
+    return SynthSource(v.synth, f"{v.T}.{EVENTS}", run=lambda q: v.wh.sql(q), rows=lambda q: v.q(q))
+
+
+def gateway(v) -> bool:
+    """--synth-producer gateway: the sources' events through gateways' staging."""
+    return v.s.synth_producer == "gateway"
+
+
+def gateways(v) -> dict:
+    """{gateway: (its staging's root, [source indexes])}: gateway g's own volume gw_staging_<g> in the run's schema, its
+    folder <gateway id> (as a gateway pipeline's staging volume holds <its id>/), source i on (i - 1) % SYNTH_GATEWAYS."""
+    s, n = v.s, v.n
+    out = {}
+    for g in range(1, s.synth_gateways + 1):
+        gid = f"{n.prefix}-gw{g}-{n.epoch}"
+        out[gid] = (f"/Volumes/{s.catalog}/{n.schema}/gw_staging_{g}/{gid}",
+                    [i for i in range(s.nsrc) if i % s.synth_gateways == g - 1])
     return out
 
 
-SHAPE = ("table", "like", "rows", "row_bytes", "pad", "creates", "snapshot_updates", "recent_updates")
+def captures(v, spec) -> dict:
+    """{table: "ct"} of the tables the gateways read by change tracking (--synth-capture): ct every keyed table, split
+    the keyed tables that don't grow (no creates a round), cdc none."""
+    how = v.s.synth_capture
+    if how == "cdc":
+        return {}
+    grows = {t for t in spec.tables if spec.changes.get(t, (spec.creates,))[0] > 0}
+    return {t: synth_sql.CT for t in spec.tables if spec.keys(t) and (how == "ct" or t not in grows)}
 
 
-def read_shape(path: str) -> dict:
-    """A shape file (TSV, a header line, SHAPE's columns): {table: {like, rows, row_bytes, pad, creates,
-    snapshot_updates, recent_updates}}: each table a model table's columns (like), its rows a source, a filler column
-    of pad characters (synth_sql.PAD), and its events a round (synth_sql.Spec.changes)."""
-    with open(os.path.expanduser(path)) as f:
-        lines = [x.split("\t") for x in f.read().splitlines() if x.strip()]
-    if not lines or tuple(lines[0]) != SHAPE:
-        raise ValueError(f"{path}: a shape's header is {' '.join(SHAPE)}")
-    return {x[0]: {"like": x[1], **{k: int(x[i]) for i, k in enumerate(SHAPE) if i >= 2}} for x in lines[1:]}
-
-
-def shaped(model_tables: list, shape: dict) -> list:
-    """The shape's tables as model tables: each a copy of its like's (its columns, a PAD column when it has one),
-    named as the shape names it, its rows a fixed count."""
-    by = {t["name"]: t for t in model_tables}
-    missing = sorted({x["like"] for x in shape.values()} - set(by))
-    if missing:
-        raise ValueError(f"shape: tables the model doesn't have: {', '.join(missing)}")
-    return [{**by[x["like"]], "name": t, "row_count": x["rows"], "row_count_per_sf": None,
-             "columns": list(by[x["like"]]["columns"]) + ([{"name": synth_sql.PAD, "type": "varchar"}] if x["pad"]
-                                                          else [])}
-            for t, x in shape.items()]
-
-
-def rows_at(model_tables: list, sf: float) -> dict:
-    """Each table's rows a source has at scale sf, by the model's own rule (statschema shape.py's rows_of): a scaling
-    table's row_count_per_sf x sf (at least 1), a fixed one's row_count."""
-    return {t["name"]: max(1, round(t["row_count_per_sf"] * sf)) if t.get("row_count_per_sf")
-            else int(t.get("row_count") or 0) for t in model_tables}
+def producer(v):
+    """What a round writes: the change log (ZerobusLog) or each gateway's change files (GatewayStaging)."""
+    return GatewayStaging(gateways(v), put=v.upload) if gateway(v) else ZerobusLog(v.log_table)
 
 
 def setup(v) -> None:
@@ -87,13 +91,14 @@ def setup(v) -> None:
     if s.synth_rows:   # a real fill's counts (the model's rule doesn't know its parents' caps)
         with open(os.path.expanduser(s.synth_rows)) as f:
             rows.update({t: int(k) for t, k in (x.split("\t") for x in f.read().splitlines() if x.strip())})
-    v.synth = synth_sql.Spec({t["name"]: t["columns"] for t in tables}, rows,
-                             [v.destp[i] for i in range(1, s.nsrc + 1)], seed=s.synth_seed,
-                             creates=s.synth_creates, snapshot_updates=s.synth_snapshot_updates,
-                             recent_updates=s.synth_recent_updates,
-                             changes={t: (x["creates"], x["snapshot_updates"], x["recent_updates"])
-                                      for t, x in shape.items()},
-                             pads={t: x["pad"] for t, x in shape.items() if x["pad"]})
+    if gateway(v):   # a gateway names a table <database>.<schema>.<table>; its cursor orders its events (as text)
+        v.destp = {i: ".".join(source.db_names(s, n, i)) for i in range(1, s.nsrc + 1)}
+        v.e, v.seqx, v.replay = replace(v.e, seq="gateway_cursor"), SEQUENCES["gateway_cursor"], 0
+        v.LOGQ = f"(SELECT *, {v.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {v.log_table})"
+    v.synth = spec_of(tables, rows, [v.destp[i] for i in range(1, s.nsrc + 1)], shape, seed=s.synth_seed,
+                      creates=s.synth_creates, snapshot_updates=s.synth_snapshot_updates,
+                      recent_updates=s.synth_recent_updates)
+    v.synth.capture = captures(v, v.synth) if gateway(v) else {}
     lsn = f"{synth_sql.T0 >> 48:08x}:{(synth_sql.T0 >> 16) & 0xFFFFFFFF:08x}:{synth_sql.T0 & 0xFFFF:04x}"
     v.dbs = [source.Db(i, *source.db_names(s, n, i), t_ns=synth_sql.T0, t_hlc=f"synthetic change_lsn {lsn}")
              for i in range(1, s.nsrc + 1)]
@@ -108,31 +113,41 @@ def setup(v) -> None:
                                 f"{f' (rows from {s.synth_rows})' if s.synth_rows else ''}")
     uc.create_schema(v.api, s.catalog, n.schema)
     v.link(f"schema {s.catalog}.{n.schema}", f"{v.api.host}/explore/data/{s.catalog}/{n.schema}")
-    for q in zerobus_log_sql(v.log_table, v.me, s.log_partition == "table")[:1]:   # the change log's table (no producer to grant to)
-        v.wh.sql(q)
+    if gateway(v):   # the log the gateways' change files land in, and each gateway's staging with its schema files
+        land.ensure_log(v.wh, v.log_table)
+        for g, (root, srcs) in gateways(v).items():
+            v.wh.sql(f"CREATE VOLUME IF NOT EXISTS {v.T}.{root.split('/')[4]} COMMENT 'Synthetic gateway {g}''s "
+                     f"staging: schema files and change files of sources {', '.join(str(i + 1) for i in srcs)}'")
+        k = producer(v).setup(driver(v))
+        ct = len(v.synth.capture)
+        v.observe("gateway-capture", f"--synth-capture {s.synth_capture}: {ct} table(s) by change tracking (each key's net "
+                                     f"change a round), {len(tables) - ct} by CDC (every change)")
+        v.observe("gateway-staging", f"{s.synth_gateways} gateway(s), {k} schema files in their staging: "
+                                     + ", ".join(r for r, _ in gateways(v).values())[:300])
+    else:
+        for q in zerobus_log_sql(v.log_table, v.me, s.log_partition == "table")[:1]:   # the change log's table (no producer to grant to)
+            v.wh.sql(q)
     v.wh.sql(f"CREATE VOLUME IF NOT EXISTS {v.T}.{n.volume} COMMENT 'Snapshot as of T, one folder per source table, "
              "then one per source (synthetic)'")
     v.link(f"volume {s.catalog}.{n.schema}.{n.volume}", f"{v.api.host}/explore/data/volumes/{s.catalog}/{n.schema}/{n.volume}")
     t0 = time.time()
-    want = [(t, v.destp[i + 1]) for t in v.tables if rows[t] for i in range(s.nsrc)]
-    v.snap_root, done = (master(v, s.synth_master, rows) if s.synth_master else (v.vol, set()))
-    jobs = [(t, i) for t in v.tables if rows[t] for i in range(s.nsrc) if (t, v.destp[i + 1]) not in done]
-    for b in range(0, len(jobs), BATCH):   # a master records each batch it wrote: a run cut short keeps them
-        part = jobs[b:b + BATCH]
-        with ThreadPoolExecutor(AT_ONCE) as pool:
-            list(pool.map(lambda j: v.wh.sql(synth_sql.snapshot_sql(
-                v.synth, j[0], j[1], f"{v.snap_root}/{j[0]}/{v.destp[j[1] + 1]}")), part))
-        if s.synth_master:
-            mark_done(v, s.synth_master, v.snap_root, [(t, v.destp[i + 1]) for t, i in part])
+    src = driver(v)
+    want = [(t, v.synth.sources[i]) for t, i in src.snapshot_jobs()]
+    master = None
+    if s.synth_master:
+        uc.ensure_schema(v.api, *s.synth_master.split("."))
+        master = Master(s.synth_master, src.run, src.rows)
+        v.snap_root, done = master.open(v.synth, s.model, s.sf)
+    else:
+        v.snap_root, done = v.vol, set()
+    jobs = src.snapshot_jobs(done)
+    src.write_snapshots(v.snap_root, jobs, (lambda part: master.mark_done(v.snap_root, part)) if master else None)
     v.snap_s = v.up_s = int(time.time() - t0)
     if s.synth_master:   # the master's record: listing its files reads every source's (one folder a table a source)
-        have = done | {(t, v.destp[i + 1]) for t, i in jobs}
+        have = done | {(t, v.synth.sources[i]) for t, i in jobs}
         seen = "recorded whole in the master's synth_done"
     else:
-        have = {(r[0], r[1]) for r in v.q(
-            f"SELECT DISTINCT regexp_extract(_metadata.file_path, '/([^/]+)/[^/]+/[^/]+$', 1), regexp_extract("
-            f"_metadata.file_path, '/([^/]+)/[^/]+$', 1) FROM read_files('{v.snap_root}', format => 'binaryFile', "
-            "recursiveFileLookup => true, pathGlobFilter => '*.parquet')")}
+        have = src.snapshot_folders(v.snap_root)
         seen = "of parquet"
     got = len(set(want) & have)
     v.claim("snapshot-in-volume", got == len(want), f"the tables as of T (synth_sql: INSERT OVERWRITE DIRECTORY a "
@@ -144,67 +159,30 @@ def setup(v) -> None:
                                   f"{v.snap_root}, {len(jobs)} written into it; the snapshot loads from there")
 
 
-BATCH = 512   # table-source folders a master records at once
-MASTER_VOLUME, MASTER_DONE = "synth", "synth_done"
-
-
-def master_key(spec, model: str, sf) -> str:
-    """The master's folder for a spec: <model>-sf<sf>-<hash of every table's generating SQL> (seed, rows, columns,
-    synth_sql's value rules: any change, another folder; the source's index and path aren't in it)."""
-    sql = "\n".join(synth_sql.snapshot_sql(spec, t, 0, "-") for t in sorted(spec.tables) if spec.rows.get(t))
-    return f"{model}-sf{sf}-{hashlib.sha256(sql.encode()).hexdigest()[:16]}"
-
-
-def master(v, at: str, rows: dict) -> tuple:
-    """(the master's folder for this spec, {(table, prefix)} already written there): its schema, volume and done
-    table made when missing. A folder counts once its batch was recorded (synth_done), not by its files: a write cut
-    short leaves files that a later run writes again (INSERT OVERWRITE DIRECTORY)."""
-    cat, sch = at.split(".")
-    uc.ensure_schema(v.api, cat, sch)
-    v.wh.sql(f"CREATE VOLUME IF NOT EXISTS `{cat}`.`{sch}`.{MASTER_VOLUME} COMMENT 'zerobus_debezium --synth-master: "
-             "synthetic sources'' snapshot files, <key>/<table>/<prefix>/ (synth_source.master_key)'")
-    v.wh.sql(f"CREATE TABLE IF NOT EXISTS `{cat}`.`{sch}`.{MASTER_DONE} (key STRING COMMENT 'The folder under the "
-             "volume: <model>-sf<sf>-<hash of the generating SQL>', tbl STRING COMMENT 'The table', prefix STRING "
-             "COMMENT 'The source (its destination prefix, the folder under the table)', at TIMESTAMP COMMENT 'When "
-             "its files were written') COMMENT 'Each table-source folder of the synth volume that was written whole'")
-    key = master_key(v.synth, v.s.model, v.s.sf)
-    done = {(r[0], r[1]) for r in v.q(f"SELECT tbl, prefix FROM `{cat}`.`{sch}`.{MASTER_DONE} WHERE key = '{key}'")}
-    return f"/Volumes/{cat}/{sch}/{MASTER_VOLUME}/{key}", done
-
-
-def mark_done(v, at: str, root: str, folders: list) -> None:
-    """The folders written whole into the master, recorded (one statement)."""
-    cat, sch = at.split(".")
-    key = root.rsplit("/", 1)[-1]
-    vals = ", ".join(f"('{key}', '{t}', '{p}', current_timestamp())" for t, p in folders)
-    v.wh.sql(f"INSERT INTO `{cat}`.`{sch}`.{MASTER_DONE} VALUES {vals}")
-
-
-EVENTS = "_synth_events"
-
-
 def round_(v, n: int, part: str = "before") -> None:
-    """Round n's change events, every table and source, into the events table and from it the change log (a
-    statement a table, every source in it); then the manifests m<n><part>-<i>.json the changes' check reads: each
-    table's events by operation so far."""
-    ev = f"{v.T}.{EVENTS}"
-    for q in synth_sql.round_sql(v.synth, n, ev):
-        v.wh.sql(q)
-    with ThreadPoolExecutor(AT_ONCE) as pool:
-        list(pool.map(lambda t: v.wh.sql(synth_sql.log_sql(v.synth, t, ev, n, v.log_table)), v.tables))
-    have: dict = {}
-    for src, tbl, op, k in v.q(f"SELECT src, tbl, operation, count(*) FROM {ev} WHERE round <= {n} GROUP BY 1, 2, 3"):
-        have.setdefault(int(src), {}).setdefault(tbl, {})[op] = int(k)
+    """Round n's change events, every table and source, into the events table and from it the change log (--synth-
+    producer gateway: each gateway's change files, landed into it); then the manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
+    src = driver(v)
+    src.round(n, producer(v))
+    if gateway(v):   # each gateway's new change files into the log, as its reader lands them (COPY INTO), keyed
+        staging = producer(v)
+        keys = getattr(v, "gateway_keys", None) or {}
+        for g, (root, _) in gateways(v).items():
+            keys.setdefault(g, staging.keys(src, g))   # from the spec, once a run: no read of its schema files
+            land.gateway(v.wh, root, v.log_table, g, keys=keys[g])
+        v.gateway_keys = keys
+    have = src.so_far(n)
     for i in range(1, v.s.nsrc + 1):
         v.write(f"m{n}{part}-{i}.json", json.dumps({"expect": have.get(i - 1, {}), "probe": "TRUE"}))
 
 
+def gateway_entry(v, i: int, table: str) -> dict | None:
+    """Source i's (1-based) table as its gateway's schema file gives it (synth_sql.gateway_entry), or None: no
+    gateway."""
+    return synth_sql.gateway_entry(v.synth, table, i - 1) if gateway(v) else None
+
+
 def digests(v, spec_of: dict, tables: list, upto: int, checksum) -> dict:
     """{(table, prefix): (rows, digest)} of the expected state after round `upto`, every source (the digest check's
-    source side), one UNION ALL for the tables."""
-    ev = f"{v.T}.{EVENTS}"
-    q = " UNION ALL ".join(
-        f"SELECT '{t}' AS tbl, g, n_rows, digest FROM ("
-        f"{checksum.query(spec_of[t], 'databricks', f'({synth_sql.expected_sql(v.synth, t, ev, upto)}) e', by='_source')})"
-        for t in tables)
-    return {(r[0], r[1]): (int(r[2]), int(r[3] or 0)) for r in v.q(q)}
+    source side)."""
+    return driver(v).digests(spec_of, tables, upto, checksum)

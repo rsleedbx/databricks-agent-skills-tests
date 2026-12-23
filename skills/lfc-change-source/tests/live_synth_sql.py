@@ -1,8 +1,9 @@
 """live_synth_sql.py: synth_sql on a warehouse against synth.py and itself. A schema's tables (few rows each), a few
 sources: (1) each source's snapshot files read back by intake.shared_files equal expected_sql at round 0; (2) two
 rounds' events in a change log: each event, its typed row given to synth.debezium, is synth's event (key, after, op,
-change_lsn, ts_ns); (3) the log's events per table, source and operation are what round_sql planned. Not an offline
-test.
+change_lsn, ts_ns); (3) the log's events per table, source and operation are what round_sql planned; (4) the same events
+as one gateway's change files (synth_source.GatewayStaging), landed (land.gateway_keyed) and read by column id
+(gateway_log), equal each event's typed row, both ways. Not an offline test.
 
     PROFILE=<p> CATALOG=<c> SCHEMA=<scratch> SCHEMA_YAML=<statschema schema.yaml> [NSRC=3] [ROWS=40] \
         python3 -I live_synth_sql.py
@@ -90,6 +91,39 @@ def main() -> int:
     if plan != landed:
         bad.append(f"events planned vs in the log differ: {sorted(set(plan.items()) ^ set(landed.items()))[:6]}")
     print(f"[3] events by table and operation: {sum(plan.values())} planned, {sum(landed.values())} in the log", flush=True)
+    # (4) the same events as one gateway's change files in its staging, landed (land.gateway_keyed) and read back
+    # by column id (gateway_log): each event's typed row is row_sql's, both ways
+    from lfc_change_source import gateway_log, land
+    from lfc_change_source.synth_source import GatewayStaging, SynthSource
+    gspec = synth_sql.Spec(tables, spec.rows, [p.split(".", 1)[1] for p in spec.sources])   # <database>.<schema>
+    q(f"CREATE VOLUME IF NOT EXISTS {S}.gw1")
+    root, glog = f"/Volumes/{cat}/{sch}/gw1/synth-gw-1", f"{S}.cdc_log_gw"
+    api.rm_tree(root, keep=True)
+    staging = GatewayStaging({"synth-gw-1": (root, list(range(n)))}, put=api.upload)
+    src = SynthSource(gspec, ev, run=q, rows=q)
+    staging.setup(src)
+    for r in (1, 2):
+        staging.write(src, r)
+    q(f"DROP TABLE IF EXISTS {glog}")
+    land.gateway_keyed(wh, root, glog, "synth-gw-1")
+    same = 0
+    for t, tcols in tables.items():
+        for i, p in enumerate(gspec.sources):
+            g = gateway_log.from_gateway("synth-gw-1", glog, synth_sql.gateway_entry(gspec, t, i), f"{p}.{t}")
+            names = ", ".join(synth_sql._q(c["name"]) for c in tcols)
+            got = (f"SELECT value:cursor.sequence::STRING AS seq, {', '.join(g.column_exprs())} FROM {glog} "
+                   f"WHERE destination = '{p}.{t}'")
+            want = (f"SELECT lpad(CAST(e.n AS STRING), 20, '0') AS seq, r.* FROM {ev} e, LATERAL (SELECT "
+                    f"{synth_sql.row_sql(gspec, t, 'e.src', 'e.k', 'e.ver')}) r WHERE e.tbl = '{t}' AND e.src = {i}")
+            d = q(f"SELECT (SELECT count(*) FROM (SELECT seq, {names} FROM ({got}) EXCEPT ALL SELECT seq, {names} FROM "
+                  f"({want}))), (SELECT count(*) FROM (SELECT seq, {names} FROM ({want}) EXCEPT ALL SELECT seq, {names} "
+                  f"FROM ({got})))")[0]
+            if d[0] or d[1]:
+                bad.append(f"gateway {t} source {i}: {d[0]} rows only landed, {d[1]} only in the events")
+            else:
+                same += 1
+    print(f"[4] gateway change files landed and read by column id: {same} of {len(tables) * n} table-sources "
+          f"equal to the events' rows", flush=True)
     for b in bad[:20]:
         print("BAD", b)
     print("RESULT", "PASS" if not bad else f"FAIL ({len(bad)})")

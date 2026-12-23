@@ -45,6 +45,9 @@ class Spec:
     # a table's own (creates, snapshot_updates, recent_updates), in place of the three above (a sized shape)
     changes: dict = field(default_factory=dict)
     pads: dict = field(default_factory=dict)   # {table: n}: its PAD column, n characters (a row's width)
+    # {table: "ct"}: a gateway reads it by change tracking, each key's net change a read (net_sql); the rest CDC,
+    # every change
+    capture: dict = field(default_factory=dict)
     database: str = field(default="")
 
     def keys(self, table: str) -> list:
@@ -267,6 +270,106 @@ def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str) -> str:
             f"SELECT {_lit(log)}, concat({pre}, '.', {_lit(table)}), e.operation, "
             f"parse_json(to_json(named_struct({key}), {opts})), parse_json(to_json({value}, {opts})) "
             f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} ORDER BY e.n")
+
+
+# a gateway's ids (its schema files name each table and column by one): a table's per source, a column's shared by
+# every source's copy of the table (the same column in every source, as one change line's data holds it)
+GATEWAY_TABLE, GATEWAY_COLUMN = "T_synth_{src}_{t}", "C_synth_{t}_{c}"
+GATEWAY_TYPES = {"long": "LONG", "integer": "INTEGER", "short": "SHORT"}   # a schema file's names (sql_type's inverse)
+
+
+def gateway_entry(spec: Spec, table: str, i: int) -> dict:
+    """Source i's table as gateway_staging.schemas() gives it: {"id", "columns": [(name, SQL type, column id)],
+    "keys"} (its catalog and schema: the source's prefix, <database>.<schema>), and "capture": ct or cdc."""
+    t = sorted(spec.tables).index(table)
+    return {"id": GATEWAY_TABLE.format(src=i, t=t), "keys": [c["name"] for c in spec.keys(table)],
+            "capture": spec.capture.get(table, "cdc"),
+            "columns": [(c["name"], db_type(c), GATEWAY_COLUMN.format(t=t, c=j))
+                        for j, c in enumerate(spec.tables[table])]}
+
+
+def gateway_schema(spec: Spec, table: str, i: int) -> tuple:
+    """(its path under the gateway's root, its text): source i's table's schema file, metadata/table_schemas/<table
+    id>/target_schema.0.json, as a gateway writes it (gateway_staging.parse_schema reads it back)."""
+    e = gateway_entry(spec, table, i)
+    catalog, schema = spec.sources[i].split(".", 1)
+    cols = {c["name"]: c for c in spec.tables[table]}
+    doc = {"schemas": [{"catalog": catalog, "schema": schema, "tables": [{
+        "name": table, "uoid": e["id"], "objectType": "TABLE", "primaryKey": {"columns": e["keys"]},
+        "columns": [{"name": n, "type": GATEWAY_TYPES.get(cols[n]["type"], ty), "uoid": cid,
+                     "notNull": bool(cols[n].get("primary_key"))} for n, ty, cid in e["columns"]]}]}]}
+    import json
+    return f"metadata/table_schemas/{e['id']}/target_schema.0.json", json.dumps(doc, indent=2)
+
+
+def gateway_cursor(n: int) -> str:
+    """A gateway's cursor of position n: 20 digits, so text orders it (gateway_sql's, synth.gateway's)."""
+    return f"{int(n):020d}"
+
+
+def _gateway_value(c: dict, v: str) -> str:
+    """A typed value as a gateway's change line holds it (synth.gateway): a decimal, date or timestamp as text, a
+    binary as base64, the rest as they are."""
+    t = c["type"]
+    if t == "timestamp":
+        return f"date_format({v}, 'yyyy-MM-dd HH:mm:ss.SSSSSS')"
+    if t in ("decimal", "date"):
+        return f"CAST({v} AS STRING)"
+    if t == "binary":
+        return f"base64({v})"
+    return v
+
+
+CT = "ct"   # Spec.capture: change tracking
+
+
+def net_sql(events: str, table, rnd: int | None = None, upto: int | None = None) -> str:
+    """A change-tracking table's events as change tracking reports them, read once a round: each key's net change
+    a round (round rnd, or rounds up to upto), its last version and position: delete when its last change is one (a
+    key created and deleted within the round too); create when its first change in the round is a create (new to the
+    read); else update (it was there before and after). The events table's columns (src, tbl, k, operation, ver, n,
+    round). table: one, or a list of them."""
+    tbl = (f"tbl = {_lit(table)}" if isinstance(table, str) else f"tbl IN ({', '.join(_lit(t) for t in table)})")
+    where = tbl + (f" AND round = {int(rnd)}" if rnd is not None else "") + (
+        f" AND round <= {int(upto)}" if upto is not None else "")
+    return (f"SELECT src, tbl, k, CASE WHEN max_by(operation, n) = 'delete' THEN 'delete' WHEN min_by(operation, n) = "
+            f"'create' THEN 'create' ELSE 'update' END AS operation, max_by(ver, n) AS ver, max(n) AS n, round "
+            f"FROM {events} WHERE {where} GROUP BY src, tbl, round, k")
+
+
+def gateway_line_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list) -> str:
+    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as its change lines: (n, line), each
+    line a JSON text of table_id (uoid, catalog, schema, name), cursor (sequence: the position, 20 digits, ordered as
+    text), txnID, operation (INSERT, UPDATE, DELETE) and data by column id, every column (a delete's too, as a gateway
+    sends it; a NULL in it). A change-tracking table (Spec.capture): each key's net change of the round (net_sql), its
+    row at its last version; else every change (CDC)."""
+    t = sorted(spec.tables).index(table)
+    allp = ", ".join(_lit(p) for p in spec.sources)
+    pre = f"element_at(array({allp}), e.src + 1)"
+    data = ", ".join(f"{_lit(GATEWAY_COLUMN.format(t=t, c=j))}, "
+                     f"{_gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.ver'))}"
+                     for j, c in enumerate(spec.tables[table]))
+    tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
+           f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)})")
+    src = f"({net_sql(events, table, rnd)})" if spec.capture.get(table) == CT else events
+    line = (f"to_json(named_struct('table_id', {tid}, 'cursor', named_struct('sequence', lpad(CAST(e.n AS STRING), 20, "
+            f"'0'), 'formatVersion', 0), 'txnID', CAST(e.n AS STRING), 'operation', CASE e.operation WHEN 'create' "
+            f"THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END, 'data', named_struct({data})), "
+            "map('ignoreNullFields', 'false'))")
+    return (f"SELECT e.n AS n, {line} AS line FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
+            f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)})")
+
+
+GATEWAY_TABLES_A_FILE = 15   # a change file's tables (one statement): a gateway's files mix its tables, as a real one's
+
+
+def gateway_sql(spec: Spec, tables: list, events: str, rnd: int, srcs: list, root: str) -> str:
+    """Round rnd's change file of a gateway carrying the sources srcs, for these tables: their change lines
+    (gateway_line_sql) in position order, as JSON lines (text), in <root>/cdc/r<round>-<the first table's index>/."""
+    first = min(sorted(spec.tables).index(t) for t in tables)
+    lines = " UNION ALL ".join(gateway_line_sql(spec, t, events, rnd, srcs) for t in tables)
+    return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{first:04d}')} USING TEXT "
+            f"SELECT line FROM ({lines}) ORDER BY n")
 
 
 def expected_sql(spec: Spec, table: str, events: str, upto: int) -> str:

@@ -274,13 +274,15 @@ def ledger(log: str) -> str:
 
 def _files(session, src: str, now_ms: float) -> list:
     """Every change file under src (<root>/cdc/: a folder a producer run, its files numbered), by LIST: metadata
-    only, no file read; the ones modified in the last SETTLE_S seconds left for the next round."""
+    only, no file read; the ones modified in the last SETTLE_S seconds left for the next round, and hidden ones (a
+    name starting with _ or .: a writer's _SUCCESS, _committed_*, _started_*, which COPY INTO skips too)."""
     out = []
     for d in session.sql(f"LIST '{src}'").collect():
         if not str(d[0]).endswith("/"):
             continue
         out += [_bare(str(f[0])) for f in session.sql(f"LIST '{d[0]}'").collect()
-                if not str(f[0]).endswith("/") and int(f[3] or 0) <= now_ms - SETTLE_S * 1000]
+                if not str(f[0]).endswith("/") and not str(f[0]).rsplit("/", 1)[-1].startswith(("_", "."))
+                and int(f[3] or 0) <= now_ms - SETTLE_S * 1000]
     return sorted(out)
 
 

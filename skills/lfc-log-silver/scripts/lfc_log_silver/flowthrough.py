@@ -49,7 +49,9 @@ STATE_COMMENTS = {
               "shared log, or its own (big_fast, or 10,000 events a second). shards: streams its changes are split "
               "into, with its own log only. group: its shared group (0, 1, ...; up to 1,000 tables each). history: "
               "true when every version is kept too (<name>__history). snapshot_by, snapshot_table: how its snapshot "
-              "was taken and where it is. destination: its source table in the change log. why: the plan's reasons "
+              "was taken and where it is. destination: its source table in the change log. capture: how its source captures "
+              "changes, when its transport can do either: ct (SQL Server change tracking: each key's net change a "
+              "read, so its history keeps net versions, not every change) or cdc (every change). why: the plan's reasons "
               "(routing_plan.why's phrases; 'observing': not pinned yet, a view until the plan is). proposed: while "
               "observing, the route the plan would give it from the rates so far (a guess until pinned). observed: "
               "rounds observed. checkpoint: the last checkpoint's snapshot table and position. To change a route, set "
@@ -367,6 +369,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     ran = silver.run(session, tables, schema, to, threads, first=first, source_columns=source_columns)
     save(session, schema, {n: {**route_dict(r), "method": tables[n].method, "snapshot_table": tables[n].snapshot_table,
                                **_destination(sources[n]),
+                               **({"capture": sources[n].capture} if getattr(sources[n], "capture", "") else {}),
                                **({"checkpoint": prev[n][0]["checkpoint"]} if prev.get(n, ({},))[0].get("checkpoint") else {})}
                            for n, r in routes.items()},
          got, now)   # snapshot_table, destination: where the dashboard's links go; a checkpoint stays

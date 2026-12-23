@@ -257,7 +257,15 @@ def update(session, tables: dict, schema: str, kept: dict, to) -> dict:
     if MODE not in MODES:
         raise ValueError(f"log_slice.MODE {MODE!r}: one of {', '.join(repr(m) for m in MODES)}")
     out = {}
-    for (fq, kind), lo in floors(tables, kept, to).items():
+    got = floors(tables, kept, to)
+    kinds: dict = {}
+    for fq, kind in got:
+        kinds.setdefault(fq, set()).add(kind)
+    for (fq, kind), lo in got.items():
+        if len(kinds[fq]) > 1:   # one slice a log (name, SLICES): a log of two position kinds is read as it is
+            print(f"log_slice: {fq}: not sliced, its readers' positions are of {len(kinds[fq])} kinds "
+                  f"({', '.join(sorted(kinds[fq]))})", flush=True)
+            continue
         target = _target(schema, name(fq))
         f = keyed(lo, _members(tables, fq), kind)
         try:

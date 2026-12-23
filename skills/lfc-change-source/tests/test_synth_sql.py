@@ -105,6 +105,50 @@ class SynthSql(unittest.TestCase):
         self.assertIn("CASE WHEN e.operation = 'delete' THEN NULL", q)
         self.assertTrue(q.endswith("WHERE e.tbl = 't' AND e.round = 1 ORDER BY e.n"))
 
+    def test_a_gateways_schema_file_reads_back_as_its_entry(self):
+        from lfc_change_source import gateway_staging
+        gw = synth_sql.Spec(SPEC.tables, SPEC.rows, ["tpce.tpce1", "tpce.tpce2"])   # a gateway's: <database>.<schema>
+        path, text = synth_sql.gateway_schema(gw, "t", 1)
+        e = synth_sql.gateway_entry(gw, "t", 1)
+        self.assertEqual(path, f"metadata/table_schemas/{e['id']}/target_schema.0.json")
+        got = gateway_staging.parse_schema(text)
+        self.assertEqual(list(got), [("tpce", "tpce2", "t")])
+        self.assertEqual(got[("tpce", "tpce2", "t")], {k: v for k, v in e.items() if k != "capture"})   # LONG read
+        # back as BIGINT, the key columns in order; the file doesn't say how the table is captured (the entry does)
+        self.assertEqual(e["capture"], "cdc")
+        ct = synth_sql.Spec(SPEC.tables, SPEC.rows, gw.sources, capture={"t": synth_sql.CT})
+        self.assertEqual(synth_sql.gateway_entry(ct, "t", 1)["capture"], "ct")
+        self.assertEqual(e["keys"], ["id", "sym"])
+        self.assertNotEqual(e["id"], synth_sql.gateway_entry(gw, "t", 0)["id"])   # a table id a source
+        self.assertEqual(e["columns"], synth_sql.gateway_entry(gw, "t", 0)["columns"])   # its column ids shared
+
+    def test_a_rounds_change_file_a_gateway_and_table(self):
+        gw = synth_sql.Spec(SPEC.tables, SPEC.rows, ["tpce.tpce1", "tpce.tpce2"])
+        q = synth_sql.gateway_sql(gw, ["t", "small"], "`c`.`s`.`_synth_events`", 3, [1], "/Volumes/c/s/gw2/gw2")
+        self.assertTrue(q.startswith("INSERT OVERWRITE DIRECTORY '/Volumes/c/s/gw2/gw2/cdc/r000003-0000' USING TEXT "
+                                     "SELECT line FROM ("))   # one file the tables, each line its JSON text
+        self.assertTrue(q.endswith(") ORDER BY n"))   # every table's lines in position order
+        self.assertIn("WHERE e.tbl = 't' AND e.round = 3 AND e.src IN (1) UNION ALL SELECT", q)
+        self.assertIn("map('ignoreNullFields', 'false')", q)   # a NULL column is in data
+        for col in synth_sql.gateway_entry(gw, "t", 1)["columns"]:
+            self.assertIn(f"'{col[2]}', ", q)   # data by column id
+        self.assertIn("WHEN 'create' THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE'", q)
+        self.assertIn("date_format(", q)                     # a timestamp as text, its microseconds
+        self.assertIn("lpad(CAST(e.n AS STRING), 20, '0')", q)   # the cursor: ordered as text
+
+    def test_a_change_tracking_tables_change_file_is_each_keys_net_change_a_round(self):
+        gw = synth_sql.Spec(SPEC.tables, SPEC.rows, ["tpce.tpce1", "tpce.tpce2"], capture={"t": synth_sql.CT})
+        q = synth_sql.gateway_sql(gw, ["t"], "`c`.`s`.`_synth_events`", 2, [0, 1], "/V/g")
+        net = synth_sql.net_sql("`c`.`s`.`_synth_events`", "t", 2)
+        self.assertIn(f"FROM ({net}) e WHERE", q)   # its net changes, not every event
+        self.assertIn("CASE WHEN max_by(operation, n) = 'delete' THEN 'delete' WHEN min_by(operation, n) = 'create' "
+                      "THEN 'create' ELSE 'update' END AS operation, max_by(ver, n) AS ver, max(n) AS n", net)
+        self.assertTrue(net.endswith("WHERE tbl = 't' AND round = 2 GROUP BY src, tbl, round, k"))   # a key a round
+        cdc = synth_sql.gateway_sql(synth_sql.Spec(SPEC.tables, SPEC.rows, gw.sources), ["t"], "`c`.`s`.`_synth_events`",
+                                    2, [0, 1], "/V/g")
+        self.assertIn("FROM `c`.`s`.`_synth_events` e WHERE", cdc)   # CDC: every change
+        self.assertIn("tbl IN ('a', 'b') AND round <= 3", synth_sql.net_sql("ev", ["a", "b"], upto=3))
+
     def test_the_expected_state_leaves_out_a_deleted_key(self):
         q = synth_sql.expected_sql(SPEC, "t", "`c`.`s`.`_synth_events`", 2)
         self.assertIn("max_by(operation, n) AS op, max_by(ver, n) AS ver", q)
