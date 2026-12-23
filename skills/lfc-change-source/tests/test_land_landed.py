@@ -13,9 +13,11 @@ sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 from lfc_change_source import land  # noqa: E402
 
 
-def row(version, op, metrics):   # DESCRIBE HISTORY's columns by place: version 0, operation 4, operationMetrics 13
-    r = [None] * 14
-    r[0], r[4], r[13] = str(version), op, json.dumps(metrics)
+def row(version, op, metrics, at=13):   # version 0, operation 4, operationParameters 5; operationMetrics at 12
+    # (Delta's list) or 13 (a Unity Catalog table's, a column more before it)
+    r = [None] * 15
+    r[0], r[4], r[5], r[at] = str(version), op, json.dumps({"statsOnLoad": "true"}), json.dumps(metrics)
+    r[at + 1 if at == 12 else 12] = "true"   # isBlindAppend beside it: not an object
     return r
 
 
@@ -38,6 +40,11 @@ class Landed(unittest.TestCase):
         self.assertEqual(land.log_version(s, "`c`.`s`.`cdc_log`"), 5)
         self.assertEqual(land.landed(s, "`c`.`s`.`cdc_log`", 2), {"rows": 40, "bytes": 1200, "commits": 2})
         self.assertEqual(land.landed(s, "`c`.`s`.`cdc_log`", None)["rows"], 47)   # no version yet: every write
+
+    def test_the_metrics_found_wherever_they_sit(self):
+        for at in (12, 13):
+            s = S([row(3, "WRITE", {"numOutputRows": "10", "numOutputBytes": "300"}, at=at)])
+            self.assertEqual(land.landed(s, "`c`.`s`.`cdc_log`", None), {"rows": 10, "bytes": 300, "commits": 1}, at)
 
     def test_a_log_with_no_history_has_no_version(self):
         self.assertIsNone(land.log_version(S([]), "`c`.`s`.`cdc_log`"))

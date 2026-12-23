@@ -41,8 +41,29 @@ def ensure_log(session, log: str) -> None:
 
 
 WRITES = ("WRITE", "COPY INTO", "MERGE", "STREAMING UPDATE", "CREATE TABLE AS SELECT", "REPLACE TABLE AS SELECT")
-# DESCRIBE HISTORY's columns read here, by place (a warehouse's rows are lists): version, operation, operationMetrics
-H_VERSION, H_OPERATION, H_METRICS = 0, 4, 13
+# DESCRIBE HISTORY's columns read here: version and operation by place (the first and fifth everywhere). Where
+# operationMetrics sits differs (12 in Delta's own list, 13 on a Unity Catalog table, which adds a column before it),
+# so it is found by what it holds: the row's one JSON object of num* counts (_metrics).
+H_VERSION, H_OPERATION = 0, 4
+
+
+def _metrics(row) -> dict:
+    """A DESCRIBE HISTORY row's operationMetrics, wherever it sits: the cell that is (or parses as) an object whose
+    keys are num* counts; {} when there's none."""
+    import json
+    for x in list(row)[H_OPERATION + 1:]:
+        if isinstance(x, dict):
+            m = x
+        elif isinstance(x, str) and x.startswith("{") and '"num' in x:
+            try:
+                m = json.loads(x)
+            except ValueError:
+                continue
+        else:
+            continue
+        if m and all(str(k).startswith("num") for k in m):
+            return m
+    return {}
 
 
 def log_version(session, log: str) -> int | None:
@@ -54,12 +75,11 @@ def log_version(session, log: str) -> int | None:
 def landed(session, log: str, after: int | None) -> dict:
     """What was written into the change log after version `after` (its history: every write, not OPTIMIZE's
     rewrites): {"rows", "bytes", "commits"}, bytes as Delta wrote them (compressed Parquet)."""
-    import json
     out = {"rows": 0, "bytes": 0, "commits": 0}
     for r in session.sql(f"DESCRIBE HISTORY {log}").collect():
         if (after is not None and int(r[H_VERSION]) <= after) or r[H_OPERATION] not in WRITES:
             continue
-        m = r[H_METRICS] if isinstance(r[H_METRICS], dict) else json.loads(r[H_METRICS] or "{}")
+        m = _metrics(r)
         out["rows"] += int(m.get("numOutputRows") or m.get("numTargetRowsInserted") or 0)
         out["bytes"] += int(m.get("numOutputBytes") or m.get("numTargetBytesAdded") or 0)
         out["commits"] += 1
