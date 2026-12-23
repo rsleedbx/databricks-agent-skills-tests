@@ -139,7 +139,7 @@ class SynthSource:
             q += (f" AND tbl NOT IN ({', '.join(synth_sql._lit(t) for t in ct)}) GROUP BY 1, 2, 3 UNION ALL "
                   f"SELECT src, tbl, operation, count(*) FROM ({synth_sql.net_sql(self.events, ct, upto=n)}) ")
         have: dict = {}
-        for src, tbl, op, k in self.rows(q + "GROUP BY 1, 2, 3"):
+        for src, tbl, op, k in self.rows(q + " GROUP BY 1, 2, 3"):
             have.setdefault(int(src), {}).setdefault(tbl, {})[op] = int(k)
         return have
 
