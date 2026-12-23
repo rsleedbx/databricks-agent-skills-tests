@@ -46,6 +46,28 @@ Off by default, because a run showed no gain: `--silver-cluster`, `--silver-opti
 ([tried and not kept](#tried-and-not-kept)). AUTO CDC (`--silver pipeline`) is correct but slower than the MERGE at
 every volume tested.
 
+### How much was tested
+
+How the design above was reached, counted from the run records and this repo's history (2026-12-16 to 2026-12-23;
+runs before then aren't in the records):
+
+| What | Count |
+|---|---|
+| Runs | 96: 94 of them n:1, 59 on synthetic sources |
+| Runs with every check passing | 69; the other 27 failed a check or were stopped |
+| Checks passed across the runs | 14,846 (every silver table equal to every source, a round at a time) |
+| Numbers of sources tested | 15: 1, 2, 3, 4, 8, 10, 16, 20, 32, 40, 100, 200, 400, 1,000 and 1,818 |
+| Sources and transports | SQL Server (an availability group) and PostgreSQL; Debezium + Zerobus, and synthetic gateways' staging |
+| Shapes | TPC-E (33 tables a source); a 60-table tenant shape at a 14 GiB tenant's rows and at a small one's |
+| Design changes kept | 17: S1 to S17 |
+| Design changes tried and not kept | 7: X1 to X7 |
+| Merged pull requests | 21 (#266 to #287 but #279), 84 commits, 202 tests added |
+
+Each kept change has its own check (**Done when**), each one tried and dropped says what its run showed, and the runs
+named in their **Found in testing** are the evidence. A run of the target's object count and change rate (1,000
+sources of 60 tables, one round's 3.3 million changes) passed every check on both transports; the target's row counts
+were run at 2, 40 and 200 sources, the last on both transports.
+
 ## Architecture
 
 Every source's changes are in one change log, each destination named `<prefix>.<database>.<schema>.<table>`, and
