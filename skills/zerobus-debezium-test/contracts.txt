@@ -92,7 +92,9 @@ zerobus_debezium.control.introspect: an introspection of the source asked for an
 zerobus_debezium.control.introspect_all: every source's introspection asked for at once and run together (several sources at a time) through one connection | warehouse, schema, source, engine, database, source schema [x] -> introspection run
 zerobus_debezium.control.plan: the next routing round asked for and run, the plan from the latest introspection and the change log | warehouse, schema, source, log, prefix [x] -> plan
 zerobus_debezium.control.capture_run: the producer's start recorded in cdc_runs | warehouse, schema, source, log, tables, action, status [x] -> -
-zerobus_debezium.control.snapshot_runs: each table's snapshot recorded with the position the log applies after | warehouse, schema, source, snapshot method, snapshot, positions [x] -> -
+zerobus_debezium.control.snapshot_records: snapshot_runs rows written by column name, in statements by size | warehouse, schema, rows [x] -> -
+zerobus_debezium.control.snapshot_runs: each table's snapshot recorded with the position the log applies after, its rows, seconds and bytes | warehouse, schema, source, snapshot method, snapshot, positions [x] -> -
+zerobus_debezium.control.intake_runs: snapshot_runs rows from snapshot-intake's results, one a source a table, a shared table's bytes split by each source's rows | results, {snapshot table: source table}, {prefix: source}, snapshot method -> rows
 zerobus_debezium.control.ingestion_run: the start of the silver rounds recorded with the plan round, the log and the snapshots | warehouse, schema, source, plan round, log, snapshots [x] -> -
 zerobus_debezium.route.Route.configure: before the producer starts, the source introspected, routing round 1 planned, the silver schema and the dashboard with its config pages | route [x] -> claim
 zerobus_debezium.route.Route.deploy_dashboard: the dashboard on the silver schema with the route's control tables | route [x] -> dashboard URL

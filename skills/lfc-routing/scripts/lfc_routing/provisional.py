@@ -20,7 +20,8 @@ RUNS_COLUMNS = (("run", "INT"), ("source", "STRING"), ("at", "TIMESTAMP"), ("act
                 ("error", "STRING"), ("log", "STRING"), ("tables", "INT"), ("added", "STRING"), ("dropped", "STRING"),
                 ("introspection_run", "INT"))
 RUNS_COMMENT = ("lfc_routing: one row per start or restart of a source's change capture (the producer that writes its "
-                "changes into a change log), appended, a failure too.")
+                "changes into a change log), appended, a failure too. Empty until a source's change capture starts: a "
+                "plan that starts none leaves it empty.")
 RUNS_COMMENTS = {
     "run": "The run's number: the cdc_request.n it carries out, or the next number (max + 1) for a route's start.",
     "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",

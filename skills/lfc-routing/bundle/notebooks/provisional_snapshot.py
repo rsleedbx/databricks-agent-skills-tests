@@ -62,19 +62,20 @@ picked, skipped = snapshots.pick(stats_doc, int(arg["max_bytes"]))
 names = [t.strip() for t in arg["tables"].split(",") if t.strip()] or [t for t, _ in picked]
 for t, why in skipped:
     print(f"skipped {t}: {why}")
-lit = lambda v: "NULL" if v is None else "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"  # noqa: E731
 out = []
 for t in names:
     row = {"tbl": t, "status": "ok"}
     try:
         r = intake.jdbc(spark, arg["jdbc_connection"], f"{src_schema}.{t}", f"{arg['target_schema']}.{t}", arg["position_kind"])
-        row.update(snapshot_table=r["table"], position=r["position"]["value"], rows=r["rows"], seconds=r["seconds"])
+        row.update(snapshot_table=r["table"], position=r["position"]["value"], rows=r["rows"], seconds=r["seconds"],
+                   bytes=r.get("bytes"))
     except Exception as e:  # noqa: BLE001  recorded as a failed snapshot, with why
         row.update(status="failed", error=f"{type(e).__name__}: {str(e)[:500]}")
-    spark.sql(f"INSERT INTO {rs}.{snapshots.RUNS} VALUES ({lit(arg['source'])}, {lit(t)}, current_timestamp(), "
-              f"'provisional_jdbc', {lit(row['status'])}, {lit(row.get('error'))}, {lit(row.get('snapshot_table'))}, "
-              f"{lit(arg['position_kind'])}, {lit(row.get('position'))}, {row.get('rows') or 'NULL'}, "
-              f"{row.get('seconds') or 'NULL'}, {run})")
+    snapshots.record(spark, rs, [{"source": arg["source"], "tbl": t, "method": "provisional_jdbc", "status": row["status"],
+                                  "error": row.get("error"), "snapshot_table": row.get("snapshot_table"),
+                                  "position_kind": arg["position_kind"], "position": row.get("position"),
+                                  "rows": row.get("rows") or None, "seconds": row.get("seconds") or None,
+                                  "introspection_run": run, "bytes": row.get("bytes")}])
     out.append(row)
     print(json.dumps(row))
 if any(r["status"] != "ok" for r in out):

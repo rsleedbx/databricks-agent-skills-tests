@@ -73,6 +73,8 @@ class Ingest(unittest.TestCase):
         self.assertEqual([(r["status"], r["plan_round"]) for r in out], [("ok", 3)])
         self.assertEqual({(log, tuple(t)) for log, t in gw.landed}, {(SHARED, ("db.s.a", "db.s.b")), (OWN, ("db.s.d",))})
         self.assertEqual(len(s.snaps), 1)                                  # the gateway's snapshot recorded
+        self.assertIn("(`source`, `tbl`, `at`, ", s.snaps[0])                # by column name, with its bytes
+        self.assertTrue(s.snaps[0].split(" VALUES ")[0].endswith("`bytes`)"))
         v = out[0]["snapshots"]
         self.assertTrue(v["a"]["keep"] and v["d"]["keep"])                 # before every change in their logs
         self.assertFalse(v["b"]["keep"])                                   # none taken yet

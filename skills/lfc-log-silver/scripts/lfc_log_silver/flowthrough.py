@@ -35,7 +35,7 @@ STATE = "_flowthrough"
 STATE_COLUMNS = (("name", "STRING"), ("route", "STRING"), ("events", "BIGINT"), ("at", "DOUBLE"))
 STATE_COMMENT = ("lfc_log_silver flowthrough: one row per source table FlowThrough routes, rewritten each round: its "
                  "route (how silver keeps it, and while observing the route proposed) and its event count when last "
-                 "measured.")
+                 "measured. Empty until the first round routes a table (made empty when the dashboard is deployed, so its pages are there from the start).")
 STATE_COMMENTS = {
     "name": "The silver table's name in this schema (one row per source table).",
     "route": ("The table's route as JSON, written each round from the routing round in force (routing_plan; the "
@@ -104,11 +104,12 @@ def save(session, schema: str, routes: dict, counts: dict, at: float) -> None:
 ROUNDS = "_rounds"
 ROUNDS_COLUMNS = (("round", "INT"), ("kind", "STRING"), ("started_at", "TIMESTAMP"), ("seconds", "DOUBLE"),
                   ("position_kind", "STRING"), ("position", "STRING"), ("tables", "INT"), ("events", "BIGINT"),
-                  ("methods", "STRING"))
+                  ("methods", "STRING"), ("landed_rows", "BIGINT"), ("landed_bytes", "BIGINT"), ("landed_seconds", "DOUBLE"))
+LANDED = ("landed_rows", "landed_bytes", "landed_seconds")   # added after the first columns: an older _rounds lacks them
 ROUNDS_COMMENT = ("lfc_log_silver flowthrough: one row per silver round in this schema, appended when the round ends: "
                   "how long the round took to bring every silver table up to its position from what had already "
                   "landed (the change log and the snapshots). The time from the source to the log or to a snapshot is "
-                  "not in it.")
+                  "not in it. Empty until the first silver round ends.")
 ROUNDS_COMMENTS = {
     "round": "The round's number in this schema, from 1.",
     "kind": "build: the first round, each silver table made from its snapshot table and the change log's events up to "
@@ -126,6 +127,17 @@ ROUNDS_COMMENTS = {
               "left out): in a build round, every event up to now; NULL for an observe round.",
     "methods": "JSON {method: {tables, done, seconds}} from the round's silver statements by silver method (shared, "
                "view, merge, history, append, auto_cdc): seconds are each method's own wall-clock time.",
+    "landed_rows": "Change events the producer wrote into the change log for this round (the log's history: its "
+                   "commits since the round's landing started); NULL when the producer doesn't land a round at a time "
+                   "(a continuous stream). events / seconds is silver's rate in rows a second; landed_rows / "
+                   "landed_seconds the landing's.",
+    "landed_bytes": "Bytes those events took in the change log, as Delta wrote them (compressed Parquet, from the "
+                    "log's history: numOutputBytes); NULL as landed_rows. landed_bytes / landed_seconds is the "
+                    "landing's rate in bytes a second; landed_bytes / seconds is silver's (the round's events are the "
+                    "ones landed for it).",
+    "landed_seconds": "Wall-clock seconds the producer took to write this round's changes into the change log (for a "
+                      "gateway, writing its change files and copying them in), before silver's round; NULL as "
+                      "landed_rows.",
 }
 
 
@@ -135,7 +147,23 @@ def ensure_rounds(session, schema: str) -> None:
                 f"({comments.columns_sql(ROUNDS_COLUMNS, ROUNDS_COMMENTS)}) COMMENT '{comments.sq(ROUNDS_COMMENT)}'")
 
 
-def record_round(session, schema: str, kind: str, started: float, to, tables: int, events, methods: dict) -> dict:
+def migrate_rounds(session, schema: str) -> list:
+    """An older _rounds (made before the landing columns) given them with their comments, so the Silver rounds page
+    finds them before the next round writes one (one DESCRIBE): the columns added; [] when none, or no table."""
+    from lfc_change_source import comments
+    have = comments.describe(session, f"{schema}.{ROUNDS}")
+    if not have or not have["columns"]:
+        return []
+    cols = {c.lower() for c in have["columns"]}
+    new = [(c, t) for c, t in ROUNDS_COLUMNS if c in LANDED and c not in cols]
+    if new:
+        session.sql(f"ALTER TABLE {schema}.{ROUNDS} ADD COLUMNS ("
+                    + ", ".join(comments.column_sql(c, t, ROUNDS_COMMENTS[c]) for c, t in new) + ")").collect()
+    return [c for c, _ in new]
+
+
+def record_round(session, schema: str, kind: str, started: float, to, tables: int, events, methods: dict,
+                 landing: dict | None = None) -> dict:
     """One row in _rounds for the round that started at `started` (epoch seconds) and ends now: its number, kind
     (build, incremental, observe), seconds, position, tables, new events and each method's timing. The row."""
     ensure_rounds(session, schema)
@@ -145,9 +173,18 @@ def record_round(session, schema: str, kind: str, started: float, to, tables: in
     kind_sql = silver._lit(pk) if pk is not None else "NULL"
     pos_sql = silver._lit(pos) if pos is not None else "NULL"
     ev = "NULL" if events is None else str(int(events))
-    session.sql(f"INSERT INTO {schema}.{ROUNDS} SELECT coalesce(max(round), 0) + 1, {silver._lit(kind)}, "
-                f"timestamp_seconds({started:.3f}), {row['seconds']}, {kind_sql}, {pos_sql}, {int(tables)}, {ev}, "
-                f"{silver._lit(json.dumps(methods))} FROM {schema}.{ROUNDS}")
+    got = landing or {}
+    land = [("NULL" if got.get(k) is None else str(got[k])) for k in ("rows", "bytes", "seconds")]
+    row.update({c: got.get(k) for c, k in zip(LANDED, ("rows", "bytes", "seconds"))})
+    q = (f"INSERT INTO {schema}.{ROUNDS} ({', '.join(c for c, _ in ROUNDS_COLUMNS)}) SELECT coalesce(max(round), 0) + 1, "
+         f"{silver._lit(kind)}, timestamp_seconds({started:.3f}), {row['seconds']}, {kind_sql}, {pos_sql}, {int(tables)}, "
+         f"{ev}, {silver._lit(json.dumps(methods))}, {', '.join(land)} FROM {schema}.{ROUNDS}")
+    try:
+        session.sql(q).collect()
+    except Exception as x:  # noqa: BLE001 -- an older _rounds, made before the landing columns: they're added once
+        if not any(c in str(x) for c in LANDED) or not migrate_rounds(session, schema):
+            raise
+        session.sql(q).collect()
     return row
 
 
@@ -269,7 +306,7 @@ def observing(prev: dict, sources: dict, rounds: int) -> bool:
 
 def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = None, reads_per_day: dict | None = None,
           extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0,
-          source_columns: dict | None = None, routes: dict | None = None) -> dict:
+          source_columns: dict | None = None, routes: dict | None = None, landing: dict | None = None) -> dict:
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
     method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them).
@@ -278,7 +315,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     (observe()'s result). The round after them pins the plan (observing()). source_columns: {table: the source's
     columns now}, for the drift a source's schema shows (silver.drift_statements). routes: {name: routing.Route} from
     the routing round in force (routing.from_plan): the round carries them out, and a source without one is refused;
-    None: planned here from sizes and the measured rates (policy)."""
+    None: planned here from sizes and the measured rates (policy). landing: {rows, bytes, seconds} the producer wrote
+    into the change log for this round (land.landed and its time), recorded with the round (_rounds' landed_*)."""
     from lfc_change_source import tracing
     from lfc_routing import routing
     started = time.time()
@@ -337,7 +375,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
         by_method[r.silver] = by_method.get(r.silver, 0) + 1
     new = sum(max(0, got.get(n, 0) - (0 if first else prev.get(n, (None, 0))[1])) for n in sources)
     timing = record_round(session, schema, "build" if first else "incremental", started, to, len(tables), new,
-                          {m: v for m, v in ran.items() if v.get("tables")})
+                          {m: v for m, v in ran.items() if v.get("tables")}, landing)
     auto = {n: t for n, t in tables.items() if t.method == "auto_cdc"}
     return {"routes": by_method, "round": timing, "rates": {n: float(f"{r:.4g}") for n, r in rates.items() if r},
             "moves": [{"table": n, "from": (o or {}).get("silver"), "to": w["silver"], "why": w.get("why") or "",

@@ -153,7 +153,8 @@ def decisions_comment(schema: str, warehouse: str | None = None) -> str:
     itself, with no further prompt: the UPDATE, then the next round, each through the SQL Statement Execution API."""
     on = f" on warehouse {warehouse}" if warehouse else ""
     return ("lfc_routing: a person's overrides of how FlowThrough ingests each source table, a row a table (tbl, as in "
-            "routing_plan.tbl; a group of repeating tables is one row and applies to every member). Each override_* "
+            "routing_plan.tbl; a group of repeating tables is one row and applies to every member); empty until a person "
+            "overrides a table. Each override_* "
             "column's comment says what each value does; NULL keeps the plan's choice. A change takes effect in the next "
             "round (routing_iteration) and shows in routing_plan with 'chosen' in its why. To help: explain the "
             "plan's choice (routing_plan.why) and what a value would change before setting it. To carry out a "
@@ -203,12 +204,13 @@ def ddl(schema: str, warehouse: str | None = None) -> list:
 
 def described_tables() -> dict:
     """{table: (its column comments, its table comment or None)} for the routing tables the FlowThrough dashboard's
-    routing pages read: this module's, the runs tables' (provisional, snapshots, ingest) and introspection_runs
+    routing pages read: this module's, routing_observed (rounds), the runs tables' (provisional, snapshots, ingest) and introspection_runs
     (routing_decisions' table comment, which names its schema and warehouse, is left as its CREATE made it)."""
     from lfc_source_catalog import history
 
-    from . import ingest, provisional, snapshots
+    from . import ingest, provisional, rounds, snapshots
     return {"routing_plan": (PLAN_COMMENTS, PLAN_COMMENT),
+            rounds.OBSERVED: (rounds.OBSERVED_COMMENTS, rounds.OBSERVED_COMMENT),
             "routing_decisions": (DECISIONS_COMMENTS, None),
             "routing_iteration": (ITERATION_COMMENTS, ITERATION_COMMENT),
             history.RUNS: (history.RUNS_COMMENTS, history.RUNS_COMMENT),
@@ -221,12 +223,15 @@ def ensure_comments(session, schema: str, warehouse: str | None = None) -> list:
     """The routing tables in `schema` (a quoted catalog.schema) made before their comments given them once
     (comments.ensure: a DESCRIBE each, a statement only for what differs; a table not there is skipped), and
     routing_decisions its table comment (how Genie carries out a person's change: decisions_comment, on `warehouse`,
-    else the session's): the statements run. An older routing_plan gets its missing columns first (migrate()), so
-    a Plan page deployed before the next round finds them."""
+    else the session's): the statements run. An older routing_plan gets its missing columns first (migrate()), and
+    an older snapshot_runs its (snapshots.migrate), so the Plan and Runs pages deployed before the next round find them."""
     from lfc_change_source import comments
+
+    from . import snapshots
     wh = warehouse or getattr(session, "id", None)
     plan = describe(session, f"{schema}.routing_plan")   # one read for both (the columns added get their comments)
     migrate(session, schema, plan or {})
+    snapshots.migrate(session, schema)
     return [s for t, (cols, tc) in described_tables().items()
             for s in comments.ensure(session, f"{schema}.`{t}`", cols,
                                      decisions_comment(schema, wh) if t == "routing_decisions" else tc,
