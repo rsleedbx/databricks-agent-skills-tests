@@ -141,7 +141,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
             "lfc-routing", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import comments, debezium, pipeline, tracing  # noqa: E402
+from lfc_change_source import comments, debezium, land, pipeline, tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
@@ -888,8 +888,21 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
     own, in its own transaction. --synth: synth_source's events, every source's in one statement a table."""
     if v.s.synth:
+        try:   # what the round lands in the change log (the log's history), for _rounds' landed_*
+            before = land.log_version(v.wh, v.log_table)
+        except Exception as x:  # noqa: BLE001 -- a record only; the round goes on
+            v.log(f"landing count skipped: {str(x)[:200]}")
+            before = False
+        t0 = time.time()
         synth_source.round_(v, n, part)
+        took = round(time.time() - t0, 1)
         v.synth_round = n
+        if before is not False:
+            try:
+                got = land.landed(v.wh, v.log_table, before)
+                v.landing = {**getattr(v, "landing", {}), n: {"rows": got["rows"], "bytes": got["bytes"], "seconds": took}}
+            except Exception as x:  # noqa: BLE001 -- a record only
+                v.log(f"landing count skipped: {str(x)[:200]}")
         return
 
     def one(db) -> str:
@@ -1235,6 +1248,14 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
                                        f"{', '.join(f'{k} {h}' for h, k in hows.items())}), "
                                        f"{sum(int(r[3]) for r in rows)} rows, in {int(time.time() - t0)}s: silver "
                                        f"reads tables only")
+    if how[1] in ("files", "remote_query"):   # the Runs page: each source's snapshot, its rows, bytes and seconds
+        try:   # ("table": the planned methods' own, recorded by plan_snapshots)
+            results = [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
+            labels = {v.destp[db.i]: source_label(v, db.i) for db in v.dbs}
+            control.snapshot_records(v.wh, v.T, control.intake_runs(
+                results, {r[4]: r[0] for r in rows if len(r) > 4}, labels, "volume" if how[1] == "files" else how[1]))
+        except Exception as x:  # noqa: BLE001 -- a record, never the run's end
+            v.log(f"snapshot_runs: {str(x)[:200]}")
 
 
 def jdbc_connection(v: Vm) -> str:
@@ -1819,8 +1840,9 @@ def group_round(v: Vm, tos: dict, refresh: list | None = None, todo: dict | None
     routes = None if v.plan_now is None else routing.from_plan(v.plan_now.get("tables") or {},
                                                                {t: x.fq for t, x in srcs.items()})
     sch = silver_of(v, 0)
+    landing = getattr(v, "landing", {}).pop(getattr(v, "synth_round", None), None)   # the round this step applies
     ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
-                           source_columns=group_columns(v), routes=routes)
+                           source_columns=group_columns(v), routes=routes, landing=landing)
     work = ran.get("silver") or {}   # each kind's statements run, of its tables: the rest idle (lfc_log_silver silver.idle)
     v.observe(f"silver-work-{getattr(v, 'rname', '')}", "; ".join(
         f"{k} {x['done']} run of {x['tables']} table(s)" for k, x in work.items() if x.get("tables")) or "none")

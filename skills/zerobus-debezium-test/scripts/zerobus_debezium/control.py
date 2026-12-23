@@ -90,16 +90,38 @@ def capture_run(wh, schema: str, source: str, log: str, tables_n: int, action: s
            f"{_lit(status)}, {_lit(error or None)}, {_lit(log)}, {int(tables_n)}, NULL, NULL, NULL)")
 
 
+def snapshot_records(wh, schema: str, rows: list) -> None:
+    """snapshot_runs rows written (lfc_routing snapshots.record: by column name, in statements by size)."""
+    snapshots.record(wh, schema, rows)
+
+
 def snapshot_runs(wh, schema: str, source: str, method: str, got: dict, positions: dict) -> None:
     """Each table's snapshot (workspace.snapshot's result) with the position the log applies after."""
-    vals = []
+    rows = []
     for t, table in got["tables"].items():
         p = positions.get(t)
-        vals.append(f"({_lit(source)}, {_lit(t)}, current_timestamp(), {_lit(method)}, {_lit(got.get('state'))}, "
-                    f"{_lit(got.get('error'))}, {_lit(table)}, {_lit(p.kind if p else None)}, {_lit(p.value if p else None)}, "
-                    f"{_lit((got.get('rows') or {}).get(t))}, {_lit(got.get('seconds'))}, NULL)")
-    if vals:
-        wh.sql(f"INSERT INTO {schema}.{snapshots.RUNS} VALUES " + ", ".join(vals))
+        rows.append({"source": source, "tbl": t, "method": method, "status": got.get("state"), "error": got.get("error"),
+                     "snapshot_table": table, "position_kind": p.kind if p else None,
+                     "position": p.value if p else None, "rows": (got.get("rows") or {}).get(t),
+                     "seconds": got.get("seconds"), "bytes": (got.get("bytes") or {}).get(t)})
+    snapshots.record(wh, schema, rows)
+
+
+def intake_runs(results: list, tables: dict, labels: dict, method: str) -> list:
+    """snapshot_runs rows from snapshot-intake.py's results (its stdout's JSON lines): one a source a table. A shared
+    table's result ("source": "*", "by": {prefix: rows}) gives each source its rows, the table's load seconds and its
+    bytes split by the source's share of the rows (an estimate). tables: {snapshot table: source table} (from
+    _snapshot.tsv); labels: {prefix: the source's name in the control tables}."""
+    rows = []
+    for j in results:
+        by = j.get("by") if j.get("source") == "*" else {j.get("source"): j.get("rows")}
+        whole, size = sum(int(n or 0) for n in (by or {}).values()), j.get("bytes")
+        for p, n in (by or {}).items():
+            rows.append({"source": labels.get(p, p), "tbl": tables.get(j.get("table")), "method": method, "status": "ok",
+                         "snapshot_table": str(j.get("table") or "").replace("`", ""), "rows": n,
+                         "seconds": j.get("seconds"),
+                         "bytes": round(size * int(n or 0) / whole) if size is not None and whole else None})
+    return rows
 
 
 def ingestion_run(wh, schema: str, source: str, plan_round: int, log: str, snaps: dict, status: str = "ok",

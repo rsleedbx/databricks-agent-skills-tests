@@ -40,6 +40,32 @@ def ensure_log(session, log: str) -> None:
     session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination) COMMENT '{sq(LOG_COMMENT)}'")
 
 
+WRITES = ("WRITE", "COPY INTO", "MERGE", "STREAMING UPDATE", "CREATE TABLE AS SELECT", "REPLACE TABLE AS SELECT")
+# DESCRIBE HISTORY's columns read here, by place (a warehouse's rows are lists): version, operation, operationMetrics
+H_VERSION, H_OPERATION, H_METRICS = 0, 4, 13
+
+
+def log_version(session, log: str) -> int | None:
+    """The change log's latest version (its history), None when it has none: where a landing's count starts."""
+    rows = session.sql(f"DESCRIBE HISTORY {log} LIMIT 1").collect()
+    return int(rows[0][H_VERSION]) if rows else None
+
+
+def landed(session, log: str, after: int | None) -> dict:
+    """What was written into the change log after version `after` (its history: every write, not OPTIMIZE's
+    rewrites): {"rows", "bytes", "commits"}, bytes as Delta wrote them (compressed Parquet)."""
+    import json
+    out = {"rows": 0, "bytes": 0, "commits": 0}
+    for r in session.sql(f"DESCRIBE HISTORY {log}").collect():
+        if (after is not None and int(r[H_VERSION]) <= after) or r[H_OPERATION] not in WRITES:
+            continue
+        m = r[H_METRICS] if isinstance(r[H_METRICS], dict) else json.loads(r[H_METRICS] or "{}")
+        out["rows"] += int(m.get("numOutputRows") or m.get("numTargetRowsInserted") or 0)
+        out["bytes"] += int(m.get("numOutputBytes") or m.get("numTargetBytesAdded") or 0)
+        out["commits"] += 1
+    return out
+
+
 def _lit(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 

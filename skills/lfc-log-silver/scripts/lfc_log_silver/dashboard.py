@@ -49,15 +49,32 @@ def deploy(api, warehouse: str, catalog: str, schema: str, log: str | None = Non
            host: str | None = None, folder: str | None = None) -> str:
     """The dashboard on catalog.schema (a silver schema of flowthrough.step's), in the flowthrough folder: its URL.
     api: an lfc_rest Rest or a signed-in WorkspaceClient; log, routing: as where() takes them."""
+    import sys
     _, d = _rest()
+    from lfc_change_source.engine import Warehouse
+    session = Warehouse(warehouse, api)
+    try:   # every page from the first deploy: its tables made empty when they aren't there yet
+        ensure_tables(session, f"{d.quoted(catalog)}.{d.quoted(schema)}")
+    except Exception as x:  # noqa: BLE001 -- a page whose table can't be made is left out, as before
+        print(f"dashboard tables skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
     try:   # what Genie and a person read about each column; a dashboard deploys without them
-        from lfc_change_source.engine import Warehouse
-        commented(Warehouse(warehouse, api), catalog, schema, log, routing)
+        commented(session, catalog, schema, log, routing)
     except Exception as x:  # noqa: BLE001
-        import sys
         print(f"dashboard comments skipped: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
     return d.deploy(api, warehouse, catalog, schema, FILES, title="FlowThrough", host=host, folder=folder,
                     subfolder="flowthrough", where=where(log, routing))
+
+
+def ensure_tables(session, schema: str) -> None:
+    """The silver state tables the FlowThrough pages read (_flowthrough, _log_silver, _rounds) made in `schema` (a
+    quoted catalog.schema), empty, when they aren't there: the dashboard has every page from its first deploy, and each
+    fills as its rows arrive (each table's comment says when it's empty). The change log and the routing tables are
+    their own owners' (made before a round reads them)."""
+    from . import flowthrough, silver
+    flowthrough.ensure_state(session, schema)
+    silver.ensure_state(session, schema)
+    flowthrough.ensure_rounds(session, schema)
+    flowthrough.migrate_rounds(session, schema)   # an older one: the landing columns the Silver rounds page reads
 
 
 def commented(session, catalog: str, schema: str, log: str | None = None, routing: str | None = None) -> list:
@@ -96,13 +113,16 @@ def each(api, warehouse: str, catalog: str, schemas, log: str | None = None, rou
 
 
 # _rounds in an n:1 schema: one row a round over every source's silver schema, its columns in _rounds' order
-ROUNDS = ("round", "kind", "started_at", "seconds", "position_kind", "position", "tables", "events", "methods")
+ROUNDS = ("round", "kind", "started_at", "seconds", "position_kind", "position", "tables", "events", "methods",
+          "landed_rows", "landed_bytes", "landed_seconds")
+OLD_ROUNDS = ROUNDS[:9]   # a _rounds from before the landing columns
 METHODS = "map<string,struct<tables:int,done:int,seconds:double>>"   # _rounds.methods' JSON
 
 
-def _rounds_sql(union: str) -> str:
+def _rounds_sql(union: str, landed: bool = True) -> str:
     """_rounds over every source: a round's seconds from its first start to its last end (the sources' silver run
-    at once or one after another), its tables, events and each silver method's tables and seconds summed."""
+    at once or one after another), its tables, events and each silver method's tables and seconds summed; landed:
+    the landing's rows and bytes summed and its longest seconds (False: a _rounds from before those columns)."""
     return (f"WITH r AS ({union}), m AS (SELECT round, k, SUM(v.tables) AS t, SUM(v.done) AS d, SUM(v.seconds) AS s "
             f"FROM r LATERAL VIEW explode(from_json(methods, '{METHODS}')) e AS k, v GROUP BY round, k), "
             "ms AS (SELECT round, to_json(map_from_entries(collect_list(struct(k, named_struct('tables', t, 'done', "
@@ -110,8 +130,12 @@ def _rounds_sql(union: str) -> str:
             "SELECT r.round, first(r.kind) AS kind, MIN(r.started_at) AS started_at, "
             "ROUND(MAX(unix_micros(r.started_at) / 1e6 + r.seconds) - MIN(unix_micros(r.started_at) / 1e6), 3) "
             "AS seconds, first(r.position_kind) AS position_kind, MAX(r.position) AS position, "
-            "CAST(SUM(r.tables) AS INT) AS tables, SUM(r.events) AS events, first(ms.methods) AS methods "
-            "FROM r LEFT JOIN ms ON ms.round = r.round GROUP BY r.round")
+            "CAST(SUM(r.tables) AS INT) AS tables, SUM(r.events) AS events, first(ms.methods) AS methods"
+            + (", SUM(r.landed_rows) AS landed_rows, SUM(r.landed_bytes) AS landed_bytes, "
+               "MAX(r.landed_seconds) AS landed_seconds" if landed else
+               ", CAST(NULL AS BIGINT) AS landed_rows, CAST(NULL AS BIGINT) AS landed_bytes, "
+               "CAST(NULL AS DOUBLE) AS landed_seconds")
+            + " FROM r LEFT JOIN ms ON ms.round = r.round GROUP BY r.round")
 
 
 def state_views(session, catalog: str, into: str, schemas) -> list:
@@ -141,7 +165,8 @@ def state_views(session, catalog: str, into: str, schemas) -> list:
         union = " UNION ALL ".join(f"SELECT * FROM {p}" for p in parts)
         about = comments.describe(session, parts[0]) or {"comment": None, "columns": {}}
         cols = list(about["columns"])
-        body = _rounds_sql(union) if t == "_rounds" and tuple(cols) == ROUNDS else union
+        body = (_rounds_sql(union, tuple(cols) == ROUNDS) if t == "_rounds" and tuple(cols) in (ROUNDS, OLD_ROUNDS)
+                else union)
         what = ("one row a round over every source: its seconds from the first start to the last end, its tables, "
                 "events and each method's seconds summed" if body != union else "every source's rows")
         note = f"{about['comment'] or t} (n:1: {what}, from {len(schemas)} silver schemas: {', '.join(schemas)})"

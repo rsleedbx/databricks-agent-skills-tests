@@ -276,7 +276,8 @@ STATE_COLUMNS = (("target", "STRING"), ("kind", "STRING"), ("position", "STRING"
 STATE_RENAMED = {"rows": "last_write_rows", "seconds": "last_write_seconds"}   # a state table from before: renamed
 STATE_COMMENT = ("lfc_log_silver: one row per silver table in this schema (or a shared group's table _latest_merged_<group>), "
                  "upserted by target each time a statement writes the table: the change-log position it was brought up "
-                 "to, the snapshot table it was built from, and the rows and seconds of that last write.")
+                 "to, the snapshot table it was built from, and the rows and seconds of that last write. Empty until the first "
+                 "silver round writes a table.")
 STATE_COMMENTS = {
     "target": "The silver table (a table or a view in this schema), or a shared group's table _latest_merged_<group> that "
               "holds the changes of several small tables.",
