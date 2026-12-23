@@ -46,7 +46,7 @@
    "name": "snapshot_runs",
    "displayName": "snapshot_runs",
    "queryLines": [
-    "SELECT source, tbl, at, method, status, rows, position, snapshot_table, error FROM __TABLE_snapshot_runs__ ORDER BY at DESC"
+    "SELECT source, tbl, at, method, status, rows, bytes, seconds, ROUND(try_divide(rows, seconds), 1) AS rows_per_s, ROUND(try_divide(bytes, seconds), 0) AS bytes_per_s, position, snapshot_table, error FROM __TABLE_snapshot_runs__ ORDER BY at DESC"
    ]
   },
   {
@@ -54,6 +54,13 @@
    "displayName": "ingestion_runs",
    "queryLines": [
     "SELECT run, source, at, status, plan_round, logs, snapshots, error FROM __TABLE_ingestion_runs__ ORDER BY at DESC"
+   ]
+  },
+  {
+   "name": "snapshot_loads",
+   "displayName": "snapshot loads",
+   "queryLines": [
+    "SELECT method, snapshot_table, count(*) AS sources, SUM(rows) AS rows, SUM(bytes) AS bytes, MAX(seconds) AS seconds, ROUND(try_divide(SUM(rows), MAX(seconds)), 1) AS rows_per_s, ROUND(try_divide(SUM(bytes), MAX(seconds)), 0) AS bytes_per_s, MAX(at) AS at FROM __TABLE_snapshot_runs__ WHERE status IN ('ok', 'COMPLETED') GROUP BY method, snapshot_table ORDER BY at DESC"
    ]
   }
  ],
@@ -785,6 +792,22 @@
            "expression": "`rows`"
           },
           {
+           "name": "bytes",
+           "expression": "`bytes`"
+          },
+          {
+           "name": "seconds",
+           "expression": "`seconds`"
+          },
+          {
+           "name": "rows_per_s",
+           "expression": "`rows_per_s`"
+          },
+          {
+           "name": "bytes_per_s",
+           "expression": "`bytes_per_s`"
+          },
+          {
            "name": "position",
            "expression": "`position`"
           },
@@ -829,6 +852,22 @@
          {
           "fieldName": "rows",
           "displayName": "rows"
+         },
+         {
+          "fieldName": "bytes",
+          "displayName": "bytes"
+         },
+         {
+          "fieldName": "seconds",
+          "displayName": "seconds"
+         },
+         {
+          "fieldName": "rows_per_s",
+          "displayName": "rows/s"
+         },
+         {
+          "fieldName": "bytes_per_s",
+          "displayName": "bytes/s"
          },
          {
           "fieldName": "position",
@@ -945,6 +984,112 @@
        "frame": {
         "showTitle": true,
         "title": "Ingestions (the plan carried out)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 13,
+      "width": 6,
+      "height": 4
+     }
+    },
+    {
+     "widget": {
+      "name": "t_snap_loads",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "snapshot_loads",
+         "fields": [
+          {
+           "name": "method",
+           "expression": "`method`"
+          },
+          {
+           "name": "snapshot_table",
+           "expression": "`snapshot_table`"
+          },
+          {
+           "name": "sources",
+           "expression": "`sources`"
+          },
+          {
+           "name": "rows",
+           "expression": "`rows`"
+          },
+          {
+           "name": "bytes",
+           "expression": "`bytes`"
+          },
+          {
+           "name": "seconds",
+           "expression": "`seconds`"
+          },
+          {
+           "name": "rows_per_s",
+           "expression": "`rows_per_s`"
+          },
+          {
+           "name": "bytes_per_s",
+           "expression": "`bytes_per_s`"
+          },
+          {
+           "name": "at",
+           "expression": "`at`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "method",
+          "displayName": "method"
+         },
+         {
+          "fieldName": "snapshot_table",
+          "displayName": "snapshot table"
+         },
+         {
+          "fieldName": "sources",
+          "displayName": "sources"
+         },
+         {
+          "fieldName": "rows",
+          "displayName": "rows"
+         },
+         {
+          "fieldName": "bytes",
+          "displayName": "bytes"
+         },
+         {
+          "fieldName": "seconds",
+          "displayName": "seconds"
+         },
+         {
+          "fieldName": "rows_per_s",
+          "displayName": "rows/s"
+         },
+         {
+          "fieldName": "bytes_per_s",
+          "displayName": "bytes/s"
+         },
+         {
+          "fieldName": "at",
+          "displayName": "at"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Snapshot loads: each snapshot table's rows and bytes a second (its sources summed over its load's seconds)"
        }
       }
      },

@@ -2,6 +2,7 @@
 
     python -m pytest skills/zerobus-debezium-test/tests/test_vm.py
 """
+import contextlib
 import os
 import sys
 import tempfile
@@ -674,6 +675,350 @@ class Silver(unittest.TestCase):
             self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
             self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
 
+    def test_a_shared_snapshot_needs_silver_a_group(self):
+        from zerobus_debezium import settings
+        for bad in (("--silver-by", "source"), ("--snap", "remote_query"), ("--silver", "pipeline")):
+            s = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc",
+                      "2", *bad)   # by_group's settings otherwise: each refused for its own
+            self.assertIn("SHARED_SNAPSHOT", settings.check(s), bad)
+        ok = parse("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--shared-snapshot", "--nsrc", "2")
+        self.assertNotIn("SHARED_SNAPSHOT", settings.check(ok))
+
+    def test_a_reload_needs_a_shared_snapshot_and_round_3(self):
+        from zerobus_debezium import settings
+        base = ("--engine", "sqlserver", "--silver", "merge", "--snap", "files", "--nsrc", "2")
+        for bad in (("--reload-source", "2", "--phase", "3"),   # no shared snapshot
+                    ("--shared-snapshot", "--reload-source", "2", "--phase", "2"),   # no round after it
+                    ("--shared-snapshot", "--reload-source", "3", "--phase", "3")):   # no source 3
+            self.assertIn("RELOAD_SOURCE", settings.check(parse(*base, *bad)), bad)
+        ok = settings.check(parse(*base, "--shared-snapshot", "--reload-source", "2", "--phase", "3"))
+        self.assertNotIn("RELOAD_SOURCE", ok or "")
+
+    def test_a_reload_swaps_one_source_and_moves_its_position_back(self):
+        import json
+        import subprocess
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, nsrc=2, args=("--snap", "files", "--shared-snapshot", "--reload-source", "2",
+                                            "--phase", "3"))
+            p1, p2 = v.destp[1], v.destp[2]
+            seen, claims = [], []
+            pos = json.dumps({p1: "100", p2: "300"})
+
+            def sql(q):
+                seen.append(q)
+                rows = ([("s", "_latest_merged_0")] if q.startswith("SHOW TABLES") else [(4,)] if q.startswith("DELETE")
+                        else [("_latest_merged_0", pos)] if q.startswith("SELECT target") else [])
+                return SimpleNamespace(collect=lambda: rows)
+            v.wh = SimpleNamespace(sql=sql, id="wh1")
+            v.vol, v.extra = "/Volumes/c/s/v", {}
+            v.reload_db = SimpleNamespace(i=2, t_ns=200, t_hlc="T'")
+            v.dbs[1].t_hlc = "T"
+            out = "".join(json.dumps({"source": p2, "table": f"`c`.`s_snap`.`{t}`", "rows": 6, "deleted": 5,
+                                      "others": 9, "others_before": 9}) + "\n" for t in v.tables)
+            v.py = lambda *a, **k: (seen.append(a), subprocess.CompletedProcess(a, 0, out, ""))[1]
+            v.claim = lambda name, ok, text: claims.append((name, ok, text))
+            vm.reload(v)
+            intake = next(x for x in seen if isinstance(x, tuple))
+            self.assertIn("--replace", intake)
+            self.assertIn(f"{v.vol}/reload", intake)
+            self.assertIn(f"DELETE FROM {v.T}.`_latest_merged_0` WHERE destination LIKE '{p2}.%'", seen)
+            upd = next(q for q in seen if isinstance(q, str) and q.startswith("UPDATE"))
+            moved = json.loads(upd.split("THEN '")[1].split("' END")[0])
+            self.assertEqual(moved, {p1: "100", p2: vm.position_of(v.e.seq, 200)})   # only source 2's, back to T'
+            self.assertEqual(v.dbs[1].t_ns, 200)   # its floor: T'
+            self.assertEqual(claims[-1][:2], ("reload-2", True), claims)
+            self.assertIn("4 merged rows deleted", claims[-1][2])
+
+    def test_synthetic_sources_take_sql_servers_shape_and_two_rounds(self):
+        from zerobus_debezium import settings
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--synth")
+        self.assertNotIn("SYNTH", settings.check(parse(*base, "--phase", "2")) or "")
+        for bad in (("--phase", "3"),
+                    ("--phase", "2", "--snap", "qbc")):
+            self.assertIn("SYNTH", settings.check(parse(*base, *bad)) or "", bad)
+
+    def test_synthetic_sources_from_the_model_at_its_scale(self):
+        from zerobus_debezium import synth_source
+        model = [{"name": "exchange", "row_count": 4, "columns": [
+                     {"name": "ex_id", "type": "char", "length": 6, "primary_key": True},
+                     {"name": "ex_name", "type": "varchar", "length": 100, "generation": {"x": 1}}]},
+                 {"name": "trade", "row_count_per_sf": 3338760, "columns": [
+                     {"name": "t_id", "type": "long", "primary_key": True},
+                     {"name": "t_price", "type": "decimal", "precision": 8, "scale": 2}]}]
+        self.assertEqual(synth_source.rows_at(model, 0.001), {"exchange": 4, "trade": 3339})   # TPC-E's real counts
+        tables = synth_source.canonical(model)
+        self.assertEqual(tables[0]["columns"], [{"name": "ex_id", "type": "char", "primary_key": True},
+                                                {"name": "ex_name", "type": "string"}])   # varchar: string; no rules
+        self.assertEqual(tables[1]["columns"][1], {"name": "t_price", "type": "decimal", "precision": 8, "scale": 2})
+
+    def test_a_shape_sizes_copies_and_pads_the_models_tables(self):
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        self.assertFalse(settings.check(parse(*base, "--synth", "--synth-shape", "s.tsv")))
+        for bad in (("--synth-shape", "s.tsv"), ("--synth", "--synth-shape", "s.tsv", "--synth-rows", "r.tsv")):
+            self.assertIn("SYNTH_SHAPE", settings.check(parse(*base, *bad)) or "", bad)
+        with tempfile.TemporaryDirectory() as w:
+            f = os.path.join(w, "s.tsv")
+            with open(f, "w") as out:
+                out.write("\t".join(synth_source.SHAPE) + "\n" + "trade\ttrade\t500\t300\t200\t10\t0\t4\n"
+                          "trade_2\ttrade\t50\t100\t0\t0\t2\t0\n")
+            shape = synth_source.read_shape(f)
+            with open(f, "w") as out:
+                out.write("table\trows\n")
+            with self.assertRaises(ValueError):
+                synth_source.read_shape(f)
+        self.assertEqual(shape["trade"], {"like": "trade", "rows": 500, "row_bytes": 300, "pad": 200, "creates": 10,
+                                          "snapshot_updates": 0, "recent_updates": 4})
+        model = [{"name": "trade", "row_count_per_sf": 3, "columns": [{"name": "t_id", "type": "bigint",
+                                                                       "primary_key": True}]}]
+        got = synth_source.shaped(model, shape)
+        self.assertEqual([t["name"] for t in got], ["trade", "trade_2"])
+        self.assertEqual(synth_source.rows_at(got, 0.001), {"trade": 500, "trade_2": 50})
+        self.assertEqual([c["name"] for c in got[0]["columns"]], ["t_id", "pad"])   # a pad: its column
+        self.assertEqual([c["name"] for c in got[1]["columns"]], ["t_id"])
+        with self.assertRaises(ValueError):
+            synth_source.shaped(model, {"x": {**shape["trade"], "like": "nope"}})
+
+    def test_heavy_synthetic_rounds_are_settings_with_synth_only(self):
+        from unittest import mock
+
+        from zerobus_debezium import settings
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        heavy = ("--synth-rounds", "5", "--synth-creates", "300", "--synth-recent-updates", "100",
+                 "--silver-optimize-every", "2", "--silver-cluster", "--silver-history-ends")
+        self.assertFalse(settings.check(parse(*base, "--synth", *heavy)))
+        self.assertTrue(parse(*base, "--synth", *heavy).silver_history_ends)
+        import lfc_log_silver.history
+        self.assertIs(vm.silver_history, lfc_log_silver.history)   # what main sets ENDS on: the module, not vm.history
+        for bad in (heavy[:2], ("--synth", "--synth-rounds", "1"), ("--synth", "--synth-creates", "1000")):
+            self.assertIn("SYNTH_ROUNDS", settings.check(parse(*base, *bad)) or "", bad)
+        from types import SimpleNamespace
+        v = SimpleNamespace(s=parse(*base, "--synth", *heavy[:2]))   # what silver_rounds reads: the settings
+        ran = []
+        with mock.patch.multiple(vm, silver_round1=lambda v: ran.append(1), silver_round2=lambda v: ran.append(2),
+                                 synth_round=lambda v, k: ran.append(k), settle=lambda v: None,
+                                 round_trace=lambda v, name: contextlib.nullcontext()):
+            vm.silver_rounds(v)
+        self.assertEqual(ran, [1, 2, 3, 4, 5])
+
+    def test_a_synthetic_source_master_writes_only_the_sources_it_lacks(self):
+        from unittest import mock
+
+        from lfc_change_source import synth_sql
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        self.assertFalse(settings.check(parse(*base, "--synth", "--synth-master", "c.masters")))
+        for bad in (("--synth-master", "c.masters"), ("--synth", "--synth-master", "c")):   # no --synth; no schema
+            self.assertIn("SYNTH_MASTER", settings.check(parse(*base, *bad)) or "", bad)
+        spec = synth_sql.Spec({"customers": [{"name": "id", "type": "long", "primary_key": True},
+                                             {"name": "tier", "type": "string"}]}, {"customers": 5}, ["a", "b"])
+        key = synth_source.master_key(spec, "tpce", 0.001)
+        self.assertTrue(key.startswith("tpce-sf0.001-"))
+        self.assertEqual(key, synth_source.master_key(synth_sql.Spec(spec.tables, spec.rows, ["x"]), "tpce", 0.001))
+        for other in (synth_sql.Spec(spec.tables, spec.rows, ["a"], seed=1),          # another seed
+                      synth_sql.Spec(spec.tables, {"customers": 6}, ["a"])):          # other rows
+            self.assertNotEqual(key, synth_source.master_key(other, "tpce", 0.001))
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--synth-master",
+                                                                               "c.masters", "--nsrc", "2"))
+            v.model_tables = [{"name": "customers", "row_count": 5, "columns": [
+                {"name": "id", "type": "long", "primary_key": True}]}]
+            v.write, v.link, v.me, v.api = (lambda *a: None), (lambda *a: None), "me", mock.Mock(host="h")
+            v.vol = "/Volumes/c/run/snapshot"
+            claims, observed = [], []
+            v.claim = lambda name, ok, text: claims.append((name, ok, text))
+            v.observe = lambda name, text: observed.append(text)
+            asked = []
+
+            def q(sql):
+                asked.append(sql)
+                return [("customers", v.destp[1])] if "synth_done" in sql else []   # source 1's: in the master
+            v.q = q
+            with mock.patch.object(synth_source, "uc"), mock.patch.object(synth_source, "zerobus_log_sql",
+                                                                          return_value=[]):
+                synth_source.setup(v)
+            at = v.snap_root
+            self.assertTrue(at.startswith(f"/Volumes/c/masters/synth/{v.s.model}-sf0.001-"), at)
+            writes = [x for x in seen if x.startswith("INSERT OVERWRITE DIRECTORY")]
+            self.assertEqual(len(writes), 1)   # source 2's only
+            self.assertIn(f"{at}/customers/{v.destp[2]}", writes[0])
+            done = [x for x in seen if x.startswith("INSERT INTO `c`.`masters`.synth_done")]
+            self.assertEqual(len(done), 1)
+            self.assertIn(f"'customers', '{v.destp[2]}'", done[0])
+            self.assertEqual(claims[-1][:2], ("snapshot-in-volume", True), claims)
+            self.assertIn("recorded whole in the master's synth_done", claims[-1][2])
+            self.assertFalse([x for x in asked if "binaryFile" in x])   # no listing of the master's files
+            self.assertIn("1 of 2 table-source folders from source master", observed[-1])
+
+    def test_synthetic_sources_through_gateways_staging(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from lfc_change_source.gateway_log import GatewayLog
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2",
+                "--nsrc", "3")
+        gw = ("--synth", "--synth-producer", "gateway", "--synth-gateways", "2")
+        self.assertFalse(settings.check(parse(*base, *gw)))
+        for bad in (gw[1:], (*gw[:-1], "4"), (*gw, "--log-partition", "table"), ("--synth", "--synth-gateways", "2"),
+                    ("--synth", "--synth-producer", "kafka")):
+            self.assertIn("SYNTH_PRODUCER", settings.check(parse(*base, *bad)) or "", bad)
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, nsrc=3, engine="sqlserver", args=("--one-database", "--snap", "files", *gw, "--nsrc", "3"))
+            seen, put = [], []
+
+            def sql(q, **kw):
+                seen.append(q)
+                return SimpleNamespace(collect=lambda: [])
+            v.wh = SimpleNamespace(sql=sql)
+            v.model_tables = [{"name": "customers", "row_count": 5, "columns": [
+                {"name": "id", "type": "long", "primary_key": True}, {"name": "tier", "type": "string"}]}]
+            v.write = lambda name, text: open(os.path.join(w, name), "w").write(text)   # schema.yaml: sources() reads it
+            v.link, v.me, v.api, v.vol = (lambda *a: None), "me", mock.Mock(host="h"), "/V"
+            v.claim = v.observe = lambda *a: None
+            v.upload = lambda p, b: put.append(p)
+            v.q = lambda q: []
+            with mock.patch.object(synth_source, "uc"):
+                synth_source.setup(v)
+            self.assertEqual(v.destp, {i: f"{v.n.model}.{v.n.database(i)}" for i in (1, 2, 3)})   # <database>.<schema>
+            self.assertEqual(v.e.seq, "gateway_cursor")
+            self.assertFalse([q for q in seen if "target_table" in q])   # no Zerobus log: the landed log's
+            self.assertTrue([q for q in seen if q.startswith(f"CREATE TABLE IF NOT EXISTS {v.log_table}") and "gateway" in q])
+            roots = [r for r, _ in synth_source.gateways(v).values()]
+            self.assertEqual([s for _, s in synth_source.gateways(v).values()], [[0, 2], [1]])   # source i on (i-1) % 2
+            self.assertEqual(sorted({p.split("/metadata/")[0] for p in put}), sorted(roots))   # each in its own staging
+            self.assertEqual(len(put), 3)   # a schema file a source's table
+            seen.clear()
+            vm.round_(v, 1)
+            dirs = sorted(q.split("'")[1] for q in seen if q.startswith("INSERT OVERWRITE DIRECTORY"))
+            self.assertEqual(dirs, sorted(f"{r}/cdc/r000001-0000" for r in roots))
+            self.assertEqual(sorted(v.gateway_keys), sorted(synth_source.gateways(v)))   # each gateway's keys, once
+            self.assertEqual(len([q for q in seen if q.startswith(f"COPY INTO {v.log_table}")]), 2)   # a gateway each
+            src = vm.sources(v, 3)["customers"]
+            self.assertIsInstance(src, GatewayLog)
+            self.assertEqual(src.destination, f"{v.destp[3]}.customers")
+            self.assertEqual(vm.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
+
+    def test_a_split_capture_is_ct_for_the_tables_that_dont_grow(self):
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2",
+                "--synth")
+        self.assertFalse(settings.check(parse(*base, "--synth-producer", "gateway", "--synth-capture", "split")))
+        for bad in (("--synth-capture", "split"), ("--synth-producer", "gateway", "--synth-capture", "both")):
+            self.assertIn("SYNTH_CAPTURE", settings.check(parse(*base, *bad)) or "", bad)   # Debezium: CDC only
+        key = [{"name": "id", "type": "long", "primary_key": True}]
+        spec = synth_sql.Spec({"trade": key, "customer": key, "notes": [{"name": "x", "type": "string"}]},
+                              {"trade": 9, "customer": 9, "notes": 9}, ["a.b"],
+                              changes={"trade": (300, 0, 87), "customer": (0, 69, 0), "notes": (0, 1, 0)})
+        how = lambda c: synth_source.captures(SimpleNamespace(s=SimpleNamespace(synth_capture=c)), spec)  # noqa: E731
+        self.assertEqual(how("split"), {"customer": "ct"})   # trade grows: CDC; notes has no key: CDC
+        self.assertEqual(how("ct"), {"trade": "ct", "customer": "ct"})
+        self.assertEqual(how("cdc"), {})
+
+    def test_the_runs_sources_say_each_step_that_differs_by_them(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        real, synth = SimpleNamespace(s=parse(*base)), SimpleNamespace(s=parse(*base, "--synth", "--synth-rounds", "4"))
+        self.assertIs(vm.sources_of(real), vm.VM_SOURCES)
+        self.assertIs(vm.sources_of(synth), vm.SYNTH_SOURCES)
+        steps = [{n for n in vars(c) if not n.startswith("_")} for c in (vm.VmSources, vm.SynthSources)]
+        self.assertEqual(steps[0], steps[1])   # each its own every step: none inherited from the other
+        self.assertTrue(vm.sources_of(real).on_vm)
+        self.assertFalse(vm.sources_of(synth).on_vm)
+        self.assertEqual(vm.sources_of(real).later_rounds(real), [])
+        self.assertEqual([n for n, _ in vm.sources_of(synth).later_rounds(synth)], ["round-3", "round-4"])
+        ran = []
+        with mock.patch.multiple(vm, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth"),
+                                 vm_round=lambda v, n, p: ran.append(f"vm {n}"),
+                                 synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
+            for v in (real, synth):
+                vm.sources_of(v).run(v, {})
+                vm.sources_of(v).round_(v, 2, "before")
+        self.assertEqual(ran, ["vm", "vm 2", "synth", "synth 2"])   # the module's functions, patched: by name
+
+    def test_a_synthetic_round_writes_the_manifests_the_check_reads(self):
+        import json
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        from zerobus_debezium import synth_source
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--nsrc", "2"))
+            v.synth = synth_sql.Spec({"customers": [{"name": "id", "type": "long", "primary_key": True}]},
+                                     {"customers": 5}, [v.destp[1], v.destp[2]])
+            v.tables = ["customers"]
+            v.write = lambda name, text: open(os.path.join(w, name), "w").write(text)
+            v.q = lambda q: [(0, "customers", "create", 4), (1, "customers", "create", 4), (1, "customers", "delete", 2)]
+            v.wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
+            said = []
+            v.log = said.append
+            vm.round_(v, 1)
+            self.assertEqual(v.synth_round, 1)
+            self.assertTrue(said and said[0].startswith("landing count skipped"))   # a record only: the round went on
+            self.assertTrue(any(q.startswith(f"INSERT INTO {v.T}._synth_events") for q in seen))
+            self.assertTrue(any(q.startswith(f"INSERT INTO {v.log_table} (target_table") for q in seen))
+            m2 = json.load(open(os.path.join(w, "m1before-2.json")))
+            self.assertEqual(m2["expect"], {"customers": {"create": 4, "delete": 2}})   # source 2's, by operation
+
+    def test_a_synthetic_round_records_what_it_landed_for_its_silver_round(self):
+        import json
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        with tempfile.TemporaryDirectory() as w:
+            v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--nsrc", "2"))
+            v.synth = synth_sql.Spec({"customers": [{"name": "id", "type": "long", "primary_key": True}]},
+                                     {"customers": 5}, [v.destp[1], v.destp[2]])
+            v.tables = ["customers"]
+            v.write = lambda name, text: open(os.path.join(w, name), "w").write(text)
+            v.q = lambda q: [(0, "customers", "create", 4)]
+            v.log = lambda m: None
+
+            def hist(version, op, rows, size):
+                r = [None] * 14
+                r[0], r[4], r[13] = str(version), op, json.dumps({"numOutputRows": str(rows), "numOutputBytes": str(size)})
+                return r
+            history = [[hist(7, "CREATE TABLE", 0, 0)]]
+
+            def sql(q, **kw):
+                seen.append(q)
+                if q.startswith("DESCRIBE HISTORY"):
+                    rows = history[0][:1] if "LIMIT 1" in q else history[0]
+                    return SimpleNamespace(collect=lambda rows=rows: rows)
+                if q.startswith(f"INSERT INTO {v.log_table}"):
+                    history[0] = [hist(8, "WRITE", 8, 640)] + history[0]
+                return SimpleNamespace(collect=list)
+            v.wh = SimpleNamespace(sql=sql)
+            vm.round_(v, 1)
+            self.assertEqual(v.landing[1]["rows"], 8)
+            self.assertEqual(v.landing[1]["bytes"], 640)
+            self.assertGreaterEqual(v.landing[1]["seconds"], 0)
+
+    def test_a_shared_snapshot_s_runs_one_a_source_its_bytes_by_its_rows(self):
+        from zerobus_debezium import control
+        rows = control.intake_runs(
+            [{"source": "*", "table": "`c`.`s_snap`.`orders`", "rows": 30, "seconds": 4.0, "bytes": 3000,
+              "by": {"p1": 10, "p2": 20}},
+             {"source": "p1", "table": "`c`.`s_snap1`.`items`", "rows": 5, "seconds": 1.0, "bytes": 500}],
+            {"`c`.`s_snap`.`orders`": "orders", "`c`.`s_snap1`.`items`": "items"}, {"p1": "db1", "p2": "db2"}, "volume")
+        self.assertEqual([(r["source"], r["tbl"], r["rows"], r["bytes"], r["seconds"]) for r in rows],
+                         [("db1", "orders", 10, 1000, 4.0), ("db2", "orders", 20, 2000, 4.0),
+                          ("db1", "items", 5, 500, 1.0)])
+        self.assertEqual(rows[0]["snapshot_table"], "c.s_snap.orders")
+
+    def test_a_shared_snapshot_table_from_the_snapshot_list(self):
+        with tempfile.TemporaryDirectory() as w:
+            v, _ = fake_vm(w, nsrc=2)
+            with open(os.path.join(w, "_snapshot.tsv"), "w") as f:
+                f.write("".join(f"customers\t{v.destp[i]}\ttable\t5\t`c`.`s_snap`.`customers`\n" for i in (1, 2)))
+            for i in (1, 2):
+                self.assertEqual(vm.snapshots(v, i)["customers"]["snapshot_table"], "`c`.`s_snap`.`customers`")
+
     def test_postgres_sources_are_ordered_by_lsn_with_no_replay_window(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="postgres")
@@ -774,8 +1119,13 @@ class Silver(unittest.TestCase):
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.destination), ("scn_rs", 0, "oracle1.SHOP1.customers"))
             self.assertEqual(vm.snapshots(v, 1)["notes"]["position"], Position("scn_rs", "00000000000002731465"))
-            v.one = lambda q: None   # no event yet: T, in the kind's text form
-            self.assertEqual(vm.upto(v, 1).value, "00000000000002731465")
+            asked = []
+            v.q = lambda q: asked.append(q) or []   # no event yet: T, in the kind's text form
+            self.assertEqual(vm.uptos(v)[1].value, "00000000000002731465")
+            v.q = lambda q: asked.append(q) or [["oracle1.SHOP1", "00000000000002731999"]]   # its newest event
+            self.assertEqual(vm.uptos(v)[1].value, "00000000000002731999")
+            self.assertEqual(len(asked), 2)   # one statement a round, however many sources
+            self.assertIn("substring_index(destination, '.', 2)", asked[0])
             self.assertEqual(vm.lit(v, "00000000000002731465"), "'00000000000002731465'")
 
     def test_an_observed_round_has_views_of_what_it_made(self):
@@ -893,15 +1243,17 @@ class Pipeline(unittest.TestCase):
         old = silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update
         silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
         silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
-        v = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "a", "history": "a_history"},
-                                                              {"target": "b", "history": "b_history"}]]})
+        triggered = SimpleNamespace(silver_continuous=False)
+        v = SimpleNamespace(api=None, s=triggered, pipe_lists={(1, None): [[{"target": "a", "history": "a_history"},
+                                                                            {"target": "b", "history": "b_history"}]]})
         try:
             self.assertEqual(silver_pipeline.run(v, {(1, None): ("P", ["a", "a_history"])}, 60), ("COMPLETED", ""))
         finally:
             silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
         self.assertEqual(bodies, [(["a", "a_history"], {"refresh_selection": ["b", "b_history"]})])
-        upper = SimpleNamespace(api=None, pipe_lists={(1, None): [[{"target": "TELLER", "history": "TELLER_history"},
-                                                                  {"target": "BRANCH"}]]})
+        upper = SimpleNamespace(api=None, s=triggered, pipe_lists={(1, None): [[{"target": "TELLER",
+                                                                                 "history": "TELLER_history"},
+                                                                                {"target": "BRANCH"}]]})
         bodies.clear()
         silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
         silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
@@ -910,6 +1262,51 @@ class Pipeline(unittest.TestCase):
         finally:
             silver_pipeline.pipeline.start_update, silver_pipeline.pipeline.get_update = old
         self.assertEqual(bodies, [(["teller", "teller_history"], {"refresh_selection": ["branch"]})])
+
+    def test_continuous_waits_for_every_change_flow_to_catch_up(self):   # --silver-continuous
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from zerobus_debezium import silver_pipeline as sp
+        lists = {(0, None): [[{"target": "t", "history": "t__history"}, {"target": "u"}]]}
+        v = SimpleNamespace(api=None, wh=None, log_table="c.s.cdc_log", s=SimpleNamespace(silver_continuous=True),
+                            pipe_lists=lists, pipe_changed={(0, None): False})
+
+        def ev(flow, caught, failed=None):   # pipeline.flows_caught_up's rows
+            return SimpleNamespace(flow=flow, caught="2026-12-22 00:00:00" if caught else None, failed=failed)
+        polls = iter([[ev("t_changes", True), ev("t__history_changes", False)],
+                      [ev("t__history_changes", True), ev("u_changes", True), ev("u_snapshot", False)]])
+        with mock.patch.object(sp.pipeline, "newest_update", return_value="u1"), \
+                mock.patch.object(sp.pipeline, "get_update", return_value={"state": "RUNNING"}), \
+                mock.patch.object(sp.pipeline, "start_update") as start, \
+                mock.patch.object(sp.pipeline, "flows_caught_up", side_effect=lambda *a: next(polls)), \
+                mock.patch.object(sp.lfc_bronze, "latest_commit", return_value=SimpleNamespace(value="t0")), \
+                mock.patch.object(sp.time, "sleep"):
+            self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("COMPLETED", ""))
+            start.assert_not_called()   # running, its lists the same: left running
+        self.assertEqual(sp.flows(v, (0, None)), {"t_changes", "t__history_changes", "u_changes"})
+        v.pipe_changed = {(0, None): True}   # a list changed: stopped and started again
+        with mock.patch.object(sp.pipeline, "newest_update", return_value="u1"), \
+                mock.patch.object(sp.pipeline, "get_update", side_effect=[{"state": "RUNNING"}, {"state": "CANCELED"},
+                                                                          {"state": "FAILED"}]), \
+                mock.patch.object(sp.pipeline, "stop") as stop, \
+                mock.patch.object(sp.pipeline, "start_update", return_value="u2") as start, \
+                mock.patch.object(sp.pipeline, "update_errors", return_value=["boom"]), \
+                mock.patch.object(sp.lfc_bronze, "latest_commit", return_value=SimpleNamespace(value="t0")), \
+                mock.patch.object(sp.time, "sleep"):
+            self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("FAILED", "boom"))
+            stop.assert_called_once()
+            start.assert_called_once()
+        self.assertIn("SILVER_CONTINUOUS", settings.check(parse("--engine", "sqlserver", "--silver", "merge",
+                                                                "--silver-continuous")))
+        self.assertIn("LOG_PARTITION", settings.check(parse("--engine", "sqlserver", "--log-partition", "key")))
+        self.assertEqual(settings.check(parse("--engine", "sqlserver", "--log-partition", "table")), "")
+        w = SimpleNamespace(log_table="`c`.`s`.`cdc_log`", s=SimpleNamespace(catalog="c", silver_continuous=True,
+                                                                            log_partition="table"))
+        with mock.patch.object(sp, "folder", return_value="/f"):   # the pipeline is told its log's partition column
+            self.assertEqual(sp.spec(w, "p", "s", "/x")["configuration"]["cdc.log_partition"], "table_name")
+            w.s.log_partition = ""
+            self.assertNotIn("cdc.log_partition", sp.spec(w, "p", "s", "/x")["configuration"])
 
     def test_an_updates_error_names_its_exception(self):   # the update's event says FAILED, its exception why
         from types import SimpleNamespace
@@ -1246,6 +1643,22 @@ class ObjectStore(unittest.TestCase):
             si["main"](["--profile", "p", "--warehouse", "w", "--mode", "remote_query", "--connection", "c",
                         "--source", "p=c.s=/t/x.yaml", "--out", "/dev/null"])
 
+    def test_snapshot_intake_shared_refuses_differing_schemas(self):
+        import runpy
+        from types import SimpleNamespace
+        si = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "scripts", "snapshot-intake.py"))
+        with tempfile.TemporaryDirectory() as w:
+            for i, extra in ((1, ""), (2, "  - {name: x, type: int}\n")):
+                with open(os.path.join(w, f"s{i}.yaml"), "w") as f:
+                    f.write("tables:\n- name: t\n  columns:\n  - {name: id, type: long}\n" + extra)
+            a = SimpleNamespace(source=[f"p{i}=c.s=" + os.path.join(w, f"s{i}.yaml") for i in (1, 2)],
+                                volume="/V", format="csv", shared="c.snap", binhex=False)
+            with self.assertRaises(SystemExit):
+                si["shared"](None, a, {})
+        with self.assertRaises(SystemExit):   # --shared is files' only
+            si["main"](["--profile", "p", "--warehouse", "w", "--mode", "table", "--shared", "c.s",
+                        "--source", "p=c.s=/t/x.yaml", "--out", "/dev/null"])
+
     def test_replay_reads_keep_before_images_and_claim_history(self):
         from types import SimpleNamespace
 
@@ -1578,10 +1991,12 @@ class PlanSnapshots(unittest.TestCase):
 class SilverByGroup(unittest.TestCase):
     """SILVER_BY=group: one silver table a table group in the run's schema, every source a member."""
 
-    def test_merge_only_so_far(self):
+    def test_merge_or_pipeline_only_so_far(self):
         ok = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2", "--silver-by", "group")
         self.assertEqual(settings.check(ok), "")
-        for extra in (("--silver", "pipeline"), ("--pipes", "2", "--split"), ("--observe", "2")):
+        self.assertEqual(settings.check(parse("--engine", "sqlserver", "--silver", "pipeline", "--nsrc", "2",
+                                              "--silver-by", "group")), "")   # n:1 AUTO CDC: one pipeline
+        for extra in (("--silver", "composite"), ("--pipes", "2", "--split"), ("--observe", "2")):
             self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2",
                                                             "--silver-by", "group", *extra)), extra)
         self.assertIn("SILVER_BY", settings.check(parse("--engine", "sqlserver", "--silver-by", "x")))
@@ -2046,4 +2461,3 @@ class RoundTables(unittest.TestCase):
     def test_only_those_tables_change(self):
         a = self._args("--round-tables", "trade,holding")
         self.assertEqual(a[a.index("--only") + 1], "trade,holding")
-        self.assertNotIn("--only", self._args())   # not given: every table

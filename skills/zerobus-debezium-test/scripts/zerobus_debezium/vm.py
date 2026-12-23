@@ -142,12 +142,16 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
             "lfc-routing", "lfc-log-silver"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import comments, debezium, pipeline, tracing  # noqa: E402
+from lfc_change_source import comments, debezium, land, pipeline, tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
+from lfc_change_source import gateway_log  # noqa: E402
+from lfc_change_source.synth_sql import gateway_cursor  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver import history as silver_history  # noqa: E402  (vm.history is the history check)
+from lfc_log_silver import log_slice  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
@@ -160,7 +164,7 @@ from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through 
 from zerobus_debezium import (  # noqa: E402
     app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
     silver_pipeline,
-    remote_schema, run_in_vm, snaps, source, source_master)
+    remote_schema, run_in_vm, snaps, source, source_master, synth_source)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -333,6 +337,7 @@ class Vm:
         self.nodedup = next((t["name"] for t in self.model_tables
                              if any(c.get("primary_key") for c in t["columns"])), "")
         self.dbs, self.tables, self.version, self.i = [], [], "", 1
+        self.hs = HIST_SUFFIX   # silver's SCD type 2 tables and the run's views over them (every route: --synth too)
         self.destp = {i: f"{names.SHORT[s.engine]}{1 if s.one_database else i}."
                          f"{source.db_names(s, n, i)[0] + '.' if s.engine == 'sqlserver' else ''}"
                          f"{source.db_names(s, n, i)[1]}"
@@ -648,15 +653,16 @@ def export_snapshot(v: Vm) -> None:
 
 
 @tracing.traced()
-def export_csv(v: Vm) -> None:
+def export_csv(v: Vm, dbs: list | None = None, into: str = "snap") -> None:
     """EXPORT_PY's --snap files: every table of every source by export.py (lfc-source-datagen, through fill's driver
     and login: source.Run.export_command), one CSV a table in <work>/snap/<table>/<destination prefix>/, once Debezium
     streams and before round 1 (Informix's T is 0: a change made while it reads replays over it; the others' T, Db2's
     synch point, SQL Server's LSN, Oracle's SCN, MySQL's binlog position, comes before it and nothing has written
-    since); the rows at T for the history check are make_source's, read before (nothing wrote since)."""
+    since); the rows at T for the history check are make_source's, read before (nothing wrote since). dbs, into:
+    those sources only, into <work>/<into>/ (a reload's files)."""
     t0 = time.time()
-    for db in v.dbs:
-        out = f"{v.rd}/snap/{db.i}"
+    for db in v.dbs if dbs is None else dbs:
+        out = f"{v.rd}/{into}/{db.i}"
         try:
             v.go(v.r.export_command(db, v.tables, out))
         except (RuntimeError, OSError) as x:
@@ -667,11 +673,12 @@ def export_csv(v: Vm) -> None:
                 f = os.path.basename(m.name)
                 if not m.isfile() or not f.endswith(".csv"):
                     continue
-                d = os.path.join(v.file("snap"), f[:-4], v.destp[db.i])
+                d = os.path.join(v.file(into), f[:-4], v.destp[db.i])
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, f), "wb") as fh:
                     fh.write(tf.extractfile(m).read())
-    v.snap_s = int(time.time() - t0)
+    if into == "snap":
+        v.snap_s = int(time.time() - t0)
 
 
 STORE = "lfc_snap"   # the source's external connection to --snap object_store's bucket
@@ -739,7 +746,7 @@ def make_destination(v: Vm) -> str:
                f"{v.api.host}/settings/workspace/identity-and-access/service-principals/{sp['id']}")
     v.go(f"umask 077; mkdir -p {v.rd} && cat > {v.rd}/zb.secret", secret)   # on stdin: no command line holds it
     del secret
-    destination.change_log(v.wh, s.catalog, n.schema, app)
+    destination.change_log(v.wh, s.catalog, n.schema, app, by_table=s.log_partition == "table")
     v.link(f"change log (bronze) {s.catalog}.{n.schema}.cdc_log",
            f"{v.api.host}/explore/data/{s.catalog}/{n.schema}/cdc_log")
     return app
@@ -918,9 +925,15 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json. Each source's values
     are its own (--tenant), so a change applied to another source shows in that source's digest. --round-tables: only
     those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
-    own, in its own transaction. Each source table's baseline digest (v.src_base) moves by the rows the manifest's
-    "touched" holds: their digest after the changes less before; a table it can't bound, or a source whose read or
-    changes fail, loses its baseline (read in full at its next check)."""
+    own, in its own transaction. --synth: synth_source's events, every source's in one statement a table."""
+    sources_of(v).round_(v, n, part)
+
+
+def vm_round(v: Vm, n: int, part: str) -> None:
+    """round_ on the VM's sources: model-sql.py's round on each, at once (on_sources). Each source table's
+    baseline digest (v.src_base) moves by the rows the manifest's "touched" holds: their digest after the changes
+    less before; a table it can't bound, or a source whose read or changes fail, loses its baseline (read in full
+    at its next check)."""
     specs = {}
     if v.s.engine in INCREMENTAL and getattr(v, "src_base", None):
         cols = {t["name"]: t["columns"] for t in schema_tables(v)} if os.path.exists(v.file("schema.yaml")) else \
@@ -980,6 +993,27 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
             else:
                 v.src_base[(t, v.destp[db.i])] = b
                 v.src_kept = True
+
+
+def synth_round_(v: Vm, n: int, part: str) -> None:
+    """round_ on synthetic sources: synth_source's events, every source's in one statement a table; what the round
+    landed in the change log (the log's history: rows, bytes) and how long it took kept in v.landing[n], for _rounds'
+    landed_* (a gateway's: its change files written and copied in)."""
+    try:   # what the round lands in the change log (the log's history), for _rounds' landed_*
+        before = land.log_version(v.wh, v.log_table)
+    except Exception as x:  # noqa: BLE001 -- a record only; the round goes on
+        v.log(f"landing count skipped: {str(x)[:200]}")
+        before = False
+    t0 = time.time()
+    synth_source.round_(v, n, part)
+    took = round(time.time() - t0, 1)
+    v.synth_round = n
+    if before is not False:
+        try:
+            got = land.landed(v.wh, v.log_table, before)
+            v.landing = {**getattr(v, "landing", {}), n: {"rows": got["rows"], "bytes": got["bytes"], "seconds": took}}
+        except Exception as x:  # noqa: BLE001 -- a record only
+            v.log(f"landing count skipped: {str(x)[:200]}")
 
 
 @tracing.traced()
@@ -1141,6 +1175,20 @@ def snapshot_phase(v: Vm) -> None:
     contract(v, rq)
 
 
+def upload_files(v: Vm, into: str, vol: str, fmt: str) -> dict:
+    """The run's <work>/<into>/<table>/<prefix>/*.<fmt> files uploaded to vol/<table>/<prefix>/: {table/prefix: files}."""
+    local, snap = {}, v.file(into)
+    for root, _, files in os.walk(snap):
+        for f in files:
+            if f.endswith(f".{fmt}"):
+                rel = os.path.relpath(os.path.join(root, f), snap)
+                with open(os.path.join(root, f), "rb") as fh:
+                    v.upload(f"{vol}/{rel}", fh.read())
+                k = "/".join(rel.split("/")[:2])
+                local[k] = local.get(k, 0) + 1
+    return local
+
+
 def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
     """The export's files (Parquet; Informix's CSV) in the run's volume (copied there, or listed where the source wrote
     them), counted against the tables with rows: snapshot-in-volume."""
@@ -1151,15 +1199,8 @@ def snapshot_files(v: Vm, store: str, fmt: str = "parquet") -> None:
             if e["path"].endswith(".parquet"):
                 k = "/".join(e["path"].split("/")[5:7])   # /Volumes/<c>/<s>/<v>/<table>/<prefix>/<file>
                 local[k] = local.get(k, 0) + 1
-    snap = v.file("snap")
-    for root, _, files in os.walk(snap):
-        for f in files:
-            if f.endswith(f".{fmt}"):
-                rel = os.path.relpath(os.path.join(root, f), snap)
-                with open(os.path.join(root, f), "rb") as fh:
-                    v.upload(f"{v.vol}/{rel}", fh.read())
-                k = "/".join(rel.split("/")[:2])
-                local[k] = local.get(k, 0) + 1
+    for k, c in upload_files(v, "snap", v.vol, fmt).items():
+        local[k] = local.get(k, 0) + c
     v.up_s = int(time.time() - t0)
     nlocal = sum(local.values())
     nofiles = [f"{t}/{v.destp[i]}" for i in range(1, s.nsrc + 1) for t, k in
@@ -1193,7 +1234,9 @@ def sources_yaml(v: Vm) -> str:
     snapshot was taken (snapshot_method, the snapshot registry's name)."""
     s, n = v.s, v.n
     srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
-                   f'snapshot_table: "{s.catalog}.{n.snapshot_schema(db.i)}", replays_ns: {v.replay}, '
+                   f'snapshot_table: "{s.catalog}.'
+                   f'{n.shared_snapshot_schema() if s.shared_snapshot else n.snapshot_schema(db.i)}", '
+                   f'snapshot_shared: {"true" if s.shared_snapshot else "false"}, replays_ns: {v.replay}, '
                    f'before: {"true" if s.before else "false"}, '
                    f'snapshot_method: {snaps.SNAP_METHOD.get(s.snap, s.snap)}}}\n' for db in v.dbs)
     return (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): destination = <prefix>.<table>\n"
@@ -1204,8 +1247,23 @@ def contract(v: Vm, rq: bool) -> None:
     """The connection, each source's schema through it (Informix: the model), then the snapshot contract: a Delta
     table a source table in <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's
     remote_query."""
-    s = v.s
     v.upload(f"{v.vol}/_sources.yaml", sources_yaml(v).encode())
+    sources_of(v).schema(v)   # schema-in-volume
+    snapshot_contract(v, rq)
+
+
+def synth_schema(v: Vm) -> None:
+    """contract's schema of synthetic sources: the model's, as synth_source.setup wrote it (no source to read it
+    from), into the volume."""
+    v.upload(f"{v.vol}/_schema/schema.yaml", v.read("schema.yaml").encode())
+    v.claim("schema-in-volume", True, f"statschema schema.yaml (the model {v.s.model}, synthetic sources) in "
+                                      f"{v.vol}/_schema: {brief(v)}")
+
+
+def vm_schema(v: Vm) -> None:
+    """contract's schema of the VM's sources: the model in the engine's names, read on the host, or each source's
+    through the run's connection (connection_schemas)."""
+    s = v.s
     if s.engine in SCHEMA_MODEL or s.schema_via == "volume":   # the model in its names, or read on the host
         try:
             fetch_schemas(v)
@@ -1219,7 +1277,6 @@ def contract(v: Vm, rq: bool) -> None:
                                           f"{v.vol}/_schema: {brief(v)}")
     else:
         connection_schemas(v)
-    snapshot_contract(v, rq)
 
 
 def connection_schemas(v: Vm) -> None:
@@ -1254,11 +1311,18 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
     # table read through the connection instead)
     t0, args = time.time(), []
     planned = s.snap in PLANNED_SNAPS and v.conn   # the plan reads each table (--mode table): no db.schema to name
+    if s.shared_snapshot:   # one table a source table for every source
+        sch = n.shared_snapshot_schema()
+        v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of every source, a "
+                 f"table each, by _source (zerobus_debezium.vm run {n.epoch})'")
+        v.snap_schemas.append(sch)
+        args += ["--shared", f"{s.catalog}.{sch}"]
     for db in v.dbs:
         sch = n.snapshot_schema(db.i)
-        v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of source {db.i} "
-                 f"(zerobus_debezium.vm run {n.epoch})'")
-        v.snap_schemas.append(sch)
+        if not s.shared_snapshot:
+            v.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(s.catalog, sch)} COMMENT 'Snapshot of source "
+                     f"{db.i} (zerobus_debezium.vm run {n.epoch})'")
+            v.snap_schemas.append(sch)
         args += ["--source", f"{v.destp[db.i]}={s.catalog}.{sch}={v.file(f'schema-{db.i}.yaml')}"]
         if rq and s.snap == "remote_query" and not planned:   # Oracle's database: the PDB (remote_query's service_name)
             args[-1] += f"={PDB if s.engine == 'oracle' else db.database}.{db.schema}"
@@ -1271,8 +1335,8 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
             *(("--quote", "backtick") if s.engine == "mysql" else ()),
             *(("--db-option", "service_name") if s.engine == "oracle" else ())) if s.snap == "remote_query" else
            ("--mode", "files", "--volume", v.vol, "--format", "csv", "--csv", CSV,
-            *(("--binhex",) if s.engine in EXPORT_PY else ())) if s.engine in CSV_FILES else
-           ("--mode", "files", "--volume", v.vol, "--format", "parquet", "--csv", "{}"))
+            *(("--binhex",) if s.engine in EXPORT_PY else ())) if s.engine in CSV_FILES and sources_of(v).on_vm else
+           ("--mode", "files", "--volume", getattr(v, "snap_root", v.vol), "--format", "parquet", "--csv", "{}"))
     p = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, *how, *args,
              "--out", v.file("_snapshot.tsv"), check=False)
     if p.returncode:
@@ -1284,10 +1348,20 @@ def snapshot_contract(v: Vm, rq: bool) -> None:
     for x in p.stdout.splitlines():
         h = json.loads(x).get("how")
         hows[h] = hows.get(h, 0) + 1
-    v.claim("snapshot-contract", True, f"{len(rows)} Delta tables in {n.schema}_snap<i> ("
+    where = f"{len({r[4] for r in rows if len(r) > 4})} Delta tables shared in {n.shared_snapshot_schema()}, " \
+        f"{len(rows)} table-source pairs" if s.shared_snapshot else f"{len(rows)} Delta tables in {n.schema}_snap<i>"
+    v.claim("snapshot-contract", True, f"{where} ("
                                        f"{', '.join(f'{k} {h}' for h, k in hows.items())}), "
                                        f"{sum(int(r[3]) for r in rows)} rows, in {int(time.time() - t0)}s: silver "
                                        f"reads tables only")
+    if how[1] in ("files", "remote_query"):   # the Runs page: each source's snapshot, its rows, bytes and seconds
+        try:   # ("table": the planned methods' own, recorded by plan_snapshots)
+            results = [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
+            labels = {v.destp[db.i]: source_label(v, db.i) for db in v.dbs}
+            control.snapshot_records(v.wh, v.T, control.intake_runs(
+                results, {r[4]: r[0] for r in rows if len(r) > 4}, labels, "volume" if how[1] == "files" else how[1]))
+        except Exception as x:  # noqa: BLE001 -- a record, never the run's end
+            v.log(f"snapshot_runs: {str(x)[:200]}")
 
 
 def jdbc_connection(v: Vm) -> str:
@@ -1379,7 +1453,7 @@ SNAPSHOT_AT_ONCE = 8   # the sources' snapshots at once (each its own pipeline o
 # the replay window: a producer's restart re-sends events within minutes, under new ts_ns
 REPLAY_NS = 10 * 60 * 10**9
 CODE = [os.path.join(SKILLS, "lfc-log-silver", "scripts", "lfc_log_silver", f) for f in
-        ("flowthrough.py", "silver.py", "history.py", "combine.py")] + \
+        ("flowthrough.py", "silver.py", "history.py", "combine.py", "log_slice.py")] + \
        [os.path.join(SKILLS, "lfc-change-source", "scripts", "lfc_change_source", "cdc_log.py")]
 
 
@@ -1504,6 +1578,11 @@ def sources(v: Vm, i: int) -> dict:
     replay has its event's LSN)."""
     out = {}
     for t in schema_tables(v):
+        entry = sources_of(v).gateway_entry(v, i, t["name"])
+        if entry:   # a gateway's events: its columns by id, its cursor
+            out[t["name"]] = gateway_log.from_gateway(v.destp[i], v.moved.get(t["name"], v.log_table), entry,
+                                                      f"{v.destp[i]}.{t['name']}")
+            continue
         cols = {c["name"]: db_type(c) for c in t["columns"]}
         ins = t["name"] in getattr(v, "appended", ())   # --plan's append: its inserts kept (no key, no before images: appended)
         out[t["name"]] = CdcLog(
@@ -1573,15 +1652,18 @@ def t_position(v: Vm, i: int) -> str:
     the slot, so each replays over the snapshot, each key's last winning)."""
     if v.s.engine == "yugabytedb" and v.e.seq == "lsn":
         return position_of("lsn", 0)
+    if v.e.seq == "gateway_cursor":   # a gateway's: its cursor's text at T (synth_sql.gateway_cursor)
+        return gateway_cursor(v.dbs[i - 1].t_ns)
     return position_of(v.e.seq, v.dbs[i - 1].t_ns)
 
 
 def snapshots(v: Vm, i: int) -> dict:
     """{table: {snapshot_table, position}}: intake's Delta table of source i's rows as of T (_snapshot.tsv: those with
     rows), at T; a table without one is built from the log alone."""
-    have = {r.split("\t")[0] for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]}
+    rows = [r.split("\t") for r in v.read("_snapshot.tsv").splitlines() if r.split("\t")[1:2] == [v.destp[i]]]
     sch = destination.q(v.s.catalog, v.n.snapshot_schema(i))
-    return {t["name"]: {"snapshot_table": f"{sch}.`{t['name']}`" if t["name"] in have else None,
+    have = {r[0]: r[4] if len(r) > 4 and r[4] else f"{sch}.`{r[0]}`" for r in rows}   # its table, else the source's
+    return {t["name"]: {"snapshot_table": have.get(t["name"]),
                         "position": Position(v.e.seq, t_position(v, i))}
             for t in schema_tables(v)}
 
@@ -1706,12 +1788,16 @@ def own_log(v: Vm, t: str) -> str:
     return fq
 
 
-def upto(v: Vm, i: int) -> Position:
-    """The round's position for source i: its newest event (Debezium sends each key's changes in order), or T before
-    any. With --dbz-shards a source has K producers, each its own order; a round runs silver only once every
-    source's expected changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
-    got = v.one(f"SELECT max({v.seqx}) FROM {v.log_table} WHERE startswith(destination, '{v.destp[i]}.')")
-    return Position(v.e.seq, str(got) if got is not None else t_position(v, i))
+def uptos(v: Vm) -> dict:
+    """{source: the round's position}: each source's newest event (Debezium sends each key's changes in order), or T
+    before any; one statement for every source (the log grouped by its destination's prefix, <prefix>.<table>). With
+    --dbz-shards a source has K producers, each its own order; a round runs silver only once every source's expected
+    changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
+    k = v.destp[v.dbs[0].i].count(".") + 1   # every source's prefix has as many parts
+    got = {r[0]: r[1] for r in v.q(f"SELECT substring_index(destination, '.', {k}), max({v.seqx}) FROM {v.log_table} "
+                                   "GROUP BY 1")} if v.dbs else {}
+    return {db.i: Position(v.e.seq, str(got[v.destp[db.i]]) if got.get(v.destp[db.i]) is not None
+                           else t_position(v, db.i)) for db in v.dbs}
 
 
 def lit(v: Vm, value) -> str:
@@ -1836,6 +1922,9 @@ def settle_silver_by(v: Vm) -> None:
         except ValueError as x:
             why = str(x)[:200]
     import dataclasses
+    if why and v.s.shared_snapshot:   # a source's own silver would read every source's rows
+        v.claim("silver-by", False, f"--shared-snapshot needs silver a group, and it can't be: {why}")
+        raise Stop("silver-by", 1)
     v.s = dataclasses.replace(v.s, silver_by="source" if why else "group")
     v.r.s = v.s
     v.observe("silver-by", f"{v.s.silver_by}" + (f": by source for {why}" if why else ": every table a table group"))
@@ -1853,24 +1942,29 @@ def group_extra(v: Vm) -> dict:
     return out
 
 
-def group_round(v: Vm, tos: dict, refresh: list | None = None) -> dict:
+def group_round(v: Vm, tos: dict, refresh: list | None = None, todo: dict | None = None) -> dict:
     """SILVER_BY=group: one FlowThrough step for every source (lfc_log_silver flowthrough.step over table groups, in
     the run's own schema): each table group's one silver table and history, every member from its own position up to
     its newest event (tos: {source: position}); refresh: those tables built again from their snapshots and the log.
-    The step's result."""
+    SILVER=pipeline: the run's one AUTO CDC pipeline on the step's lists (key (0, None): every table group's members,
+    n:1), into todo. The step's result."""
     srcs, extra = group_sources(v), group_extra(v)
     to = {v.destp[db.i]: tos[db.i] for db in v.dbs}
     routes = None if v.plan_now is None else routing.from_plan(v.plan_now.get("tables") or {},
                                                                {t: x.fq for t, x in srcs.items()})
     sch = silver_of(v, 0)
+    landing = getattr(v, "landing", {}).pop(getattr(v, "synth_round", None), None)   # the round this step applies
     ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
-                           source_columns=group_columns(v), routes=routes)
+                           source_columns=group_columns(v), routes=routes, landing=landing)
     work = ran.get("silver") or {}   # each kind's statements run, of its tables: the rest idle (lfc_log_silver silver.idle)
     v.observe(f"silver-work-{getattr(v, 'rname', '')}", "; ".join(
         f"{k} {x['done']} run of {x['tables']} table(s)" for k, x in work.items() if x.get("tables")) or "none")
     mine = [t for t in refresh or [] if t in srcs]
     if mine:   # each by its route: a shared one's group rebuilt, a view made again
         flowthrough.rebuild(v.wh, sch, srcs, mine, to, extra=extra)
+    if todo is not None and (ran["auto_cdc"] or (0, None) in v.pipes):   # n:1 AUTO CDC: one pipeline, every member
+        todo[(0, None)] = silver_pipeline.keep(v, (0, None), sch.replace("`", "").split(".", 1)[1], ran["auto_cdc"],
+                                               mine)
     for db in v.dbs:
         v.last_to[db.i] = tos[db.i]
     return ran
@@ -1888,12 +1982,12 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
     v.observed, v.left_out = set(), set()   # --observe: the tables observed this round, the keyless ones left out
     try:
         own_logs(v)   # a placement's own bronze, before the round's copy into it
-        tos = {db.i: upto(v, db.i) for db in v.dbs}   # first: a moved log holds every event up to them
+        tos = uptos(v)   # first: a moved log holds every event up to them
         todo = {}   # SILVER=pipeline: {(source, shard): (pipeline id, tables to fully refresh)}
         v.plan_now = decide(v)   # one routing round over every source: what this round carries out
         feed_moved(v, tos)
         if v.s.silver_by == "group":   # one step: every source a member of each table group
-            group_round(v, tos, refresh)
+            group_round(v, tos, refresh, todo)
 
         def one_source(db):   # a source's FlowThrough step (its shards' at once)
             every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
@@ -2056,7 +2150,7 @@ def source_digests(v: Vm, specs: dict, known: bool = True) -> dict:
     (INCREMENTAL engines)."""
     sig = {t: rendering(v, s) for t, s in specs.items()}
     out, read, other = {}, [], 0
-    v.src_used = set()   # the pairs this call took from the baseline (recheck's)
+    v.src_used = getattr(v, "src_used", set())   # digests resets it once a check
     for t in specs:
         got = [v.src_base.get((t, v.destp[db.i])) for db in v.dbs]
         if known and v.s.engine in INCREMENTAL and all(g and g[0] == sig[t] for g in got):
@@ -2088,6 +2182,7 @@ def digests(v: Vm, tables: list) -> dict:
     from lfc_medallion import checksum
     cols = {t["name"]: t["columns"] for t in schema_tables(v)}
     spec = {t: digest_spec(v, t, cols[t]) for t in tables}
+    v.src_used = set()   # the pairs this check took from the baseline (recheck's), over every chunk
     out: dict = {}
     for k in range(0, len(tables), DIGEST_CHUNK):
         part = tables[k:k + DIGEST_CHUNK]
@@ -2095,9 +2190,15 @@ def digests(v: Vm, tables: list) -> dict:
                                  f"{checksum.query(spec[t], 'databricks', f'{v.T}.`{t}`', by='_source')})" for t in part)
         for r in v.q(dbx):
             out.setdefault((r[0], r[1]), [None, (int(r[2]), int(r[3] or 0))])
-    for key, d in source_digests(v, spec).items():
-        out.setdefault(key, [None, (0, 0)])[0] = d
+        for k, got in sources_of(v).digests(v, spec, part, checksum).items():
+            out.setdefault(k, [None, (0, 0)])[0] = got
     return {k: (a, b) for k, (a, b) in out.items()}
+
+
+def vm_digests(v: Vm, spec: dict, tables: list, checksum) -> dict:
+    """digests' source side on the VM's sources: {(table, prefix): (rows, digest)} of tables, by source_digests (the
+    baseline the rounds kept where it holds, else read on each source, the sources at once)."""
+    return source_digests(v, {t: spec[t] for t in tables})
 
 
 def source_check(v: Vm) -> None:
@@ -2419,7 +2520,9 @@ def evolve(v: Vm, n: int, tbl: str, i: int, kinds: list) -> None:
 
 def silver_rounds(v: Vm) -> None:
     """Silver's first run, then rounds 2 to 5 with their checks, a trace each (--trace)."""
-    steps = [("round-1", silver_round1), ("round-2", silver_round2)]
+    steps = [("round-1", silver_round1)] + ([("reload-take", reload_take)] if v.s.reload_source else []) + \
+        [("round-2", silver_round2)] + ([("reload", reload)] if v.s.reload_source else [])
+    steps += sources_of(v).later_rounds(v)
     if v.s.phase >= 3:   # --phase 2: silver and round 2, no gold
         steps += [("round-3", silver_round3)] + ([("move", move)] if v.s.move else [])
         steps += [("round-4", round4), ("round-5", round5),
@@ -2477,8 +2580,38 @@ def silver_round2(v: Vm) -> None:
     v.u2_s = int(time.time() - t0)
     if st != "COMPLETED":
         v.claim("silver-update-2", False, f"merge job: {st}")
+    optimize(v, 2)
     same_all(v, 2)
     gold(v, 2, observe=True)
+
+
+def synth_round(v: Vm, n: int) -> None:
+    """--synth-rounds: round n (3 on) as round 2: its changes, silver, every table against the expected state; no
+    gold (the sources are synthetic: no gold query to run on them)."""
+    round_(v, n)
+    changes_claim(v, n, expect(v, f"{n}before"), f"{n}before", f"round {n}'s changes in the log (within {{s}}s): {{e}}")
+    st, _ = run_silver(v, with_gold=False)
+    if st != "COMPLETED":
+        v.claim(f"silver-update-{n}", False, f"merge job: {st}")
+    optimize(v, n)
+    same_all(v, n)
+
+
+def optimize(v: Vm, n: int) -> None:
+    """--silver-optimize-every k: after every k-th round, OPTIMIZE silver's round tables (each __history and shared
+    group table), 16 at once; its seconds observed (optimize-<n>), not in the round's."""
+    from concurrent.futures import ThreadPoolExecutor
+    k = v.s.silver_optimize_every
+    if not k or n % k:
+        return
+    names = [r[0] for r in v.q(f"SELECT table_name FROM {destination.q(v.s.catalog)}.information_schema.tables "
+                               f"WHERE table_schema = '{v.n.schema}' AND table_type = 'MANAGED' AND table_name RLIKE "
+                               f"'__history(_ends|_versions)?$|^{silver.SHARED.split('{')[0]}'")]
+    t0 = time.time()
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(lambda t: v.wh.sql(f"OPTIMIZE {v.T}.`{t}`"), names))
+    v.observe(f"optimize-{n}", f"{len(names)} tables OPTIMIZEd in {int(time.time() - t0)}s"
+                               f"{' (reclustered: --silver-cluster)' if v.s.silver_cluster else ''}")
 
 
 def silver_round3(v: Vm) -> None:
@@ -2521,6 +2654,72 @@ def silver_round3(v: Vm) -> None:
 
 
 @tracing.traced()
+def reload_take(v: Vm) -> None:
+    """--reload-source i, after round 1's checks (nothing writes between rounds): source i's position now, T', and its
+    tables exported as of T' (export_csv) into <volume>/reload/<table>/<prefix>/, to put in after round 2."""
+    import dataclasses
+    i, t0 = v.s.reload_source, time.time()
+    db = dataclasses.replace(v.dbs[i - 1])
+    try:
+        v.r.position(db)
+    except source.Failed as x:
+        v.claim("reload-take", False, f"source {i}'s position: {x}")
+        raise Stop("reload-take", 1) from None
+    export_csv(v, [db], "reload")
+    files = upload_files(v, "reload", f"{v.vol}/reload", "csv")
+    v.reload_db = db
+    v.claim("reload-take", bool(files), f"source {i} ({v.destp[i]}) as of T' {db.t_hlc} (T {v.dbs[i - 1].t_hlc}): "
+                                        f"{sum(files.values())} csv files in {v.vol}/reload, {int(time.time() - t0)}s")
+
+
+def reload(v: Vm) -> None:
+    """--reload-source i, after round 2's checks: source i loaded again from reload_take's files, the others left as
+    they are (docs/design-n1-silver.md S11): 1. its rows in each shared snapshot table swapped for them
+    (snapshot-intake.py --replace); 2. its rows deleted from each group's table (_latest_merged_<group>); 3. its
+    member position in _log_silver moved back to T' and its snapshot's position (the floor) set to T'. Round 3's checks
+    then need round 2's changes to it read again from the log."""
+    s, n, i, db = v.s, v.n, v.s.reload_source, v.reload_db
+    p, t0 = v.destp[i], time.time()
+    shared = f"{s.catalog}.{n.shared_snapshot_schema()}"
+    pr = v.py("snapshot-intake.py", "--profile", s.profile, "--warehouse", v.wh.id, "--mode", "files", "--volume",
+              f"{v.vol}/reload", "--format", "csv", "--csv", CSV, "--binhex", "--shared", shared, "--replace",
+              "--source", f"{p}={shared}={v.file(f'schema-{i}.yaml')}", "--out", v.file("_reload.tsv"), check=False)
+    if pr.returncode:
+        v.claim(f"reload-{i}", False, f"swap: {pr.stderr.strip()[-300:]}")
+        raise Stop(f"reload-{i}", 1)
+    got = [json.loads(x) for x in pr.stdout.splitlines() if x.startswith("{")]
+    moved_others = [g["table"] for g in got if g["others"] != g["others_before"]]
+    swap_s = int(time.time() - t0)
+    merged = 0
+    for r in v.wh.sql(f"SHOW TABLES IN {v.T} LIKE '{silver.SHARED.format(group='*')}'").collect():
+        x = v.wh.sql(f"DELETE FROM {v.T}.`{r[1]}` WHERE destination LIKE '{p}.%'").collect()
+        merged += int(x[0][0]) if x and x[0] and x[0][0] is not None else 0
+    at = position_of(v.e.seq, db.t_ns)
+    kept, missing = {}, []
+    for target, pos in v.wh.sql(f"SELECT target, position FROM {v.T}.{silver.STATE} "
+                                f"WHERE position LIKE '{{%'").collect():
+        m = json.loads(pos)
+        if p not in m:
+            missing.append(target)
+            continue
+        m[p] = at
+        kept[target] = json.dumps(m, sort_keys=True)
+    if kept:
+        case = " ".join(f"WHEN {silver._lit(t)} THEN {silver._lit(x)}" for t, x in kept.items())
+        v.wh.sql(f"UPDATE {v.T}.{silver.STATE} SET position = CASE target {case} END "
+                 f"WHERE target IN ({', '.join(silver._lit(t) for t in kept)})")
+    v.dbs[i - 1].t_ns, v.dbs[i - 1].t_hlc = db.t_ns, db.t_hlc
+    v.extra[i] = snapshots(v, i)
+    ok = len(got) == len(v.tables) and not moved_others and not missing and bool(kept)
+    v.claim(f"reload-{i}", ok,
+            f"source {i} ({p}) loaded again as of T' {db.t_hlc}: {len(got)} shared snapshot tables swapped "
+            f"({sum(g['deleted'] for g in got)} of its rows out, {sum(g['rows'] for g in got)} in, the other sources' "
+            f"{sum(g['others'] for g in got)} unchanged, {swap_s}s), {merged} merged rows deleted, its position moved "
+            f"back to T' in {len(kept)} silver table(s), {int(time.time() - t0)}s"
+            if ok else f"swapped {len(got)} of {len(v.tables)}; other sources' rows changed in {moved_others[:3]}; "
+                       f"no member {p} in {missing[:3]}; positions moved in {len(kept)}")
+
+
 def move(v: Vm) -> None:
     """A table moved out of the shared log while the others stay: its events, from the log's beginning, into
     cdc_log_<table> (one statement), which its change source reads from then on (the next events copied there each
@@ -2808,16 +3007,23 @@ def park(v: Vm) -> list[str]:
 
 @tracing.traced()
 def cleanup(v: Vm) -> None:
+    on_vm = sources_of(v).on_vm
+    if not on_vm:   # nothing on the VM: the Databricks side only
+        v.producers = []
+    if v.s.silver_continuous:   # a continuous pipeline runs on until stopped: kept, not running
+        silver_pipeline.stop_all(v)
     if v.s.keep:
         v.log(f"--keep: left {v.s.catalog}.{v.n.schema}, the principal, the VM containers and {v.rd}, to inspect:")
         for x in v.links:
             v.log(x)
-        for x in park(v):
+        for x in park(v) if on_vm else []:
             v.log(f"--keep: {x}")
         return
     n, P, rd = v.n, v.P, shlex.quote(v.rd)
-    left = "?"
+    left = "?" if on_vm else "-"
     try:
+        if not on_vm:   # nothing was made there
+            raise OSError("none (--synth)")
         v.go(f"{P} rm -f --ignore {' '.join(v.producers + getattr(v, 'apps', []))} {n.source} {n.secondary} {n.client} >/dev/null 2>&1; "
              f"{P} network rm {n.network} >/dev/null 2>&1; rm -rf -- {rd} 2>/dev/null || sudo -n rm -rf -- {rd}; "
              + source_master.remove_run(source_master.paths("", n.source)) + "; "   # its clones (masters stay)
@@ -2901,7 +3107,12 @@ def report(v: Vm) -> str:
 
 def run(v: Vm) -> None:
     """The run's parts its settings take (modes.steps: --rounds 0, --phase 1 and 2 leave some out)."""
-    do = modes.steps(v.s)
+    return sources_of(v).run(v, modes.steps(v.s))
+
+
+def vm_run(v: Vm, do: dict) -> None:
+    """run on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds and
+    the parts after them."""
     with round_trace(v, "setup"):
         v.go(f"{v.P} info >/dev/null 2>&1 || command -v podman >/dev/null")
         free_port(v)
@@ -2940,6 +3151,83 @@ def run(v: Vm) -> None:
             modes.producers(v)
 
 
+def synth_run(v: Vm, do: dict) -> None:
+    """--synth: run()'s steps with synthetic sources: their files, schema and change log (synth_source.setup) in
+    place of the source, its producers and export; then round 1, the snapshot contract and silver's rounds as run()
+    has them."""
+    with round_trace(v, "setup"):
+        synth_source.setup(v)
+        v.write("schema.tsv", tsv_of(v.file("schema.yaml")))
+        v.keyed = {x.split("\t")[0] for x in v.read("schema.tsv").splitlines() if x.split("\t")[4] == "1"}
+        if do["round1"]:
+            round1(v)
+        if do["snapshot"]:
+            contract(v, False)
+            v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
+            trace(v, "1-at-T")
+    if do["rounds"]:
+        silver_rounds(v)
+
+
+class VmSources:
+    """A run's sources on the VM: its databases, their capture and producers. Each method calls the module's
+    function by name when it runs (a test's patch of vm takes)."""
+    on_vm = True   # containers, a run folder and producers on the VM (cleanup, leftovers, --keep's park)
+
+    def run(self, v: Vm, do: dict) -> None:
+        return vm_run(v, do)
+
+    def round_(self, v: Vm, n: int, part: str) -> None:
+        return vm_round(v, n, part)
+
+    def schema(self, v: Vm) -> None:
+        return vm_schema(v)
+
+    def digests(self, v: Vm, spec: dict, tables: list, checksum) -> dict:
+        return vm_digests(v, spec, tables, checksum)
+
+    def later_rounds(self, v: Vm) -> list:
+        return []
+
+    def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
+        return None
+
+
+class SynthSources:
+    """--synth: synthetic sources (synth_source), nothing on the VM: every method VmSources has, its own (not
+    inherited, so a step added there can't run the VM's here)."""
+    on_vm = False
+
+    def run(self, v: Vm, do: dict) -> None:
+        return synth_run(v, do)
+
+    def round_(self, v: Vm, n: int, part: str) -> None:
+        return synth_round_(v, n, part)
+
+    def schema(self, v: Vm) -> None:
+        return synth_schema(v)
+
+    def digests(self, v: Vm, spec: dict, tables: list, checksum) -> dict:
+        """The expected state after the last round written."""
+        return synth_source.digests(v, spec, tables, getattr(v, "synth_round", 0), checksum)
+
+    def later_rounds(self, v: Vm) -> list:
+        """--synth-rounds: rounds 3.. as round 2."""
+        return [(f"round-{k}", lambda v, k=k: synth_round(v, k)) for k in range(3, v.s.synth_rounds + 1)]
+
+    def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
+        """--synth-producer gateway: source i's table as its gateway's schema file gives it, else None."""
+        return synth_source.gateway_entry(v, i, table)
+
+
+VM_SOURCES, SYNTH_SOURCES = VmSources(), SynthSources()
+
+
+def sources_of(v) -> VmSources | SynthSources:
+    """The run's sources, as its settings say (--synth: synthetic)."""
+    return SYNTH_SOURCES if v.s.synth else VM_SOURCES
+
+
 def exports_later(v: Vm) -> bool:
     """The snapshot comes once Debezium streams (export.py's), not before the producers."""
     return v.s.engine in EXPORT_PY and v.s.snap == "files"
@@ -2954,12 +3242,13 @@ def leftovers(v: Vm) -> None:
     """A run's names by its epoch (--cleanup), for cleanup: its producers on the VM, its principal, its connection,
     its query-based snapshot pipelines, its schemas and their dashboards, and --snap object_store's files (cleanup drops what isn't there quietly)."""
     n = v.n
-    got = v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E '^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' "
-               f"|| true")
+    got = "" if not sources_of(v).on_vm else v.go(f"{v.P} ps -a --format '{{{{.Names}}}}' | grep -E "
+                                    f"'^{n.prefix}-debezium[0-9]*-{n.epoch}(-s[0-9]+)?$' || true")
     v.producers = got.split()
     v.sp_id = destination.find_principal(v.api, n.principal)
     v.conn = n.connection
-    v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)]
+    v.snap_schemas = [n.snapshot_schema(i) for i in range(1, v.s.nsrc + 1)] + \
+        ([n.shared_snapshot_schema()] if v.s.shared_snapshot else [])   # --cleanup takes the run's own flags
     v.exported = bool(object_store(v))   # it may have (--cleanup takes the run's own --snap flags)
     v.qbc = [p for i in range(1, v.s.nsrc + 1) for p in pipeline.find(v.api, n.snapshot_pipeline(i))] \
         if v.s.snap == "qbc" else []
@@ -2997,6 +3286,13 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
     import dataclasses
     s = dataclasses.replace(s, catalog=catalog, prefix=s.prefix or names.prefix_of(me), keep=s.keep and epoch is None)
     wh = Warehouse(s.warehouse, api) if s.warehouse else Warehouse.pick(api)
+    silver.CLUSTER = s.silver_cluster
+    silver.KEY_EQ = "=" if s.silver_key_equal else "<=>"
+    silver.KEY_FILTER = s.silver_key_filter
+    silver_history.ENDS = s.silver_history_ends
+    if s.silver_log_slice not in log_slice.MODES:
+        raise SystemExit(f"--silver-log-slice {s.silver_log_slice!r}: one of {', '.join(m or '(off)' for m in log_slice.MODES)}")
+    log_slice.MODE, log_slice.MARGIN = s.silver_log_slice, s.silver_log_slice_margin
     n = names.of(s.prefix, s.engine, s.model, epoch or int(time.time()))
     work = tempfile.mkdtemp(prefix="dbz-vm-")
     os.chmod(work, 0o700)

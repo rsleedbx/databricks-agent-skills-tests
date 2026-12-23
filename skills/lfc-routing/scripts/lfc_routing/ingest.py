@@ -25,7 +25,8 @@ REQUEST, RUNS = "ingestion_start", "ingestion_runs"
 RUNS_COLUMNS = (("run", "INT"), ("source", "STRING"), ("at", "TIMESTAMP"), ("status", "STRING"), ("error", "STRING"),
                 ("plan_round", "INT"), ("logs", "STRING"), ("snapshots", "STRING"))
 RUNS_COMMENT = ("lfc_routing: one row per real ingestion carried out for a source (its change logs, and each table's "
-                "snapshot kept or taken), appended, a failure too.")
+                "snapshot kept or taken), appended, a failure too. Empty until a real ingestion is carried out: a plan "
+                "that only observes leaves it empty.")
 RUNS_COMMENTS = {
     "run": "The run's number: the ingestion_start.n it carries out, or the next number (max + 1) for a route's start.",
     "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",
@@ -91,10 +92,11 @@ def first_positions(session, logs: dict, prefix: str, kind_sql: str = "value:cur
 
 
 def record_snapshots(session, schema: str, source: str, copied: list, method: str = "transport") -> None:
-    for c in copied:
-        session.sql(f"INSERT INTO {schema}.{snapshots.RUNS} VALUES ({_lit(source)}, {_lit(c['tbl'])}, current_timestamp(), "
-                    f"{_lit(method)}, 'ok', NULL, {_lit(c['table'])}, {_lit(c.get('kind'))}, {_lit(c['position'])}, "
-                    f"{c.get('rows') or 'NULL'}, NULL, NULL)").collect()
+    """Each copied snapshot a snapshot_runs row (snapshots.record: by column name, its rows and bytes when known)."""
+    snapshots.record(session, schema, [{"source": source, "tbl": c["tbl"], "method": method, "status": "ok",
+                                        "snapshot_table": c["table"], "position_kind": c.get("kind"),
+                                        "position": c["position"], "rows": c.get("rows") or None,
+                                        "seconds": c.get("seconds"), "bytes": c.get("bytes")} for c in copied])
 
 
 def run_ingestion(session, schema: str, source: str, producer, shared_log: str, prefix: str,

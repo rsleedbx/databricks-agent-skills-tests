@@ -34,6 +34,30 @@ def test_one_dashboard_has_every_page_and_each_widget_its_dataset():
     assert used <= names
 
 
+def test_the_rates_widgets_read_columns_their_datasets_make():
+    import re
+    d = one()
+    sql = {x["name"]: " ".join(x.get("queryLines") or [x.get("query", "")]) for x in d["datasets"]}
+    want = {"t-rounds": {"landing_rows_per_s", "landing_bytes_per_s", "silver_rows_per_s", "silver_bytes_per_s",
+                         "landed_rows", "landed_bytes", "landed_seconds"},
+            "t_snap": {"bytes", "seconds", "rows_per_s", "bytes_per_s"},
+            "t_snap_loads": {"rows_per_s", "bytes_per_s", "sources"}}
+    seen = {}
+    for p in d["pages"]:
+        for x in p["layout"]:
+            w = x["widget"]
+            if w["name"] not in want:
+                continue
+            for q in w.get("queries", []):
+                fields = {f["name"] for f in q["query"].get("fields", [])}
+                seen[w["name"]] = fields
+                for f in fields:   # each field a column or an alias of its dataset's SELECT
+                    assert re.search(rf"\b{re.escape(f)}\b", sql[q["query"]["datasetName"]]), (w["name"], f)
+    for name, cols in want.items():
+        assert cols <= seen[name], (name, cols - seen[name])
+    assert "try_divide(landed_bytes, seconds)" in sql["rounds"]   # NULL, not an error, for a round with no landing
+
+
 def test_a_run_without_routing_tables_gets_the_flowthrough_pages_over_its_log():
     assert dashboard.where("c-1.bronze.cdc_log") == {"cdc_log": "`c-1`.`bronze`.`cdc_log`"}   # quoted
     w = dashboard.where("`c-1`.`bronze`.`cdc_log`", "c-1.ctl")
@@ -152,3 +176,44 @@ def test_over_deploys_one_on_the_n_to_1_schema(monkeypatch):
     assert url == "https://ws/run"
     assert seen["views"] == ("run", ["run_silver1", "run_silver2"])
     assert seen["deploy"] == ("c", "run")
+
+
+class _Empty:
+    """A warehouse with nothing in the schema yet; records each statement."""
+
+    def __init__(self):
+        self.seen = []
+
+    def sql(self, q):
+        self.seen.append(q)
+        return type("R", (), {"collect": lambda self: []})()
+
+
+def test_its_state_tables_are_made_empty_so_every_page_is_there_from_the_start():
+    from lfc_log_silver import flowthrough, silver
+    s = _Empty()
+    dashboard.ensure_tables(s, "`c`.`run`")
+    made = [q for q in s.seen if q.startswith("CREATE TABLE IF NOT EXISTS")]
+    assert [q.split()[5] for q in made] == ["`c`.`run`._flowthrough", "`c`.`run`._log_silver", "`c`.`run`._rounds"]
+    assert any(q.startswith("DESCRIBE TABLE EXTENDED `c`.`run`._rounds") for q in s.seen)   # an older one: migrated
+    for comment in (flowthrough.STATE_COMMENT, silver.STATE_COMMENT, flowthrough.ROUNDS_COMMENT):
+        assert "Empty until" in comment   # what Genie says when a page has no rows yet
+
+
+def test_deploy_makes_the_tables_before_it_looks_for_them(monkeypatch):
+    order = []
+    monkeypatch.setattr(dashboard, "ensure_tables", lambda session, schema: order.append(("tables", schema)))
+    monkeypatch.setattr(dashboard, "commented", lambda *a, **k: order.append(("comments",)) or [])
+    from lfc_change_source import engine
+    monkeypatch.setattr(engine, "Warehouse", lambda wh, api: object())
+    _, d = dashboard._rest()
+    monkeypatch.setattr(d, "deploy", lambda api, wh, c, sch, files, **k: order.append(("deploy", sch)) or "https://ws/x")
+    assert dashboard.deploy("api", "wh", "c", "run") == "https://ws/x"
+    assert order == [("tables", "`c`.`run`"), ("comments",), ("deploy", "run")]
+
+    def fails(session, schema):
+        raise RuntimeError("PERMISSION_DENIED")
+    monkeypatch.setattr(dashboard, "ensure_tables", fails)
+    order.clear()   # a table that can't be made: deployed anyway, its page left out as before
+    assert dashboard.deploy("api", "wh", "c", "run") == "https://ws/x"
+    assert order[-1] == ("deploy", "run")

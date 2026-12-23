@@ -74,6 +74,10 @@ class Names:
     def snapshot_schema(self, i: int) -> str:
         return f"{self.schema}_snap{i}"
 
+    def shared_snapshot_schema(self) -> str:
+        """--shared-snapshot: every source's snapshot tables, one a table."""
+        return f"{self.schema}_snap"
+
     def snapshot_pipeline(self, i: int) -> str:
         """SNAP=qbc: source i's query-based snapshot pipeline."""
         return f"{self.connection}-snap{i}"

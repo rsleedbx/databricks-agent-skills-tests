@@ -17,6 +17,9 @@
 #                a Delta table with the source's column names and types (the snapshot contract: lfc_log_silver.silver
 #                Table.snapshot_table), its rows sorted at the snapshot's position, before every change after it;
 #                skipChangeCommits, so a later snapshot run's rewrite doesn't stop the stream
+#                A table group's entry (n:1, keys _source then the table's) has "destinations", every member's, for
+#                "destination", and its snapshot a "where" (its members' rows of a shared table) and a
+#                "position_sql" (each row's member's position, by _source) for "position"
 #   cdc.package  the folder holding lfc_change_source, a workspace path
 import json
 import sys
@@ -28,6 +31,7 @@ sys.path.insert(0, conf.get("cdc.package"))
 from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT  # noqa: E402
 
 LOGS = [x.strip() for x in conf.get("cdc.logs").split(",") if x.strip()]
+PART = conf.get("cdc.log_partition", "")   # the logs' partition column by table's name, if they have one
 with open(conf.get("cdc.tables")) as f:
     TABLES = json.load(f)
 
@@ -40,12 +44,16 @@ def changes(t: dict, unreplayed: bool = False):
     cols = t["exprs"]
     op = f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}"
     seq = f"named_struct('v', {t['seq']}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ}"
-    dest = t["destination"].replace("'", "")
+    dests = ["'" + d.replace("'", "") + "'" for d in t.get("destinations") or [t["destination"]]]   # a group's: every member's
+    dest = f"destination = {dests[0]}" if len(dests) == 1 else f"destination IN ({', '.join(dests)})"
+    names = {d.strip("'").rsplit(".", 1)[-1] for d in dests}
+    if PART and len(names) == 1:   # a log partitioned by table: the stream reads only its table's files
+        dest = f"{PART} = '{names.pop()}' AND {dest}"
     # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) or a checkpoint's trim is
     # skipped, not a failed stream
     logs = [x if isinstance(x, dict) else {"fq": x} for x in t.get("logs") or LOGS]   # {fq, where}: a part of one
     parts = [spark.readStream.option("skipChangeCommits", "true").table(x["fq"]).where(  # noqa: F821
-        f"destination = '{dest}' AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
+        f"{dest} AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
         for x in logs]
     events = reduce(lambda a, b: a.unionByName(b), parts)
     w = int(t.get("replays_s") or 0)
@@ -60,14 +68,18 @@ def changes(t: dict, unreplayed: bool = False):
 def snapshot(t: dict):
     """The table's snapshot, a Delta table streamed: its columns by name, an upsert each, at its position."""
     s = t["snapshot"]
-    pos = str(s["position"]).replace("'", "")
+    pos = str(s.get("position", "")).replace("'", "")
     # the same sequencing type as the change flow's (AUTO CDC refuses two types into one target): the position's SQL
     # type, nullable like an event field
     v = f"CAST(nullif('{pos}', '') AS {t.get('seq_type', 'STRING')})"   # no position: NULL, before every change
+    if s.get("position_sql"):   # a table group's: each row at its member's position (looked up by _source)
+        v = f"CAST({s['position_sql']} AS {t.get('seq_type', 'STRING')})"
     # a column the snapshot table lacks (added since) comes as its default (the entry's exprs, silver.snapshot_exprs)
     cols = s.get("exprs") or ["`" + c.replace("`", "``") + "`" for c in s["columns"]]
-    return (spark.readStream.option("skipChangeCommits", "true").table(s["table"])  # noqa: F821
-            .selectExpr(*cols, f"'{UPSERT}' AS {OP}", f"named_struct('v', {v}, 'o', 0) AS {SEQ}"))
+    rows = spark.readStream.option("skipChangeCommits", "true").table(s["table"])  # noqa: F821
+    if s.get("where"):   # a shared table's: these members' rows
+        rows = rows.where(s["where"])
+    return (rows.selectExpr(*cols, f"'{UPSERT}' AS {OP}", f"named_struct('v', {v}, 'o', 0) AS {SEQ}"))
 
 
 def define(t: dict) -> None:

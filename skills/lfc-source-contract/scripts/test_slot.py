@@ -65,6 +65,11 @@ class Ssh(unittest.TestCase):
         self.assertEqual((got.stdout, waits), ("up\n", [1, 2]))
         self.assertEqual(slot.run_retrying(lambda a, **k: done(255, err="x"), argv, waits=(), sleep=waits.append)
                          .returncode, 255)   # no waits left: the failure is the answer
+        locked = [done(125, err='Error: looking up container "x" in database: database is locked'), done(0, "ok\n")]
+        got = slot.run_retrying(lambda a, **k: locked.pop(0), argv, waits=(4,), sleep=waits.append)
+        self.assertEqual((got.stdout, waits[-1]), ("ok\n", 4))   # Podman's state busy: tried again
+        self.assertEqual(slot.run_retrying(lambda a, **k: done(1, err="syntax"), argv, waits=(9,), sleep=waits.append)
+                         .returncode, 1)   # the command's own failure: not tried again
 
     def test_ssh_run_a_command_on_stdin_or_with_input(self):
         calls, waits = [], []

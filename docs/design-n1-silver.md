@@ -11,20 +11,46 @@ Start at [the tested starting point](#the-tested-starting-point). The plan's gro
 many destinations, the n:1 views and the checks already work across sources, and the table there says which code does
 each part. Then do the tasks [S1](#s1-a-group-change-source-each-member-from-its-own-range) to
 [S7](#s7-a-round-only-for-groups-with-new-events) in order, then S8 and S9: with silver a group, they're the costs
-that still grow with the number of sources ([what grows with what](#what-grows-with-what)). Each is one change with
+that still grow with the number of sources ([what grows with what](#what-grows-with-what)). Then
+[S11](#s11-one-shared-snapshot-for-every-source): the snapshot goes straight into one table a table group too, so the
+log and the snapshot are both shared. Each is one change with
 its own check. The rules:
 - the plan stays the one decider (lfc-routing `rounds.run_round`, `routing.from_plan`);
 - every entry point (vm, the routes, the bundle) takes the same path;
 - a run of one source is a group of one;
 - each source keeps its own position.
 
-[Experiments](#experiments) are ideas a run hasn't shown to pay yet. [Background](#background) and
+Then S13 to S17, the changes a run of the target's size needed (thousands of sources, tens of tables a source, a
+round's changes in the millions): they're the tuning the target runs use, summed up in
+[the tuning in use](#the-tuning-in-use).
+
+[Experiments](#experiments) are ideas a run hasn't shown to pay yet, and [Tried and not kept](#tried-and-not-kept) the
+ones a run showed don't, each with what it showed and when to try it again. [Background](#background) and
 [Not part of this work](#not-part-of-this-work) ask for no change. Measured numbers live in the run records, not here.
+
+### The tuning in use
+
+The settings of a run at the target's size (zerobus-debezium-test `vm`), and why each is on:
+
+| Setting | Why | Task |
+|---|---|---|
+| `--silver merge`, silver by group (the default) | one MERGE a table group a round, not one a source | S1-S4 |
+| `--snap files --shared-snapshot` | one snapshot table a table group, not one a source | S11 |
+| `--silver-log-slice files` | the log read once a round, its older files skipped | S13 |
+| `--silver-history-ends` | a history MERGE writes narrow end rows, not wide versions | S14 |
+| `--silver-key-filter 5000` | a MERGE reads only the keys the round touched | S15 |
+| always on | an idle target's position moved; positions as maps by member; every source's newest event in one query | S7, S9, S13, S16 |
+| either transport | Debezium's log or a gateway's staging, read alike | S17 |
+
+Off by default, because a run showed no gain: `--silver-cluster`, `--silver-optimize-every`, `--silver-key-equal`
+([tried and not kept](#tried-and-not-kept)). AUTO CDC (`--silver pipeline`) is correct but slower than the MERGE at
+every volume tested.
 
 ## Architecture
 
-Every source's changes are in one change log, each destination named `<prefix>.<database>.<schema>.<table>`, and each
-source's snapshot is a table of its own. Silver becomes one schema for the run. Each table group gets one silver table
+Every source's changes are in one change log, each destination named `<prefix>.<database>.<schema>.<table>`, and
+every source's snapshot of a table is in one snapshot table, each row's source in `_source`, each source at its own T
+(S11; before it, a snapshot table a source). Silver becomes one schema for the run. Each table group gets one silver table
 and one history, keyed by `_source` and the table's key. They're built from the group's snapshots, then kept up to
 date from the group's destinations by one MERGE a round, each member read from its own kept position up to its own
 newest event. Terms: [glossary.txt](../glossary.txt) (silver schema, n:1 schema, change source, checksum).
@@ -34,13 +60,14 @@ The diagram shows one table group; the same holds for each group. Dashed: what g
 ```mermaid
 flowchart LR
   log[("change log<br/>destinations p1.t ... pN.t")]
-  snaps[("snapshot tables<br/>snap1.t ... snapN.t")]
+  snaps[("shared snapshot t<br/>_source, each source at its own T")]
   plan["routing plan<br/>group t: members p1.t ... pN.t,<br/>one cell"]
   src["group change source<br/>each member: its destination,<br/>its own range, its _source"]
   silver[("silver t<br/>shared cell's view, or a table<br/>key: _source + t's key")]
   hist[("t__history<br/>key: _source + key, __START_AT")]
   dash["one dashboard,<br/>checks by _source"]
   old[("silver1.t ... silverN.t,<br/>their histories, an n:1 view")]
+  oldsnap[("snap1.t ... snapN.t")]
   plan --> src
   log --> src
   snaps --> src
@@ -48,6 +75,7 @@ flowchart LR
   src -->|"one MERGE a round"| hist
   silver --> dash
   old -.->|"replaced"| silver
+  oldsnap -.->|"replaced (S11)"| snaps
 ```
 
 ## What to implement
@@ -328,6 +356,161 @@ silver took 57 s against 132 s, by query history from its first statement to its
 - a group's rows are the same as each member's own read (offline, and on a run's log);
 - in a run, a group MERGE's planning time stays about the same from 10 sources to 20.
 
+#### S11. One shared snapshot for every source
+
+**Why:** with the log shared and silver a group, the snapshot was the one part still kept a source: a snapshot table a
+source table (G x N tables, 60,000 at the target), and a first build whose read names every member. One snapshot table
+a table group, each row's source in `_source`, makes the snapshot's statements and tables G, not G x N, and the first
+build one read a table. Each source keeps its own T, so one source can be loaded again without the others.
+
+**Effort:** Medium.
+
+**Change:**
+- lfc-change-source `intake.shared_files`: every source's files of a table, `<volume>/<table>/<_source>/`, copied once
+  into one table with `_source` (the folder each file is in) first, then the source's columns typed as `files()` types
+  them, `CLUSTER BY (_source)`.
+- zerobus-debezium-test `snapshot-intake.py --shared <catalog>.<schema>` and vm `--shared-snapshot` (with
+  `--snap files`): the run's snapshot tables in `<schema>_snap`, one a table; `_snapshot.tsv` names each source's
+  snapshot table, which `vm.snapshots` gives silver. Sources whose schemas differ are refused (one table a source
+  then).
+- lfc-log-silver `Table.snapshot_sql`: members whose snapshot table is the same table are read once, `WHERE _source
+  IN (...)` (`_shared_snapshot`); a group's checkpoint, which every member shares, reads the same way.
+- One source loaded again (its schema reloaded, its silver lost), the rest left as they are:
+  1. its files under a path of their own, with the T they were taken at;
+  2. its rows swapped in the shared snapshot table, one atomic replace a table:
+     `INSERT INTO <snapshot table> REPLACE WHERE _source = '<source>' SELECT ...`;
+  3. its rows deleted from the group's table (`_latest_merged_<group>`): its changes up to its new T are in the
+     snapshot now;
+  4. its member's snapshot position moved to its new T, so the next MERGE skips its events at or before it. The other
+     members' positions and rows aren't touched.
+
+**Found in testing** (statschema:TPC-E, 2 sources, SQL Server availability group, one database, silver a group,
+`--snap files`; a run with a snapshot table a source beside it):
+- both runs passed 76 of 76 checks: silver equal to both sources in every round;
+- 33 snapshot tables against 66, loaded in 128 s against 235 s (one statement a table);
+- a reload of source 2 on the kept run: with its rows deleted from the group's table, 31 of its 33 tables differed
+  from the source and source 1's 33 were equal; after its rows were read again and swapped in with `REPLACE WHERE`
+  (33 tables, 91 s, one at a time), all 66 table-source pairs were equal. The swap deleted only source 2's rows. At
+  this size both sources' rows were in one file, so source 1's rows were copied into the new file (`numCopiedRows`).
+- Not run: step 4, a round after the reload (the run had no round after it).
+
+**Done when:**
+- a run with `--shared-snapshot` has G snapshot tables, and its checks equal a run's with a table a source;
+- the first build's snapshot read names each shared table once;
+- a reload of one source, then a round of changes on every source: every table equal to every source, and the other
+  sources' rows in the snapshot table unchanged.
+
+#### S13. One read of the log a round (the log slice)
+
+**Why:** each of a round's statements (drift, history, the shared cell, the merged tables) read the whole change log.
+An event's position is inside its JSON, so the log's file statistics can't skip anything: each read grew with the log,
+not with the round's changes.
+
+**Effort:** Medium.
+
+**Change:**
+- lfc-log-silver `log_slice` (`--silver-log-slice round|files`): one statement a log writes the round's events past
+  each destination's floor (the least position any target keeps for it) into `_log_slice_<hash>` in the silver
+  schema. The round's sources read the slice, with the same columns and the same position filters. The log types a
+  slice can stand for are listed in `SLICED`.
+- `files` also reads only the log's files written since the last slice's start, less a margin
+  (`_metadata.file_modification_time`, `MARGIN`). An OPTIMIZE's rewritten files are read once more.
+- A log whose readers have more than one position kind isn't sliced (`update` says so).
+- `silver._advance`: a target with no new events has its kept position moved to the round's `to`. Without it, the
+  slice's floor stayed at round 1, and the slice and drift grew every round.
+- Drift of a shared group's members reads from the group table's position, not from each member's own (which a
+  shared group never moves).
+
+**Found in testing** (statschema:TPC-E, N=2 to N=1,000, 33 and 60 tables a source):
+- the slice kept drift's and history's log bytes flat from round to round; without it they grew every round;
+- the round's silver time stayed about the same at N=40, and every check passed at N=1,000 with drift flat.
+
+**Done when:** a run's drift and history log bytes are flat across rounds, and its checks equal a run's without the
+slice.
+
+#### S14. History as versions and ends
+
+**Why:** with random updates to old rows, a history MERGE that sets `__END_AT` rewrites every column of each file it
+touches. The bytes then grow with the table, not with the changes.
+
+**Effort:** Medium.
+
+**Change:** `--silver-history-ends` (lfc-log-silver `history.ENDS`) keeps each table's history in three parts:
+- `<t>__history_versions`: append-only, written by an insert-only MERGE pruned by `__START_AT`;
+- `<t>__history_ends`: narrow (key, start, end), which the round's MERGE updates;
+- `<t>__history`: a view joining the two, with the same columns as before.
+
+Readers pay the join. Folding the two back into one table (a compaction) isn't built.
+
+**Found in testing** (the 60-table tenant shape, random updates among the changes, N=2 and N=40): history bytes a
+round fell by about an order of magnitude, and every check passed. Wall time stayed about the same at those sizes: a
+statement's own cost, not its bytes, is most of it there.
+
+**Done when:** a round's history MERGE reads and writes only the ends table's files, and the view's rows equal the
+one-table history's.
+
+#### S15. Read only the touched keys
+
+**Why:** a history MERGE scans its target twice, once for the touched keys' open versions and once in the MERGE
+itself, every column each time.
+
+**Effort:** Easy.
+
+**Change:**
+- `--silver-key-filter N` (lfc-log-silver `history.key_filters`, `key_filter_sql`): a table whose round touched at most
+  N keys gets them as an `IN` list on the target, in the MERGE's `ON` and in the open versions' scan.
+- The open versions read the key columns only (`CAST(NULL ...)` for the rest), whenever there are no replays (the
+  default).
+
+**Found in testing:** the key filter alone cut little. Random keys touch every file, and the bytes were the non-key
+columns of the open versions' scan. Reading the key columns only cut about half of what was left. The rest was the
+MERGE's own read of its target, which S14 removes.
+
+**Done when:** a table's open-versions scan reads only its key columns, and its rows are unchanged.
+
+#### S16. Per-source costs at thousands of sources
+
+**Why:** anything sent once a source, or sized by the sources times the tables, comes to dominate a round at
+thousands of sources.
+
+**Effort:** Easy.
+
+**Change:**
+- zerobus-debezium-test `vm.uptos`: every source's newest event (the round's `to`) in one `GROUP BY` query, not one
+  query a source, one after another.
+- lfc-log-silver `silver._floor_lookups`: a member whose destinations share one floor takes one map entry, not one
+  per destination (the first build's floors, S9).
+
+**Found in testing:**
+- at N=400, the per-source queries took most of a round's time;
+- at N=1,818, the first build's map of a floor a destination took minutes to plan.
+
+With both changes, the round and the first build no longer grew with those.
+
+**Done when:** a round sends the same number of these queries at 2 sources and at 1,000.
+
+#### S17. The gateway's staging as a group member
+
+**Why:** a customer can bring changes through Debezium and Zerobus or through an ingestion gateway's staging. Silver
+should be the same path for both, so the transport choice turns on the source side, not on silver.
+
+**Effort:** Medium.
+
+**Change:**
+- lfc-change-source `GatewayLog` and `GatewayGroupLog` read a gateway's landed change files: columns by id, keys by
+  place.
+- A key value is read with `try_variant_get`: one log holds every table's rows, and a strict cast fails on another
+  table's row before the destination filter.
+- A table's capture (change tracking or CDC) is carried in its route.
+- zerobus-debezium-test `--synth-producer gateway --synth-gateways G` gives each gateway its own staging and task
+  file, as a real gateway has.
+
+**Found in testing** (synthetic gateways): all checks passed:
+- at N=2, with CDC on every table and with change tracking on most of them;
+- at N=200 with 4 gateways, where silver a round was no slower than Debezium's.
+
+**Done when:** a gateway run's checks equal a Debezium run's for the same changes.
+
 ### Experiments
 
 #### S10. History and merged tables clustered by `_source` and key
@@ -344,6 +527,87 @@ So nothing could be pruned, and the data's size isn't what the MERGE's seconds g
 **Try it when:** a run's history holds many files a table. A group's history keeps every member's rows, so that
 comes with more rows kept a member or with more members. Then compare the files pruned and the seconds with and
 without the clustering.
+
+#### S12. The gateway's snapshot as files, read by Auto Loader
+
+**Why:** S11 reads files a run exported itself. A gateway that writes each source's snapshot as Parquet, under the
+same `<table>/<_source>/` layout with each file's T beside it, would let Auto Loader load the shared snapshot: no
+snapshot pipeline a source (and no 1,000-table limit a pipeline), and a reload picked up as new files in a new
+folder.
+
+**Effort:** Medium, once the gateway's output is known.
+
+**Try it when:** these are answered, from the gateway's docs or its team:
+- whether it writes to a path chosen per source and per reload;
+- whether it records the snapshot's position (T) with the files;
+- how long its snapshot takes at thousands of tables: a few seconds a table, as a `remote_query` read takes, would
+  keep the snapshot's time growing with G x N.
+
+Then compare one N run's snapshot time and first build with S11's export.
+
+### Tried and not kept
+
+Each was measured in a run and isn't on by default. It says what the run showed, and when it's worth trying again.
+
+#### X1. Clustering the history and merged tables (S10, `--silver-cluster`)
+
+**What it showed:** at N=200 and N=400, and with a million changes a round, no MERGE pruned files. Every round
+changed every source, so every file was touched. With heavy changes the clustered tables were read more, and the
+first build was slower.
+
+**Try again when:** a history holds many files a table and a round touches few members.
+
+#### X2. OPTIMIZE every few rounds (`--silver-optimize-every`)
+
+**What it showed:** rounds no faster, plus the OPTIMIZEs' own time.
+
+**Try again when:** X1 is worth trying again (with clustering, it reclusters).
+
+#### X3. Plain key equality in the MERGE (`--silver-key-equal`)
+
+**What it showed:** bytes read the same as with null-safe equality (`<=>`): the cost is reading the target's files, not
+comparing keys.
+
+#### X4. A log a table (`--log-partition table`, or a log of its own a table)
+
+**What it showed:**
+- for the MERGE, the evidence answered no without a run: the log was small and clustered by destination, so a
+  table's read already skipped the rest (S13 then made the log's size not matter);
+- for AUTO CDC, each flow read only its partition, but rounds were only slightly faster.
+
+Kept for AUTO CDC only.
+
+#### X5. AUTO CDC as silver (`--silver pipeline`: one-to-one triggered, n:1 continuous, a partitioned log)
+
+**What it showed:** every check passed, but its rounds were slower than the MERGE with the slice at every volume
+tested, from small rounds to a 1,000-tenant round's changes. Its time goes to the batches it makes a log commit,
+across two flows a table, not to reading. Out for this target.
+
+**Untested levers:** `pipelines.trigger.interval`, and one log commit a round.
+
+#### X6. A clause a member, or a joined VALUES, for the members' positions (S9)
+
+**What it showed:**
+- a clause a member: planning grew with the members;
+- a joined VALUES: planned fastest, but it turns each read into a join, so skipping log files by destination depends
+  on the join's pruning.
+
+The constant map is kept.
+
+#### X7. Each source's steps at once (before silver by group)
+
+**What it showed:** each step got slower. The warehouse was the limit, not the client (S1's finding).
+
+### The test harness's own tuning
+
+These make the test itself fit at the target's size. They don't change silver:
+- **Synthetic master** (`--synth-master`): every source's snapshot files are written once and kept, and a later run
+  writes only the folders the master's record (`synth_done`) lacks. The record is trusted, not the files: listing the
+  files took longer than writing a run's.
+- **One file a snapshot folder** (`synth_sql.ROWS_A_FILE`): the warehouse's own split made many tiny files a folder,
+  and listing them dominated the snapshot's load. Globs by digit range weren't faster.
+- **A master folder is named by its source's prefix**, which differs by transport (a gateway's is the catalog and
+  schema). So a gateway run and a Debezium run each fill their own folders once.
 
 ## Background
 
@@ -385,4 +649,8 @@ A round's costs grow with four things:
 | Introspection reads, change counts | N queries | S8 |
 | `routing_observed` and `routing_plan` rows | G × N rows | S8: statements by size |
 | A group statement's planning | N (G × N for the shared cell's) | S9 |
-| History rows a MERGE reads | R (every member's) | S10, an experiment |
+| History rows a MERGE reads | R (every member's) | S15 (touched keys); S10 tried, no gain |
+| History bytes a MERGE writes, on random updates | R (the touched files' width) | S14: narrow ends |
+| Log bytes each round statement reads | the log, every round | S13: one slice a round |
+| Per-source queries a round (each source's `to`) | N | S16: one query |
+| Snapshot tables, and the first build's snapshot read | G × N | S11: G |

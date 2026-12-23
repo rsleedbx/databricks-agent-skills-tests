@@ -237,6 +237,26 @@ class GroupLog(unittest.TestCase):
         g = G.of({s: from_changefeed(s, self.LOG, f"{s}.d.t", ["id"], {"id": "INT"}) for s in ("a", "b")})
         self.assertEqual((g.seq, list(g.members)), ("hlc", ["a", "b"]))
 
+    def test_a_gateways_members_are_a_group_read_by_column_id(self):
+        from lfc_change_source.cdc_log import SLICED
+        from lfc_change_source.gateway_log import from_gateway
+        from lfc_change_source.group_log import GatewayGroupLog
+        from lfc_change_source.group_log import GroupLog as G
+        entry = {"id": "T", "keys": ["id", "sym"], "columns": [("id", "BIGINT", "C1"), ("sym", "STRING", "C2"),
+                                                              ("v", "DECIMAL(8,2)", "C3")]}
+        g = G.of({s: from_gateway(s, self.LOG, {**entry, "id": f"T_{s}"}, f"{s}.t") for s in ("db.s1", "db.s2")})
+        self.assertIsInstance(g, GatewayGroupLog)
+        self.assertIn(type(g), SLICED)   # a round slice holds it, as it holds its members
+        self.assertEqual(g.row_sql(), "value:data")
+        self.assertEqual(g.keys, ["_source", "id", "sym"])
+        self.assertEqual(g.stored_key_values(), {"id": "try_variant_get(parse_json(k), '$[0]', 'BIGINT')",
+                                                 "sym": "try_variant_get(parse_json(k), '$[1]', 'STRING')"})   # no _source
+        self.assertIn("value:data.`C3`::DECIMAL(8,2) AS `v`", g.column_exprs())   # by column id, shared
+        other = {**entry, "columns": [("id", "BIGINT", "C1"), ("sym", "STRING", "C2"), ("v", "DECIMAL(8,2)", "C9")]}
+        with self.assertRaisesRegex(ValueError, "exprs"):   # a column read two ways: no group
+            G.of({"db.s1": from_gateway("db.s1", self.LOG, entry, "db.s1.t"),
+                  "db.s2": from_gateway("db.s2", self.LOG, other, "db.s2.t")})
+
     def test_drift_checks_each_member_against_its_own_columns(self):
         g = self.group({"id": "INT", "v": "STRING", "w": "INT"})   # only p2 has w (and a default for it)
         q = g.drift_sql(None, None)
@@ -359,6 +379,10 @@ class Comments(unittest.TestCase):
             self.assertIn("`operation` STRING", ddl)
             self.assertIn("COMMENT 'What the event is: create (an insert), update, delete;", ddl)
             self.assertIn("CLUSTER BY (destination) COMMENT 'Append-only change log", ddl)
+        by_table = producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app", by_table=True)[0]
+        self.assertIn("`table_name` STRING GENERATED ALWAYS AS (element_at(split(destination, '[.]'), -1))", by_table)
+        self.assertIn("PARTITIONED BY (table_name) COMMENT 'Append-only change log", by_table)
+        self.assertNotIn("CLUSTER BY", by_table)
         self.assertLessEqual({"destination", "operation", "key", "value", "gateway", "file", "target_table",
                               "partition", "idempotency_key", "source_position", "headers"}, set(cdc_log.LOG_COMMENTS))
 
@@ -502,6 +526,90 @@ class Intake(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             intake.files(self.session(fail="PERMISSION_DENIED")[0], "/V/t/p1", "parquet", "c.s.t", self.COLS)
 
+    def test_every_sources_files_into_one_table_by_source(self):
+        from lfc_change_source import intake
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("DESCRIBE QUERY"):
+                return types.SimpleNamespace(collect=lambda: [(c,) for c in ("id", "d", "b")])
+            rows = [("p1.d.s1", 3), ("p2.d.s2", 4)] if "GROUP BY _source" in q else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        got = intake.shared_files(types.SimpleNamespace(sql=sql), "/Volumes/c/s/v/t", "csv", "c.s_snap.t", self.COLS,
+                                  {"header": "true"}, binhex=True, sources=["p1.d.s1", "p2.d.s2"])
+        q = next(x for x in seen if x.startswith("CREATE OR REPLACE TABLE"))
+        self.assertIn("`c`.`s_snap`.`t` CLUSTER BY (_source) COMMENT 'lfc_change_source intake: one table", q)
+        self.assertIn(r"AS SELECT regexp_extract(_metadata.file_path, '.*/t/([^/]+)/', 1) AS _source, "
+                      "CAST(`id` AS BIGINT) AS `id`", q)                 # the folder after the last /t/: its source
+        self.assertTrue(q.endswith("IN ('p1.d.s1', 'p2.d.s2')"))         # only the sources asked for
+        self.assertIn("read_files('/Volumes/c/s/v/t/{p1.d.s1,p2.d.s2}', format => 'csv'", q)   # only theirs, at once
+        self.assertEqual(intake.folders_glob("/V/t", ["a b"]), "/V/t")   # a name a glob can't take: the folder, WHERE
+        self.assertEqual(intake.folders_glob("/V/t/", None), "/V/t/")
+        self.assertEqual((got["rows"], got["by"], got["how"]),
+                         (7, {"p1.d.s1": 3, "p2.d.s2": 4}, "csv files copied, shared"))
+
+    def test_files_but_none_in_a_source_folder_is_refused(self):
+        from lfc_change_source import intake
+
+        def sql(q):
+            loose = q.endswith("= '' LIMIT 1")   # the probe: rows in no source's folder
+            if loose:   # it reads the table's own files, every folder of them
+                self.assertIn("FROM read_files('/V/t', format => 'csv'", q)
+            rows = [("id",)] if q.startswith("DESCRIBE QUERY") else [(1,)] if loose and outside else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        outside = True
+        with self.assertRaisesRegex(ValueError, "aren't in a source's folder"):
+            intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
+        outside = False   # only other sources' folders: an empty snapshot, as asked
+        got = intake.shared_files(types.SimpleNamespace(sql=sql), "/V/t", "csv", "c.s.t", self.COLS, sources=["p1"])
+        self.assertEqual((got["rows"], got["by"]), (0, {}))
+
+    def test_one_sources_rows_replaced_the_others_kept(self):
+        from lfc_change_source import intake
+        seen, counts = [], iter([[(5, 9)], [(6, 9)]])   # its rows and the others', before and after
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("DESCRIBE QUERY"):
+                return types.SimpleNamespace(collect=lambda: [(c,) for c in ("id", "d", "b")])
+            rows = next(counts) if q.startswith("SELECT count_if") else []
+            return types.SimpleNamespace(collect=lambda: rows)
+        got = intake.replace_source(types.SimpleNamespace(sql=sql), "/Volumes/c/s/v/reload/t", "csv", "c.s_snap.t",
+                                    self.COLS, "p2.d.s2", {"header": "true"}, binhex=True)
+        q = next(x for x in seen if x.startswith("INSERT INTO"))
+        self.assertTrue(q.startswith("INSERT INTO `c`.`s_snap`.`t` REPLACE WHERE _source = 'p2.d.s2' "
+                                     "SELECT 'p2.d.s2' AS _source, CAST(`id` AS BIGINT) AS `id`"), q)
+        self.assertIn("read_files('/Volumes/c/s/v/reload/t', format => 'csv'", q)
+        self.assertTrue(q.endswith(r"regexp_extract(_metadata.file_path, '.*/t/([^/]+)/', 1) = 'p2.d.s2'"), q)
+        self.assertEqual((got["deleted"], got["rows"], got["others_before"], got["others"]), (5, 6, 9, 9))
+
+    def test_no_files_for_a_reload_deletes_its_rows(self):
+        from lfc_change_source import intake
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("DESCRIBE QUERY"):
+                raise RuntimeError("[CANNOT_INFER_EMPTY_SCHEMA] no files")
+            return types.SimpleNamespace(collect=lambda: [(5, 9)] if q.startswith("SELECT count_if") else [])
+        got = intake.replace_source(types.SimpleNamespace(sql=sql), "/V/reload/t", "csv", "c.s.t", self.COLS, "p2")
+        self.assertIn("DELETE FROM `c`.`s`.`t` WHERE _source = 'p2'", seen)
+        self.assertFalse(any(q.startswith("INSERT") for q in seen))
+        self.assertEqual(got["how"], "no csv files: p2's rows deleted")
+
+    def test_no_sources_to_take_is_refused(self):
+        from lfc_change_source import intake
+        with self.assertRaises(ValueError):
+            intake.shared_files(self.session(have=["id"])[0], "/V/t", "csv", "c.s.t", self.COLS, sources=[])
+
+    def test_no_shared_files_is_an_empty_table_with_its_source(self):
+        from lfc_change_source import intake
+        s, seen = self.session(fail="[CANNOT_INFER_EMPTY_SCHEMA] no files")
+        got = intake.shared_files(s, "/V/t", "parquet", "c.s.t", self.COLS)
+        self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t` (_source STRING, `id` BIGINT") for q in seen))
+        self.assertEqual(got["by"], {})
+
     def test_a_table_and_parquet_in_place(self):
         from lfc_change_source import intake, qbc
         s, seen = self.session()
@@ -533,6 +641,22 @@ class IntakeTables(unittest.TestCase):
         self.assertEqual(len(seen), 2)   # 3 tables, 2 a query
         self.assertEqual([(g["table"], g["rows"], g["how"]) for g in got],
                          [("`c`.`s`.`a`", 7, "table"), ("`c`.`s`.`b`", 7, "table"), ("`c`.`s`.`c`", 7, "table")])
+
+
+class Pipeline(unittest.TestCase):
+    def test_no_event_log_yet_is_no_reports(self):   # a pipeline just created: event_log() raises until it has one
+        from lfc_change_source import pipeline
+
+        def wh(err):
+            def sql(q):
+                if "event_log('p')" not in q or "timestamp >= '2026-12-22T00:00:00.000Z'" not in q:
+                    raise AssertionError(q)
+                raise RuntimeError(err)
+            return types.SimpleNamespace(sql=sql)
+        self.assertEqual(pipeline.flows_caught_up(wh("[EVENT_LOG_UNAVAILABLE] No event logs available"), "p",
+                                                  "2026-12-22T00:00:00.000Z"), [])
+        with self.assertRaises(RuntimeError):   # any other error is the caller's
+            pipeline.flows_caught_up(wh("PERMISSION_DENIED"), "p", "2026-12-22T00:00:00.000Z")
 
 
 if __name__ == "__main__":

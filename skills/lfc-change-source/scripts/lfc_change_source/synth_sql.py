@@ -1,0 +1,386 @@
+"""synth_sql: synth's snapshots and events made set-based, in SQL on a warehouse, for many sources of one schema at
+once. Every row is a function of (source, table, key, version): a snapshot is its rows at version 0, a round's events
+the versions it writes, and the state they lead to the same function at each key's last version, so the expected
+state is computed, not read back from a source. synth.py is the reference: an event written here, read back, is
+synth.debezium's for the same row (tests/test_synth_sql.py offline for the SQL, live_synth_sql.py on a warehouse).
+
+    from lfc_change_source import synth_sql
+    spec = synth_sql.Spec(tables, rows, ["mssql1.tpce.tpce1", "mssql1.tpce.tpce2"])   # statschema tables, rows at T
+    sql = synth_sql.snapshot_sql(spec, "trade", 0, "/Volumes/c/s/v/trade/mssql1.tpce.tpce1")   # one source's file
+    for q in synth_sql.round_sql(spec, 1, "`c`.`s`.`_synth_events`"): ...   # the round's events, every source
+    q = synth_sql.log_sql(spec, "trade", "`c`.`s`.`_synth_events`", 1, "`c`.`s`.cdc_log")   # into the change log
+    q = synth_sql.expected_sql(spec, "trade", "`c`.`s`.`_synth_events`", 2)   # every source's rows after round 2
+
+A round, per table and source (ROUND: model-sql.py's mix): `creates` new keys past the snapshot's, the first of them
+updated twice, the second deleted, the third deleted and created again; and `snapshot_updates` keys of the snapshot
+updated (spread over its keys by hash, so a MERGE touches the files a real round would); from round 2,
+`recent_updates` of the keys the round before created updated (its 4th created key on: rows a real round updates
+after their insert, a trade's status). Positions: each source's T,
+then each event after it in order (change_lsn for SQL Server, as synth.position writes it).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+T0 = 1 << 48          # every source's snapshot position T (change_lsn 00000001:00000000:0000)
+ROUND_SPAN = 1 << 32  # a round's positions: T + round * ROUND_SPAN + its event's sequence
+KEY_SPAN = 1000       # a round's new keys: rows + round * KEY_SPAN + j (j < creates; more: key_span's)
+PLAN_VALUES = 1000    # a round's plan up to this many events a table a source as VALUES, more as range()s
+NULL_ONE_IN = 17      # a column that isn't a key is NULL in about one row of 17
+EPOCH_US = 946684800000000   # 2000-01-01, the first time a timestamp takes
+
+
+@dataclass
+class Spec:
+    """N sources of one schema: tables {name: statschema columns}, rows {name: rows each source has at T}, sources:
+    each source's destination prefix (<server>.<database>.<schema>), engine as formats.DEBEZIUM names it."""
+    tables: dict
+    rows: dict
+    sources: list
+    engine: str = "SQLSERVER"
+    seed: int = 0
+    creates: int = 3
+    snapshot_updates: int = 1
+    recent_updates: int = 0   # from round 2: keys the round before created, updated (at most creates - 3)
+    # a table's own (creates, snapshot_updates, recent_updates), in place of the three above (a sized shape)
+    changes: dict = field(default_factory=dict)
+    pads: dict = field(default_factory=dict)   # {table: n}: its PAD column, n characters (a row's width)
+    # {table: "ct"}: a gateway reads it by change tracking, each key's net change a read (net_sql); the rest CDC,
+    # every change
+    capture: dict = field(default_factory=dict)
+    database: str = field(default="")
+
+    def keys(self, table: str) -> list:
+        return [c for c in self.tables[table] if c.get("primary_key")]
+
+
+def _q(name: str) -> str:
+    return "`" + name.replace("`", "``") + "`"
+
+
+def _lit(s: str) -> str:
+    return "'" + str(s).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def db_type(c: dict) -> str:
+    """A statschema column's Databricks type, as the run's silver types it."""
+    t = c["type"]
+    if t == "decimal":
+        return f"DECIMAL({c.get('precision') or 38},{c.get('scale') or 0})"
+    return {"long": "BIGINT", "integer": "INT", "short": "SMALLINT", "date": "DATE", "timestamp": "TIMESTAMP_NTZ",
+            "boolean": "BOOLEAN", "double": "DOUBLE", "float": "FLOAT", "binary": "BINARY"}.get(t, "STRING")
+
+
+def value_sql(spec: Spec, table: str, c: dict, src: str, k: str, ver: str) -> str:
+    """Column c's typed value in source `src` (an index, SQL) for key k at version ver (SQL): the first key column
+    is the key itself (unique), the other key columns fixed; every other column a hash of (seed, table, column,
+    source, key, version), NULL about one row in NULL_ONE_IN."""
+    keys = spec.keys(table)
+    t = c["type"]
+    if c.get("primary_key"):   # the first key column: the key; the others: the value key 0 takes
+        return _key_value(c, k if keys and c["name"] == keys[0]["name"] else "0")
+    h = (f"xxhash64({spec.seed}, {_lit(table)}, {_lit(c['name'])}, CAST({src} AS BIGINT), CAST({k} AS BIGINT), "
+         f"CAST({ver} AS BIGINT))")   # typed: xxhash64 hashes an INT and a BIGINT apart
+    a = f"abs({h} % 1000000007)"
+    if t == "decimal":
+        p, s = int(c.get("precision") or 18), int(c.get("scale") or 0)
+        v = f"CAST(CAST({a} % {10 ** min(p - 1, 18)} AS DECIMAL({p},0)) / {10 ** s} AS DECIMAL({p},{s}))"
+    elif t == "date":
+        v = f"date_add(DATE'2000-01-01', CAST({a} % 10000 AS INT))"
+    elif t == "timestamp":
+        v = f"CAST(timestamp_micros({EPOCH_US} + {a} * 1000003) AS TIMESTAMP_NTZ)"
+    elif t in ("long", "integer", "short"):
+        v = f"CAST({a} % {32000 if t == 'short' else 1000000} AS {db_type(c)})"
+    elif t == "char":
+        v = f"substr(lower(hex({a})), 1, 1)"
+    elif t == "boolean":
+        v = f"{a} % 2 = 0"
+    elif c["name"] == PAD and spec.pads.get(table):
+        return _pad_sql(h, int(spec.pads[table]))
+    else:
+        v = f"substr(lower(hex({h})), 1, CAST(1 + {a} % 16 AS INT))"
+    return f"CASE WHEN {a} % {NULL_ONE_IN} = 0 THEN NULL ELSE {v} END"
+
+
+def _key_value(c: dict, k: str) -> str:
+    """A key column's value for key k (SQL), one value a key: unique when it's the first key column."""
+    return {"string": f"lpad(CAST({k} AS STRING), 12, '0')", "char": f"CAST({k} AS STRING)",
+            "date": f"date_add(DATE'2000-01-01', CAST({k} AS INT))",
+            "timestamp": f"CAST(timestamp_micros({EPOCH_US} + {k} * 1000000) AS TIMESTAMP_NTZ)"
+            }.get(c["type"], f"CAST({k} AS {db_type(c)})")
+
+
+def row_sql(spec: Spec, table: str, src: str, k: str, ver: str) -> str:
+    """Every column's typed value, `value AS name`, in the schema's order."""
+    return ", ".join(f"{value_sql(spec, table, c, src, k, ver)} AS {_q(c['name'])}" for c in spec.tables[table])
+
+
+ROWS_A_FILE = 1_000_000   # a snapshot folder's rows a file: range()'s own split is the warehouse's (many tiny files
+#                          at a small SF, and listing a run's folders grows with every file in them)
+
+
+def snapshot_sql(spec: Spec, table: str, i: int, path: str, fmt: str = "parquet") -> str:
+    """Source i's (0-based) rows of a table at T, written as files to path (its own folder, <table>/<prefix>/), a file
+    each ROWS_A_FILE rows."""
+    rows = int(spec.rows[table])
+    files = max(1, -(-rows // ROWS_A_FILE))
+    return (f"INSERT OVERWRITE DIRECTORY {_lit(path)} USING {fmt.upper()} "
+            f"SELECT {row_sql(spec, table, str(i), 'id', '0')} FROM range(0, {rows}, 1, {files})")
+
+
+def snapshot_table_sql(spec: Spec, table: str, target: str) -> str:
+    """Every source's rows of a table at T in one Delta table, _source first: the shared snapshot made directly (no
+    files), for a test that needs the snapshot but doesn't measure its load."""
+    srcs = ", ".join(_lit(p) for p in spec.sources)
+    return (f"CREATE OR REPLACE TABLE {target} CLUSTER BY (_source) AS SELECT element_at(array({srcs}), "
+            f"CAST(s.id + 1 AS INT)) AS _source, {row_sql(spec, table, 's.id', 'r.id', '0')} "
+            f"FROM range({len(spec.sources)}) s, range({int(spec.rows[table])}) r")
+
+
+PAD = "pad"   # a sized shape's filler column (Spec.pads): a row's width
+
+
+def _pad_sql(h: str, n: int) -> str:
+    """n characters of hex from 512-bit hashes of h, one a 128 characters (hex compresses about 2x, as text does)."""
+    parts = ", ".join(f"sha2(concat(CAST({h} AS STRING), '{j}'), 512)" for j in range(-(-n // 128)))
+    return f"substr(concat({parts}), 1, {n})"
+
+
+EVENTS = ("src INT, tbl STRING, k BIGINT, operation STRING, ver BIGINT, n BIGINT, round INT")
+
+
+def round_sql(spec: Spec, rnd: int, events: str) -> list:
+    """The statements that put round rnd's events, every table and source, into the events table (made if not
+    there): one INSERT for the round, one a group of tables with the same counts when the tables have their own
+    (Spec.changes), each group's positions after the one before's. ver: the version the row takes (its value at
+    it), n: its position."""
+    out = [f"CREATE TABLE IF NOT EXISTS {events} ({EVENTS}) CLUSTER BY (tbl)"]
+    groups: dict = {}
+    for t in spec.tables:
+        groups.setdefault(tuple(spec.changes.get(t, (spec.creates, spec.snapshot_updates, spec.recent_updates))),
+                          []).append(t)
+    at = 0
+    for (creates, snaps, recents), tables in groups.items():
+        q, n = _round_insert(spec, rnd, events, tables, creates, snaps, recents, at)
+        if n:
+            out.append(q)
+        at += n
+    return out
+
+
+def _round_insert(spec: Spec, rnd: int, events: str, names: list, creates: int, snaps: int, recents: int,
+                  at: int) -> tuple:
+    """round_sql's INSERT of the tables `names` with these counts, its positions after `at` events: (SQL, its
+    events)."""
+    if creates < 0:
+        raise ValueError("creates: 0 or more a round")
+    ks = key_span(creates)
+    base = ks * rnd
+    c = max(creates, 10)   # orders: the creates first, then the rest (the default's orders: 10 on)
+    recent = min(recents, max(creates - 3, 0)) if rnd >= 2 else 0
+    # a round's versions: rnd * span + offset (span 10 while the offsets fit: the default's values as before)
+    off = 5 + snaps + recent
+    span = 10 if off <= 10 else 10 * KEY_SPAN if off <= 10 * KEY_SPAN else 10 ** len(str(off))
+    # runs of (key offset past rows + base, or None: a snapshot key by hash; operation; version offset; its step;
+    # order in the round; count): the j-th of a run has key + j, version + j * step, order + j
+    runs = [(0, "create", 0, 0, 0, creates)]
+    if creates >= 1:
+        runs += [(0, "update", 1, 0, c, 1), (0, "update", 2, 0, c + 1, 1)]
+    if creates >= 2:
+        runs += [(1, "delete", 0, 0, c + 2, 1)]
+    if creates >= 3:
+        runs += [(2, "delete", 0, 0, c + 3, 1), (2, "create", 3, 0, c + 4, 1)]
+    runs += [(None, "update", 4, 1, c + 10, snaps)]
+    # the round before's 4th created key on (its first three were updated, deleted, deleted and created again)
+    runs += [(3 - ks, "update", 5 + snaps, 1, c + 10 + snaps, recent)]
+    runs = [r for r in runs if r[5] > 0]
+    if not runs:
+        return "", 0
+    per = sum(r[5] for r in runs)   # events a table a source
+    plan = _plan_sql(runs) if per > PLAN_VALUES else "VALUES " + ", ".join(
+        f"({'NULL' if d is None else d + j}, {_lit(op)}, {v + j * dv}, {o + j})"
+        for d, op, v, dv, o, n in runs for j in range(n)) + " AS p(d, op, v, o)"
+    tables = ", ".join(f"({_lit(t)}, {int(spec.rows[t])})" for t in names)
+    keyed = sum(n for d, _, _, _, _, n in runs if d is not None)   # an empty table has no snapshot key to update
+    n = len(spec.sources) * sum(per if int(spec.rows[t]) > 0 else keyed for t in names)
+    first = f"{at} + " if at else ""
+    return (
+        f"INSERT INTO {events} SELECT s.id AS src, t.tbl, "
+        f"CASE WHEN p.d IS NULL THEN pmod(xxhash64({spec.seed}, t.tbl, s.id, {rnd}, p.o), greatest(t.rows, 1)) "
+        f"ELSE t.rows + {base} + p.d END AS k, p.op AS operation, {rnd} * {span} + p.v AS ver, "
+        f"{T0} + {rnd} * {ROUND_SPAN} + ({first}row_number() OVER (ORDER BY t.tbl, s.id, p.o)) * 4 AS n, "
+        f"{rnd} AS round "
+        f"FROM range({len(spec.sources)}) s, VALUES {tables} AS t(tbl, rows), {plan} "
+        f"WHERE p.d IS NOT NULL OR t.rows > 0"), n
+
+
+def key_span(creates: int) -> int:
+    """A round's new keys of a table: KEY_SPAN, or the power of 10 above creates when it has KEY_SPAN or more (the
+    same every round of a run: a round's keys never reach the next one's)."""
+    return KEY_SPAN if creates < KEY_SPAN else 10 ** len(str(creates))
+
+
+def _plan_sql(runs: list) -> str:
+    """A round's plan (_round_insert's runs) as one range() a run: (SQL AS p(d, op, v, o))."""
+    parts = [f"SELECT {'CAST(NULL AS BIGINT)' if d is None else f'{d} + id'} AS d, {_lit(op)} AS op, "
+             f"{v} + id * {dv} AS v, {o} + id AS o FROM range({n})" for d, op, v, dv, o, n in runs]
+    return "(" + " UNION ALL ".join(parts) + ") AS p(d, op, v, o)"
+
+
+def _lsn(n: str) -> str:
+    """synth.position's change_lsn of a position n (SQL): vlf:block:slot, hex, 8:8:4."""
+    return (f"concat(lpad(lower(hex(shiftright({n}, 48))), 8, '0'), ':', "
+            f"lpad(lower(hex(shiftright({n}, 16) & 4294967295)), 8, '0'), ':', lpad(lower(hex({n} & 65535)), 4, '0'))")
+
+
+def _encoded(c: dict, v: str) -> str:
+    """A typed value as Debezium sends it (synth.value): a date as days, a timestamp in its precision's unit, a
+    decimal as text."""
+    t, p = c["type"], c.get("precision")
+    if t == "date":
+        return f"datediff({v}, DATE'1970-01-01')"
+    if t == "timestamp":
+        us = f"unix_micros(CAST({v} AS TIMESTAMP))"
+        return f"{us} DIV 1000" if p is not None and int(p) <= 3 else f"{us} * 1000" if p is not None and int(p) > 6 \
+            else us
+    if t == "decimal":
+        return f"CAST({v} AS STRING)"
+    if t == "binary":
+        return f"base64({v})"
+    return v
+
+
+def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str) -> str:
+    """Round rnd's events of a table, every source, into the change log as Debezium's Zerobus sink writes them:
+    destination <prefix>.<table>, key, value {after, op, source {change_lsn, commit_lsn, ...}, ts_ns}."""
+    cols = spec.tables[table]
+    srcs = ", ".join(_lit(p) for p in spec.sources)
+    pre = f"element_at(array({srcs}), e.src + 1)"
+    typed = {c["name"]: value_sql(spec, table, c, "e.src", "e.k", "e.ver") for c in cols}
+    key = ", ".join(f"{_lit(c['name'])}, {_encoded(c, typed[c['name']])}" for c in spec.keys(table))
+    after = ", ".join(f"{_lit(c['name'])}, {_encoded(c, typed[c['name']])}" for c in cols)
+    op = "CASE e.operation WHEN 'create' THEN 'c' WHEN 'update' THEN 'u' ELSE 'd' END"
+    src = (f"named_struct('connector', 'sqlserver', 'name', split_part({pre}, '.', 1), 'db', split_part({pre}, '.', 2), "
+           f"'schema', split_part({pre}, '.', 3), 'table', {_lit(table)}, 'snapshot', 'false', "
+           f"'change_lsn', {_lsn('e.n')}, 'commit_lsn', {_lsn('e.n')})")
+    value = (f"named_struct('after', CASE WHEN e.operation = 'delete' THEN NULL ELSE named_struct({after}) END, "
+             f"'op', {op}, 'source', {src}, 'ts_ns', e.n)")
+    opts = "map('ignoreNullFields', 'false')"
+    return (f"INSERT INTO {log} (target_table, destination, operation, key, value) "
+            f"SELECT {_lit(log)}, concat({pre}, '.', {_lit(table)}), e.operation, "
+            f"parse_json(to_json(named_struct({key}), {opts})), parse_json(to_json({value}, {opts})) "
+            f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} ORDER BY e.n")
+
+
+# a gateway's ids (its schema files name each table and column by one): a table's per source, a column's shared by
+# every source's copy of the table (the same column in every source, as one change line's data holds it)
+GATEWAY_TABLE, GATEWAY_COLUMN = "T_synth_{src}_{t}", "C_synth_{t}_{c}"
+GATEWAY_TYPES = {"long": "LONG", "integer": "INTEGER", "short": "SHORT"}   # a schema file's names (sql_type's inverse)
+
+
+def gateway_entry(spec: Spec, table: str, i: int) -> dict:
+    """Source i's table as gateway_staging.schemas() gives it: {"id", "columns": [(name, SQL type, column id)],
+    "keys"} (its catalog and schema: the source's prefix, <database>.<schema>), and "capture": ct or cdc."""
+    t = sorted(spec.tables).index(table)
+    return {"id": GATEWAY_TABLE.format(src=i, t=t), "keys": [c["name"] for c in spec.keys(table)],
+            "capture": spec.capture.get(table, "cdc"),
+            "columns": [(c["name"], db_type(c), GATEWAY_COLUMN.format(t=t, c=j))
+                        for j, c in enumerate(spec.tables[table])]}
+
+
+def gateway_schema(spec: Spec, table: str, i: int) -> tuple:
+    """(its path under the gateway's root, its text): source i's table's schema file, metadata/table_schemas/<table
+    id>/target_schema.0.json, as a gateway writes it (gateway_staging.parse_schema reads it back)."""
+    e = gateway_entry(spec, table, i)
+    catalog, schema = spec.sources[i].split(".", 1)
+    cols = {c["name"]: c for c in spec.tables[table]}
+    doc = {"schemas": [{"catalog": catalog, "schema": schema, "tables": [{
+        "name": table, "uoid": e["id"], "objectType": "TABLE", "primaryKey": {"columns": e["keys"]},
+        "columns": [{"name": n, "type": GATEWAY_TYPES.get(cols[n]["type"], ty), "uoid": cid,
+                     "notNull": bool(cols[n].get("primary_key"))} for n, ty, cid in e["columns"]]}]}]}
+    import json
+    return f"metadata/table_schemas/{e['id']}/target_schema.0.json", json.dumps(doc, indent=2)
+
+
+def gateway_cursor(n: int) -> str:
+    """A gateway's cursor of position n: 20 digits, so text orders it (gateway_sql's, synth.gateway's)."""
+    return f"{int(n):020d}"
+
+
+def _gateway_value(c: dict, v: str) -> str:
+    """A typed value as a gateway's change line holds it (synth.gateway): a decimal, date or timestamp as text, a
+    binary as base64, the rest as they are."""
+    t = c["type"]
+    if t == "timestamp":
+        return f"date_format({v}, 'yyyy-MM-dd HH:mm:ss.SSSSSS')"
+    if t in ("decimal", "date"):
+        return f"CAST({v} AS STRING)"
+    if t == "binary":
+        return f"base64({v})"
+    return v
+
+
+CT = "ct"   # Spec.capture: change tracking
+
+
+def net_sql(events: str, table, rnd: int | None = None, upto: int | None = None) -> str:
+    """A change-tracking table's events as change tracking reports them, read once a round: each key's net change
+    a round (round rnd, or rounds up to upto), its last version and position: delete when its last change is one (a
+    key created and deleted within the round too); create when its first change in the round is a create (new to the
+    read); else update (it was there before and after). The events table's columns (src, tbl, k, operation, ver, n,
+    round). table: one, or a list of them."""
+    tbl = (f"tbl = {_lit(table)}" if isinstance(table, str) else f"tbl IN ({', '.join(_lit(t) for t in table)})")
+    where = tbl + (f" AND round = {int(rnd)}" if rnd is not None else "") + (
+        f" AND round <= {int(upto)}" if upto is not None else "")
+    return (f"SELECT src, tbl, k, CASE WHEN max_by(operation, n) = 'delete' THEN 'delete' WHEN min_by(operation, n) = "
+            f"'create' THEN 'create' ELSE 'update' END AS operation, max_by(ver, n) AS ver, max(n) AS n, round "
+            f"FROM {events} WHERE {where} GROUP BY src, tbl, round, k")
+
+
+def gateway_line_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list) -> str:
+    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as its change lines: (n, line), each
+    line a JSON text of table_id (uoid, catalog, schema, name), cursor (sequence: the position, 20 digits, ordered as
+    text), txnID, operation (INSERT, UPDATE, DELETE) and data by column id, every column (a delete's too, as a gateway
+    sends it; a NULL in it). A change-tracking table (Spec.capture): each key's net change of the round (net_sql), its
+    row at its last version; else every change (CDC)."""
+    t = sorted(spec.tables).index(table)
+    allp = ", ".join(_lit(p) for p in spec.sources)
+    pre = f"element_at(array({allp}), e.src + 1)"
+    data = ", ".join(f"{_lit(GATEWAY_COLUMN.format(t=t, c=j))}, "
+                     f"{_gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.ver'))}"
+                     for j, c in enumerate(spec.tables[table]))
+    tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
+           f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)})")
+    src = f"({net_sql(events, table, rnd)})" if spec.capture.get(table) == CT else events
+    line = (f"to_json(named_struct('table_id', {tid}, 'cursor', named_struct('sequence', lpad(CAST(e.n AS STRING), 20, "
+            f"'0'), 'formatVersion', 0), 'txnID', CAST(e.n AS STRING), 'operation', CASE e.operation WHEN 'create' "
+            f"THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END, 'data', named_struct({data})), "
+            "map('ignoreNullFields', 'false'))")
+    return (f"SELECT e.n AS n, {line} AS line FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
+            f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)})")
+
+
+GATEWAY_TABLES_A_FILE = 15   # a change file's tables (one statement): a gateway's files mix its tables, as a real one's
+
+
+def gateway_sql(spec: Spec, tables: list, events: str, rnd: int, srcs: list, root: str) -> str:
+    """Round rnd's change file of a gateway carrying the sources srcs, for these tables: their change lines
+    (gateway_line_sql) in position order, as JSON lines (text), in <root>/cdc/r<round>-<the first table's index>/."""
+    first = min(sorted(spec.tables).index(t) for t in tables)
+    lines = " UNION ALL ".join(gateway_line_sql(spec, t, events, rnd, srcs) for t in tables)
+    return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{first:04d}')} USING TEXT "
+            f"SELECT line FROM ({lines}) ORDER BY n")
+
+
+def expected_sql(spec: Spec, table: str, events: str, upto: int) -> str:
+    """Every source's rows of a table after round upto, _source first: each snapshot key at its last version (none:
+    0), each created key at its last, a key whose last event is a delete left out."""
+    srcs = ", ".join(_lit(p) for p in spec.sources)
+    last = (f"SELECT src, k, max_by(operation, n) AS op, max_by(ver, n) AS ver FROM {events} "
+            f"WHERE tbl = {_lit(table)} AND round <= {upto} GROUP BY src, k")
+    keys = (f"SELECT s.id AS src, r.id AS k FROM range({len(spec.sources)}) s, range({int(spec.rows[table])}) r "
+            f"UNION SELECT src, k FROM {events} WHERE tbl = {_lit(table)} AND round <= {upto}")
+    return (f"SELECT element_at(array({srcs}), CAST(a.src + 1 AS INT)) AS _source, "
+            f"{row_sql(spec, table, 'a.src', 'a.k', 'coalesce(l.ver, 0)')} "
+            f"FROM ({keys}) a LEFT JOIN ({last}) l ON l.src = a.src AND l.k = a.k "
+            f"WHERE coalesce(l.op, 'create') <> 'delete'")

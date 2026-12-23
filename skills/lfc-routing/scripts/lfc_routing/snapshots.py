@@ -14,9 +14,10 @@ RUNS = "snapshot_runs"
 # producer's own (record_snapshots) and a route's snapshots (zerobus_debezium.control)
 RUNS_COLUMNS = (("source", "STRING"), ("tbl", "STRING"), ("at", "TIMESTAMP"), ("method", "STRING"), ("status", "STRING"),
                 ("error", "STRING"), ("snapshot_table", "STRING"), ("position_kind", "STRING"), ("position", "STRING"),
-                ("rows", "BIGINT"), ("seconds", "DOUBLE"), ("introspection_run", "INT"))
+                ("rows", "BIGINT"), ("seconds", "DOUBLE"), ("introspection_run", "INT"), ("bytes", "BIGINT"))
 RUNS_COMMENT = ("lfc_routing: one row per snapshot of a source table taken (provisional or real), appended, a failure "
-                "too: where it is and the change-log position the log's events apply after.")
+                "too: where it is and the change-log position the log's events apply after. Empty until a snapshot is "
+                "taken: a plan that takes none leaves it empty.")
 RUNS_COMMENTS = {
     "source": "The source: its Unity Catalog connection's name (as introspection_runs.source).",
     "tbl": "The source table (as routing_plan.tbl, or the route's table name).",
@@ -38,7 +39,63 @@ RUNS_COMMENTS = {
                "taken with it, the same on each of their rows. NULL when not timed.",
     "introspection_run": "The introspection run (introspection_runs.run) whose statistics picked the table; NULL when "
                          "none did.",
+    "bytes": "Bytes of the snapshot's rows in Delta (the snapshot table's size, compressed Parquet). A shared snapshot "
+             "table holds every source's rows: its size is split across its sources by their share of its rows (an "
+             "estimate). rows / seconds and bytes / seconds are the load's rate; when seconds is a whole run's (the "
+             "same on each of its rows), the run's rate is its rows' sum over that seconds. NULL when not measured.",
 }
+
+
+def migrate(session, schema: str) -> list:
+    """An existing snapshot_runs (made before a column was added: bytes) given the RUNS_COLUMNS it lacks, each with
+    its comment, so the writers' INSERTs and the Runs page find them. The columns added ([] when none, or no table
+    yet: ddl() makes it whole)."""
+    from lfc_change_source.comments import column_sql, describe
+    have = describe(session, f"{schema}.{RUNS}")
+    if not have or not have["columns"]:
+        return []
+    cols = {c.lower() for c in have["columns"]}
+    new = [(c, t) for c, t in RUNS_COLUMNS if c.lower() not in cols]
+    if new:
+        session.sql(f"ALTER TABLE {schema}.{RUNS} ADD COLUMNS ("
+                    + ", ".join(column_sql(c, t, RUNS_COMMENTS[c]) for c, t in new) + ")").collect()
+    return [c for c, _ in new]
+
+
+def _lit(v) -> str:
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def inserts(schema: str, rows: list) -> list:
+    """INSERTs of snapshot_runs rows ({column: value}; at: current_timestamp() unless given), by column name, as few
+    statements as fit a statement's size (a run's rows grow with tables x sources)."""
+    from .rounds import _inserts
+    names = [c for c, _ in RUNS_COLUMNS]
+    vals = ["(" + ", ".join("current_timestamp()" if c == "at" and r.get("at") is None else _lit(r.get(c))
+                            for c in names) + ")" for r in rows]
+    return _inserts(f"INSERT INTO {schema}.{RUNS} ({', '.join(f'`{c}`' for c in names)}) VALUES ", vals)
+
+
+def record(session, schema: str, rows: list) -> None:
+    """snapshot_runs rows written (inserts()); an older table, made before a column was added, given it (migrate())
+    once and written again."""
+    qs = inserts(schema, rows)
+    if not qs:
+        return
+    try:
+        session.sql(qs[0]).collect()
+    except Exception as x:  # noqa: BLE001 -- an older snapshot_runs: its missing columns added once
+        if not any(c in str(x) for c, _ in RUNS_COLUMNS[-1:]) or not migrate(session, schema):
+            raise
+        session.sql(qs[0]).collect()
+    for q in qs[1:]:
+        session.sql(q).collect()
 
 
 def ddl(schema: str) -> list:

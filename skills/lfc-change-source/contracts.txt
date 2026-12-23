@@ -9,8 +9,12 @@ lfc_change_source.comments.describe: a table's type, comment and column comments
 lfc_change_source.comments.ensure: a table made before its comments given them, a statement only for what differs | session, comment [x] -> sql text
 lfc_change_source.cdc_log.ensure_comments: the change log's column comments (and a table's own) given when it lacks them | session, change log [x] -> sql text
 lfc_change_source.snapshot.export: the snapshot export a snapshot method's files are for an engine, none for a query | snapshot method, engine -> snapshot export
+lfc_change_source.intake.shared_files: every source's snapshot files of one table copied once into one snapshot table, each row's source in _source from its folder | session, [snapshot files], columns -> [snapshot table], {_source: rows}, bytes
+lfc_change_source.intake.folders_glob: a snapshot folder as a glob of only the named sources' folders under it, or the folder itself when none is named or a name is not glob-safe | snapshot folder, source names -> snapshot folder
+lfc_change_source.intake.replace_source: one source's rows in a shared snapshot table replaced by its files taken again, the others' untouched | session, [snapshot files], [snapshot table], source -> [snapshot table], {rows, deleted, others}
 lfc_change_source.intake.tables: Delta tables already there used as they are, every one's rows counted in a few queries | session, [snapshot table] -> snapshot table
-lfc_change_source.group_log.GroupLog.of: a table group's change source from its members (CdcLog only), one change log, the same keys, every member's columns, each column read alike | {_source: change source} -> group change source
+lfc_change_source.group_log.GroupLog.of: a table group's change source from its members (all read as a CdcLog reads, or all a gateway's GatewayLog), one change log, the same keys, every member's columns, each column read alike | {_source: change source} -> group change source
+lfc_change_source.group_log.GatewayGroupLog.stored_key_values: each key column of a gateway group's stored key, by its place in the landed key array | - -> sql text
 lfc_change_source.group_log.GroupLog.changes_sql: every member's change events in one scan of the change log, each member after its own position up to its own, with _source | member positions -> sql text
 lfc_change_source.group_log.GroupLog.position_sql: a position as SQL over a row with _source: one literal, or a CASE on _source for member positions | member positions -> sql text
 lfc_change_source.group_log.GroupLog.watermark: each member's newest event, or its newest resolved mark for a kind with one, one query | change log [x] -> member positions
@@ -19,3 +23,42 @@ lfc_change_source.group_log.member_at: a member's own position from member posit
 lfc_change_source.group_log.position_text: a position as _log_silver keeps it, member positions as one JSON object | member positions -> text
 lfc_change_source.group_log.position_from: position_text's reverse | position kind, text -> member positions
 lfc_change_source.group_log.kind_of: the one position kind of a position or of member positions | member positions -> position kind
+lfc_change_source.synth_sql.db_type: a statschema column's Databricks type | - -> type
+lfc_change_source.synth_sql.value_sql: one column's typed value of a synthetic source's row (source, key, version) | - -> sql text
+lfc_change_source.synth_sql.row_sql: every column's typed value of a synthetic source's row | - -> sql text
+lfc_change_source.synth_sql.snapshot_sql: one synthetic source's rows of a table at T written as snapshot files | - -> sql text
+lfc_change_source.synth_sql.snapshot_table_sql: every synthetic source's rows of a table at T as one shared snapshot table | - -> sql text
+lfc_change_source.synth_sql.round_sql: a round's change events of every table and synthetic source into the events table | - -> sql text
+lfc_change_source.synth_sql.key_span: how many keys apart a table's new keys are from one round to the next, for its creates a round | - -> key count
+lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
+lfc_change_source.synth_sql.gateway_entry: a synthetic source's table as a gateway's schema file gives it: its table id, columns by column id, keys | spec, table, source -> schema entry
+lfc_change_source.synth_sql.gateway_schema: a synthetic source's table's schema file as a gateway writes it into its staging, and its path there | spec, table, source -> path, file text
+lfc_change_source.synth_sql.gateway_cursor: a gateway's cursor text of a position, 20 digits, ordered as text | - -> cursor
+lfc_change_source.synth_sql.net_sql: a change-tracking table's events as change tracking reports them, each key's net change a round with its last version | - -> sql text
+lfc_change_source.synth_sql.gateway_line_sql: a round's events of a table, the synthetic sources one gateway carries, as that gateway's change lines with their positions | - -> sql text
+lfc_change_source.synth_sql.gateway_sql: a round's change lines of some tables, the synthetic sources one gateway carries, written as one change file in its staging | - -> sql text
+lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
+lfc_change_source.synth_source.canonical: a statschema model's tables as a source catalog's canonical schema, generation rules left out | model tables -> tables
+lfc_change_source.synth_source.read_shape: each table of a sizing file: its model table, rows, row width, pad and change events a round | sizing file [x] -> {table: sizes}
+lfc_change_source.synth_source.shaped: a sizing file's tables as model tables, each a copy of its model table's columns with its pad | model tables, sizes -> model tables
+lfc_change_source.synth_source.rows_at: each table's rows a synthetic source has at a scale, by the model's rule | model tables, scale -> {table: rows}
+lfc_change_source.synth_source.spec_of: the synth_sql spec of N synthetic sources: their tables, rows, prefixes and change events a round | tables, rows, prefixes, sizes -> spec
+lfc_change_source.synth_source.master_key: the synthetic master's folder for a spec, a hash of every table's generating SQL | spec, model, scale -> folder name
+lfc_change_source.synth_source.SynthSource.snapshot_jobs: every table with rows of every synthetic source, but the folders already written | written folders -> [(table, source)]
+lfc_change_source.synth_source.SynthSource.write_snapshots: each table-source's snapshot files under a root, at once, a batch recorded as written | root, jobs -> snapshot files [x]
+lfc_change_source.synth_source.SynthSource.snapshot_folders: the table-source folders under a root that hold parquet | snapshot files [x] -> {(table, prefix)}
+lfc_change_source.synth_source.SynthSource.round: a round's change events into the events table and from it what the producer writes | round, producer -> events table [x]
+lfc_change_source.synth_source.ZerobusLog.write: a round's events of every table into the change log, as Debezium's Zerobus sink writes them | events table [x] -> change log [x]
+lfc_change_source.synth_source.GatewayStaging.setup: every synthetic source's schema files in its gateway's staging | spec -> schema files [x]
+lfc_change_source.synth_source.GatewayStaging.keys: a gateway's key column ids for each of its tables, as its schema files give them, from the spec | spec, gateway -> {table id: key column ids}
+lfc_change_source.synth_source.GatewayStaging.write: a round's change files, one a table and gateway, in each gateway's staging | events table [x] -> change files [x]
+lfc_change_source.synth_source.SynthSource.so_far: every synthetic source's change events by table and operation up to a round | events table [x] -> {source: {table: {operation: events}}}
+lfc_change_source.synth_source.SynthSource.digests: each table-source's checksum of the expected state after a round | events table [x] -> {(table, prefix): checksum}
+lfc_change_source.synth_source.Master.open: the synthetic master's folder for a spec and the table-source folders already written whole, its volume and record made when missing | spec [x] -> folder, written folders
+lfc_change_source.synth_source.Master.mark_done: table-source folders recorded as written whole in the synthetic master | folders -> synthetic master [x]
+lfc_change_source.cdc_log.read_from: the table a read of a change log takes: its log slice when that holds every event the read wants (each destination at or past its floor, up to the round's position), else the change log | change log, destination, position -> table name
+lfc_change_source.cdc_log.CdcLog.starts: the destination and position a read after a position starts from | position -> destination, position
+lfc_change_source.group_log.GroupLog.starts: each member's destination and the position its read after member positions starts from | member positions -> destination, position
+lfc_change_source.land.log_version: the change log's latest version from its history, where a landing's count starts | session, change log [history] -> version
+lfc_change_source.land.landed: the rows and bytes written into the change log after a version, every write but OPTIMIZE's | session, change log, version [history] -> rows, bytes
+lfc_change_source.intake._bytes: a snapshot table's Delta size in bytes, None for a view | session, [snapshot table] -> bytes

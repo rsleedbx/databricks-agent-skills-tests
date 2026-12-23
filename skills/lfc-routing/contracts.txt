@@ -41,6 +41,10 @@ lfc_routing.shapes.group: each shape group of the sources' schema documents, a n
 lfc_routing.shapes.representative: a schema document and stats document with one table a shape group: its first member's columns and foreign keys, the members' rows and bytes summed | schema document, stats document, shape group -> schema document, stats document
 lfc_routing.shapes.classify_many: classify once a shape group, members' observed rates added to their group's, the groups beside the plan's tables | schema document, stats document, observed rates, decisions -> plan, shape group
 lfc_routing.snapshots.ddl: CREATE TABLE IF NOT EXISTS for snapshot_runs | - -> sql text
+lfc_routing.snapshots.migrate: an older snapshot_runs given the columns it lacks, each with its comment | session, schema [snapshot_runs] -> [snapshot_runs], columns
+lfc_routing.snapshots._lit: a value as a SQL literal | - -> sql text
+lfc_routing.snapshots.inserts: snapshot_runs rows as INSERTs by column name, as few as fit a statement | schema, rows -> sql text
+lfc_routing.snapshots.record: snapshot_runs rows written, an older table given its missing columns once | session, schema, rows -> [snapshot_runs]
 lfc_routing.snapshots.pick: the tables a provisional snapshot is taken of (statistics say small) and those skipped, each with why | stats document -> -
 lfc_routing.snapshots.keep_or_take: whether a table's snapshot is kept, while a log it reads still holds its position, or a new one taken | snapshot run, position -> snapshot verdict
 lfc_routing.snapshots.logs_of: the tables each change log gets in the plan: the shared log, or a table's own | plan, change log -> change log

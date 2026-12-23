@@ -40,6 +40,52 @@ def ensure_log(session, log: str) -> None:
     session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination) COMMENT '{sq(LOG_COMMENT)}'")
 
 
+WRITES = ("WRITE", "COPY INTO", "MERGE", "STREAMING UPDATE", "CREATE TABLE AS SELECT", "REPLACE TABLE AS SELECT")
+# DESCRIBE HISTORY's columns read here: version and operation by place (the first and fifth everywhere). Where
+# operationMetrics sits differs (12 in Delta's own list, 13 on a Unity Catalog table, which adds a column before it),
+# so it is found by what it holds: the row's one JSON object of num* counts (_metrics).
+H_VERSION, H_OPERATION = 0, 4
+
+
+def _metrics(row) -> dict:
+    """A DESCRIBE HISTORY row's operationMetrics, wherever it sits: the cell that is (or parses as) an object whose
+    keys are num* counts; {} when there's none."""
+    import json
+    for x in list(row)[H_OPERATION + 1:]:
+        if isinstance(x, dict):
+            m = x
+        elif isinstance(x, str) and x.startswith("{") and '"num' in x:
+            try:
+                m = json.loads(x)
+            except ValueError:
+                continue
+        else:
+            continue
+        if m and all(str(k).startswith("num") for k in m):
+            return m
+    return {}
+
+
+def log_version(session, log: str) -> int | None:
+    """The change log's latest version (its history), None when it has none: where a landing's count starts."""
+    rows = session.sql(f"DESCRIBE HISTORY {log} LIMIT 1").collect()
+    return int(rows[0][H_VERSION]) if rows else None
+
+
+def landed(session, log: str, after: int | None) -> dict:
+    """What was written into the change log after version `after` (its history: every write, not OPTIMIZE's
+    rewrites): {"rows", "bytes", "commits"}, bytes as Delta wrote them (compressed Parquet)."""
+    out = {"rows": 0, "bytes": 0, "commits": 0}
+    for r in session.sql(f"DESCRIBE HISTORY {log}").collect():
+        if (after is not None and int(r[H_VERSION]) <= after) or r[H_OPERATION] not in WRITES:
+            continue
+        m = _metrics(r)
+        out["rows"] += int(m.get("numOutputRows") or m.get("numTargetRowsInserted") or 0)
+        out["bytes"] += int(m.get("numOutputBytes") or m.get("numTargetBytesAdded") or 0)
+        out["commits"] += 1
+    return out
+
+
 def _lit(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
@@ -228,13 +274,15 @@ def ledger(log: str) -> str:
 
 def _files(session, src: str, now_ms: float) -> list:
     """Every change file under src (<root>/cdc/: a folder a producer run, its files numbered), by LIST: metadata
-    only, no file read; the ones modified in the last SETTLE_S seconds left for the next round."""
+    only, no file read; the ones modified in the last SETTLE_S seconds left for the next round, and hidden ones (a
+    name starting with _ or .: a writer's _SUCCESS, _committed_*, _started_*, which COPY INTO skips too)."""
     out = []
     for d in session.sql(f"LIST '{src}'").collect():
         if not str(d[0]).endswith("/"):
             continue
         out += [_bare(str(f[0])) for f in session.sql(f"LIST '{d[0]}'").collect()
-                if not str(f[0]).endswith("/") and int(f[3] or 0) <= now_ms - SETTLE_S * 1000]
+                if not str(f[0]).endswith("/") and not str(f[0]).rsplit("/", 1)[-1].startswith(("_", "."))
+                and int(f[3] or 0) <= now_ms - SETTLE_S * 1000]
     return sorted(out)
 
 
