@@ -29,15 +29,17 @@ def snapshot_table(catalog: str, schema: str, source_table: str) -> str:
 
 
 def snapshot(api, connection: str, tables: list, catalog: str, schema: str, notebook_path: str, package: str,
-             position_kind: str = "", timeout: int = 3600) -> dict:
-    """One run of the notebook over tables (as the source names them) into catalog.schema: {"state" (COMPLETED or
-    the run's result), "seconds", "url", "error"}. package: what the notebook pip-installs for lfc_change_source."""
+             position_kind: str = "", timeout: int = 3600, at_once: int = 1) -> dict:
+    """One run of the notebook over tables (as the source names them) into catalog.schema, at_once tables read at a
+    time (source_cap.share: the source's cap split among the jobs on it): {"state" (COMPLETED or the run's result),
+    "seconds", "url", "error"}. package: what the notebook pip-installs for lfc_change_source."""
     with open(NOTEBOOK) as f:
         jobs.upload_notebook(api, notebook_path, f.read())
     t0 = time.time()
     rid = jobs.submit(api, f"{connection}-jdbc-snapshot", notebook_path,
                       {"package": package, "jdbc_connection": connection, "tables": ",".join(tables),
-                       "target_schema": f"{catalog}.{schema}", "position_kind": position_kind})
+                       "target_schema": f"{catalog}.{schema}", "position_kind": position_kind,
+                       "at_once": str(max(1, int(at_once)))})
     st = jobs.wait(api, rid, timeout)
     out = jobs.output(api, st["task_run_id"]) if st["task_run_id"] else {}
     return {"state": "COMPLETED" if st["result"] == "SUCCESS" else (st["result"] or st["life_cycle"]),
