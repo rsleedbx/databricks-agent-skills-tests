@@ -130,6 +130,16 @@ class Late(unittest.TestCase):
         self.assertEqual(seen, {1, 2, 3, 5})
         self.assertEqual(self.rows(target)[5], "b")
 
+    def test_late_turned_on_for_a_table_built_without_it(self):   # its side table made at its first late round
+        src = source()
+        t = silver.Table(source(0), snapshot_table="snap", position=T)
+        target = "`default`.`t_on`"
+        self.landed(ROUND_1)
+        self.run_all(silver.build_sql(t, target, Position("lsn", "30")))   # built while late was 0: no __seen
+        self.landed(ROUND_1 + ROUND_2)
+        self.run_all(silver.late_merge_sql(src, target, Position("lsn", "30"), Position("lsn", "40"), T))
+        self.assertEqual(self.rows(target), {1: "c", 3: "z", 4: "a", 5: "a", 6: "s"})   # as if built with late
+
     def test_late_refused_where_it_can_t_count_back(self):
         with self.assertRaises(ValueError):
             CdcLog("d", "l", "t", "d.public.t", ["id"], {"id": "INT"}, seq="gateway_cursor", late=10)

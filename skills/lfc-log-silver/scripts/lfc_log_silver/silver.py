@@ -528,7 +528,7 @@ def late_build_sql(t: Table, target: str, to=None) -> list:
 
 
 def late_merge_sql(src, target: str, after, to, floor=None) -> list:
-    """A late table's round, two statements: its side table kept to each key's newest _seq of the events after the
+    """A late table's round: its side table made if missing (a table built before late was set), then kept to each key's newest _seq of the events after the
     lookback below `after` up to `to` (an entry at or below the next round's lookback dropped: no event that old is
     read again), then merge_sql's MERGE of only the events that are their key's newest, so an older event landing
     late, after a delete too, is never applied and a later one landing below `after` is."""
@@ -544,7 +544,10 @@ def late_merge_sql(src, target: str, after, to, floor=None) -> list:
             f"SET s.{SEQ} = c.{SEQ} WHEN NOT MATCHED THEN INSERT ({cols}) VALUES "
             f"({', '.join('c.' + x for x in cols.split(', '))}){drop}")
     newest = f"SELECT c.* FROM ({c}) c JOIN {seen_target(target)} s ON {on} WHERE c.{SEQ} >= s.{SEQ}"
-    return [seen, merge_sql(src, target, lo, to, changes=newest)]
+    # a table built before late was set has no side table: made here as a build at `after` makes it (its lookback's)
+    made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
+            f"({last_change_sql(src.changes_sql(lo, after), src.keys)})")
+    return [made, seen, merge_sql(src, target, lo, to, changes=newest)]
 
 
 def _each(session, statements: dict, threads: int, failed: list | None = None) -> dict:
