@@ -23,23 +23,15 @@ def submit(api, name: str, notebook: str, params: dict, cluster: dict | None = N
 
 
 def spark_version(api) -> str:
-    """The newest LTS runtime of the workspace's list (a classic cluster's spark_version)."""
-    import re
-    versions = api.get("/api/2.1/clusters/spark-versions").get("versions") or []
-    lts = [v for v in versions if "LTS" in (v.get("name") or "")
-           and re.search(r"^[0-9]+\.[0-9]+\.x-scala", v.get("key") or "")]
-    if not lts:
-        raise RuntimeError("the workspace lists no LTS runtime to run the job on")
-    return max(lts, key=lambda v: int(v["key"].split(".")[0]))["key"]
+    """The newest LTS runtime (lfc_rest.compute owns the cluster spec)."""
+    from lfc_rest.compute import spark_version as newest
+    return newest(api)
 
 
 def single_node(api, node_type: str) -> dict:
-    """A classic single-node cluster for a one-time run: the newest LTS runtime, node_type, one user's (Unity
-    Catalog: Volumes and secrets)."""
-    return {"spark_version": spark_version(api), "node_type_id": node_type, "num_workers": 0,
-            "data_security_mode": "SINGLE_USER",
-            "spark_conf": {"spark.databricks.cluster.profile": "singleNode", "spark.master": "local[*]"},
-            "custom_tags": {"ResourceClass": "SingleNode"}}
+    """A classic single-node cluster for a one-time run (lfc_rest.compute.single_node)."""
+    from lfc_rest.compute import single_node as spec
+    return spec(api, node_type)
 
 
 def submit_run(api, body: dict) -> int:

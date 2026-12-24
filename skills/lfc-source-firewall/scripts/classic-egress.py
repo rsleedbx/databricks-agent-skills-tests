@@ -32,13 +32,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
 from lfc_rest import Rest, uc
+from lfc_rest.compute import node_type
 
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 from lfc_change_source import jobs
 from lfc_change_source.engine import Warehouse
 
-sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-classic", "scripts"))
-from lfc_classic.cluster import node_type  # noqa: E402
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-azure-sql", "scripts"))
 from script_common import Fail
 

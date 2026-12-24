@@ -1,9 +1,10 @@
-"""cluster: a classic all-purpose cluster to run a source database on (its driver), found by name or made
-(lfc_change_source.jobs.single_node: the newest LTS runtime, one user's, single node), and bash run on its driver
-through the Command Execution API (as root). api: an lfc_rest.Rest.
+"""compute: classic clusters through REST, and code on a running cluster's driver through the Command Execution API:
+a cluster's spec (spark_version, single_node, node_type), found by name or made and started (ensure), its state
+(wait_state), stopped (terminate); bash or Python on its driver as root (Shell: run, check, python, spawn). api: an
+lfc_rest.Rest.
 
-    cid = cluster.ensure(api, "robertlee-crdb", "Standard_D8ds_v5")   # made or started; waits until RUNNING
-    with cluster.Shell(api, cid) as sh:
+    cid = compute.ensure(api, "me-lfc-classic-cockroachdb", compute.node_type(api.host, 8))
+    with compute.Shell(api, cid) as sh:
         rc, out, err = sh.run("uname -m")
 """
 from __future__ import annotations
@@ -14,6 +15,26 @@ import time
 CLUSTERS = "/api/2.1/clusters"
 COMMANDS = "/api/1.2"
 DONE = ("Finished", "Error", "Cancelled")
+
+
+def spark_version(api) -> str:
+    """The newest LTS runtime of the workspace's list (a classic cluster's spark_version)."""
+    import re
+    versions = api.get("/api/2.1/clusters/spark-versions").get("versions") or []
+    lts = [v for v in versions if "LTS" in (v.get("name") or "")
+           and re.search(r"^[0-9]+\.[0-9]+\.x-scala", v.get("key") or "")]
+    if not lts:
+        raise RuntimeError("the workspace lists no LTS runtime to run the job on")
+    return max(lts, key=lambda v: int(v["key"].split(".")[0]))["key"]
+
+
+def single_node(api, node_type: str) -> dict:
+    """A classic single-node cluster for a one-time run: the newest LTS runtime, node_type, one user's (Unity
+    Catalog: Volumes and secrets)."""
+    return {"spark_version": spark_version(api), "node_type_id": node_type, "num_workers": 0,
+            "data_security_mode": "SINGLE_USER",
+            "spark_conf": {"spark.databricks.cluster.profile": "singleNode", "spark.master": "local[*]"},
+            "custom_tags": {"ResourceClass": "SingleNode"}}
 
 
 # a node with local disk, by cloud (the workspace's host) and cores: 4 is classic-egress's one-time job, 8 a database
@@ -36,8 +57,7 @@ def find(api, name: str) -> dict | None:
 def spec(api, name: str, node_type: str, idle_minutes: int = 60) -> dict:
     """A new cluster's body: jobs.single_node's, named, auto-terminated after idle_minutes without a command (a
     database running on the driver doesn't count as use)."""
-    from lfc_change_source import jobs
-    return {**jobs.single_node(api, node_type), "cluster_name": name, "autotermination_minutes": int(idle_minutes)}
+    return {**single_node(api, node_type), "cluster_name": name, "autotermination_minutes": int(idle_minutes)}
 
 
 def ensure(api, name: str, node_type: str, idle_minutes: int = 60, timeout_s: int = 1800, sleep=time.sleep) -> str:

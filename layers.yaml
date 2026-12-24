@@ -156,11 +156,11 @@ owners:
     why: Unity Catalog's metastore, catalogs, schemas, tables, connections, permissions and tags through lfc_rest
   clusters-api:
     match: /api/2\.[01]/clusters/(create|get|list|start|delete|permanent-delete)(?![\w-])
-    owners: [lfc_classic.cluster]
+    owners: [lfc_rest.compute]
 
   commands-api:
     match: /api/1\.2/(contexts|commands)
-    owners: [lfc_classic.cluster]
+    owners: [lfc_rest.compute]
 
   egress-ips:
     match: networking/v1/ip-ranges
