@@ -62,3 +62,4 @@ lfc_change_source.group_log.GroupLog.starts: each member's destination and the p
 lfc_change_source.land.log_version: the change log's latest version from its history, where a landing's count starts | session, change log [history] -> version
 lfc_change_source.land.landed: the rows and bytes written into the change log after a version, every write but OPTIMIZE's | session, change log, version [history] -> rows, bytes
 lfc_change_source.intake._bytes: a snapshot table's Delta size in bytes, None for a view | session, [snapshot table] -> bytes
+lfc_change_source.cdc_log.complete_sql: the query of each group's complete position in a change log: the newest event's position, or the smallest of each producer's newest | change log, position expression, group expression, producer expression -> sql text

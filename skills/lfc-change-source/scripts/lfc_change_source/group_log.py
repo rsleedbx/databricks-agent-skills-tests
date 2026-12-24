@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .cdc_log import EVENT, RESOLVED, SEQUENCES, SLICED, TEXT, CdcLog
+from .cdc_log import EVENT, RESOLVED, SEQUENCES, SLICED, TEXT, CdcLog, complete_sql
 from .contract import Position, Stats, quote
 
 SOURCE = "_source"   # the member a row is of: its destination's prefix (the n:1 views' _source)
@@ -109,7 +109,7 @@ class GroupLog(CdcLog):
             raise ValueError(f"{one.table}: a group's members are read alike, as a CdcLog reads or as a GatewayLog "
                              f"reads, not as {', '.join(sorted(r.__name__ for r in reads))}")
         make = GatewayGroupLog if GatewayLog in reads else cls   # a gateway's: rows by column id, keys as arrays
-        same = ("fq", "seq", "binhex", "replays_ns", "before", "cast", "capture")
+        same = ("fq", "seq", "binhex", "replays_ns", "before", "cast", "capture", "producer", "late")
         bad = [s for s, m in members.items()
                if any(getattr(m, a) != getattr(one, a) for a in same) or list(m.keys) != list(one.keys)
                or m.row_sql() != one.row_sql() or m.table.lower() != one.table.lower()]
@@ -134,6 +134,7 @@ class GroupLog(CdcLog):
         return make(name="", fq=one.fq, table=one.table, destination="", keys=[SOURCE, *one.keys],
                    columns={SOURCE: "STRING", **cols}, seq=one.seq, shared=one.shared, binhex=one.binhex,
                    cast=one.cast, replays_ns=one.replays_ns, before=one.before, capture=one.capture,
+                   producer=one.producer, late=one.late,
                    members={s: m.destination for s, m in members.items()}, parts=dict(members), **merged)
 
     def _cut(self) -> int | None:
@@ -253,13 +254,17 @@ class GroupLog(CdcLog):
         raise TypeError(f"{self.table}: a keyless table's group isn't supported")
 
     def watermark(self, session, kind: str | None = None) -> dict:
-        """Member positions: each member's newest event, or for a kind with RESOLVED its newest resolved mark (as
-        CdcLog.watermark: events can still land below the newest one), one query; None for a member with none yet."""
+        """Member positions as CdcLog.watermark gives each (complete_sql: the newest event's, the smallest of each
+        producer's newest with `producer`; for a kind with RESOLVED its newest resolved mark), one query; None for a
+        member with none yet."""
         dests = ", ".join(f"'{d}'" for d in self.members.values())
-        v, which = ((RESOLVED[self.seq], "operation = 'resolved'") if self.seq in RESOLVED else
-                    (SEQUENCES[self.seq], EVENT))
-        rows = session.sql(f"SELECT destination, max({v}) AS v FROM {self.fq} "
-                           f"WHERE destination IN ({dests}) AND {which} GROUP BY destination").collect()
+        if self.seq in RESOLVED:
+            q = complete_sql(self.fq, RESOLVED[self.seq], "destination",
+                             where=f"destination IN ({dests}) AND operation = 'resolved'")
+        else:
+            q = complete_sql(self.fq, SEQUENCES[self.seq], "destination", self.producer,
+                             f"destination IN ({dests})")   # a producer's 'resolved' row keeps its place
+        rows = session.sql(q).collect()
         got = {r[0]: r[1] for r in rows}
         return {s: Position(self.seq, str(got[d])) if got.get(d) is not None else None for s, d in self.members.items()}
 

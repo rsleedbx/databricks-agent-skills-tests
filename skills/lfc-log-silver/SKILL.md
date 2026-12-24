@@ -52,6 +52,16 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   is never read. Neither is any event that lands at or below a position a round already read: a log must land a
   table's events in source order (or carry RESOLVED positions, as a changefeed's). Local Spark:
   `tests/test_out_of_order.py`.
+- A log several producers write a table's events into, each in source order (Kafka partitions, Debezium tasks,
+  Zerobus streams): `CdcLog(producer="partition")` (an expression naming the producer); the round's position is then
+  the smallest of each producer's newest (`cdc_log.complete_sql`). An idle producer keeps its place by landing a
+  `resolved` row at its position.
+- A log whose events can land below a read position (mixed feeds, replays, event-time data): `CdcLog(late=<lookback
+  in position units>)` (a number kind). Each 1:1 MERGE round reads the lookback again and applies only each key's
+  newest change, kept in `<table>__seen` (keys changed within the lookback; older entries dropped each round), so an
+  older event, one after a delete too, is never applied, and a newer one landing below the position is. Not covered:
+  history, shared groups, `only_changed`'s skip (a late event waits for the table's next change). Local Spark with
+  Delta: `tests/test_late.py`.
 - A newer snapshot of a table (a gateway tags each snapshot's rows) replaces the older one: views and builds read
   only the newest snapshot and the changes after it, a MERGE table whose snapshot is newer than the one it was built
   from is rebuilt from the log, and so is a shared group when a member's is (the state keeps each one's snapshot).
