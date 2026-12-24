@@ -8,6 +8,10 @@ lfc_source_catalog.introspect.native: a column's native type from information_sc
 lfc_source_catalog.introspect.raw: the raw document from the column, key and size rows | column rows, key rows, size rows, engine -> raw document
 lfc_source_catalog.introspect.sizes_jdbc: sizes() through Spark's jdbc source | engine, connection, [source] -> size rows
 lfc_source_catalog.introspect.introspect: a source's schema and stats documents through a connection | session, connection, engine, via, [source] -> schema document, stats document
+lfc_source_catalog.source_file.read: a source's column, key and size rows through a query runner, as a source catalog file | query runner, engine, database, schema -> source catalog file
+lfc_source_catalog.source_file.dumps: a source catalog file's text | source catalog file -> text
+lfc_source_catalog.source_file.loads: a source catalog file from its text, its layout checked | text -> source catalog file
+lfc_source_catalog.source_file.documents: a source's schema and stats documents from its source catalog file, as through a connection | source catalog file -> schema document, stats document
 lfc_source_catalog.introspect.flavor: which engine a POSTGRESQL connection reaches | session, connection, [source] -> flavor
 lfc_source_catalog.introspect.activity: each table's counted changes, or a note why there are none | session, connection, engine, [source] -> activity, note
 lfc_source_catalog.canonical.cut: a most common value as collected, or not known when a MySQL histogram cut the text short | value, column, engine -> value

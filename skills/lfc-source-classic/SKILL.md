@@ -17,7 +17,8 @@ run and a VM run start the same database.
 ## Run
 
 ```bash
-cd skills/lfc-source-classic/scripts   # PYTHONPATH: lfc-rest, lfc-change-source, lfc-source-cloud-vm scripts too
+cd skills/lfc-source-classic/scripts   # PYTHONPATH: lfc-rest, lfc-change-source, lfc-source-cloud-vm, lfc-source-catalog,
+                                       # lfc-statschema scripts too
 python -m lfc_classic up cockroachdb --profile P --catalog C --schema S [--volume io] [--node-type T] [--name N]
 python -m lfc_classic sql cockroachdb --profile P "SET CLUSTER SETTING kv.rangefeed.enabled = true"
 python -m lfc_classic workload cockroachdb --profile P tpcc --init --args=--warehouses=10
@@ -27,8 +28,15 @@ python -m lfc_classic workload cockroachdb --profile P tpcc "--args=--warehouses
   --log /local_disk0/lfc/cockroachdb/run.log      # detached: a run longer than a command's timeout
 python -m lfc_classic sh --profile P --name N "ls /Volumes/C/S/io/cockroachdb/tpcc"
 python -m lfc_classic py --profile P --name N changefeed_order.py /Volumes/C/S/io/cockroachdb/tpcc [--tables t]
+python -m lfc_classic catalog cockroachdb --profile P --name N --database tpcc --schema public \
+  --out /Volumes/C/S/io/cockroachdb/catalog/tpcc.public.json
 python -m lfc_classic down --profile P --name N [--keep-cluster | --delete]
 ```
+
+- `catalog` reads the database's catalog on the driver with its own client (the queries a UC connection would run:
+  `lfc_source_catalog.source_file`) and writes one JSON file into the Volume. A route then takes
+  `--source-catalog <that file>` instead of `--connection`: no UC connection reaches a database on the driver. The
+  file is the catalog when it was read; write it again after a schema change.
 
 - `up` makes the schema and volume when missing, finds the cluster by name (default `<you>-lfc-classic-<engine>`) or
   makes it (newest LTS runtime, single user, single node, 8 cores: `Standard_D8ds_v5`, `m5d.2xlarge`,

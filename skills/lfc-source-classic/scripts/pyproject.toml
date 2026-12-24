@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
   "lfc-rest>=0.3.0",          # uc.ensure_volume, compute
   "lfc-source-cloud-vm",      # lfc_vm.engines: versions and server flags
+  "lfc-source-catalog",       # source_file: the catalog file a route reads without a connection
 ]
 
 [build-system]

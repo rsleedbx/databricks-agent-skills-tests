@@ -293,6 +293,51 @@ def column_kinds(cols: list) -> dict:
     return {c["name"]: KINDS[c["type"]] for c in cols if c["type"] in KINDS}
 
 
+def pg_type(data_type: str, precision, scale) -> str:
+    """A PostgreSQL-dialect data_type's Databricks type, as FETCH's CASE gives it (TYPE_CASE)."""
+    if data_type == "numeric":
+        return f"DECIMAL({precision},{scale})"
+    return PG_TYPES.get(data_type, "STRING")
+
+
+def literal(default) -> str:
+    """A column default kept only when it's a literal (quoted, or a number), its cast cut off; else '' (FETCH's
+    DEFAULT_LITERAL)."""
+    import re
+    num, cast = LITERAL_DEFAULT
+    default = "" if default is None else str(default)
+    if default and (default.startswith("'") or re.search(num, default)):
+        return re.sub(cast, "", default)
+    return ""
+
+
+FILE_ENGINES = ("postgres", "yugabytedb", "cockroachdb")   # a catalog file's rows mapped here: PostgreSQL's dialect
+
+
+def file_rows(doc: dict, schema: str | None = None) -> list:
+    """The schema query's rows (rows()'s: table, ordinal, column, Databricks type, 1 in the key, a literal default)
+    from a source catalog file (lfc_source_catalog.source_file: introspect's columns and keys rows, read where the
+    database runs), mapped as FETCH maps them through a connection. schema: the file's, checked."""
+    if doc["engine"] not in FILE_ENGINES:
+        raise ValueError(f"a catalog file's {doc['engine']} rows have no type mapping here yet: "
+                         f"{', '.join(FILE_ENGINES)}")
+    if schema is not None and str(doc["schema"]) != schema:
+        raise ValueError(f"the catalog file is schema {doc['schema']}'s, not {schema}'s")
+    pk = {(r[1], r[3]) for r in doc["keys"] if r[0] == "P"}
+    out = [(r[0], int(r[1]), r[2], pg_type(r[3], r[5], r[6]), int((r[0], r[2]) in pk), literal(r[9]))
+           for r in doc["columns"]]
+    return sorted(out, key=lambda r: (r[0], r[1]))
+
+
+def columns_of(got: list, tables=None) -> dict:
+    """columns() of schema rows already read (rows(), file_rows())."""
+    out: dict = {}
+    for r in got:
+        if tables is None or r[0] in tables:
+            out.setdefault(r[0], []).append({"name": r[2], "type": r[3], "pk": bool(int(r[4] or 0)), "default": r[5] or ""})
+    return out
+
+
 def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") -> list:
     """The schema query's rows for the engine (table, ordinal, column, Databricks type, 1 in the key, a literal
     default[, a timestamp's digits of fraction]) through the UC connection conn."""
@@ -308,11 +353,7 @@ def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") 
 
 def columns(wh, engine: str, conn: str, database: str, schema: str, tables=None, pdb: str = "") -> dict:
     """{table: [{"name", "type", "pk", "default"}, in order]}: the tables named (default: every table)."""
-    out: dict = {}
-    for r in rows(wh, engine, conn, database, schema, pdb):
-        if tables is None or r[0] in tables:
-            out.setdefault(r[0], []).append({"name": r[2], "type": r[3], "pk": bool(int(r[4] or 0)), "default": r[5] or ""})
-    return out
+    return columns_of(rows(wh, engine, conn, database, schema, pdb), tables)
 
 
 def names(wh, engine: str, conn: str, database: str, schemas: list, pdb: str = "") -> dict:
