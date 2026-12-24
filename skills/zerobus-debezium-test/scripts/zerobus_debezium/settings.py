@@ -203,6 +203,13 @@ class Settings:
     # each round by land.gateway_keyed, as a Lakeflow Connect gateway's)
     synth_producer: str = "zerobus"
     synth_gateways: int = 1   # --synth-producer gateway: how many, source i on gateway (i - 1) % SYNTH_GATEWAYS
+    # --synth-producer zerobus: a table's round through this many producers (a key's events in one), each its own
+    # commits, partition number and completeness marks; the log read up to the smallest of their newest
+    # (lfc_change_source synth_source.Landing, CdcLog.producer). 1: one producer, as before
+    synth_producers: int = 1
+    # --synth-producers > 1: the last producer lands each round this many rounds after the others (0: balanced; more:
+    # skewed, a slow partition); silver is checked against the state every producer has landed (Landing.complete)
+    synth_lag_rounds: int = 0
     # --synth-producer gateway: how the gateways capture each table: cdc (every change), ct (change tracking: each
     # key's net change a read) or split (ct for the tables that don't grow, the dimensions; cdc for those that do,
     # the busy facts). A table without a primary key is cdc either way (change tracking needs one)
@@ -363,6 +370,11 @@ def check(s: Settings) -> str:
             s.synth_producer == "zerobus" and s.synth_gateways != 1):
         return ("SYNTH_PRODUCER: zerobus or gateway (with --synth, no LOG_PARTITION: the landed log is clustered by "
                 "destination); SYNTH_GATEWAYS: 1 to NSRC, with gateway")
+    if s.synth_producers < 1 or s.synth_lag_rounds < 0 or ((s.synth_producers > 1 or s.synth_lag_rounds) and (
+            not s.synth or s.synth_producer != "zerobus" or (s.synth_lag_rounds and s.synth_producers < 2)
+            or s.synth_lag_rounds >= s.synth_rounds)):
+        return ("SYNTH_PRODUCERS, SYNTH_LAG_ROUNDS: with --synth and --synth-producer zerobus; producers 1 or more, a "
+                "lag needs 2 producers or more and fewer rounds of lag than --synth-rounds")
     if s.synth_capture not in ("cdc", "ct", "split") or (s.synth_capture != "cdc" and s.synth_producer != "gateway"):
         return ("SYNTH_CAPTURE: cdc, ct or split; ct and split with --synth-producer gateway only (Debezium's SQL Server "
                 "connector reads CDC only)")

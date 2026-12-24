@@ -1593,7 +1593,8 @@ def sources(v: Vm, i: int) -> dict:
             precision={c: p for (tb, c), p in getattr(v, "precision", {}).get(i, {}).items() if tb == t["name"]},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=v.replay, before=v.s.before and not ins, binhex=v.s.engine == "mysql")
+            replays_ns=v.replay, before=v.s.before and not ins, binhex=v.s.engine == "mysql",
+            producer=log_producer(v))
     return out
 
 
@@ -1788,13 +1789,20 @@ def own_log(v: Vm, t: str) -> str:
     return fq
 
 
+def log_producer(v: Vm) -> str:
+    """The change log's producer column when several producers land a table's events (--synth-producers): the
+    watermark is the smallest of each one's newest (cdc_log.complete_sql); "" for one."""
+    return "partition" if v.s.synth and v.s.synth_producers > 1 else ""
+
+
 def uptos(v: Vm) -> dict:
     """{source: the round's position}: each source's newest event (Debezium sends each key's changes in order), or T
     before any; one statement for every source (the log grouped by its destination's prefix, <prefix>.<table>). With
     --dbz-shards a source has K producers, each its own order; a round runs silver only once every source's expected
     changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
     k = v.destp[v.dbs[0].i].count(".") + 1   # every source's prefix has as many parts
-    got = {r[0]: r[1] for r in v.q(complete_sql(v.log_table, v.seqx, f"substring_index(destination, '.', {k})"))
+    got = {r[0]: r[1] for r in v.q(complete_sql(v.log_table, v.seqx, f"substring_index(destination, '.', {k})",
+                                                log_producer(v)))
            } if v.dbs else {}
     return {db.i: Position(v.e.seq, str(got[v.destp[db.i]]) if got.get(v.destp[db.i]) is not None
                            else t_position(v, db.i)) for db in v.dbs}
@@ -3209,7 +3217,11 @@ class SynthSources:
 
     def digests(self, v: Vm, spec: dict, tables: list, checksum) -> dict:
         """The expected state after the last round written."""
-        return synth_source.digests(v, spec, tables, getattr(v, "synth_round", 0), checksum)
+        # the state every producer has landed (a slow one --synth-lag-rounds behind): what a reader up to the
+        # complete position holds
+        upto = synth_source.landing(v).complete(getattr(v, "synth_round", 0)) if not synth_source.gateway(v) else \
+            getattr(v, "synth_round", 0)
+        return synth_source.digests(v, spec, tables, upto, checksum)
 
     def later_rounds(self, v: Vm) -> list:
         """--synth-rounds: rounds 3.. as round 2."""

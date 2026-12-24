@@ -23,6 +23,7 @@ from lfc_change_source.synth_source import (
     AT_ONCE,
     SHAPE,
     GatewayStaging,
+    Landing,
     Master,
     SynthSource,
     ZerobusLog,
@@ -75,7 +76,12 @@ def captures(v, spec) -> dict:
 
 def producer(v):
     """What a round writes: the change log (ZerobusLog) or each gateway's change files (GatewayStaging)."""
-    return GatewayStaging(gateways(v), put=v.upload) if gateway(v) else ZerobusLog(v.log_table)
+    return GatewayStaging(gateways(v), put=v.upload) if gateway(v) else ZerobusLog(v.log_table, landing(v))
+
+
+def landing(v) -> Landing:
+    """--synth-producers, --synth-lag-rounds: how a round's events land (one producer by default)."""
+    return Landing(v.s.synth_producers, v.s.synth_lag_rounds)
 
 
 def setup(v) -> None:
@@ -171,7 +177,7 @@ def round_(v, n: int, part: str = "before") -> None:
             keys.setdefault(g, staging.keys(src, g))   # from the spec, once a run: no read of its schema files
             land.gateway(v.wh, root, v.log_table, g, keys=keys[g])
         v.gateway_keys = keys
-    have = src.so_far(n)
+    have = src.so_far(n, None if gateway(v) else landing(v))
     for i in range(1, v.s.nsrc + 1):
         v.write(f"m{n}{part}-{i}.json", json.dumps({"expect": have.get(i - 1, {}), "probe": "TRUE"}))
 

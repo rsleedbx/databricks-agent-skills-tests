@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from dataclasses import dataclass
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
@@ -130,11 +131,13 @@ class SynthSource:
             self.run(q)
         producer.write(self, n)
 
-    def so_far(self, n: int) -> dict:
-        """{source index: {table: {operation: events}}} of rounds 1 to n, a change-tracking table's as change tracking
-        reports them (synth_sql.net_sql: each key's net change a round)."""
+    def so_far(self, n: int, landing: Landing | None = None) -> dict:
+        """{source index: {table: {operation: events}}} of rounds 1 to n (landing: those landed once round n is
+        written, Landing.landed_sql), a change-tracking table's as change tracking reports them (synth_sql.net_sql:
+        each key's net change a round)."""
         ct = [t for t in self.spec.tables if self.spec.capture.get(t) == synth_sql.CT]
-        q = f"SELECT src, tbl, operation, count(*) FROM {self.events} WHERE round <= {n}"
+        where = landing.landed_sql(n) if landing else f"e.round <= {n}"
+        q = f"SELECT src, tbl, operation, count(*) FROM {self.events} e WHERE {where}"
         if ct:
             q += (f" AND tbl NOT IN ({', '.join(synth_sql._lit(t) for t in ct)}) GROUP BY 1, 2, 3 UNION ALL "
                   f"SELECT src, tbl, operation, count(*) FROM ({synth_sql.net_sql(self.events, ct, upto=n)}) ")
@@ -153,16 +156,68 @@ class SynthSource:
         return {(r[0], r[1]): (int(r[2]), int(r[3] or 0)) for r in self.rows(q)}
 
 
-class ZerobusLog:
-    """A producer of synthetic sources that writes the change log directly, as Debezium's Zerobus sink does."""
+@dataclass(frozen=True)
+class Landing:
+    """How a round's events land in the change log: through `producers` producers (a key's events in one: synth_sql.
+    producer_sql), each its own commits and its partition number, the last of them `lag_rounds` rounds behind the
+    others (0: balanced, every producer lands a round as it's written; more: skewed, a slow partition, task or node).
+    With producers > 1 each producer lands a completeness mark per table after its batch (synth_sql.mark_sql)."""
+    producers: int = 1
+    lag_rounds: int = 0
 
-    def __init__(self, log: str):
-        self.log = log
+    def __post_init__(self):
+        if self.producers < 1 or self.lag_rounds < 0 or (self.lag_rounds and self.producers < 2):
+            raise ValueError("Landing: producers >= 1, lag_rounds >= 0, a lag needs 2 producers or more")
+
+    def batches(self, n: int) -> list:
+        """[(round, producer)] that land when round n is written (producer None: one producer, no partition)."""
+        if self.producers == 1:
+            return [(n, None)]
+        slow = self.producers - 1
+        return [(n - self.lag_rounds if p == slow else n, p) for p in range(self.producers)
+                if (n - self.lag_rounds if p == slow else n) >= 1]
+
+    def marks(self, n: int) -> list:
+        """[(round, producer)] of the completeness marks written with round n: each producer's at the last round it
+        has landed, round 0 (just after the snapshot's position) for one that hasn't landed any yet, so a producer
+        that hasn't sent anything still holds the complete position back (as a real one marks where it starts)."""
+        if self.producers == 1:
+            return []
+        slow = self.producers - 1
+        return [(max(n - self.lag_rounds, 0) if p == slow else n, p) for p in range(self.producers)]
+
+    def landed_sql(self, n: int, alias: str = "e") -> str:
+        """The events landed once round n is written, as a predicate on the events table."""
+        if self.producers == 1 or not self.lag_rounds:
+            return f"{alias}.round <= {n}"
+        slow = f"{synth_sql.producer_sql(alias, self.producers)} = {self.producers - 1}"
+        return f"({alias}.round <= {n - self.lag_rounds} OR ({alias}.round <= {n} AND NOT {slow}))"
+
+    def complete(self, n: int) -> int:
+        """The round a reader up to the complete position (the smallest of each producer's newest) has every event
+        of, once round n is written: the state to check silver against."""
+        return n - self.lag_rounds if self.producers > 1 else n
+
+
+@dataclass(frozen=True)
+class ZerobusLog:
+    """A producer of synthetic sources that writes the change log directly, as Debezium's Zerobus sink does; landing:
+    through how many producers, and how far behind the slow one is (Landing)."""
+    log: str
+    landing: Landing = Landing()
 
     def write(self, src: SynthSource, n: int) -> None:
-        """Round n's events into the change log: a statement a table, every source in it, AT_ONCE at once."""
+        """What lands when round n is written: a statement a table and producer batch (every source in it), then each
+        producer's marks, AT_ONCE at once."""
+        L = self.landing
+        jobs = [synth_sql.log_sql(src.spec, t, src.events, r, self.log, L.producers, p)
+                for r, p in L.batches(n) for t in src.spec.tables]
         with ThreadPoolExecutor(AT_ONCE) as pool:
-            list(pool.map(lambda t: src.run(synth_sql.log_sql(src.spec, t, src.events, n, self.log)), src.spec.tables))
+            list(pool.map(src.run, jobs))
+        if L.producers > 1:
+            marks = [synth_sql.mark_sql(src.spec, t, r, self.log, p) for r, p in L.marks(n) for t in src.spec.tables]
+            with ThreadPoolExecutor(AT_ONCE) as pool:
+                list(pool.map(src.run, marks))
 
 
 class GatewayStaging:
