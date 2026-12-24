@@ -60,7 +60,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   in position units>)` (a number kind). Each 1:1 MERGE round reads the lookback again and applies only each key's
   newest change, kept in `<table>__seen` (keys changed within the lookback; older entries dropped each round), so an
   older event, one after a delete too, is never applied, and a newer one landing below the position is. Not covered:
-  history, shared groups, `only_changed`'s skip (a late event waits for the table's next change). Local Spark with
+  history and shared groups. A late table is never skipped as quiet (`only_changed`): its events can land below its position. Local Spark with
   Delta: `tests/test_late.py`.
 - A newer snapshot of a table (a gateway tags each snapshot's rows) replaces the older one: views and builds read
   only the newest snapshot and the changes after it, a MERGE table whose snapshot is newer than the one it was built

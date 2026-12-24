@@ -153,6 +153,10 @@ class Late(unittest.TestCase):
         self.run_all(silver.late_merge_sql(src, target, Position("lsn", "30"), Position("lsn", "40"), T))
         self.assertEqual(self.rows(target), {1: "c", 3: "z", 4: "a", 5: "a", 6: "s"})   # as if built with late
 
+    def test_a_late_table_is_never_quiet(self):   # quiet would move its position past an event landing below it
+        self.assertIsNone(silver._read_from([source()], Position("lsn", "30"), Position("lsn", "40")))
+        self.assertIsNotNone(silver._read_from([source(0)], Position("lsn", "30"), Position("lsn", "40")))
+
     def test_late_refused_where_it_can_t_count_back(self):
         with self.assertRaises(ValueError):
             CdcLog("d", "l", "t", "d.public.t", ["id"], {"id": "INT"}, seq="gateway_cursor", late=10)

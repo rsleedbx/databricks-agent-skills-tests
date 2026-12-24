@@ -671,7 +671,8 @@ def changed(session, tables: dict, schema: str, to, kept: dict | None = None) ->
 def _read_from(srcs: list, after, to) -> list | None:
     """idle()'s reads for one target: [(log, destination, member, position)], or None when it can't be idle (no kept
     position, a member without one, a moved table kept at or before its cut: its old log isn't read; a table with
-    foreign key actions: its parents' deletes change it too). A moved table or its actions are found through a
+    foreign key actions: its parents' deletes change it too; a late source: its events can land below the position).
+    A moved table or its actions are found through a
     wrapper (by_row, fk), which passes their attributes on."""
     from lfc_change_source.group_log import member_at
     from lfc_change_source.moved import _le
@@ -680,6 +681,8 @@ def _read_from(srcs: list, after, to) -> list | None:
     out = []
     for s in srcs:
         if getattr(s, "edges", None):
+            return None
+        if late_of(s):   # its events can land below its position: never quiet, so never moved past one (CdcLog.late)
             return None
         cut = getattr(s, "cut", None)
         if cut is not None and (isinstance(after, dict) or _le(after, cut)):
