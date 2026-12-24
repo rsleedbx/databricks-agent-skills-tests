@@ -527,11 +527,21 @@ def late_build_sql(t: Table, target: str, to=None) -> list:
             f"({last_change_sql(src.changes_sql(lo, to), src.keys)})"]
 
 
+class Steps(list):
+    """A table's statements run in order whose affected rows are statement `counted`'s (default: the last one)."""
+
+    def __init__(self, steps, counted: int = -1):
+        super().__init__(steps)
+        self.counted = counted
+
+
 def late_merge_sql(src, target: str, after, to, floor=None) -> list:
-    """A late table's round: its side table made if missing (a table built before late was set), then kept to each key's newest _seq of the events after the
-    lookback below `after` up to `to` (an entry at or below the next round's lookback dropped: no event that old is
-    read again), then merge_sql's MERGE of only the events that are their key's newest, so an older event landing
-    late, after a delete too, is never applied and a later one landing below `after` is."""
+    """A late table's round, the events after the lookback below `after` up to `to`: its side table made if missing
+    (a table built before late was set: empty, so its first late round applies the lookback's newest once), then merge_sql's MERGE of each key's
+    last change only when it is newer than the key's seen one (or the key has none: its applied change is below the
+    lookback), so an older event landing late, after a delete too, is never applied, a later one landing below
+    `after` is, and one applied already isn't applied again; then the side table kept to each key's newest (an entry
+    at or below the next round's lookback dropped: no event that old is read again). Its rows: the MERGE's."""
     from lfc_change_source.contract import SEQ, last_change_sql
     src = keyed(src)
     keys, cols = _seen_cols(src)
@@ -540,25 +550,25 @@ def late_merge_sql(src, target: str, after, to, floor=None) -> list:
     c = last_change_sql(src.changes_sql(lo, to), src.keys)
     gone = lookback(src, to, floor)
     drop = (f" WHEN NOT MATCHED BY SOURCE AND s.{SEQ}.v <= {int(gone.value)} THEN DELETE" if gone is not None else "")
+    # empty, not seeded from the log as it is now: an event landed late since would count as applied and never be.
+    # Empty, the round applies each key's newest in the lookback once, right whatever was applied before
+    made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
+            f"({last_change_sql(src.changes_sql(lo, after), src.keys)}) WHERE false")
+    new = (f"SELECT c.* FROM ({c}) c LEFT JOIN {seen_target(target)} s ON {on} "   # a seen _seq is never NULL
+           f"WHERE s.{SEQ} IS NULL OR c.{SEQ} > s.{SEQ}")
     seen = (f"MERGE INTO {seen_target(target)} s USING ({c}) c ON {on} WHEN MATCHED AND c.{SEQ} > s.{SEQ} THEN UPDATE "
             f"SET s.{SEQ} = c.{SEQ} WHEN NOT MATCHED THEN INSERT ({cols}) VALUES "
             f"({', '.join('c.' + x for x in cols.split(', '))}){drop}")
-    newest = f"SELECT c.* FROM ({c}) c JOIN {seen_target(target)} s ON {on} WHERE c.{SEQ} >= s.{SEQ}"
-    # a table built before late was set has no side table: made here as a build at `after` makes it (its lookback's)
-    made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
-            f"({last_change_sql(src.changes_sql(lo, after), src.keys)})")
-    return [made, seen, merge_sql(src, target, lo, to, changes=newest)]
+    return Steps([made, merge_sql(src, target, lo, to, changes=new), seen], counted=1)
 
 
 def _each(session, statements: dict, threads: int, failed: list | None = None) -> dict:
     """{name: statement} run `threads` at once: {name: (affected rows or None, seconds)}; a statement may be a list,
-    run in order (its last one's rows). failed: a statement that raises is left out and its (name, error) added there,
+    run in order (its last one's rows, or a Steps' counted one's). failed: a statement that raises is left out and its (name, error) added there,
     the others still run; else the first error raises."""
     def run(sql):
-        r = None
-        for q in [sql] if isinstance(sql, str) else sql:
-            r = session.sql(q).collect()
-        return r
+        out = [session.sql(q).collect() for q in ([sql] if isinstance(sql, str) else sql)]
+        return out[getattr(sql, "counted", -1)] if out else None
 
     def one(item):
         name, sql = item
