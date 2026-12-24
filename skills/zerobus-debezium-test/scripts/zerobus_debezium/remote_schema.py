@@ -16,8 +16,8 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
                       "'timestamp without time zone' WHEN 'datetime' THEN 'timestamp without time zone' WHEN "
                       "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
                       "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
-# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale); anything else STRING), as the
-# schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
+# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale), STRING when unconstrained;
+# anything else STRING), as the schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
 PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boolean": "BOOLEAN", "double precision": "DOUBLE",
             "real": "FLOAT", "date": "DATE", "timestamp without time zone": "TIMESTAMP_NTZ",
             "timestamp with time zone": "TIMESTAMP", "time without time zone": "TIME", "time with time zone": "TIMETZ",
@@ -38,7 +38,8 @@ FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype}
 # a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
 # FETCH's Databricks type of a PostgreSQL-dialect data_type, and its literal default (FETCH_CATALOG's too)
 TYPE_CASE = ("CASE data_type " + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
-             + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END")
+             + " WHEN 'numeric' THEN COALESCE(CONCAT('DECIMAL(', numeric_precision, ',', COALESCE(numeric_scale, 0), ')'),"
+             " 'STRING') ELSE 'STRING' END")
 DEFAULT_LITERAL = (f"COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
                    f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')")
 FETCH = ("SELECT table_name, ordinal_position, column_name,\n       " + TYPE_CASE + ", in_pk,\n       " + DEFAULT_LITERAL
@@ -295,8 +296,8 @@ def column_kinds(cols: list) -> dict:
 
 def pg_type(data_type: str, precision, scale) -> str:
     """A PostgreSQL-dialect data_type's Databricks type, as FETCH's CASE gives it (TYPE_CASE)."""
-    if data_type == "numeric":
-        return f"DECIMAL({precision},{scale})"
+    if data_type == "numeric":   # unconstrained (no precision): STRING, as no DECIMAL holds every value
+        return f"DECIMAL({precision},{scale or 0})" if precision is not None else "STRING"
     return PG_TYPES.get(data_type, "STRING")
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 
 NULL = "NULL"   # a client printing NULL as text: None, as a connection gives it (a default written NULL is none too)
+KEEP = 200_000_000   # characters of a query's output kept (Shell.run keeps the last keep; its default cuts a catalog)
 
 
 def rows(out: str) -> list[dict]:
@@ -29,9 +30,11 @@ def runner(sh, engine, database: str):
     """run(text) -> rows for source_file.read: each query through the engine's client on the driver, in database; a
     refusal raised with the client's words (catalog.sizes falls back on a refused size view)."""
     def run(text: str) -> list[dict]:
-        rc, out, err = sh.run(engine.sql(text, fmt="json", database=database))
+        rc, out, err = sh.run(engine.sql(text, fmt="json", database=database), keep=KEEP)
         if rc:
             raise RuntimeError((err.strip() or out.strip())[-400:] or f"exit {rc}")
+        if len(out) >= KEEP:
+            raise RuntimeError(f"a catalog query's output reached {KEEP} characters and was cut: read fewer tables")
         return rows(out)
     return run
 

@@ -48,6 +48,14 @@ class FileRows(unittest.TestCase):
         cols = remote_schema.columns_of(got, {"orders"})
         self.assertEqual(remote_schema.keys(cols), {"orders": ["o_id", "o_d_id"]})
 
+    def test_unconstrained_numeric_is_string_in_both_paths(self):
+        from zerobus_debezium import remote_schema
+        self.assertEqual(remote_schema.pg_type("numeric", None, None), "STRING")
+        self.assertEqual(remote_schema.pg_type("numeric", 10, None), "DECIMAL(10,0)")
+        self.assertEqual(remote_schema.pg_type("numeric", 12, 2), "DECIMAL(12,2)")
+        self.assertIn("COALESCE(CONCAT('DECIMAL(', numeric_precision, ',', COALESCE(numeric_scale, 0), ')'),"
+                      " 'STRING')", remote_schema.TYPE_CASE)
+
     def test_another_schema_or_dialect_refused(self):
         with self.assertRaises(ValueError):
             remote_schema.file_rows(DOC, "tpcc")

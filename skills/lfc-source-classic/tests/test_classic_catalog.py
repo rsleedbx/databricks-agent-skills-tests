@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SK = os.path.join(HERE, "..", "..")
@@ -31,8 +32,9 @@ class Sh:
     def __init__(self, refuse=""):
         self.cmds, self.refuse = [], refuse
 
-    def run(self, cmd, timeout_s=None):
+    def run(self, cmd, timeout_s=None, keep=20000):
         self.cmds.append(cmd)
+        self.keep = keep
         if self.refuse and self.refuse in cmd:
             return 1, "", "ERROR: user root does not have VIEWACTIVITY privilege\n"
         rows = COLS if "information_schema.columns" in cmd else KEYS if "pg_constraint" in cmd else SIZES
@@ -61,6 +63,14 @@ class ClassicCatalog(unittest.TestCase):
         self.assertEqual(doc["columns"], [["orders", "1", "o_id", "bigint", None, "64", "0", None, "NO", None]])
         schema, _ = source_file.documents(doc)
         self.assertEqual([c["name"] for c in schema["tables"][0]["columns"] if c.get("primary_key")], ["o_id"])
+
+    def test_the_whole_output_kept_and_a_cut_one_refused(self):
+        sh = Sh()
+        catalog.read(sh, engines.get("cockroachdb"), "tpcc", "public")
+        self.assertEqual(sh.keep, catalog.KEEP)
+        long = mock.Mock(run=lambda cmd, keep: (0, "x" * keep, ""))
+        with self.assertRaisesRegex(RuntimeError, "was cut"):
+            catalog.runner(long, engines.get("cockroachdb"), "tpcc")("SELECT 1")
 
     def test_a_refused_size_view_falls_back(self):
         sizes_chain._REFUSED_SIZE.discard(("", "cockroachdb"))
