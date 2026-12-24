@@ -250,9 +250,17 @@ def _encoded(c: dict, v: str) -> str:
     return v
 
 
-def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str) -> str:
+def producer_sql(alias: str, producers: int) -> str:
+    """The producer an event goes through (0..producers-1): by its source, table and key, so a key's events stay in one
+    producer's order (as a partition, a task or a node keeps them)."""
+    return f"pmod(xxhash64({alias}.src, {alias}.tbl, {alias}.k), {int(producers)})"
+
+
+def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str, producers: int = 1,
+            producer: int | None = None) -> str:
     """Round rnd's events of a table, every source, into the change log as Debezium's Zerobus sink writes them:
-    destination <prefix>.<table>, key, value {after, op, source {change_lsn, commit_lsn, ...}, ts_ns}."""
+    destination <prefix>.<table>, key, value {after, op, source {change_lsn, commit_lsn, ...}, ts_ns}; with producers
+    > 1, only producer's events (producer_sql), its number in the log's partition column."""
     cols = spec.tables[table]
     srcs = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({srcs}), e.src + 1)"
@@ -266,10 +274,25 @@ def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str) -> str:
     value = (f"named_struct('after', CASE WHEN e.operation = 'delete' THEN NULL ELSE named_struct({after}) END, "
              f"'op', {op}, 'source', {src}, 'ts_ns', e.n)")
     opts = "map('ignoreNullFields', 'false')"
-    return (f"INSERT INTO {log} (target_table, destination, operation, key, value) "
-            f"SELECT {_lit(log)}, concat({pre}, '.', {_lit(table)}), e.operation, "
+    by = f" AND {producer_sql('e', producers)} = {int(producer)}" if producers > 1 else ""
+    part = int(producer) if producers > 1 else "NULL"
+    return (f"INSERT INTO {log} (target_table, destination, partition, operation, key, value) "
+            f"SELECT {_lit(log)}, concat({pre}, '.', {_lit(table)}), {part}, e.operation, "
             f"parse_json(to_json(named_struct({key}), {opts})), parse_json(to_json({value}, {opts})) "
-            f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} ORDER BY e.n")
+            f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd}{by} ORDER BY e.n")
+
+
+def mark_sql(spec: Spec, table: str, rnd: int, log: str, producer: int) -> str:
+    """A producer's completeness mark for a table, every source: a 'resolved' row (not a change event) at round rnd's
+    last position, so the producer counts as landed up to there even with no event of its own (cdc_log.complete_sql;
+    an idle partition's heartbeat)."""
+    srcs = ", ".join(f"({_lit(p)})" for p in spec.sources)
+    at = T0 + rnd * ROUND_SPAN + (ROUND_SPAN - 1)
+    src = (f"named_struct('connector', 'sqlserver', 'table', {_lit(table)}, 'change_lsn', {_lsn(str(at))}, "
+           f"'commit_lsn', {_lsn(str(at))})")
+    return (f"INSERT INTO {log} (target_table, destination, partition, operation, key, value) "
+            f"SELECT {_lit(log)}, concat(p, '.', {_lit(table)}), {int(producer)}, 'resolved', NULL, "
+            f"parse_json(to_json(named_struct('source', {src}, 'ts_ns', {at}))) FROM VALUES {srcs} AS s(p)")
 
 
 # a gateway's ids (its schema files name each table and column by one): a table's per source, a column's shared by

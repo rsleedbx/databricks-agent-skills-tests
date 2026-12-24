@@ -198,3 +198,5 @@ zerobus_debezium.synth_source.gateways: each synthetic gateway's staging, its ow
 zerobus_debezium.synth_source.producer: what a synthetic run's round writes: the change log, or each gateway's change files | run -> producer
 zerobus_debezium.synth_source.gateway_entry: a synthetic source's table as its gateway's schema file gives it, or none without gateways | run, source, table -> schema entry
 zerobus_debezium.synth_source.captures: the tables a synthetic run's gateways read by change tracking: every keyed table, or (split) the keyed tables that don't grow | run, spec -> {table: ct}
+zerobus_debezium.synth_source.landing: how a run's synthetic rounds land in the change log, from its settings | run settings -> landing
+zerobus_debezium.vm.log_producer: the change log's producer column when several producers land a table's events | run settings -> sql text
