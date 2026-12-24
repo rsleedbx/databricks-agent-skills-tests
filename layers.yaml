@@ -52,6 +52,7 @@ layers:
     skills:
       - lfc-source-podman
       - lfc-source-cloud-vm
+      - lfc-source-classic
       - lfc-source-azure-sql
       - lfc-source-azure-flexserver
       - lfc-source-gcp-cloudsql
@@ -153,6 +154,14 @@ owners:
     match: /api/2\.1/unity-catalog
     owners: [lfc_rest.uc]
     why: Unity Catalog's metastore, catalogs, schemas, tables, connections, permissions and tags through lfc_rest
+  clusters-api:
+    match: /api/2\.[01]/clusters/(create|get|list|start|delete|permanent-delete)(?![\w-])
+    owners: [lfc_classic.cluster]
+
+  commands-api:
+    match: /api/1\.2/(contexts|commands)
+    owners: [lfc_classic.cluster]
+
   egress-ips:
     match: networking/v1/ip-ranges
     owners: [lfc_source_firewall.egress]

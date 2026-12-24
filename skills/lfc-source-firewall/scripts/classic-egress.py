@@ -37,6 +37,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"
 from lfc_change_source import jobs
 from lfc_change_source.engine import Warehouse
 
+sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-classic", "scripts"))
+from lfc_classic.cluster import node_type  # noqa: E402
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-azure-sql", "scripts"))
 from script_common import Fail
 
@@ -80,14 +82,6 @@ def from_audit(api: Rest, warehouse: str, days: int) -> int:
         print(str(e), file=sys.stderr)
         return 1
     return finish([row[0] for row in rows if row])
-
-
-def node_type(host: str) -> str:
-    if "azuredatabricks.net" in host:
-        return os.environ.get("NODE_TYPE") or "Standard_D4ds_v5"
-    if "gcp.databricks.com" in host:
-        return os.environ.get("NODE_TYPE") or "n2-standard-4"
-    return os.environ.get("NODE_TYPE") or "m5d.large"
 
 
 def from_job(api: Rest, runs: int) -> int:

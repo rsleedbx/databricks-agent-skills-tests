@@ -582,6 +582,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_check.py"])
     s.check("ready.py: saved profile and catalog; previews turned on only as admin (fake REST)",
             ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_ready.py"])
+    s.check("lfc_classic: a classic cluster found, made or started; bash and spawn through a context; refused engines (fake REST)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-source-classic/tests/test_classic.py"])
     s.check("check_defaults.py: the stated defaults (defaults.yaml) still match the code",
             ["python3", R / "bin/check_defaults.py"])
     s.check("check_defaults.py: a drifted phrase fails", s.sh(

@@ -45,6 +45,7 @@ change events: a change source's rows in its change log: inserts, updates and de
 position: a place in a change log's order: its kind (lsn, binlog, scn, change_lsn, hlc, ts_ns, gateway_cursor, ...) and its value
 complete position: a position every event of a table has landed up to: its newest event's with one producer, the smallest of each producer's newest with several, or a changefeed's newest resolved mark (lfc_change_source.cdc_log.complete_sql)
 lookback: how far below a round's position a change source's events can still land (CdcLog.late); a late table's round reads that far back again and applies only each key's newest change, kept in <table>__seen
+classic cluster: an all-purpose cluster in the workspace on classic compute; here a single-node one whose driver runs a source database (lfc_classic), its files folder a UC Volume
 member positions: a position for each member of a table group ({_source: position}), each member read from its own; kept in _log_silver.position as one JSON object (not: group position)
 table group: one source table across every source of a run that has it (the routing plan's group, classify_many): one silver table and one history, keyed by _source and the table's key (not: shared group)
 member: one source's copy of a table in a table group: its destination and its _source (the destination's prefix)
