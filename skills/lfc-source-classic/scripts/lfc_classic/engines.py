@@ -90,6 +90,14 @@ class Cockroach:
         db = f" --database={shlex.quote(database)}" if database else ""
         return f"{self._bin()} sql --insecure --host=localhost:{self.port}{db} --format={fmt} -e {shlex.quote(q)}"
 
+    def slot_record(self, files: str) -> dict:
+        """The database's slot record (lfc_source_contract.driver_slot): its client as the VM's lfc-slot runs it (tsv),
+        its database flag, its ready check, its files folder (a Volume's) and its login on the driver."""
+        return {"engine": self.name, "sql": [self._bin(), "sql", "--insecure", f"--host=localhost:{self.port}",
+                                             "--format=tsv"],
+                "database": "--database={}", "ready": self.ready(), "files": files,
+                "login": {"host": "localhost", "port": self.port, "user": "root"}}
+
     def workload(self, kind: str, init: bool, args: str = "", log: str = "") -> str:
         """cockroach workload init|run <kind> (tpcc, kv, bank, ...) against this node; run with log: detached, its
         output there (a run longer than a command's timeout)."""

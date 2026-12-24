@@ -11,6 +11,7 @@ sqlserver = ["mssql-python"]
 oracle = ["oracledb"]
 db2 = ["ibm-db"]
 informix = ["informix-driver"]
+classic = ["lfc-rest>=0.3.0"]   # classic_slot.ClassicSlot: a slot database on a classic cluster's driver
 
 [project.scripts]
 lfc-lakebase-source = "lfc_source_contract.lakebase:main"

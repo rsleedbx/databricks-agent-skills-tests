@@ -31,6 +31,7 @@ from lfc_log_silver import combine, dashboard  # noqa: E402
 from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_routing import rounds, routing  # noqa: E402
 from lfc_source_contract import federation  # noqa: E402
+from lfc_source_contract.classic_slot import ClassicSlot  # noqa: E402
 from lfc_source_contract.slot import Slot  # noqa: E402
 
 from zerobus_debezium import control, destination, engines, remote_schema, settings, workspace  # noqa: E402
@@ -49,6 +50,10 @@ def add_args(ap) -> None:
     ap.add_argument("--cleanup", action="store_true", help="remove what this producer made, and stop")
     ap.add_argument("--with-schema", action="store_true", help="with --cleanup: the route's schema too (its change "
                                                                 "log, Volume and control tables): a schema of the run's own")
+    ap.add_argument("--classic-cluster", default="", help="the source on this classic cluster's driver (a name or id: "
+                    "lfc-source-classic), not on --slot-host; its slot record is the engine's (--classic-slot)")
+    ap.add_argument("--classic-slot", default="", help="with --classic-cluster: the slot record's name (default: the "
+                                                        "engine)")
     ap.add_argument("--source-catalog", default="", help="a source catalog file (lfc_source_catalog.source_file, "
                     "a /Volumes/... path or a local one): the columns, keys and introspection read from it, not "
                     "through --connection (a source no UC connection reaches: one on a classic cluster; PostgreSQL's "
@@ -217,7 +222,8 @@ class Route:
 
     def __init__(self, a, kind: str, entry: str):
         missing = [f"--{k}" for k in RUN_ONLY if not a.cleanup and getattr(a, k.replace("-", "_")) is None
-                   and not (k == "connection" and getattr(a, "source_catalog", ""))]   # a catalog file: no connection
+                   and not (k == "connection" and getattr(a, "source_catalog", ""))   # a catalog file: no connection
+                   and not (k == "slot-host" and getattr(a, "classic_cluster", ""))]   # a classic cluster: no VM
         if missing:
             raise SystemExit(f"{entry}: {' '.join(missing)} (or --cleanup)")
         if snap_rules.observe_refused(a.observe, a.rounds):
@@ -249,6 +255,31 @@ class Route:
         self.results.append({"claim": cid, "ok": bool(ok), "detail": detail})
         print(f"{'PASS' if ok else 'FAIL'} {self.a.engine} {cid}: {detail}", flush=True)
 
+    def slot(self):
+        """The source's slot database: on --classic-cluster's driver (ClassicSlot, its files in a Volume), else on
+        --slot-host (Slot, over ssh). One a run: close_slot() closes a classic one's context."""
+        if getattr(self, "_slot", None) is None:
+            a = self.a
+            if getattr(a, "classic_cluster", ""):
+                from lfc_rest import compute
+                c = compute.find(self.api, a.classic_cluster) or {"cluster_id": a.classic_cluster}
+                self._slot = ClassicSlot(self.api, c["cluster_id"], a.classic_slot or a.engine)
+            else:
+                self._slot = Slot(a.slot_host or "", a.slot_name, key=a.slot_key, owner=a.owner,
+                                  admin_user=a.admin_user)
+        return self._slot
+
+    def close_slot(self) -> None:
+        s = getattr(self, "_slot", None)
+        if s is not None and hasattr(s, "close"):
+            s.close()
+
+    @property
+    def source_host(self) -> str:
+        """Where the source runs, as a claim says it."""
+        a = self.a
+        return f"classic cluster {a.classic_cluster}" if getattr(a, "classic_cluster", "") else (a.slot_host or "")
+
     def prepare(self) -> tuple[dict, dict]:
         """The connection checked, the warehouse, each table's key, the source's login (capture set up with
         --capture), and the change log with its grants: (conn, login), Debezium's login (Oracle: LogMiner's user)."""
@@ -278,7 +309,7 @@ class Route:
             for (t, c), p in got.items():
                 if t in self.tables:
                     self.table_precision.setdefault(t, {})[c.lower()] = p
-        slot = Slot(a.slot_host, a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)
+        slot = self.slot()
         if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
             if a.password_file:
                 with open(os.path.expanduser(a.password_file)) as f:

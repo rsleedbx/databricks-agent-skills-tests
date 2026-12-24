@@ -10,6 +10,10 @@ log read as a changefeed's (positions the HLC; caught up and each round's positi
     python -m zerobus_debezium.run_cdf --profile <p> [--catalog <c>] --schema <s> --engine cockroachdb \\
         --slot-host <vm> --slot-name rt-crdb --database lfc --source-schema tpcc --tables warehouse,district,history \\
         --connection <uc connection> [--capture] [--verify] [--dashboard]
+    python -m zerobus_debezium.run_cdf --profile <p> --schema <s> --engine cockroachdb --slot-name rt-crdb \\
+        --classic-cluster <name> --database tpcc --source-schema public --tables warehouse,district \\
+        --source-catalog /Volumes/<c>/<s>/io/cockroachdb/catalog/tpcc.public.json   # on a classic cluster's driver:
+        # lfc-source-classic; the changefeeds write into its Volume, read there (no relay)
     python -m zerobus_debezium.run_cdf --cleanup --profile <p> [--catalog <c>] --schema <s> --engine cockroachdb \\
         --slot-host <vm> --slot-name rt-crdb [--snap <method>]   # remove what that producer made
 
@@ -133,18 +137,23 @@ def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, 
         for t in dests:
             target = destination.q(r.catalog, r.names["snap"], t)
             typed = remote_schema.stored(cols[t])
-            got = intake.files(r.wh, f"{r.names['folder']}/{SNAP}/{t}", "parquet", target, typed)
+            got = intake.files(r.wh, f"{r.files_root}/{SNAP}/{t}", "parquet", target, typed)
             tables[t], rows[t] = target, got["rows"]
-        took = {"files": f"{len(tables)} table(s): the export as of {cursor} ({len(want)} file(s) copied in "
+        seen = "listed in the Volume after" if getattr(slot, "in_volume", False) else "copied in"
+        took = {"files": f"{len(tables)} table(s): the export as of {cursor} ({len(want)} file(s) {seen} "
                          f"{copied:.0f} s), read in {time.time() - t0 - copied:.0f} s"}
         return {"tables": tables, "rows": rows, "took": took, "seconds": round(time.time() - t0, 1),
                 "at": {t: Position("hlc", cursor) for t in dests}}
     return take
 
 
-def copy_text(st: dict) -> str:
-    """A lane group's copy (relay.stats) as text: files, MB, and the seconds and MB/s off the host and into the Volume."""
-    return (f"{st['files']} file(s), {st['bytes'] / 1e6:.1f} MB: off the VM {st['get_s']} s ({st['get_mb_s']} MB/s), "
+def copy_text(st: dict, in_place: bool = False) -> str:
+    """A lane group's copy (relay.stats) as text: files, MB, and the seconds and MB/s off the host and into the Volume
+    (in place: files and MB only, nothing copied)."""
+    head = f"{st['files']} file(s), {st['bytes'] / 1e6:.1f} MB"
+    if in_place:
+        return head
+    return (f"{head}: off the VM {st['get_s']} s ({st['get_mb_s']} MB/s), "
             f"into the Volume {st['put_s']} s ({st['put_mb_s']} MB/s)")
 
 
@@ -183,14 +192,16 @@ def main(argv=None) -> int:
     n = r.names
     box = f"{n['name']}-{a.schema.replace('_', '-')}"   # the VM folder: this producer's, in this schema
     uri = f"nodelocal://self/{box}"
-    slot = Slot(a.slot_host or "", a.slot_name, key=a.slot_key, owner=a.owner, admin_user=a.admin_user)
+    slot = r.slot()   # on --slot-host (ssh), or --classic-cluster's driver (its files in a Volume: no relay)
     if a.cleanup:
-        if a.slot_host:
+        if a.slot_host or a.classic_cluster:
             try:
-                print(f"cleanup: {cancel(slot, uri)} changefeed(s) canceled; {slot.files_rm(box)} on the VM",
-                      file=sys.stderr)
+                print(f"cleanup: {cancel(slot, uri)} changefeed(s) canceled; {slot.files_rm(box)} on "
+                      f"{r.source_host}", file=sys.stderr)
             except (RuntimeError, OSError) as x:
-                print(f"cleanup: VM: {x}", file=sys.stderr)
+                print(f"cleanup: {r.source_host}: {x}", file=sys.stderr)
+            finally:
+                r.close_slot()
         return r.cleanup(folders=[n["folder"]])
     r.prepare()
     wh = r.wh
@@ -204,14 +215,16 @@ def main(argv=None) -> int:
     stop, ids, loop = threading.Event(), [], None
     try:
         cancel(slot, uri)   # a rerun's: one changefeed a table
-        print(f"{slot.files_rm(box)}; changefeed folder {slot.files_path(box)} on the VM", file=sys.stderr)
+        print(f"{slot.files_rm(box)}; changefeed folder {slot.files_path(box)} on {r.source_host}", file=sys.stderr)
+        # where the files are read: the Volume folder the database writes into (classic), else the relay's copy
+        r.files_root = slot.files_path(box) if getattr(slot, "in_volume", False) else n["folder"]
         cursor = slot.sql("SELECT cluster_logical_timestamp();\n").splitlines()[-1].strip()
         t0 = time.time()
         for t in r.tables:
             out = slot.sql(changefeed_sql(a.database, a.source_schema, t, f"{uri}/{t}", cursor, a.resolved_s))
             ids.append(next(x.strip() for x in out.splitlines()[1:] if x.strip().isdigit()))
         r.started("start", True)
-        r.claim("streaming", True, f"{len(ids)} changefeed(s) from {cursor} into {uri} on {a.slot_host} "
+        r.claim("streaming", True, f"{len(ids)} changefeed(s) from {cursor} into {uri} on {r.source_host} "
                                    f"({int(time.time() - t0)} s)")
         if r.how == "files":
             t0 = time.time()
@@ -220,19 +233,23 @@ def main(argv=None) -> int:
         # a lane a table's changefeed (its order kept: RESOLVED after its files) and a lane a table's export (no order)
         cp = relay.from_slot(slot, box, lambda p, data: r.api.upload(f"{n['folder']}/{p}", data),
                              lane=lambda p: "/".join(p.split("/", 2)[:2]) if p.startswith(SNAP + "/") else p.split("/", 1)[0])
-        lander = Lander(wh, n["folder"], r.log, dests, keys, n["prefix"])
+        lander = Lander(wh, r.files_root, r.log, dests, keys, n["prefix"])
         loop = threading.Thread(target=cp.follow, args=(stop, a.copy_every_s), kwargs={"then": lander}, daemon=True)
         cp.started = time.time()
         loop.start()
         r.rounds(None, alive=lambda: running(slot, ids) and loop.is_alive(),
                  snapshot=file_snapshot(r, cp, slot, box, cursor) if r.how == "files" else None)
         exp, chg = (relay.stats(cp.lanes, lambda k: k.startswith(SNAP)), relay.stats(cp.lanes, lambda k: not k.startswith(SNAP)))
-        r.claim("copied", not cp.last_error, f"through {platform.node() or 'this machine'} into {n['folder']}: "
-                f"the export {copy_text(exp)}" + (f", {r.export_copy_s} s from the relay's start to its last file"
-                                                  if getattr(r, "export_copy_s", None) else "") +
-                f"; the changes {copy_text(chg)}; {lander.rows} row(s) landed" +
+        inp = getattr(slot, "in_volume", False)
+        how = f"listed in place in {r.files_root}" if inp else \
+            f"through {platform.node() or 'this machine'} into {r.files_root}"
+        r.claim("copied", not cp.last_error, f"{how}: "
+                f"the export {copy_text(exp, inp)}" + (f", {r.export_copy_s} s from the relay's start to its last file"
+                                                       if getattr(r, "export_copy_s", None) else "") +
+                f"; the changes {copy_text(chg, inp)}; {lander.rows} row(s) landed" +
                 (f"; last error {cp.last_error}" if cp.last_error else ""))
-        record_copy(r, a, exp, chg, len(cp.lanes))
+        if not inp:   # a copy to measure (in place: none)
+            record_copy(r, a, exp, chg, len(cp.lanes))
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the changefeeds are stopped below
         r.claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
     finally:
@@ -244,6 +261,7 @@ def main(argv=None) -> int:
                 r.claim("stop", True, f"{cancel(slot, uri)} changefeed(s) canceled (their files stay until --cleanup)")
             except Exception as x:  # noqa: BLE001
                 print(f"cleanup: {n['name']}: {x}", file=sys.stderr)
+        r.close_slot()
     return r.report()
 
 

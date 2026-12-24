@@ -123,6 +123,39 @@ def stats(lanes: dict, which) -> dict:
 
 
 def from_slot(slot, folder: str, put, batch_bytes: int = BATCH_BYTES, lane=None) -> Relay:
-    """A Relay of a slot database's folder (lfc-slot files <name> ls|get <folder>); lane: as Relay takes it."""
+    """A Relay of a slot database's folder (lfc-slot files <name> ls|get <folder>); lane: as Relay takes it. A slot
+    whose files are in a Volume already (in_volume: classic_slot.ClassicSlot): in_place, put never called."""
+    if getattr(slot, "in_volume", False):
+        return in_place(lambda: slot.files_ls(folder), batch_bytes, lane)
     return Relay(lambda: slot.files_ls(folder), lambda paths: slot.files_get(folder, paths), put, batch_bytes, lane)
+
+
+class InPlace(Relay):
+    """A Relay of files the source writes where the reader reads them (a Volume): each pass's new files, in the
+    same lanes, batches and order, handed on with nothing copied (get_s and put_s stay 0)."""
+
+    def __init__(self, ls, batch_bytes: int = BATCH_BYTES, lane=None):
+        self._sizes: dict = {}
+
+        def listed():   # each listing's sizes kept, for the lanes' bytes
+            got = ls()
+            self._sizes.update((p, n) for p, n, _ in got)
+            return got
+        super().__init__(listed, None, None, batch_bytes, lane)
+
+    def _copy(self, paths: list) -> list:
+        if paths:
+            with self._lock:
+                st = self.lanes.setdefault(self.lane(paths[0]), {"files": 0, "bytes": 0, "get_s": 0.0, "put_s": 0.0})
+                for p in paths:
+                    n = self._sizes.get(p, 0)
+                    self.sent.add(p)
+                    self.files, self.bytes = self.files + 1, self.bytes + n
+                    st["files"], st["bytes"] = st["files"] + 1, st["bytes"] + n
+        return list(paths)
+
+
+def in_place(ls, batch_bytes: int = BATCH_BYTES, lane=None) -> InPlace:
+    """An InPlace relay of the lister ls() -> [(path, bytes, mtime ns)] oldest first."""
+    return InPlace(ls, batch_bytes, lane)
 
