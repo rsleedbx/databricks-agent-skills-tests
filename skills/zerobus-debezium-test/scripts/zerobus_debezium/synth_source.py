@@ -188,6 +188,12 @@ def gateway_entry(v, i: int, table: str) -> dict | None:
     return synth_sql.gateway_entry(v.synth, table, i - 1) if gateway(v) else None
 
 
+def expected_sql(v, table: str, upto: int) -> str:
+    """The query of table's expected state after round `upto`, every source's rows (_source its prefix)."""
+    d = driver(v)
+    return synth_sql.expected_sql(d.spec, table, d.events, upto)
+
+
 def digests(v, spec_of: dict, tables: list, upto: int, checksum) -> dict:
     """{(table, prefix): (rows, digest)} of the expected state after round `upto`, every source (the digest check's
     source side)."""

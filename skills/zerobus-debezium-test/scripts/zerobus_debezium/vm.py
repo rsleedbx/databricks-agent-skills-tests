@@ -119,6 +119,7 @@ each batch of statements one span, a statement of 1 s or more its own; kept afte
 from __future__ import annotations
 
 import base64
+import contextlib
 import decimal
 import hashlib
 import io
@@ -2317,18 +2318,13 @@ def offending(v: Vm, db, t: str) -> str:
     spec = digest_spec(v, t, cols)
     keyed = [c["name"] for c in cols if c.get("primary_key")]
     keys = [c for c in spec if c["name"] in keyed] or spec   # keyless: the whole row is its key
-    qt = ("[", "]") if v.s.engine == "sqlserver" else (QUOTE.get(v.s.engine, '"'),) * 2
-    v.use(db.i)
-
-    def src(q: str) -> list:
-        return [x.split("\t") for x in v.src(q + ";\n", srcq=True).splitlines()[1:] if x.strip()]
+    where = sources_of(v)
     try:
-        d = checksum.diff(spec, keys, (DIGEST[v.s.engine], f"{qt[0]}{t}{qt[1]}", "", src),
-                          ("databricks", f"{v.T}.`{t}`", f"_source = '{v.destp[db.i]}'", v.q))
+        with where.reading(v, db):
+            d = checksum.diff(spec, keys, where.diff_side(v, db, t),
+                              ("databricks", f"{v.T}.`{t}`", f"_source = '{v.destp[db.i]}'", v.q))
     except (RuntimeError, OSError, ValueError) as x:
         return f"the digests differ; the bisection's query failed: {str(x)[:300]}"
-    finally:
-        v.use(1)
     c = d.get("counts") or {}
     return (f"rows and digest differ: {c.get('missing', 0)} missing from silver {d['missing'][:5]}, "
             f"{c.get('extra', 0)} extra {d['extra'][:5]}, {c.get('changed', 0)} changed {d['changed'][:5]} "
@@ -3197,8 +3193,32 @@ class VmSources:
     def later_rounds(self, v: Vm) -> list:
         return []
 
+    @contextlib.contextmanager
+    def reading(self, v: Vm, db):
+        """Source db's database the one v.src reads while in it (then the first again)."""
+        v.use(db.i)
+        try:
+            yield
+        finally:
+            v.use(1)
+
+    def diff_side(self, v: Vm, db, t: str) -> tuple:
+        """offending's source side of table t: (engine, relation, where, run) for checksum.diff, read in the VM."""
+        qt = ("[", "]") if v.s.engine == "sqlserver" else (QUOTE.get(v.s.engine, '"'),) * 2
+
+        def src(q: str) -> list:
+            return [x.split("\t") for x in v.src(q + ";\n", srcq=True).splitlines()[1:] if x.strip()]
+        return DIGEST[v.s.engine], f"{qt[0]}{t}{qt[1]}", "", src
+
     def gateway_entry(self, v: Vm, i: int, table: str) -> dict | None:
         return None
+
+
+def synth_upto(v: Vm) -> int:
+    """--synth: the last round every producer has landed (a slow one --synth-lag-rounds behind): what a reader up to
+    the complete position holds."""
+    return synth_source.landing(v).complete(getattr(v, "synth_round", 0)) if not synth_source.gateway(v) else \
+        getattr(v, "synth_round", 0)
 
 
 class SynthSources:
@@ -3217,11 +3237,18 @@ class SynthSources:
 
     def digests(self, v: Vm, spec: dict, tables: list, checksum) -> dict:
         """The expected state after the last round written."""
-        # the state every producer has landed (a slow one --synth-lag-rounds behind): what a reader up to the
-        # complete position holds
-        upto = synth_source.landing(v).complete(getattr(v, "synth_round", 0)) if not synth_source.gateway(v) else \
-            getattr(v, "synth_round", 0)
-        return synth_source.digests(v, spec, tables, upto, checksum)
+        return synth_source.digests(v, spec, tables, synth_upto(v), checksum)
+
+    @contextlib.contextmanager
+    def reading(self, v: Vm, db):
+        """Nothing to switch: every source's expected state is one query on the warehouse."""
+        yield
+
+    def diff_side(self, v: Vm, db, t: str) -> tuple:
+        """offending's source side of table t: source db's rows of the expected state after the last round written
+        (digests' upto), a query on the warehouse."""
+        return "databricks", f"({synth_source.expected_sql(v, t, synth_upto(v))}) e", \
+            f"_source = '{v.destp[db.i]}'", v.q
 
     def later_rounds(self, v: Vm) -> list:
         """--synth-rounds: rounds 3.. as round 2."""

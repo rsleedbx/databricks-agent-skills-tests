@@ -133,6 +133,23 @@ def flows(v, key: tuple) -> set:
             for n in [x["target"]] + ([x["history"]] if x.get("history") else [])}
 
 
+def snapshot_flows(v, key: tuple) -> set:
+    """The snapshot flows of the pipeline of key (lower case): each target's and history's <name>_snapshot, for the
+    tables with a snapshot (auto_cdc_from_log's), each read once per update."""
+    return {f"{n.lower()}_snapshot" for x in (x for part in v.pipe_lists.get(key, []) for x in part)
+            if x.get("snapshot") for n in [x["target"]] + ([x["history"]] if x.get("history") else [])}
+
+
+def started(update: dict) -> str:
+    """The update's creation time as an ISO time, UTC (flows_caught_up's since); "" when it has none."""
+    ms = update.get("creation_time")
+    if not ms:
+        return ""
+    import datetime
+    t = datetime.datetime.fromtimestamp(int(ms) / 1000, datetime.timezone.utc)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
 def caught_up(v, pid: str, want: set, since: str, seen: dict) -> str:
     """Which change flows in `want` have caught up with the log, into seen ({flow: the report's time}, kept across
     calls): a flow_progress report of it at or after `since` (the round's start, after its events were in the log)
@@ -149,8 +166,9 @@ def caught_up(v, pid: str, want: set, since: str, seen: dict) -> str:
 def run_continuous(v, todo: dict, timeout: int) -> tuple:
     """--silver-continuous: each pipeline running on (started when it has no active update; stopped and started
     again when its lists changed or a table is to be fully refreshed: the source reads its list at an update's
-    start), then waited for until every change flow has caught up with the log (caught_up): ("COMPLETED", "") or the
-    update's state and its errors, a failed flow's, or TIMEOUT. v.pipe_s: the seconds to catch up."""
+    start), then waited for until every change flow has caught up with the log and every snapshot flow has read its
+    table (caught_up): ("COMPLETED", "") or the update's state and its errors, a failed flow's, or TIMEOUT. v.pipe_s:
+    the seconds to catch up."""
     # the change log's latest commit of rows: a flow's report after it has read the round's events. Not the clock
     # now (a running flow may have read them before the round got here, and an idle flow reports no backlog again),
     # nor a later OPTIMIZE's (no flow reads it: none reports after it)
@@ -165,24 +183,29 @@ def run_continuous(v, todo: dict, timeout: int) -> tuple:
             while pipeline.get_update(v.api, pid, u).get("state") in ACTIVE and time.time() - t0 < timeout:
                 time.sleep(10)
         ups[key] = start(v, key, pid, r) if again or state not in ACTIVE else u
+    # a snapshot flow reads its table once per update: caught up once it reported no backlog since the update began
+    # (an update left running caught up rounds ago; one started again, a full refresh too, reads it again)
     seen: dict = {key: {} for key in todo}
+    every = {key: flows(v, key) | snapshot_flows(v, key) for key in todo}
     while time.time() - t0 < timeout:
         left = 0
         for key, (pid, _) in todo.items():
-            state = pipeline.get_update(v.api, pid, ups[key]).get("state")
+            update = pipeline.get_update(v.api, pid, ups[key])
+            state = update.get("state")
             if state not in ACTIVE:
                 return state or "UNKNOWN", errors(v, pid, ups[key])
-            want = flows(v, key) - set(seen[key])
-            bad = caught_up(v, pid, want, since, seen[key]) if want else ""
-            if bad:
-                return "FAILED", bad
-            left += len(flows(v, key) - set(seen[key]))
+            for want, at in ((flows(v, key) - set(seen[key]), since),
+                             (snapshot_flows(v, key) - set(seen[key]), started(update) or since)):
+                bad = caught_up(v, pid, want, at, seen[key]) if want else ""
+                if bad:
+                    return "FAILED", bad
+            left += len(every[key] - set(seen[key]))
         if not left:
             v.pipe_s = int(time.time() - t0)
             return "COMPLETED", ""
         time.sleep(15)
     v.pipe_s = int(time.time() - t0)
-    return "TIMEOUT", f"{sum(len(flows(v, k) - set(seen[k])) for k in todo)} change flows not caught up"
+    return "TIMEOUT", f"{sum(len(every[k] - set(seen[k])) for k in todo)} change or snapshot flows not caught up"
 
 
 def stop_all(v) -> None:
