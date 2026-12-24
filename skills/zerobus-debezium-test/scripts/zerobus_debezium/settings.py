@@ -210,6 +210,27 @@ class Settings:
     # --synth-producers > 1: the last producer lands each round this many rounds after the others (0: balanced; more:
     # skewed, a slow partition); silver is checked against the state every producer has landed (Landing.complete)
     synth_lag_rounds: int = 0
+    # --synth-producer zerobus, one producer: the percent of a round's positions landed when it's written, the rest
+    # with the next round (100: all; less: a round's read falls inside its burst, synth_source.Landing.head)
+    synth_head: int = 100
+    # --synth-producer zerobus: the percent of each batch landed with the round before landed again with this one, at
+    # its positions (at-least-once after a producer's restart; 0: none)
+    synth_replay: int = 0
+    # --synth-producer zerobus, one producer: the percent of keys whose round's events land with the next round,
+    # below positions already landed (synth_source.Landing.late); silver's tables read with a lookback of a round
+    # (CdcLog.late), checked against every landed event
+    synth_late: int = 0
+    # --synth: tables one transaction writes, comma-separated ("*": every table): their events of a source and order
+    # in the round share one position and land in one statement (synth_sql.Spec.txn); "": none
+    synth_txn: str = ""
+    # --synth: hot keys, SYNTH_HOT_SHARE percent of a round's snapshot updates on a table's first SYNTH_HOT_KEYS keys
+    synth_hot_keys: int = 0
+    synth_hot_share: int = 0
+    # --synth: a busy table, <table>:<factor>, its snapshot updates a round that many times the others' ("": even)
+    synth_busy: str = ""
+    # --synth-producer zerobus: the position kind the events carry (synth_sql.POSITIONS), read back as that kind
+    # (cdc_log.SEQUENCES); change_lsn: SQL Server's
+    synth_position: str = "change_lsn"
     # --synth-producer gateway: how the gateways capture each table: cdc (every change), ct (change tracking: each
     # key's net change a read) or split (ct for the tables that don't grow, the dimensions; cdc for those that do,
     # the busy facts). A table without a primary key is cdc either way (change tracking needs one)
@@ -375,6 +396,24 @@ def check(s: Settings) -> str:
             or s.synth_lag_rounds >= s.synth_rounds)):
         return ("SYNTH_PRODUCERS, SYNTH_LAG_ROUNDS: with --synth and --synth-producer zerobus; producers 1 or more, a "
                 "lag needs 2 producers or more and fewer rounds of lag than --synth-rounds")
+    from lfc_change_source.synth_sql import POSITIONS
+    zb = s.synth and s.synth_producer == "zerobus"
+    if (s.synth_head != 100 or s.synth_replay or s.synth_late or s.synth_position != "change_lsn") and not zb:
+        return "SYNTH_HEAD, SYNTH_REPLAY, SYNTH_LATE, SYNTH_POSITION: with --synth and --synth-producer zerobus"
+    if s.synth_late and (not 0 < s.synth_late < 100 or s.synth_head < 100 or s.synth_producers > 1
+                         or s.silver != "merge" or s.synth_position in ("hlc", "scn_rs")):
+        return ("SYNTH_LATE: 1 to 99 percent, with one producer landing whole rounds, --silver merge (its lookback, "
+                "CdcLog.late) and a number position kind")
+    if not 1 <= s.synth_head <= 100 or (s.synth_head < 100 and s.synth_producers > 1) or not 0 <= s.synth_replay <= 100:
+        return "SYNTH_HEAD: 1 to 100 (below 100 with one producer); SYNTH_REPLAY: 0 to 100"
+    if s.synth_position not in POSITIONS:
+        return f"SYNTH_POSITION: one of {', '.join(POSITIONS)}"
+    if (s.synth_txn or s.synth_hot_keys or s.synth_hot_share or s.synth_busy) and not s.synth:
+        return "SYNTH_TXN, SYNTH_HOT_KEYS, SYNTH_HOT_SHARE, SYNTH_BUSY: with --synth"
+    if s.synth_hot_keys < 0 or not 0 <= s.synth_hot_share <= 100 or bool(s.synth_hot_keys) != bool(s.synth_hot_share):
+        return "SYNTH_HOT_KEYS, SYNTH_HOT_SHARE: both or neither; keys 1 or more, a share 1 to 100 percent"
+    if s.synth_busy and not re.fullmatch(r"[^:,]+:[1-9][0-9]*", s.synth_busy):
+        return "SYNTH_BUSY: <table>:<factor>, the factor a whole number 1 or more"
     if s.synth_capture not in ("cdc", "ct", "split") or (s.synth_capture != "cdc" and s.synth_producer != "gateway"):
         return ("SYNTH_CAPTURE: cdc, ct or split; ct and split with --synth-producer gateway only (Debezium's SQL Server "
                 "connector reads CDC only)")

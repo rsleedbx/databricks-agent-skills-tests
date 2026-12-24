@@ -81,7 +81,34 @@ def producer(v):
 
 def landing(v) -> Landing:
     """--synth-producers, --synth-lag-rounds: how a round's events land (one producer by default)."""
-    return Landing(v.s.synth_producers, v.s.synth_lag_rounds)
+    return Landing(v.s.synth_producers, v.s.synth_lag_rounds, v.s.synth_head, v.s.synth_replay, v.s.synth_late)
+
+
+def lookback(v) -> int:
+    """--synth-late: how far below a round's position its events can still land, one round's positions (CdcLog.late);
+    0 otherwise."""
+    return synth_sql.ROUND_SPAN if v.s.synth and v.s.synth_late else 0
+
+
+def shaped_spec(v, spec):
+    """--synth-txn, --synth-hot-keys/share, --synth-busy, --synth-position, --before: the spec as these settings
+    shape its events (each setting's default leaves it as it was)."""
+    s = v.s
+    txn = tuple(sorted(spec.tables)) if s.synth_txn == "*" else tuple(sorted(x.strip() for x in s.synth_txn.split(",")
+                                                                           if x.strip()))
+    if set(txn) - set(spec.tables):
+        raise ValueError(f"--synth-txn: no table {', '.join(sorted(set(txn) - set(spec.tables)))}")
+    changes = dict(spec.changes)
+    if s.synth_busy:
+        t, k = s.synth_busy.rsplit(":", 1)
+        if t not in spec.tables:
+            raise ValueError(f"--synth-busy: no table {t}")
+        c, u, r = changes.get(t, (spec.creates, spec.snapshot_updates, spec.recent_updates))
+        changes[t] = (c, u * int(k), r)
+        if txn and t in txn:
+            raise ValueError("--synth-busy: not a table of --synth-txn (a transaction's tables share their counts)")
+    return replace(spec, txn=txn, changes=changes, hot_keys=s.synth_hot_keys, hot_share=s.synth_hot_share,
+                   before=bool(s.before), position=s.synth_position)
 
 
 def setup(v) -> None:
@@ -104,7 +131,12 @@ def setup(v) -> None:
     v.synth = spec_of(tables, rows, [v.destp[i] for i in range(1, s.nsrc + 1)], shape, seed=s.synth_seed,
                       creates=s.synth_creates, snapshot_updates=s.synth_snapshot_updates,
                       recent_updates=s.synth_recent_updates)
+    v.synth = shaped_spec(v, v.synth)
     v.synth.capture = captures(v, v.synth) if gateway(v) else {}
+    if not gateway(v) and s.synth_position != v.e.seq:   # the events' position kind, read back as that kind
+        v.e, v.seqx = replace(v.e, seq=s.synth_position), SEQUENCES[s.synth_position]
+        v.replay = 0   # a synthetic replay keeps its position (Landing.replay), none re-sent under a new one
+        v.LOGQ = f"(SELECT *, {v.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {v.log_table})"
     lsn = f"{synth_sql.T0 >> 48:08x}:{(synth_sql.T0 >> 16) & 0xFFFFFFFF:08x}:{synth_sql.T0 & 0xFFFF:04x}"
     v.dbs = [source.Db(i, *source.db_names(s, n, i), t_ns=synth_sql.T0, t_hlc=f"synthetic change_lsn {lsn}")
              for i in range(1, s.nsrc + 1)]

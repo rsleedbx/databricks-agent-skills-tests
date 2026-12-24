@@ -69,3 +69,9 @@ lfc_change_source.synth_source.Landing.batches: which rounds each producer lands
 lfc_change_source.synth_source.Landing.marks: each producer's completeness mark position when a round is written | round -> rounds and producers
 lfc_change_source.synth_source.Landing.landed_sql: the synthetic change events landed once a round is written | round -> sql text
 lfc_change_source.synth_source.Landing.complete: the round every producer has landed once a round is written | round -> round
+lfc_change_source.synth_source.Landing.cut_sql: the position a share of the way through a synthetic round's positions | round, percent, events table -> sql text
+lfc_change_source.synth_source.Landing.replays: which batches of the round before land again when a round is written | round, events table -> rounds and producers
+lfc_change_source.synth_source.Landing.complete_sql: the synthetic change events a reader up to the complete position holds once a round is written | round, events table -> sql text
+lfc_change_source.synth_source.Landing.late_sql: the synthetic change events of the keys that land a round late | percent, events table alias -> sql text
+lfc_change_source.synth_sql.log_select_sql: a round's events of one table as the change log's rows, before they are written | synthetic spec, table, round -> sql text
+lfc_change_source.synth_sql.hlc_sql: a synthetic position as an HLC's text | position sql -> sql text

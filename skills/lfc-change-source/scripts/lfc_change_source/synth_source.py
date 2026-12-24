@@ -21,6 +21,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from . import synth_sql
+from .cdc_log import RESOLVED
 
 AT_ONCE = 16   # statements at once (a snapshot file a table a source; a round's log insert a table)
 BATCH = 512    # table-source folders a master records at once
@@ -136,7 +137,7 @@ class SynthSource:
         written, Landing.landed_sql), a change-tracking table's as change tracking reports them (synth_sql.net_sql:
         each key's net change a round)."""
         ct = [t for t in self.spec.tables if self.spec.capture.get(t) == synth_sql.CT]
-        where = landing.landed_sql(n) if landing else f"e.round <= {n}"
+        where = landing.landed_sql(n, events=self.events) if landing else f"e.round <= {n}"
         q = f"SELECT src, tbl, operation, count(*) FROM {self.events} e WHERE {where}"
         if ct:
             q += (f" AND tbl NOT IN ({', '.join(synth_sql._lit(t) for t in ct)}) GROUP BY 1, 2, 3 UNION ALL "
@@ -161,33 +162,81 @@ class Landing:
     """How a round's events land in the change log: through `producers` producers (a key's events in one: synth_sql.
     producer_sql), each its own commits and its partition number, the last of them `lag_rounds` rounds behind the
     others (0: balanced, every producer lands a round as it's written; more: skewed, a slow partition, task or node).
-    With producers > 1 each producer lands a completeness mark per table after its batch (synth_sql.mark_sql)."""
+    With producers > 1 each producer lands a completeness mark per table after its batch (synth_sql.mark_sql).
+    head: the percent of a round's positions landed when it's written, the rest with the next round (100: all; less:
+    a read falls inside the round's burst, the log a prefix of the source's positions). replay: the percent of the
+    batches landed with the round before that land again with this one, at their positions (at-least-once after a
+    producer's restart). late: the percent of keys whose round's events land with the next round instead, below
+    positions already landed and no mark holding the watermark back (a reader needs a lookback: CdcLog.late; a key's
+    events stay in order)."""
     producers: int = 1
     lag_rounds: int = 0
+    head: int = 100
+    replay: int = 0
+    late: int = 0
 
     def __post_init__(self):
         if self.producers < 1 or self.lag_rounds < 0 or (self.lag_rounds and self.producers < 2):
             raise ValueError("Landing: producers >= 1, lag_rounds >= 0, a lag needs 2 producers or more")
+        if not 1 <= self.head <= 100 or (self.head < 100 and self.producers > 1) or not 0 <= self.replay <= 100:
+            raise ValueError("Landing: head 1 to 100 (below 100 with one producer), replay 0 to 100")
+        if not 0 <= self.late < 100 or (self.late and (self.head < 100 or self.producers > 1)):
+            raise ValueError("Landing: late 0 to 99, with one producer landing whole rounds")
 
-    def batches(self, n: int) -> list:
-        """[(round, producer)] that land when round n is written (producer None: one producer, no partition)."""
+    @staticmethod
+    def late_sql(pct: int, alias: str = "e") -> str:
+        """The events of the keys that land a round late (SQL): pct percent of the keys, by source, table and key."""
+        return f"pmod(xxhash64({alias}.src, {alias}.tbl, {alias}.k, 'late'), 100) < {int(pct)}"
+
+    @staticmethod
+    def cut_sql(rnd: int, pct: int, events: str) -> str:
+        """The position pct percent of the way through round rnd's positions (SQL, a scalar)."""
+        return (f"(SELECT min(n) + CAST((max(n) - min(n)) * {int(pct)} / 100 AS BIGINT) FROM {events} "
+                f"WHERE round = {int(rnd)})")
+
+    def batches(self, n: int, events: str = "") -> list:
+        """[(round, producer, where)] that land when round n is written (producer None: one producer, no partition;
+        where: a predicate on its events, "" all of them): a head below 100 lands the round before's rest first."""
         if self.producers == 1:
-            return [(n, None)]
+            if self.late:   # the round before's late keys, then this round's others
+                return ([(n - 1, None, self.late_sql(self.late))] if n > 1 else []) + \
+                    [(n, None, f"NOT {self.late_sql(self.late)}")]
+            if self.head == 100:
+                return [(n, None, "")]
+            rest = [(n - 1, None, f"e.n > {self.cut_sql(n - 1, self.head, events)}")] if n > 1 else []
+            return rest + [(n, None, f"e.n <= {self.cut_sql(n, self.head, events)}")]
         slow = self.producers - 1
-        return [(n - self.lag_rounds if p == slow else n, p) for p in range(self.producers)
+        return [(n - self.lag_rounds if p == slow else n, p, "") for p in range(self.producers)
                 if (n - self.lag_rounds if p == slow else n) >= 1]
 
-    def marks(self, n: int) -> list:
-        """[(round, producer)] of the completeness marks written with round n: each producer's at the last round it
-        has landed, round 0 (just after the snapshot's position) for one that hasn't landed any yet, so a producer
-        that hasn't sent anything still holds the complete position back (as a real one marks where it starts)."""
-        if self.producers == 1:
+    def replays(self, n: int, events: str = "") -> list:
+        """[(round, producer, where)] landed again with round n: the last `replay` percent of the positions of each
+        batch landed with round n - 1."""
+        if not self.replay or n < 2:
             return []
-        slow = self.producers - 1
-        return [(max(n - self.lag_rounds, 0) if p == slow else n, p) for p in range(self.producers)]
+        return [(r, p, " AND ".join(x for x in (w, f"e.n >= {self.cut_sql(r, 100 - self.replay, events)}") if x))
+                for r, p, w in self.batches(n - 1, events)]
 
-    def landed_sql(self, n: int, alias: str = "e") -> str:
-        """The events landed once round n is written, as a predicate on the events table."""
+    def marks(self, n: int, resolved: bool = False, events: str = "") -> list:
+        """[(round, producer, at)] of the completeness marks written with round n: each producer's at the last round
+        it has landed, round 0 (just after the snapshot's position) for one that hasn't landed any yet, so a producer
+        that hasn't sent anything still holds the complete position back (as a real one marks where it starts); at:
+        "" the round's last position, else a position's SQL. One producer: none, unless the position kind needs them
+        (resolved: an hlc's RESOLVED), then at the newest landed position."""
+        if self.producers == 1:
+            if not resolved:
+                return []
+            return [(n, None, "" if self.head == 100 else self.cut_sql(n, self.head, events))]
+        slow = self.producers - 1
+        return [(max(n - self.lag_rounds, 0) if p == slow else n, p, "") for p in range(self.producers)]
+
+    def landed_sql(self, n: int, alias: str = "e", events: str = "") -> str:
+        """The events landed once round n is written, as a predicate on the events table (a replay counted once)."""
+        if self.late:
+            return f"({alias}.round < {n} OR ({alias}.round = {n} AND NOT {self.late_sql(self.late, alias)}))"
+        if self.head < 100:
+            return (f"({alias}.round < {n} OR ({alias}.round = {n} AND "
+                    f"{alias}.n <= {self.cut_sql(n, self.head, events)}))")
         if self.producers == 1 or not self.lag_rounds:
             return f"{alias}.round <= {n}"
         slow = f"{synth_sql.producer_sql(alias, self.producers)} = {self.producers - 1}"
@@ -195,29 +244,39 @@ class Landing:
 
     def complete(self, n: int) -> int:
         """The round a reader up to the complete position (the smallest of each producer's newest) has every event
-        of, once round n is written: the state to check silver against."""
-        return n - self.lag_rounds if self.producers > 1 else n
+        of, once round n is written (a head below 100: the round before, and part of this one: complete_sql)."""
+        return n - self.lag_rounds if self.producers > 1 else n - 1 if self.head < 100 or self.late else n
+
+    def complete_sql(self, n: int, events: str, alias: str = "e") -> str:
+        """The events a reader up to the complete position holds once round n is written, as a predicate (alias):
+        the state to check silver against (synth_sql.expected_sql's upto); with late keys every landed event (a
+        reader with a lookback that covers a round)."""
+        if self.head < 100 or self.late:
+            return self.landed_sql(n, alias, events)
+        return f"{alias}.round <= {self.complete(n)}"
 
 
 @dataclass(frozen=True)
 class ZerobusLog:
     """A producer of synthetic sources that writes the change log directly, as Debezium's Zerobus sink does; landing:
-    through how many producers, and how far behind the slow one is (Landing)."""
+    through how many producers, how far behind the slow one is, how much of a round lands with it, what's replayed
+    (Landing)."""
     log: str
     landing: Landing = Landing()
 
     def write(self, src: SynthSource, n: int) -> None:
-        """What lands when round n is written: a statement a table and producer batch (every source in it), then each
-        producer's marks, AT_ONCE at once."""
-        L = self.landing
-        jobs = [synth_sql.log_sql(src.spec, t, src.events, r, self.log, L.producers, p)
-                for r, p in L.batches(n) for t in src.spec.tables]
+        """What lands when round n is written: a statement a table (a transaction's tables, Spec.txn, together) and
+        batch (every source in it), the replays, then each producer's marks, AT_ONCE at once."""
+        L, sp = self.landing, src.spec
+        units = ([list(sp.txn)] if sp.txn else []) + [t for t in sp.tables if t not in sp.txn]
+        jobs = [synth_sql.log_sql(sp, u, src.events, r, self.log, L.producers, p, w)
+                for r, p, w in L.batches(n, src.events) + L.replays(n, src.events) for u in units]
         with ThreadPoolExecutor(AT_ONCE) as pool:
             list(pool.map(src.run, jobs))
-        if L.producers > 1:
-            marks = [synth_sql.mark_sql(src.spec, t, r, self.log, p) for r, p in L.marks(n) for t in src.spec.tables]
-            with ThreadPoolExecutor(AT_ONCE) as pool:
-                list(pool.map(src.run, marks))
+        marks = [synth_sql.mark_sql(sp, t, r, self.log, p, at)
+                 for r, p, at in L.marks(n, sp.position in RESOLVED, src.events) for t in sp.tables]
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(src.run, marks))
 
 
 class GatewayStaging:
