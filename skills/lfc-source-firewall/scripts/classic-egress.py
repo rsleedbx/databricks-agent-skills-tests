@@ -32,6 +32,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-rest", "scripts"))
 from lfc_rest import Rest, uc
+from lfc_rest.compute import node_type
 
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 from lfc_change_source import jobs
@@ -80,14 +81,6 @@ def from_audit(api: Rest, warehouse: str, days: int) -> int:
         print(str(e), file=sys.stderr)
         return 1
     return finish([row[0] for row in rows if row])
-
-
-def node_type(host: str) -> str:
-    if "azuredatabricks.net" in host:
-        return os.environ.get("NODE_TYPE") or "Standard_D4ds_v5"
-    if "gcp.databricks.com" in host:
-        return os.environ.get("NODE_TYPE") or "n2-standard-4"
-    return os.environ.get("NODE_TYPE") or "m5d.large"
 
 
 def from_job(api: Rest, runs: int) -> int:

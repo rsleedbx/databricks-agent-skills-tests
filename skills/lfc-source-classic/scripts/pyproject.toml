@@ -1,0 +1,16 @@
+[project]
+name = "lfc-source-classic"
+version = "0.1.0"
+description = "A source database on a workspace's classic cluster (its driver), its files written straight into a UC Volume."
+requires-python = ">=3.10"
+dependencies = [
+  "lfc-rest>=0.3.0",          # uc.ensure_volume, compute
+  "lfc-source-cloud-vm",      # lfc_vm.engines: versions and server flags
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_classic"]

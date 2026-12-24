@@ -224,6 +224,23 @@
    "extras": {},
    "extra_requires": {}
   },
+  "lfc-source-classic": {
+   "skill": "lfc-source-classic",
+   "layer": "sources",
+   "folder": "skills/lfc-source-classic/scripts",
+   "imports": [
+    "lfc_classic"
+   ],
+   "uses": [
+    "lfc-rest",
+    "lfc-source-cloud-vm"
+   ],
+   "requires": [],
+   "description": "A source database on a workspace's classic cluster (its driver), its files written straight into a UC Volume.",
+   "package_data": {},
+   "extras": {},
+   "extra_requires": {}
+  },
   "lfc-source-cloud-vm": {
    "skill": "lfc-source-cloud-vm",
    "layer": "sources",
@@ -331,6 +348,10 @@
    "package_data": {
     "statschema._schemas": [
      "*.yaml"
+    ],
+    "statschema.tools": [
+     "fkr/*.tsv",
+     "fkr/LICENSE-faker.txt"
     ]
    },
    "extras": {},
@@ -346,8 +367,10 @@
    "uses": [
     "lfc-change-source",
     "lfc-log-silver",
+    "lfc-medallion",
     "lfc-rest",
     "lfc-routing",
+    "lfc-source-catalog",
     "lfc-source-cloud-vm",
     "lfc-source-contract",
     "lfc-statschema"
@@ -399,6 +422,20 @@
     "lfc_rest.uc"
    ],
    "why": "Unity Catalog's metastore, catalogs, schemas, tables, connections, permissions and tags through lfc_rest"
+  },
+  "clusters-api": {
+   "match": "/api/2\\.[01]/clusters/(create|get|list|start|delete|permanent-delete)(?![\\w-])",
+   "owners": [
+    "lfc_rest.compute"
+   ],
+   "why": ""
+  },
+  "commands-api": {
+   "match": "/api/1\\.2/(contexts|commands)",
+   "owners": [
+    "lfc_rest.compute"
+   ],
+   "why": ""
   },
   "egress-ips": {
    "match": "networking/v1/ip-ranges",

@@ -62,6 +62,13 @@ which is what grows with the sources (lfc-medallion's `references/performance-re
 
 FlowThrough's six layers (routing, CDC, snapshot, silver, n:1, gold): [docs/design.md](../../docs/design.md).
 
+## Synthetic sources against real ones
+
+`synth_sql` / `synth_source` write every source's events in SQL for high-volume runs without a database. Where a
+real log differs (landing order with several producers a table, completeness marks, streaming rounds, transactions
+across tables, hot keys, replays, position kinds) and the balanced and skewed setting synth should model for each,
+for every engine: [references/synth-vs-real.md](references/synth-vs-real.md).
+
 ## Restarting a producer: a log split
 
 [producer.py](scripts/lfc_change_source/producer.py) restarts what writes a log the same way for every transport

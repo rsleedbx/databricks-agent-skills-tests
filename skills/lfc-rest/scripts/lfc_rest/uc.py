@@ -81,6 +81,20 @@ def ensure_schema(api, catalog_name: str, name: str) -> bool:
     return True
 
 
+def ensure_volume(api, catalog_name: str, schema_name: str, name: str) -> bool:
+    """A managed volume, created when missing: True when it was made here."""
+    from . import not_found
+    try:
+        api.get(f"{UC}/volumes/{_n(f'{catalog_name}.{schema_name}.{name}')}")
+        return False
+    except Exception as e:  # noqa: BLE001
+        if not not_found(e):
+            raise
+    api.post(f"{UC}/volumes", {"catalog_name": catalog_name, "schema_name": schema_name, "name": name,
+                               "volume_type": "MANAGED"})
+    return True
+
+
 def schemas(api, catalog_name: str, limit: int | None = None):
     yield from api.pages(f"{UC}/schemas", "schemas", limit, catalog_name=catalog_name)
 
