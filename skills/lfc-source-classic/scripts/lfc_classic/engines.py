@@ -1,5 +1,5 @@
-"""engines: how each database runs on a classic cluster's driver, as bash for cluster.Shell: install (once a cluster:
-the local disk goes with it), argv (the server, started by cluster.Shell.spawn, its files folder the UC Volume's, so
+"""engines: how each database runs on a classic cluster's driver, as bash for lfc_rest.compute.Shell: install (once a cluster:
+the local disk goes with it), argv (the server, started by lfc_rest.compute.Shell.spawn, its files folder the UC Volume's, so
 what it writes there lands straight in the Volume), ready, sql, workload and stop. The version and server flags are
 the VM's (lfc_vm.engines), so a classic run and a VM run start the same database.
 
@@ -53,15 +53,30 @@ class Cockroach:
     def ready(self) -> str:
         return f"{self._bin()} sql --insecure --host=localhost:{self.port} -e 'SELECT 1' >/dev/null 2>&1"
 
-    def argv(self, files: str) -> list:
-        """The server's command: the VM's start-single-node and flags, on localhost, its store on local disk, its
-        nodelocal://self/ the folder files (a Volume's). cluster.Shell.spawn starts it."""
+    def argv(self, files: str, node: int = 0, nodes: int = 1) -> list:
+        """One node's server command, on localhost, its store on local disk, its nodelocal://self/ the folder files (a
+        Volume's): nodes 1 is the VM's start-single-node; more, node 0..nodes-1 each its own SQL port (port + node),
+        HTTP port and store, joined to the others (init() once they're all started). The VM's memory flags split
+        between the nodes. lfc_rest.compute.Shell.spawn starts each."""
         flags = [a for a in _vm(self.name).args if a not in ("start-single-node", "--insecure")]
-        return [self._bin(), "start-single-node", "--insecure", f"--listen-addr=localhost:{self.port}",
-                "--http-addr=localhost:8080", f"--store={self.home}/data", f"--external-io-dir={files}", *flags]
+        if nodes > 1:   # one machine's memory for every node
+            flags = [f"{f.split('=')[0]}={max(1, 4 // nodes)}GiB" if f.startswith(("--cache=", "--max-sql-memory="))
+                     else f for f in flags]
+        store = f"{self.home}/data" + (str(node) if nodes > 1 else "")
+        common = [f"--listen-addr=localhost:{self.port + node}", f"--http-addr=localhost:{8080 + node}",
+                  f"--store={store}", f"--external-io-dir={files}", *flags]
+        if nodes == 1:
+            return [self._bin(), "start-single-node", "--insecure", *common]
+        join = ",".join(f"localhost:{self.port + i}" for i in range(nodes))
+        return [self._bin(), "start", "--insecure", f"--join={join}", *common]
 
-    def log(self) -> str:
-        return f"{self.home}/server.log"
+    def init(self) -> str:
+        """A multi-node cluster initialized once (its nodes started): bash; 'already initialized' is fine."""
+        return (f"out=$({self._bin()} init --insecure --host=localhost:{self.port} 2>&1); echo \"$out\"; "
+                "echo \"$out\" | grep -qiE 'initialized|already been initialized'")
+
+    def log(self, node: int = 0) -> str:
+        return f"{self.home}/server{node or ''}.log"
 
     def prepare(self, files: str) -> str:
         return f"mkdir -p {shlex.quote(files)} {self.home}"

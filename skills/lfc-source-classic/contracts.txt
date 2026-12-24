@@ -1,15 +1,11 @@
-lfc_classic.cluster.find: the classic cluster with a name | name -> cluster [x]
-lfc_classic.cluster.spec: a new single-node classic cluster's body, named, auto-terminated when idle | name, node type -> cluster body [x]
-lfc_classic.cluster.ensure: the named classic cluster running, made or started | name, node type -> cluster id [x]
-lfc_classic.cluster.wait_state: the classic cluster once it reaches a state | cluster id, states -> cluster [x]
-lfc_classic.cluster.terminate: the classic cluster stopped, and deleted when asked | cluster id -> - [x]
-lfc_classic.cluster.url: the classic cluster's page | cluster id -> link
-lfc_classic.cluster.parsed: a command's exit code and output from its result line | command output -> exit code, output
-lfc_classic.cluster.Shell.run: bash run on the classic cluster's driver as root | bash text -> exit code, output [x]
-lfc_classic.cluster.Shell.check: bash run on the driver, an error when it fails | bash text -> output [x]
 lfc_classic.engines.get: how a database engine runs on a classic cluster's driver, or the reason it can't yet | engine -> engine record
 lfc_classic.__main__.up: the volume, the classic cluster and the engine installed and started with its files folder in the volume | engine, catalog, schema, volume -> cluster id, files folder [x]
-lfc_classic.cluster.node_type: a node type with local disk for the workspace's cloud and a core count | workspace host, cores -> node type
 lfc_classic.__main__.default_name: the classic cluster's name when none is given | engine -> name [x]
 lfc_classic.__main__.down: each engine's server stopped and its context closed, then the classic cluster terminated | name -> cluster id [x]
 lfc_classic.__main__.main: the up, sql, workload, sh and down commands | arguments -> exit code [x]
+lfc_classic.__main__.script_call: the Python that runs a local script's main with its arguments in an execution context | script file, arguments -> python text
+changefeed_order.report: how a changefeed's files landed in a folder: files by node, lateness below the newest landed event, events at or below a landed resolved mark, a key's events out of order | changefeed folder -> report
+changefeed_order.files: a folder's files in landing order | folder -> file list
+changefeed_order.wall: a changefeed's HLC position as its wall time | position -> nanoseconds
+changefeed_order.resolved_name: a resolved mark file's name as its wall time | file name -> nanoseconds
+changefeed_order.node_of: the node a changefeed data file's name says wrote it | file name -> node

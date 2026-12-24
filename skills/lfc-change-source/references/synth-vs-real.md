@@ -1,0 +1,60 @@
+# Synthetic sources against real ones: what differs, and what synth should model
+
+Synthetic sources (`synth_sql`, `synth_source`, `zerobus_debezium --synth`) let a test run thousands of sources at
+high volume without a database. This page lists where a real source's change log differs from synth's, as properties
+of a log rather than of one engine, so each one can be added to synth once and used by every engine and transport.
+Each property has a balanced setting and a skewed one: a real source is always skewed somewhere (a hot key, a busy
+table, one partition or node holding most of the work, a slow producer), and the balanced one is the baseline a skewed
+run is compared with.
+
+How the real side was observed: a CockroachDB changefeed into a Volume on a workspace's classic cluster
+(`lfc-source-classic`), TPC-C with no keying or think time, one node and three nodes, the ranges' leases on one node
+(skewed) and scattered evenly (balanced), read with `lfc-source-classic/scripts/changefeed_order.py` (landing order:
+lateness below the newest landed event, events at or below a landed resolved mark, a key's events out of order).
+Measured numbers are kept with their configuration in the internal results store, not here.
+
+## What differs
+
+| Property | Real sources (seen in) | Synth today |
+|---|---|---|
+| Landing order within a table | One producer per table: nearly in order. Several producers per table (ranges on several nodes, partitions, tasks, streams): most events land after newer ones, up to about one flush or checkpoint interval late (changefeed, measured) | A table's round is one statement: in order, all at once |
+| Landing order across tables | Each table (and range) flushes on its own: a table's events land behind another's | Table by table, each table's round at once |
+| Completeness marks | Resolved marks every checkpoint interval (changefeed); Debezium's heartbeats go to their own topic, not a table's (a reader needs its own per-producer low mark) | None: the newest event is the mark |
+| Production over time | A stream during the workload: a round's read falls in the middle of a burst | One burst a round, before the round reads |
+| Transactions across tables | One commit position for several tables (TPC-C new order: order, new_order, order_line, stock, district) | Positions table by table; none shared |
+| Hot keys | A few keys changed many times a second (TPC-C warehouse, district) | A snapshot key at most once a round, spread by hash |
+| Table volume mix | Uneven by the workload (TPC-C: order_line and stock most of the events) | Even unless a shape file sets each table's counts |
+| Producers | Several per table, unevenly loaded (lease or partition skew) | One |
+| Before images | Changefeed diff, PostgreSQL REPLICA IDENTITY FULL, MySQL full row images | After images only |
+| Replays | At-least-once after a producer restart (Debezium, Kafka, changefeed) | None |
+| Position kinds | lsn, binlog, scn, change_lsn, hlc, gateway cursor, ts_ns | change_lsn (SQL Server's shape), gateway cursor |
+
+## What synth should model (every engine, every transport)
+
+Each is a setting of the synthetic producer, not of one engine: the events stay synth_sql's rows, and only how they
+are cut into commits or files, ordered, marked and landed changes.
+
+1. **Producers and landing skew:** a table's round written by P producers (a `partition` value each), each its own
+   commits or files, landed in an order that lets one producer run up to a skew window behind the others. Balanced:
+   equal shares, a small window. Skewed: one producer with most of the events, or one slow by the whole window.
+   Tests `CdcLog(producer=...)` and a reader that goes past a slow producer.
+2. **Completeness marks:** a resolved (or heartbeat) row per producer every interval, so a reader up to the newest
+   mark can be compared with one up to the newest event.
+3. **Streaming rounds:** a round's events landed over the round's time, with silver reading while they land, so a
+   round's position falls inside a burst.
+4. **Transactions across tables:** groups of events in several tables sharing one position, in the workload's mix.
+5. **Hot keys and table mix:** a share of a round's updates on a few keys, and each table's share of the events
+   (already possible per table with a shape file; add a hot-key share). Balanced: even; skewed: one table and a few
+   keys with most of the events.
+6. **Before images and replays:** optional before images (for keyless tables and history), and replays of a window
+   of events after a restart.
+7. **Position kinds:** the same plan written in each engine's position kind (lsn, binlog, scn, hlc, ts_ns), not only
+   SQL Server's change_lsn, so every SEQUENCES kind is exercised.
+
+## What the real runs confirmed (for every reader)
+
+- A key's events landed in order in every run, balanced or skewed: per-key order is safe to rely on.
+- No event landed at or below a resolved mark that had already landed: a reader up to the newest resolved position
+  misses nothing.
+- With several producers per table, the newest landed event is not a complete position: a reader needs resolved marks
+  or the smallest of each producer's newest (`cdc_log.complete_sql`).

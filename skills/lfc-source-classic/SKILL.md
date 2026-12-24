@@ -26,7 +26,8 @@ python -m lfc_classic sql cockroachdb --profile P "CREATE CHANGEFEED FOR TABLE t
 python -m lfc_classic workload cockroachdb --profile P tpcc "--args=--warehouses=10 --duration=10m --wait=0" \
   --log /local_disk0/lfc/cockroachdb/run.log      # detached: a run longer than a command's timeout
 python -m lfc_classic sh --profile P --name N "ls /Volumes/C/S/io/cockroachdb/tpcc"
-python -m lfc_classic down --profile P --name N [--delete]
+python -m lfc_classic py --profile P --name N changefeed_order.py /Volumes/C/S/io/cockroachdb/tpcc [--tables t]
+python -m lfc_classic down --profile P --name N [--keep-cluster | --delete]
 ```
 
 - `up` makes the schema and volume when missing, finds the cluster by name (default `<you>-lfc-classic-<engine>`) or
@@ -34,6 +35,15 @@ python -m lfc_classic down --profile P --name N [--delete]
   `n2-standard-8`; auto-terminated after `--idle-minutes`, 60), installs the engine and starts it unless it answers.
   It prints one JSON line: `cluster_id`, `url`, `files` (the Volume folder `nodelocal://self/` is), `version`,
   `context`.
+- `up --nodes 3` (CockroachDB): that many nodes on the driver (each its own SQL port, HTTP port and store; the VM's
+  memory flags split between them), joined and initialized: one cluster whose changefeed files come from several
+  nodes. `ALTER TABLE t SPLIT AT ...` then `ALTER TABLE t SCATTER` spreads a table's ranges (balanced); without it
+  one node can hold most leases (skewed). Test both.
+- `py`: a local standard-library script's `main(argv)` on the driver, where the Volume's files are read as files.
+  `scripts/changefeed_order.py <folder>` says how a changefeed's files landed: files by node, how far below the
+  newest landed event each event was, events at or below a landed resolved mark, a key's events out of order
+  (`--tables` for one table's files).
+- `down --keep-cluster`: the servers stopped and their context closed, the cluster left running.
 - `--args=...`: a value that starts with `--` is given with `=`.
 - From Python: `lfc_classic.__main__.main([...])`, or `cluster.ensure`, `cluster.Shell` (`run`, `check`, `spawn`)
   and `engines.get(name)`.

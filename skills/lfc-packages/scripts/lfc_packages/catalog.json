@@ -232,7 +232,6 @@
     "lfc_classic"
    ],
    "uses": [
-    "lfc-change-source",
     "lfc-rest",
     "lfc-source-cloud-vm"
    ],
@@ -427,14 +426,14 @@
   "clusters-api": {
    "match": "/api/2\\.[01]/clusters/(create|get|list|start|delete|permanent-delete)(?![\\w-])",
    "owners": [
-    "lfc_classic.cluster"
+    "lfc_rest.compute"
    ],
    "why": ""
   },
   "commands-api": {
    "match": "/api/1\\.2/(contexts|commands)",
    "owners": [
-    "lfc_classic.cluster"
+    "lfc_rest.compute"
    ],
    "why": ""
   },

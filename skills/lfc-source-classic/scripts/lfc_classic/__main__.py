@@ -17,8 +17,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 
-from . import cluster, engines
+from lfc_rest import compute as cluster
+
+from . import engines
 
 
 def _api(profile):
@@ -32,7 +35,7 @@ def default_name(api, engine: str) -> str:
 
 
 def up(api, engine: str, catalog: str, schema: str, volume: str = "io", name: str = "", node: str = "",
-       idle_minutes: int = 60) -> dict:
+       idle_minutes: int = 60, nodes: int = 1) -> dict:
     """The volume (made if missing), the cluster (made or started), the engine installed and started with its files
     folder in the volume."""
     from lfc_rest import uc
@@ -48,16 +51,25 @@ def up(api, engine: str, catalog: str, schema: str, volume: str = "io", name: st
         owner = sh.run(f"cat {e.home}/context 2>/dev/null")[1].strip()
         if sh.run(e.ready())[0] != 0:   # not answering: started as a child of a context kept open (cluster.Shell)
             keeper = cluster.Shell(api, cid, keep=True).__enter__()
-            keeper.spawn(e.argv(files), e.log())
+            for i in range(nodes):
+                keeper.spawn(e.argv(files, i, nodes), e.log(i))
             owner = keeper.ctx
             sh.check(f"echo {owner} > {e.home}/context")
+            if nodes > 1:
+                for _ in range(30):   # each node listening before init
+                    if sh.run(e.init())[0] == 0:
+                        break
+                    time.sleep(2)
+                else:
+                    raise RuntimeError(f"{engine}: {nodes} nodes not initialized: {sh.run(e.init())[1][-500:]}")
         sh.check(e.wait(), timeout_s=600)
     return {"cluster_id": cid, "url": cluster.url(api, cid), "name": name, "engine": engine, "version": e.version,
-            "files": files, "nodelocal": "nodelocal://self/", "context": owner}
+            "files": files, "nodelocal": "nodelocal://self/", "context": owner, "nodes": nodes}
 
 
-def down(api, name: str, delete: bool = False) -> str:
-    """Each engine's server stopped and its context closed, then the cluster terminated (deleted when asked)."""
+def down(api, name: str, delete: bool = False, keep_cluster: bool = False) -> str:
+    """Each engine's server stopped and its context closed, then the cluster terminated (deleted when asked; kept
+    running with keep_cluster)."""
     cid = _cid(api, name)
     c = api.get(f"{cluster.CLUSTERS}/get", cluster_id=cid)
     if c.get("state") == "RUNNING":
@@ -68,8 +80,17 @@ def down(api, name: str, delete: bool = False) -> str:
                 if owner:
                     cluster.Shell(api, cid, ctx=owner).close()
                     sh.run(f"rm -f {e.home}/context")
-    cluster.terminate(api, cid, delete)
+    if not keep_cluster:
+        cluster.terminate(api, cid, delete)
     return cid
+
+
+def script_call(path: str, args: list) -> str:
+    """Python that runs a local script's main(args) in a context (its module code, not its __main__ block)."""
+    with open(path) as f:
+        src = f.read()
+    return (f"_lfc = {{'__name__': 'lfc_classic_py'}}\nexec(compile({src!r}, {path!r}, 'exec'), _lfc)\n"
+            f"_lfc['main']({list(args)!r})")
 
 
 def _cid(api, name: str) -> str:
@@ -91,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--name", default="")
     p.add_argument("--node-type", default="")
     p.add_argument("--idle-minutes", type=int, default=60)
+    p.add_argument("--nodes", type=int, default=1, help="CockroachDB: this many nodes on the driver, one cluster")
     for c in ("sql", "workload"):
         q = sub.add_parser(c)
         q.add_argument("engine")
@@ -101,25 +123,33 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--init", action="store_true")
     w.add_argument("--args", default="")
     w.add_argument("--log", default="", help="a run detached, its output in this file on the driver")
+    y = sub.add_parser("py", help="a local stdlib Python script's main(argv) run on the driver (where the files are)")
+    y.add_argument("--name", required=True)
+    y.add_argument("script")
+    y.add_argument("args", nargs=argparse.REMAINDER)
     s = sub.add_parser("sh")
     s.add_argument("--name", required=True)
     s.add_argument("script")
     d = sub.add_parser("down")
     d.add_argument("--name", required=True)
     d.add_argument("--delete", action="store_true")
+    d.add_argument("--keep-cluster", action="store_true", help="only the servers stopped and their contexts closed")
     for x in sub.choices.values():   # --profile after the subcommand too
         x.add_argument("--profile", dest="profile2")
     a = ap.parse_args(argv)
     api = _api(a.profile or a.profile2)
     if a.cmd == "up":
-        print(json.dumps(up(api, a.engine, a.catalog, a.schema, a.volume, a.name, a.node_type, a.idle_minutes)))
+        print(json.dumps(up(api, a.engine, a.catalog, a.schema, a.volume, a.name, a.node_type, a.idle_minutes, a.nodes)))
         return 0
     if a.cmd == "down":
-        cid = down(api, a.name, a.delete)
-        print(f"terminated{' and deleted' if a.delete else ''} {cid}")
+        cid = down(api, a.name, a.delete, a.keep_cluster)
+        print(f"servers stopped on {cid}" if a.keep_cluster else f"terminated{' and deleted' if a.delete else ''} {cid}")
         return 0
     name = getattr(a, "name", "") or default_name(api, a.engine)
     with cluster.Shell(api, _cid(api, name)) as sh:
+        if a.cmd == "py":
+            print(sh.python(script_call(a.script, a.args), timeout_s=3600) or "")
+            return 0
         if a.cmd == "sh":
             rc, out, err = sh.run(a.script)
         elif a.cmd == "sql":

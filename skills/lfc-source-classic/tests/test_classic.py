@@ -12,7 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SK = os.path.join(HERE, "..", "..")
 for p in ("lfc-source-classic", "lfc-rest", "lfc-change-source", "lfc-source-cloud-vm"):
     sys.path.insert(0, os.path.join(SK, p, "scripts"))
-from lfc_classic import cluster, engines  # noqa: E402
+from lfc_classic import engines
+from lfc_rest import compute as cluster
 
 
 class Fake:
@@ -97,6 +98,16 @@ class Engines(unittest.TestCase):
         self.assertIn("--cache=2GiB", s)                       # the VM's flags
         self.assertNotIn("start-single-node --insecure --insecure", s)
         self.assertIn("--store=/local_disk0/lfc/cockroachdb/data", s)
+
+    def test_three_nodes_on_one_driver(self):
+        e = engines.get("cockroachdb")
+        a = [e.argv("/v", i, 3) for i in range(3)]
+        self.assertEqual({x[1] for x in a}, {"start"})
+        self.assertEqual([x for x in a[2] if x.startswith(("--listen-addr", "--store", "--http-addr"))],
+                         ["--listen-addr=localhost:26259", "--http-addr=localhost:8082", "--store=/local_disk0/lfc/cockroachdb/data2"])
+        self.assertIn("--join=localhost:26257,localhost:26258,localhost:26259", a[0])
+        self.assertIn("--cache=1GiB", a[0])   # the VM's 2 GiB each, one machine's 4 GiB split
+        self.assertIn("init --insecure", e.init())
 
     def test_a_long_workload_run_is_detached(self):
         e = engines.get("cockroachdb")
