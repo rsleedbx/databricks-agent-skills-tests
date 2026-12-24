@@ -9,6 +9,7 @@ lfc_log_silver.silver.aligned: the specs with their snapshot table's columns rea
 lfc_log_silver.silver.keyed: the change source as silver keys it: a keyless one with before images keyed by its whole row, else as it is | change source -> change source
 lfc_log_silver.silver.method_of: the silver method and only_changed for a silver cell and a keyed change source: keyless is append, whole-row, unshareable or a collated key is merge | change source, silver cell -> silver method
 lfc_log_silver.silver.collated: a change source's key columns typed with a key collation | change source -> key columns
+lfc_log_silver.fk._eq: a foreign key compared with its parent key by the parent key's key collation, when it has one | key collation -> sql text
 lfc_log_silver.silver.from_route: a silver spec from a table route and a change source (keyed first), its silver cell made a silver method | change source, table route, snapshot table, position -> silver spec
 lfc_log_silver.silver.cluster_by: a table's CLUSTER BY clause on its key when key clustering is on, else empty | keys -> sql text
 lfc_log_silver.silver.has_history: whether a change source's table can keep a versions table: a key that isn't its whole row | change source -> -

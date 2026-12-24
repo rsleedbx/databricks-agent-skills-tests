@@ -94,5 +94,21 @@ class Silver(unittest.TestCase):
         self.assertEqual(silver.from_route(src(collations={"k": "UTF8_LCASE"}), r).method, "merge")
 
 
+class ForeignKeys(unittest.TestCase):
+    def test_a_child_matches_a_collated_parent_key_by_its_collation(self):   # review: plain = collated is an error
+        from lfc_log_silver import fk
+        child = CdcLog("s1", LOG, "c", "s1.dbo.c", ["id"], {"id": "INT", "p": "STRING"}, seq="lsn")
+        parent = CdcLog("s1", LOG, "p", "s1.dbo.p", ["k"], {"k": "STRING"}, seq="lsn",
+                        collations={"k": "UTF8_LCASE_RTRIM"})
+        got = fk.with_actions({"c": child, "p": parent},
+                              {"c": [{"cols": ["p"], "parent": "p", "parent_cols": ["k"], "on_delete": "CASCADE"}]})
+        sql = got["c"].changes_sql(None, None)
+        self.assertIn("collate(v.`p`, 'UTF8_LCASE_RTRIM') = collate(d.`k`, 'UTF8_LCASE_RTRIM')", sql)
+        self.assertIn("collate(v.`p`, 'UTF8_LCASE_RTRIM') = collate(v.`_p_k`, 'UTF8_LCASE_RTRIM')", sql)
+        plain = fk.with_actions({"c": child, "p": CdcLog("s1", LOG, "p", "s1.dbo.p", ["k"], {"k": "STRING"}, seq="lsn")},
+                                {"c": [{"cols": ["p"], "parent": "p", "parent_cols": ["k"], "on_delete": "CASCADE"}]})
+        self.assertNotIn("collate(", plain["c"].changes_sql(None, None))
+
+
 if __name__ == "__main__":
     unittest.main()

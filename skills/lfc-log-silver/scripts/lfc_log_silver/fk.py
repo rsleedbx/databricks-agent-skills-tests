@@ -21,6 +21,12 @@ def _q(n: str) -> str:
     return "`" + n.replace("`", "``") + "`"
 
 
+def _eq(a: str, b: str, coll: str) -> str:
+    """a = b, both compared by a parent key's collation when it has one (CdcLog.collations): a plain foreign key and
+    a collated parent key can't be compared as they are."""
+    return f"collate({a}, '{coll}') = collate({b}, '{coll}')" if coll else f"{a} = {b}"
+
+
 class WithFkActions:
     """A change source with its foreign keys' actions: every attribute the wrapped source's, but changes_sql, and
     never shareable (a shared group reads the raw log in one statement: the derived changes would be lost; method_of
@@ -58,7 +64,9 @@ class WithFkActions:
         if act not in ACTIONS:
             raise ValueError(f"fk: on_delete {e['on_delete']!r}, one of {', '.join(ACTIONS)}")
         keys = ", ".join(f"v.{_q(k)}" for k in self._src.keys)
-        match = " AND ".join(f"v.{_q(c)} = d.{_q(p)}" for c, p in zip(e["cols"], e["parent_cols"]))
+        colls = getattr(e["parent"], "collations", None) or {}   # the source compares by the parent key's
+        match = " AND ".join(_eq(f"v.{_q(c)}", f"d.{_q(p)}", colls.get(p, ""))
+                             for c, p in zip(e["cols"], e["parent_cols"]))
         pcols = ", ".join(_q(p) for p in e["parent_cols"])
         deletes = f"SELECT {pcols}, {SEQ} FROM ({e['parent'].changes_sql(after, to)}) WHERE {OP} = '{DELETE}'"
         if act == "CASCADE":
@@ -76,7 +84,8 @@ class WithFkActions:
         cand = (f"SELECT DISTINCT {ck}, {dc}, d.{SEQ} AS _dseq FROM ({vers}) v JOIN ({deletes}) d ON {match} "
                 f"AND v.{SEQ} < d.{SEQ}")
         on = " AND ".join(f"v.{_q(k)} <=> c.{_q(k)}" for k in self._src.keys)
-        still = " AND ".join(f"v.{_q(c)} = v.{_q('_p_' + p)}" for c, p in zip(e["cols"], e["parent_cols"]))
+        still = " AND ".join(_eq(f"v.{_q(c)}", f"v.{_q('_p_' + p)}", colls.get(p, ""))
+                             for c, p in zip(e["cols"], e["parent_cols"]))
         pc = ", ".join(f"c.{_q('_p_' + p)}" for p in e["parent_cols"])
         last = (f"SELECT v.*, {pc}, c._dseq.v AS _at FROM ({vers}) v JOIN ({cand}) c ON {on} AND v.{SEQ} < c._dseq "
                 f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {keys}, c._dseq ORDER BY v.{SEQ} DESC) = 1")
