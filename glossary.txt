@@ -62,6 +62,7 @@ schema file: a gateway's metadata/table_schemas/<table id>/target_schema.<n>.jso
 events table: a synthetic run's change events, a row each: source, table, key, operation, version, position, round (synth_sql.EVENTS)
 sizing file: a TSV of a synthetic run's tables, each a model table's columns, its rows a source, row width and change events a round (not: shape)
 synthetic master: every synthetic source's snapshot files of one spec kept in a volume, a folder a table a source, recorded once written whole (not: source master)
+key collation: the Databricks collation a source key compares by (UTF8_LCASE_RTRIM for SQL Server's _CI_AS), so silver matches keys as the source does; empty: byte for byte
 snapshot method: how a table's snapshot is taken: qbc, jdbc, remote_query, volume, object_store or transport
 snapshot bytes: a table's snapshot size in bytes
 silver schema: a quoted catalog.schema holding a source's silver tables, its silver state and its flowthrough state

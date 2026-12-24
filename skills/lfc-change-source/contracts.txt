@@ -75,3 +75,5 @@ lfc_change_source.synth_source.Landing.complete_sql: the synthetic change events
 lfc_change_source.synth_source.Landing.late_sql: the synthetic change events of the keys that land a round late | percent, events table alias -> sql text
 lfc_change_source.synth_sql.log_select_sql: a round's events of one table as the change log's rows, before they are written | synthetic spec, table, round -> sql text
 lfc_change_source.synth_sql.hlc_sql: a synthetic position as an HLC's text | position sql -> sql text
+lfc_change_source.collation.of: a source column's collation as its key collation, empty where byte-for-byte compares the same | engine, source collation -> key collation
+lfc_change_source.collation.typed: a STRING type with its key collation, another type as it is | sql type, key collation -> sql type

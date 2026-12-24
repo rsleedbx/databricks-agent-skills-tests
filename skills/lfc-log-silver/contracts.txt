@@ -7,7 +7,8 @@ lfc_log_silver.silver.Table.snapshot_sql: the SELECT that reads the snapshot tab
 lfc_log_silver.silver.Table.snapshot_from: what a FROM reads the snapshot as: its table, or snapshot_sql's projection when it lacks a column | silver spec -> sql text
 lfc_log_silver.silver.aligned: the specs with their snapshot table's columns read, one DESCRIBE a snapshot table | session, silver spec, [snapshot table] -> silver spec
 lfc_log_silver.silver.keyed: the change source as silver keys it: a keyless one with before images keyed by its whole row, else as it is | change source -> change source
-lfc_log_silver.silver.method_of: the silver method and only_changed for a silver cell and a keyed change source: keyless is append, whole-row or unshareable is merge | change source, silver cell -> silver method
+lfc_log_silver.silver.method_of: the silver method and only_changed for a silver cell and a keyed change source: keyless is append, whole-row, unshareable or a collated key is merge | change source, silver cell -> silver method
+lfc_log_silver.silver.collated: a change source's key columns typed with a key collation | change source -> key columns
 lfc_log_silver.silver.from_route: a silver spec from a table route and a change source (keyed first), its silver cell made a silver method | change source, table route, snapshot table, position -> silver spec
 lfc_log_silver.silver.cluster_by: a table's CLUSTER BY clause on its key when key clustering is on, else empty | keys -> sql text
 lfc_log_silver.silver.has_history: whether a change source's table can keep a versions table: a key that isn't its whole row | change source -> -
@@ -21,7 +22,7 @@ lfc_log_silver.silver.build_sql: CREATE OR REPLACE TABLE of a spec's current row
 lfc_log_silver.silver.append_build_sql: a keyless table built from its snapshot's rows and every insert after its position up to `to` | silver spec, silver table, position -> sql text
 lfc_log_silver.silver.append_sql: a keyless table's round: its inserts after the kept position up to `to`, appended | silver spec, silver table, position -> sql text
 lfc_log_silver.silver.appended: each keyless table built (first, new or with a new snapshot table) or its new inserts appended, kept at `to` | session, silver spec, silver schema, position, [change log] -> [silver table], [silver state]
-lfc_log_silver.silver.merge_sql: MERGE of each key's last change after `after` up to `to` into a silver table: deletes, then updates and inserts | change source, silver table, position -> sql text
+lfc_log_silver.silver.merge_sql: MERGE of each key's last change after `after` up to `to` into a silver table: deletes, then updates and inserts, a collated key set to the source's newer text | change source, silver table, position -> sql text
 lfc_log_silver.silver.views: a view per spec over its current rows, its snapshot table recorded when `to` is given | session, silver spec, silver schema, position -> [silver table], [silver state]
 lfc_log_silver.silver.build: each merge spec's table built from its current rows, kept at `to` | session, silver spec, silver schema, position, [change log], [snapshot table] -> [silver table], [silver state]
 lfc_log_silver.silver.silver_columns: every table's and view's columns and types in a silver schema | session, silver schema, [silver table] -> source columns
