@@ -1394,7 +1394,8 @@ def plan_snapshots(v: Vm) -> None:
     run's qbc or jdbc), through workspace.snapshot (the routes' own): a query-based pipeline a source for its qbc
     tables (lfc_change_source.qbc), a jdbc job a source for its jdbc ones (on the TYPE JDBC connection,
     jdbc_connection), each remote_query table read on the warehouse; into <schema>_snap<i> after round 1 (a replay
-    read; SNAPSHOT_AT_ONCE sources at once), each recorded in snapshot_runs (the Runs page). A method that doesn't
+    read; SNAPSHOT_AT_ONCE sources at once; their remote_query reads at most source_cap.cap(v.conn) at once, a
+    jdbc job each its share of that cap), each recorded in snapshot_runs (the Runs page). A method that doesn't
     complete stops the run:
     snapshot-contract (a failed pipeline found by name first, so cleanup deletes it)."""
     from lfc_change_source import qbc
@@ -1405,6 +1406,8 @@ def plan_snapshots(v: Vm) -> None:
     for t in v.tables:
         by.setdefault(planned_method(v, t), []).append(t)
     jconn = jdbc_connection(v) if "jdbc" in by else None   # once, before the sources at once
+    from lfc_change_source import source_cap
+    jobs_at_once = min(SNAPSHOT_AT_ONCE, len(v.dbs)) or 1
 
     def one_source(db):
         database = PDB if s.engine == "oracle" else db.database   # Oracle's: the PDB (the connection's service_name)
@@ -1420,7 +1423,8 @@ def plan_snapshots(v: Vm) -> None:
             try:
                 got = workspace.snapshot(v.api, v.wh, s.engine, how, conn, s.catalog, v.n.snapshot_schema(db.i), name,
                                          src, {t: keys.get(t, []) for t in group},
-                                         s.jdbc_notebook or f"/Users/{v.me}/jdbc_snapshot", s.change_source_package)
+                                         s.jdbc_notebook or f"/Users/{v.me}/jdbc_snapshot", s.change_source_package,
+                                         at_once=source_cap.share(v.conn, jobs_at_once) if how == "jdbc" else 1)
             except Exception as x:  # noqa: BLE001 -- the method's create or run: the claim says which
                 if how == "qbc":
                     try:   # made before its run failed: found by name, so cleanup deletes it

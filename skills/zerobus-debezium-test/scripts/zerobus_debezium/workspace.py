@@ -57,10 +57,12 @@ def connection(api, engine: str, how: str, name: str, host: str, port, login: st
 
 
 def snapshot(api, wh, engine: str, how: str, conn: str, catalog: str, snap_schema: str, pipeline_name: str,
-             tables: dict, keys: dict, jdbc_notebook: str = "", change_source_package: str | None = None) -> dict:
+             tables: dict, keys: dict, jdbc_notebook: str = "", change_source_package: str | None = None,
+             at_once: int = 1) -> dict:
     """Each table's snapshot by the method `how` (engines.snapshot_method) through the UC connection conn, into
     catalog.snap_schema. tables: {table: (database, schema, source table)}; keys: {table: [columns]}. qbc: one
-    query-based pipeline (pipeline_name) for all of them, from scratch; jdbc: one job (jdbc_notebook); remote_query:
+    query-based pipeline (pipeline_name) for all of them, from scratch; jdbc: one job (jdbc_notebook) reading at_once
+    tables at a time; remote_query:
     each table read on the warehouse, typed by its columns through the connection (remote_schema). The method's
     result ("state", "seconds", "error", ...) with "how", "tables" ({table: snapshot table}) and "link"."""
     wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(catalog, snap_schema)}")
@@ -77,7 +79,8 @@ def snapshot(api, wh, engine: str, how: str, conn: str, catalog: str, snap_schem
     if how == "jdbc":
         j = SNAPSHOTS["jdbc"]
         src = {t: jdbc.table_name(engine, s[1], s[2]) for t, s in tables.items()}
-        got = j.snapshot(api, conn, list(src.values()), catalog, snap_schema, jdbc_notebook, change_source_package)
+        got = j.snapshot(api, conn, list(src.values()), catalog, snap_schema, jdbc_notebook, change_source_package,
+                         at_once=at_once)
         return {"how": how, **got, "link": got.get("url"),
                 "tables": {t: j.snapshot_table(catalog, snap_schema, s) for t, s in src.items()}}
     raise ValueError(f"{engine}: snapshot method {how}: not one the workspace takes")
@@ -107,24 +110,34 @@ def source_name(engine: str, schema: str, table: str) -> str:
 
 def remote_snapshot(wh, engine: str, conn: str, catalog: str, snap_schema: str, tables: dict) -> dict:
     """--snap remote_query: each table's rows read once through conn on the warehouse (intake.remote_query) into
-    catalog.snap_schema.`table`, typed by the source's columns (remote_schema.columns). A replay read: no position of
-    its own. Its result as snapshot() gives it, with "columns" ({table: columns}) and "rows" ({table: count})."""
+    catalog.snap_schema.`table`, typed by the source's columns (remote_schema.columns, one read a schema); the reads
+    in parallel, at most source_cap.cap(conn) at once on that source across every caller. A replay read: no
+    position of its own. Its result as snapshot() gives it, with "columns" ({table: columns}) and "rows" ({table:
+    count})."""
     import time
+
+    from lfc_change_source import source_cap
     t0 = time.time()
     by_src: dict = {}
     for t, (database, schema, src) in tables.items():
         by_src.setdefault((database, schema), {})[src] = t
-    out, cols, rows = {}, {}, {}
+    reads, cols = [], {}
     for (database, schema), names in by_src.items():
         got = remote_schema.columns(wh, engine, conn, database, schema, tables=set(names))
         for src, t in names.items():
             if src not in got:
                 raise RuntimeError(f"{database}.{schema}.{src}: no columns through {conn}")
-            target = destination.q(catalog, snap_schema, t)
-            typed = remote_schema.stored(got[src])
-            r = intake.remote_query(wh, conn, database, source_name(engine, schema, src), target, typed,
-                                    option="service_name" if engine == "oracle" else "database")
-            out[t], cols[t], rows[t] = destination.q(catalog, snap_schema, t), got[src], r["rows"]
+            cols[t] = got[src]
+            reads.append((t, database, schema, src))
+
+    def read(job):
+        t, database, schema, src = job
+        return intake.remote_query(wh, conn, database, source_name(engine, schema, src),
+                                   destination.q(catalog, snap_schema, t), remote_schema.stored(cols[t]),
+                                   option="service_name" if engine == "oracle" else "database")["rows"]
+    counts = source_cap.each(conn, reads, read)
+    out = {t: destination.q(catalog, snap_schema, t) for t, *_ in reads}
+    rows = {t: n for (t, *_), n in zip(reads, counts)}
     return {"how": "remote_query", "state": "COMPLETED", "seconds": round(time.time() - t0, 1), "link": None,
             "tables": out, "columns": cols, "rows": rows}
 
