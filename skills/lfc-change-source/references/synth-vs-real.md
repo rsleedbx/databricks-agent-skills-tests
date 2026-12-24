@@ -8,8 +8,8 @@ table, one partition or node holding most of the work, a slow producer), and the
 run is compared with.
 
 How the real side was observed: a CockroachDB changefeed into a Volume on a workspace's classic cluster
-(`lfc-source-classic`), TPC-C with no keying or think time, one node and three nodes, the ranges' leases on one node
-(skewed) and scattered evenly (balanced), read with `lfc-source-classic/scripts/changefeed_order.py` (landing order:
+(the classic source skill), TPC-C with no keying or think time, one node and three nodes, the ranges' leases on one node
+(skewed) and scattered evenly (balanced), read with the classic source skill's `changefeed_order.py` (landing order:
 lateness below the newest landed event, events at or below a landed resolved mark, a key's events out of order).
 Measured numbers are kept with their configuration in the internal results store, not here.
 
