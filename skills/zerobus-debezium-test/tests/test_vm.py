@@ -941,6 +941,34 @@ class Silver(unittest.TestCase):
                 vm.sources_of(v).round_(v, 2, "before")
         self.assertEqual(ran, ["vm", "vm 2", "synth", "synth 2"])   # the module's functions, patched: by name
 
+    def test_the_bisection_reads_synthetic_sources_on_the_warehouse(self):   # no VM to ssh to
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from lfc_medallion import checksum
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        db = SimpleNamespace(i=1, database="d", schema="s")
+        cols = [{"name": "id", "type": "int", "primary_key": True}]
+        sides = []
+        for args in (base, (*base, "--synth")):
+            v = SimpleNamespace(s=parse(*args), T="c.s", destp={1: "a.b"}, q=lambda q: [], use=mock.Mock(),
+                                src=mock.Mock(side_effect=OSError("no VM")), synth_round=2)
+            with mock.patch.object(vm, "schema_tables", return_value=[{"name": "t", "columns": cols}]), \
+                    mock.patch.object(vm, "digest_spec", return_value=[{"name": "id", "type": "int"}]), \
+                    mock.patch.object(vm.synth_source, "expected_sql", return_value="SELECT 1") as exp, \
+                    mock.patch.object(vm.synth_source, "landing", return_value=SimpleNamespace(complete=lambda n: n - 1)), \
+                    mock.patch.object(checksum, "diff", side_effect=lambda spec, keys, a, b: sides.append(a) or
+                                      {"counts": {}, "missing": [], "extra": [], "changed": [], "buckets": [],
+                                       "depth": 0, "queries": 1}):
+                self.assertIn("rows and digest differ", vm.offending(v, db, "t"))
+            if "--synth" in args:
+                exp.assert_called_once_with(v, "t", 1)   # the complete position's round
+                v.use.assert_not_called()
+            else:
+                self.assertEqual([c.args for c in v.use.call_args_list], [(1,), (1,)])   # db's, then the first again
+        self.assertEqual(sides[0][:3], ("sqlserver", "[t]", ""))
+        self.assertEqual(sides[1][:3], ("databricks", "(SELECT 1) e", "_source = 'a.b'"))
+
     def test_a_synthetic_round_writes_the_manifests_the_check_reads(self):
         import json
         from types import SimpleNamespace
@@ -1297,6 +1325,22 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("FAILED", "boom"))
             stop.assert_called_once()
             start.assert_called_once()
+        # a table with a snapshot: its snapshot flow caught up too, counted from the update's start (not the round's)
+        v.pipe_lists = {(0, None): [[{"target": "s", "snapshot": {"table": "c.s.snap"}}]]}
+        v.pipe_changed = {(0, None): False}
+        self.assertEqual(sp.snapshot_flows(v, (0, None)), {"s_snapshot"})
+        polls = iter([[ev("s_changes", True)], [ev("s_changes", True), ev("s_snapshot", False)],
+                      [ev("s_snapshot", True)]])
+        calls = []
+        with mock.patch.object(sp.pipeline, "newest_update", return_value="u1"), \
+                mock.patch.object(sp.pipeline, "get_update",
+                                  return_value={"state": "RUNNING", "creation_time": 1766361600000}), \
+                mock.patch.object(sp.pipeline, "flows_caught_up",
+                                  side_effect=lambda *a: calls.append(a[2]) or next(polls)), \
+                mock.patch.object(sp.lfc_bronze, "latest_commit", return_value=SimpleNamespace(value="t0")), \
+                mock.patch.object(sp.time, "sleep"):
+            self.assertEqual(sp.run(v, {(0, None): ("P", [])}, 600), ("COMPLETED", ""))
+        self.assertEqual(calls, ["t0", "2025-12-22T00:00:00.000Z", "2025-12-22T00:00:00.000Z"])
         self.assertIn("SILVER_CONTINUOUS", settings.check(parse("--engine", "sqlserver", "--silver", "merge",
                                                                 "--silver-continuous")))
         self.assertIn("LOG_PARTITION", settings.check(parse("--engine", "sqlserver", "--log-partition", "key")))
