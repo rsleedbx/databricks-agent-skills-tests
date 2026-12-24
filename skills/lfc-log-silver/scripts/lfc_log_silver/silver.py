@@ -516,15 +516,23 @@ def _seen_cols(src) -> tuple:
 
 
 def late_build_sql(t: Table, target: str, to=None) -> list:
-    """A late table's build: build_sql, then its side table from each key's last change within the lookback below
-    `to` (from the log's start with no `to`)."""
-    from lfc_change_source.contract import last_change_sql
+    """A late table's build: build_sql, then its side table, empty (seeded from a second read of the log, an event
+    landing between the two reads would count as applied and never be): the first round after it applies the
+    lookback's newest changes once."""
     src = keyed(t.src)
     _, cols = _seen_cols(src)
-    lo = lookback(src, to, t.position)
-    return [build_sql(t, target, to),
-            f"CREATE OR REPLACE TABLE {seen_target(target)} AS SELECT {cols} FROM "
-            f"({last_change_sql(src.changes_sql(lo, to), src.keys)})"]
+    return [build_sql(t, target, to), f"CREATE OR REPLACE TABLE {seen_target(target)} AS SELECT {cols} FROM "
+            f"({_late_changes(src, None, None)}) WHERE false"]
+
+
+def late_target(target: str) -> str:
+    """A late table's round's changes, read once a round: `<schema>`.`<table>__late`."""
+    return target[:-1] + "__late`"
+
+
+def _late_changes(src, lo, to) -> str:
+    from lfc_change_source.contract import last_change_sql
+    return last_change_sql(src.changes_sql(lo, to), src.keys)
 
 
 class Steps(list):
@@ -536,30 +544,31 @@ class Steps(list):
 
 
 def late_merge_sql(src, target: str, after, to, floor=None) -> list:
-    """A late table's round, the events after the lookback below `after` up to `to`: its side table made if missing
-    (a table built before late was set: empty, so its first late round applies the lookback's newest once), then merge_sql's MERGE of each key's
-    last change only when it is newer than the key's seen one (or the key has none: its applied change is below the
-    lookback), so an older event landing late, after a delete too, is never applied, a later one landing below
-    `after` is, and one applied already isn't applied again; then the side table kept to each key's newest (an entry
-    at or below the next round's lookback dropped: no event that old is read again). Its rows: the MERGE's."""
-    from lfc_change_source.contract import SEQ, last_change_sql
+    """A late table's round over the events after the lookback below `after` up to `to`, the log read once: its
+    side table made if missing (a table built before late was set: empty, so the round applies the lookback's newest
+    once); each key's last change staged in <table>__late (both MERGEs read it, so an event landing meanwhile is
+    neither applied nor seen until a later round); merge_sql's MERGE of a staged change only when it is newer than
+    the key's seen one (or the key has none: its applied change is below the lookback), so an older event landing
+    late, after a delete too, is never applied, a later one landing below `after` is, and one applied already isn't
+    again; then the side table kept to each key's newest (an entry at or below the next round's lookback dropped: no
+    event that old is read again). Its rows: the MERGE's."""
+    from lfc_change_source.contract import SEQ
     src = keyed(src)
     keys, cols = _seen_cols(src)
     on = " AND ".join(f"s.{k} <=> c.{k}" for k in keys)
     lo = lookback(src, after, floor)
-    c = last_change_sql(src.changes_sql(lo, to), src.keys)
     gone = lookback(src, to, floor)
     drop = (f" WHEN NOT MATCHED BY SOURCE AND s.{SEQ}.v <= {int(gone.value)} THEN DELETE" if gone is not None else "")
-    # empty, not seeded from the log as it is now: an event landed late since would count as applied and never be.
-    # Empty, the round applies each key's newest in the lookback once, right whatever was applied before
     made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
-            f"({last_change_sql(src.changes_sql(lo, after), src.keys)}) WHERE false")
+            f"({_late_changes(src, None, None)}) WHERE false")
+    stage = f"CREATE OR REPLACE TABLE {late_target(target)} AS {_late_changes(src, lo, to)}"
+    c = f"SELECT * FROM {late_target(target)}"
     new = (f"SELECT c.* FROM ({c}) c LEFT JOIN {seen_target(target)} s ON {on} "   # a seen _seq is never NULL
            f"WHERE s.{SEQ} IS NULL OR c.{SEQ} > s.{SEQ}")
     seen = (f"MERGE INTO {seen_target(target)} s USING ({c}) c ON {on} WHEN MATCHED AND c.{SEQ} > s.{SEQ} THEN UPDATE "
             f"SET s.{SEQ} = c.{SEQ} WHEN NOT MATCHED THEN INSERT ({cols}) VALUES "
             f"({', '.join('c.' + x for x in cols.split(', '))}){drop}")
-    return Steps([made, merge_sql(src, target, lo, to, changes=new), seen], counted=1)
+    return Steps([made, stage, merge_sql(src, target, lo, to, changes=new), seen], counted=2)
 
 
 def _each(session, statements: dict, threads: int, failed: list | None = None) -> dict:

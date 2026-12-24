@@ -136,10 +136,11 @@ class Late(unittest.TestCase):
         target = "`default`.`t_again`"
         self.landed(ROUND_1)
         self.run_all(silver.late_build_sql(t, target, Position("lsn", "30")))
-        steps = silver.late_merge_sql(src, target, Position("lsn", "30"), Position("lsn", "30"), T)   # nothing new
-        self.assertEqual(steps.counted, 1)
-        self.s.sql(steps[0])
-        got = self.s.sql(steps[1]).collect()
+        at = Position("lsn", "30")
+        self.run_all(silver.late_merge_sql(src, target, at, at, T))   # the first round re-applies the lookback once
+        steps = silver.late_merge_sql(src, target, at, at, T)          # nothing new: nothing applied
+        self.assertEqual(steps.counted, 2)
+        got = [self.s.sql(q).collect() for q in steps][steps.counted]
         self.assertEqual(int(got[0].asDict()["num_affected_rows"]), 0)
         self.assertEqual(self.rows(target), {1: "c", 3: "s", 4: "a", 6: "s"})
 

@@ -123,5 +123,7 @@ lfc_log_silver.log_slice.clear: no read takes a log slice (after a round) | - ->
 lfc_log_silver.silver.seen_target: a late table's side table of each key changed within its lookback and its newest position | silver table -> table name
 lfc_log_silver.silver.late_of: how far below a round's position a source's events can still land | change source -> number
 lfc_log_silver.silver.lookback: the position a lookback below a position, never below a snapshot's | change source, position -> position
-lfc_log_silver.silver.late_build_sql: a late table's build and its side table from the lookback's changes | silver spec, silver table, position -> sql text
-lfc_log_silver.silver.late_merge_sql: a late table's round: its side table kept to each key's newest position, then the MERGE of each key's newest change read from the lookback | change source, silver table, position -> sql text
+lfc_log_silver.silver.late_build_sql: a late table's build and its side table, empty | silver spec, silver table, position -> sql text
+lfc_log_silver.silver.late_target: a late table's staged round changes, next to it | silver table -> table name
+lfc_log_silver.silver.late_merge_sql: a late table's round: the lookback's changes staged once, the MERGE of those newer than each key's seen position, then the side table moved | change source, silver table, position -> sql text
+lfc_log_silver.silver.Steps: a table's statements run in order whose affected rows are one chosen statement's | sql texts -> statement list
