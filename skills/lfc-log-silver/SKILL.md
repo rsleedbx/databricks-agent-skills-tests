@@ -97,6 +97,14 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   keyless table is left out while observed (a view can't pick its rows, and it has no route to decide): it shows up
   at the first `step`, built from its snapshot at its position and then appended; checkpoints leave it out too (its
   rows are its log's inserts).
+- `silver.patch(session, table, schema, name, patch, key_list, at)`: some keys made right again without a whole
+  snapshot. lfc-change-source `patch.fetch` reads only the key list's keys from the source (after the log's position
+  `at`), in parts sized by the table's bytes a row and run at once under the source cap; the MERGE takes each key's
+  patch row or its last change after `at`, and deletes a key with neither. A MERGE table only; its kept position
+  stays. `tests/live_patch.py` makes keys wrong in a real source's silver table and patches them back (SQL Server
+  on a DBSQL warehouse, 2026-12-24: 3,001 keys of 200,000 rows in 4 parts, 8.9 s to fetch and 2.6 s to apply, all
+  equal after; the whole table re-read took 3.8 s). Each part is a remote query of a few seconds, so a patch pays off
+  only where its keys are a small share of a big table; for a small table take a new snapshot.
 - `flowthrough.checkpoint(session, schema, sources, to, into)`: an internal resnapshot of each table at `to`, from silver
   (`silver.checkpoint`), recorded so later rounds start there, then the log's changes up to `to` trimmed (lfc-change-
   source `land.trim`): a rebuild or a view no longer replays every change since the first snapshot.

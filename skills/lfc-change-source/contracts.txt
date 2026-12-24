@@ -79,3 +79,11 @@ lfc_change_source.source_cap.limit: a source's cap set, for the callers that sta
 lfc_change_source.source_cap.cap: a source's cap, the default when never set | connection -> source cap
 lfc_change_source.source_cap.each: a function run over items in parallel, each call holding one slot of the source's cap shared with every other caller, results in order, the first failure raised after all end | connection, items, function -> results
 lfc_change_source.source_cap.share: what each of several jobs on one source may run at once, its cap split evenly | connection, jobs at once -> queries at once
+lfc_change_source.patch.keys_from: the distinct keys of a key list, read once | session, [key list] -> keys
+lfc_change_source.patch.bytes_per_row: a Delta table's stored bytes a row | session, [snapshot table] -> bytes
+lfc_change_source.patch.part_size: keys a patch part names, a byte budget over the bytes a row, capped | bytes -> keys
+lfc_change_source.patch.parts: keys in parts of a size | keys -> keys
+lfc_change_source.patch.ident: a column as the source's SQL quotes it | engine -> sql text
+lfc_change_source.patch.literal: a key's value as a literal of the source's SQL | engine -> sql text
+lfc_change_source.patch.where: the source's predicate naming a part's keys | engine, key columns, keys -> sql text
+lfc_change_source.patch.fetch: some keys' rows read again from the source through a UC connection, in parts at once under the source cap, into one patch | session, engine, connection, keys, columns [x] -> patch, rows, parts

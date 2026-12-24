@@ -1,5 +1,6 @@
 # contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
 lfc_log_silver.combine.current_sql: a table's current rows: the snapshot's rows at its position and each key's last change after it up to `to`, deletes dropped (keyless: the snapshot and its inserts; no snapshot: the log alone) | change source, sql text, position -> sql text
+lfc_log_silver.combine.last_sql: each key's last row of a keyed source, the snapshot's at its position or its last change after it, deletes kept | change source, sql text, position -> sql text
 lfc_log_silver.silver.Table: a silver spec: a change source, its silver method, only_changed, snapshot table and position, shared group, versions flag and the snapshot's columns | change source, silver method, snapshot table, position -> silver spec
 lfc_log_silver.silver.Table.current_sql: the spec's current rows up to `to` through combine's one rule | silver spec, position -> sql text
 lfc_log_silver.silver.Table.snapshot_exprs: each column as the snapshot table gives it (typed: cast to the source's type), a column it lacks as its default else NULL; untyped, None when it has every column | silver spec -> sql text
@@ -22,6 +23,8 @@ lfc_log_silver.silver.append_build_sql: a keyless table built from its snapshot'
 lfc_log_silver.silver.append_sql: a keyless table's round: its inserts after the kept position up to `to`, appended | silver spec, silver table, position -> sql text
 lfc_log_silver.silver.appended: each keyless table built (first, new or with a new snapshot table) or its new inserts appended, kept at `to` | session, silver spec, silver schema, position, [change log] -> [silver table], [silver state]
 lfc_log_silver.silver.merge_sql: MERGE of each key's last change after `after` up to `to` into a silver table: deletes, then updates and inserts | change source, silver table, position -> sql text
+lfc_log_silver.silver.patch_sql: MERGE of a patch into a MERGE silver table, each patched key's row at the patch's position or its last change after it, a key with neither deleted | silver table, patch, key list, position -> sql text
+lfc_log_silver.silver.patch: a patch applied to a built silver table up to its kept position, which stays | session, silver table, patch, key list, position [x] -> rows, seconds
 lfc_log_silver.silver.views: a view per spec over its current rows, its snapshot table recorded when `to` is given | session, silver spec, silver schema, position -> [silver table], [silver state]
 lfc_log_silver.silver.build: each merge spec's table built from its current rows, kept at `to` | session, silver spec, silver schema, position, [change log], [snapshot table] -> [silver table], [silver state]
 lfc_log_silver.silver.silver_columns: every table's and view's columns and types in a silver schema | session, silver schema, [silver table] -> source columns

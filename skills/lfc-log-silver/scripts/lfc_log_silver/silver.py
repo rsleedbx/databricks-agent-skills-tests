@@ -470,6 +470,49 @@ def appended(session, tables: dict, schema: str, to, threads: int = 16, first: b
     return done
 
 
+def patch_sql(t: Table, target: str, patch_table: str, keys_table: str, at, to) -> str:
+    """A patch into a MERGE table (lfc_change_source.patch: some keys' rows read again from the source after `at`):
+    for each key in keys_table, its patch row at `at` or its last change after it up to `to` (combine.last_sql,
+    silver's rule with the patch as the snapshot); a key with neither, or whose last is a delete, is deleted. Other
+    keys untouched; the table's kept position stays `to`. Only a MERGE table: a view reads its snapshot, a group its
+    stored keys (take a new snapshot there)."""
+    from lfc_change_source.contract import DELETE, OP
+
+    from .combine import last_sql
+    if t.method != "merge":
+        raise ValueError(f"{t.src.destination}: a patch goes into a MERGE table, not {t.method} (take a new snapshot)")
+    src = t.src
+    keys = list(src.keys)
+    typed = ", ".join(f"CAST({_q(k)} AS {src.columns[k]}) AS {_q(k)}" for k in keys)
+    on_k = " AND ".join(f"k.{_q(k)} <=> l.{_q(k)}" for k in keys)
+    last = (f"SELECT l.* FROM ({last_sql(src, f'SELECT * FROM {patch_table}', at, to)}) l "
+            f"WHERE EXISTS (SELECT 1 FROM (SELECT {typed} FROM {keys_table}) k WHERE {on_k})")
+    rest = [c for c in src.columns if c not in keys]
+    c = (f"SELECT {', '.join(f'k.{_q(x)}' for x in keys)}"
+         + "".join(f", l.{_q(x)}" for x in rest)
+         + f", l.{OP} IS NULL OR l.{OP} = '{DELETE}' AS __gone "
+         f"FROM (SELECT DISTINCT {typed} FROM {keys_table}) k LEFT JOIN ({last}) l ON {on_k}")
+    on = " AND ".join(f"t.{_q(k)} {KEY_EQ} c.{_q(k)}" for k in keys)
+    sets = ", ".join(f"t.{_q(x)} = c.{_q(x)}" for x in rest)
+    names = ", ".join(_q(x) for x in src.columns)
+    vals = ", ".join(f"c.{_q(x)}" for x in src.columns)
+    return (f"MERGE INTO {target} t USING ({c}) c ON {on} WHEN MATCHED AND c.__gone THEN DELETE "
+            + (f"WHEN MATCHED THEN UPDATE SET {sets} " if sets else "")
+            + f"WHEN NOT MATCHED AND NOT c.__gone THEN INSERT ({names}) VALUES ({vals})")
+
+
+def patch(session, t: Table, schema: str, name: str, patch_table: str, keys_table: str, at) -> dict:
+    """A patch applied to silver table name in schema (patch_sql), up to the table's kept position: {"rows",
+    "seconds"} as a round's statement gives them. Its kept position is unchanged; the next round goes on from it."""
+    from lfc_change_source.contract import Position
+    kept = positions(session, schema).get(name)
+    if not kept or kept[1] is None:
+        raise ValueError(f"{name}: no kept position in {schema}: build it first (a patch goes into a built table)")
+    rows, seconds = _each(session, {name: patch_sql(t, _target(schema, name), patch_table, keys_table, at,
+                                                    Position(kept[0], kept[1]))}, 1)[name]
+    return {"rows": rows, "seconds": seconds}
+
+
 def merge_sql(src, target: str, after, to, changes: str | None = None) -> str:
     """Each key's last change after `after` up to `to` into the silver table: deletes, then updates and inserts
     (changes: the keys' last changes already chosen, late_merge_sql's)."""

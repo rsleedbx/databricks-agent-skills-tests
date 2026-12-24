@@ -63,6 +63,8 @@ events table: a synthetic run's change events, a row each: source, table, key, o
 sizing file: a TSV of a synthetic run's tables, each a model table's columns, its rows a source, row width and change events a round (not: shape)
 synthetic master: every synthetic source's snapshot files of one spec kept in a volume, a folder a table a source, recorded once written whole (not: source master)
 source cap: the most queries a process runs at once on one source, a connection's, shared by every caller on it (not: parallelism)
+patch: some keys' rows read again from the source after a position, into one Delta table, applied by silver as a snapshot of those keys (not: partial snapshot)
+key list: a Delta table of keys to patch, a check's or a person's
 snapshot method: how a table's snapshot is taken: qbc, jdbc, remote_query, volume, object_store or transport
 snapshot bytes: a table's snapshot size in bytes
 silver schema: a quoted catalog.schema holding a source's silver tables, its silver state and its flowthrough state
