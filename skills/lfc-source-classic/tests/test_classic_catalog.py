@@ -69,7 +69,7 @@ class ClassicCatalog(unittest.TestCase):
         catalog.read(sh, engines.get("cockroachdb"), "tpcc", "public")
         self.assertEqual(sh.keep, catalog.KEEP)
         long = mock.Mock(run=lambda cmd, keep: (0, "x" * keep, ""))
-        with self.assertRaisesRegex(RuntimeError, "was cut"):
+        with mock.patch.object(catalog, "KEEP", 10), self.assertRaisesRegex(RuntimeError, "was cut"):
             catalog.runner(long, engines.get("cockroachdb"), "tpcc")("SELECT 1")
 
     def test_a_refused_size_view_falls_back(self):
