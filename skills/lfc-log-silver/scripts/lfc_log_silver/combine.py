@@ -15,13 +15,10 @@ def current_sql(src, snapshot_sql: str | None = None, position=None, to=None) ->
     last change after it, up to `to` (None: the newest). A keyless source silver can't key (no before images): the
     snapshot's rows and its inserts after `position`, as silver appends them."""
     from lfc_change_source.by_row import keyed
-    from lfc_change_source.cdc_log import TEXT
     from lfc_change_source.contract import (
         DELETE,
         OP,
-        SEQ,
         UPSERT,
-        last_change_sql,
         quote,
     )
     src = keyed(src)   # as silver keys it (silver.keyed): a keyless table with before images by its whole row
@@ -32,7 +29,17 @@ def current_sql(src, snapshot_sql: str | None = None, position=None, to=None) ->
     if not src.keys:   # keyless, no before images: silver appends its inserts (silver.append_build_sql)
         return (f"SELECT {typed}, '{UPSERT}' AS {OP} FROM ({snapshot_sql}) UNION ALL SELECT {cols}, '{UPSERT}' AS {OP} "
                 f"FROM (SELECT DISTINCT {cols}, _seq, _event FROM ({src.inserts_sql(position, to)}))")
+    return f"SELECT {cols}, {OP} FROM ({last_sql(src, snapshot_sql, position, to)}) WHERE {OP} <> '{DELETE}'"
+
+
+def last_sql(src, snapshot_sql: str, position=None, to=None) -> str:
+    """Each key's last row of a keyed source (its columns, _op, _seq): the snapshot's row at `position` (an upsert)
+    or its last change after it up to `to`, a delete kept (current_sql drops them; a patch deletes by them)."""
+    from lfc_change_source.cdc_log import TEXT
+    from lfc_change_source.contract import OP, SEQ, UPSERT, last_change_sql, quote
+    cols = ", ".join(quote(c) for c in src.columns)
+    typed = ", ".join(f"CAST({quote(c)} AS {t}) AS {quote(c)}" for c, t in src.columns.items())
     v = src.position_sql(position) if position is not None else ("''" if src.seq in TEXT else "-1")
     both = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM ({snapshot_sql}) "
             f"UNION ALL SELECT {cols}, {OP}, {SEQ} FROM ({src.changes_sql(position, to)})")
-    return f"SELECT {cols}, {OP} FROM ({last_change_sql(both, src.keys)}) WHERE {OP} <> '{DELETE}'"
+    return last_change_sql(both, src.keys)
