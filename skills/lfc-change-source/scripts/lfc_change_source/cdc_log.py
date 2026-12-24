@@ -183,7 +183,8 @@ class CdcLog:
     producer: str = ""
     # how far below a read's position an event can still land, in its position kind's units (a number kind only):
     # silver reads that far back again each round and applies an event only when it is the key's newest
-    # (lfc_log_silver silver.late_merge_sql); 0: every event lands in source order, nothing read again
+    # (lfc_log_silver silver.late_merge_sql, apply_shared; a history: history.merge_sql, the version before it ended at
+    # it); 0: every event lands in source order, nothing read again
     late: int = 0
 
     def __post_init__(self):

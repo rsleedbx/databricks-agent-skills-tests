@@ -167,6 +167,13 @@ def build_sql(t, target: str, to) -> str:
              f"{on} AND v.__START_AT = e.__START_AT")]
 
 
+def reads_after(t, after):
+    """Where a round's read of the log starts: after its kept position, or for a late source (CdcLog.late) `late`
+    below it, never below the snapshot's (silver.lookback)."""
+    from . import silver
+    return silver.lookback(t.src, after, t.position) if silver.late_of(t.src) and after is not None else after
+
+
 def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     """A round: the changes after `after` up to `to`, with each touched key's open version, into the history (with
     replays_ns, the touched keys' deletes in that window before `after` too, to tell a replayed delete). known: a
@@ -174,13 +181,19 @@ def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     in ON: the warehouse skips the files it rules out (a superset of the touched keys: no match is lost). A split
     history (ENDS): two statements, run in order: the new versions inserted into its versions table (an insert-only
     MERGE, which a rerun after a failure doesn't repeat, reading only the files with a version past the round's least
-    position), then the MERGE into its ends table (keys and positions only)."""
+    position), then the MERGE into its ends table (keys and positions only). A late source (CdcLog.late): the
+    changes after the lookback below `after` (reads_after), with each touched key's versions still open there (not
+    only the current one), so a late event lands between two versions and the one before it ends at it; a version
+    already kept matches its own row and changes nothing."""
     from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT
     from lfc_change_source.group_log import shifted
 
     from .silver import KEY_EQ as eq  # how a key matches (silver.KEY_EQ)
     keys = [_q(k) for k in t.src.keys]
     cols = ", ".join(_q(c) for c in t.src.columns)
+    from .silver import late_of
+    late = bool(late_of(t.src)) and after is not None   # a late source: read again from its lookback
+    after = reads_after(t, after)
     new = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(after, to)})"
     touched = f"SELECT DISTINCT {', '.join(keys)} FROM ({new})"
     w = int(getattr(t.src, "replays_ns", 0) or 0)
@@ -191,10 +204,12 @@ def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     parts = split(t)
     into = _part(target, ENDS_SUFFIX) if parts else target
     picks = [f"h.{_q(c)}" if w or c in keyed else f"CAST(NULL AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items()]
+    lo = t.src.position_sql(after) if late else None   # over the row's own columns (a group's: by _source)
+    versions = f"(SELECT * FROM {into} WHERE __END_AT IS NULL OR __END_AT > {lo})" if lo is not None else into
     opened = (f"SELECT {', '.join(picks)}, '{UPSERT}' AS {OP}, "
-              f"named_struct('v', h.__START_AT, 'o', 0) AS {SEQ} FROM {into} h LEFT SEMI JOIN ({touched}) k ON "
-              f"{' AND '.join(f'h.{k} {eq} k.{k}' for k in keys)} WHERE h.__END_AT IS NULL"
-              + (f" AND {known}" if known else ""))
+              f"named_struct('v', h.__START_AT, 'o', 0) AS {SEQ} FROM {versions} h LEFT SEMI JOIN ({touched}) k ON "
+              f"{' AND '.join(f'h.{k} {eq} k.{k}' for k in keys)}" + ("" if lo is not None else " WHERE h.__END_AT IS NULL")
+              + (f" {'WHERE' if lo is not None else 'AND'} {known}" if known else ""))
     prior = ""
     if w and after is not None:   # each member's window before its own position, for a group
         lo = shifted(after, -w)
@@ -279,7 +294,8 @@ def statements(session, tables: dict, schema: str, to, first: bool = False, rebu
     tables = {n: t for n, t in tables.items() if n in built or n + SUFFIX not in quiet}
     after_of = {n: silver._after(kept, n + SUFFIX, to) for n in tables}   # a group's: its member positions
     merging = {n: t for n, t in tables.items() if not (first or after_of[n] is None or n in rebuild)}
-    known = key_filters(session, merging, after_of, to, silver.KEY_FILTER) if silver.KEY_FILTER and merging else {}
+    reads = {n: reads_after(t, after_of[n]) for n, t in merging.items()}   # a late table's: from its lookback
+    known = key_filters(session, merging, reads, to, silver.KEY_FILTER) if silver.KEY_FILTER and merging else {}
     for n, t in tables.items():
         target = silver._target(schema, n + SUFFIX)
         stmts[n + SUFFIX] = (merge_sql(t, target, after_of[n], to, known.get(n, "")) if n in merging else

@@ -78,6 +78,9 @@ SHARED_COMMENTS = {
             "view casts each column to the source's type.",
     "deleted": "true: the key was deleted at the source; the view hides it and its snapshot row. false or NULL: data "
                "is its current row.",
+    "_seq": "The change-log position (v) and order at it (o) of the change data holds, kept only for a group whose "
+            "events can land below its position (CdcLog.late): a round applies a change only when it is newer. NULL: "
+            "not kept, the next change applies.",
 }
 
 
@@ -499,14 +502,25 @@ def late_of(src) -> int:
 
 def lookback(src, at, floor=None):
     """The position `late` below `at` (None: None), never below floor (a snapshot's position: its events are in the
-    snapshot already)."""
+    snapshot already). Member positions (a table group's), or floors by member: each member's own."""
     from lfc_change_source.contract import Position
     if at is None:
         return None
+    if isinstance(at, dict) or isinstance(floor, dict):
+        ms = list(at) if isinstance(at, dict) else list(floor)
+        return {m: lookback(src, at.get(m) if isinstance(at, dict) else at,
+                            floor.get(m) if isinstance(floor, dict) else floor) for m in ms}
     lo = int(at.value) - late_of(src)
     if floor is not None and floor.kind == at.kind:
         lo = max(lo, int(floor.value))
     return Position(at.kind, str(lo))
+
+
+def _least(p) -> int | None:
+    """A number position's value, or the least of member positions' (None: none, or a member without one): a side
+    table's entries at or below it are past every member's lookback."""
+    ps = list(p.values()) if isinstance(p, dict) else [p]
+    return None if not ps or any(q is None for q in ps) else min(int(q.value) for q in ps)
 
 
 def _seen_cols(src) -> tuple:
@@ -558,7 +572,8 @@ def late_merge_sql(src, target: str, after, to, floor=None) -> list:
     on = " AND ".join(f"s.{k} <=> c.{k}" for k in keys)
     lo = lookback(src, after, floor)
     gone = lookback(src, to, floor)
-    drop = (f" WHEN NOT MATCHED BY SOURCE AND s.{SEQ}.v <= {int(gone.value)} THEN DELETE" if gone is not None else "")
+    least = _least(gone)
+    drop = (f" WHEN NOT MATCHED BY SOURCE AND s.{SEQ}.v <= {least} THEN DELETE" if least is not None else "")
     made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
             f"({_late_changes(src, None, None)}) WHERE false")
     stage = f"CREATE OR REPLACE TABLE {late_target(target)} AS {_late_changes(src, lo, to)}"
@@ -1119,25 +1134,39 @@ def _member_views(session, tables: dict, schema: str, to, threads: int) -> None:
     _save(session, schema, [(n, *_at(to), 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
 
 
-def _ensure_deleted(session, target: str) -> None:
+def _ensure_deleted(session, target: str, late: bool = False) -> set:
+    """A group's table given the columns a round writes: deleted (a table built before delete markers), and _seq
+    for a late group (a table built without late: NULL, its keys' next changes apply). Its columns, lowercase
+    (empty: not built yet, the build makes them)."""
+    from lfc_change_source.contract import SEQ
     try:
-        cols = [r[0] for r in session.sql(f"DESCRIBE {target}").collect()]
-        if cols and "deleted" not in cols:
-            session.sql(f"ALTER TABLE {target} ADD COLUMNS (deleted BOOLEAN)").collect()
-    except Exception:  # noqa: BLE001  not built yet: the build makes the column
-        pass
+        cols = {r[0].lower() for r in session.sql(f"DESCRIBE {target}").collect()}
+    except Exception:  # noqa: BLE001  not built yet: the build makes the columns
+        return set()
+    if cols and "deleted" not in cols:
+        session.sql(f"ALTER TABLE {target} ADD COLUMNS (deleted BOOLEAN)").collect()
+    if cols and late and SEQ.strip("`").lower() not in cols:
+        session.sql(f"ALTER TABLE {target} ADD COLUMNS ({SEQ} STRUCT<v: BIGINT, o: INT>)").collect()
+        cols.add(SEQ.strip("`").lower())
+    return cols
+
+
+def _late_group(members) -> int:
+    """How far below its kept position a group's events can land: its members' largest CdcLog.late (0: none)."""
+    return max([late_of(m.src) for m in members] or [0])
 
 
 def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
     """A group's table from its members' changes up to `to`: each key's last change, a delete kept as a marker (it
     hides the key's snapshot row). (members, seconds)."""
-    from lfc_change_source.contract import DELETE, OP, last_change_sql
+    from lfc_change_source.contract import DELETE, OP, SEQ, last_change_sql
     t0 = time.time()
     floors = {d: p for m in members.values() for d, p in _floors(m).items()}
     cur = last_change_sql(shared_changes_sql([m.src for m in members.values()], None, to, floors), ["destination", "k"])
     by = cluster_by(["destination", "k"]) or "CLUSTER BY (destination) "
+    seq = f", {SEQ}" if _late_group(members.values()) else ""   # a late group: each row's change, to apply only newer
     session.sql(f"CREATE OR REPLACE TABLE {_target(schema, SHARED.format(group=g))} {by}AS "
-                f"SELECT destination, k, data, {OP} = '{DELETE}' AS deleted FROM ({cur})").collect()
+                f"SELECT destination, k, data, {OP} = '{DELETE}' AS deleted{seq} FROM ({cur})").collect()
     from lfc_change_source import comments
     comments.ensure(session, _target(schema, SHARED.format(group=g)), SHARED_COMMENTS, SHARED_COMMENT)   # REPLACE drops them
     return len(members), time.time() - t0
@@ -1155,8 +1184,12 @@ def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejo
     """One MERGE a group: each key's last change after the group's kept position up to `to` (a delete: its marker).
     A member whose snapshot table changed gets its view recreated. A group with no event past its kept position
     (idle(); quiet: found already, else found here) and no member renewed or joining is left as it is, its position
-    too. {group: (rows, s)}."""
-    from lfc_change_source.contract import DELETE, OP, last_change_sql
+    too. A late group (a member's CdcLog.late) reads `late` below its kept position again and applies a key's change
+    only when it is newer than the one its row holds (_seq): a late event newer than the key's is applied, an older one
+    or one applied already isn't. A group that isn't late clears a _seq it kept (stale once its rows change).
+    {group: (rows, s)}."""
+    from lfc_change_source.contract import DELETE, OP, SEQ, last_change_sql
+    from lfc_change_source.group_log import shifted
     groups = _groups(tables)
     kept = positions(session, schema)
     stmts = {}
@@ -1164,8 +1197,8 @@ def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejo
     if quiet is None:
         quiet = idle(session, cell_targets(tables), to, kept)
     groups = {g: ms for g, ms in groups.items() if SHARED.format(group=g) not in quiet or set(ms) & set(again)}
-    for g in groups:   # a group built before delete markers: the column added (NULL: not deleted)
-        _ensure_deleted(session, _target(schema, SHARED.format(group=g)))
+    cols = {g: _ensure_deleted(session, _target(schema, SHARED.format(group=g)), bool(_late_group(ms.values())))
+            for g, ms in groups.items()}   # a group built before delete markers or late: the columns added
     for g, members in groups.items():   # events landed without a key would never match their row: refused
         n = missing_keys(session, [m.src for m in members.values()])
         if n:
@@ -1181,17 +1214,25 @@ def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejo
         d = ", ".join(_lit(x) for x, _ in _member_dests(t.src))   # a table group: every member's rows
         floor = _floors(t) if has_snap else None   # no snapshot: every change it has
         cur = last_change_sql(shared_changes_sql([t.src], None, to, floor), ["destination", "k"])
+        seq = f", {SEQ}" if SEQ.strip("`").lower() in cols.get(t.group or "0", set()) else ""
         session.sql(f"DELETE FROM {g} WHERE destination IN ({d})").collect()
-        session.sql(f"INSERT INTO {g} (destination, k, data, deleted) SELECT destination, k, data, {OP} = '{DELETE}' "
-                    f"FROM ({cur})").collect()
+        session.sql(f"INSERT INTO {g} (destination, k, data, deleted{seq}) SELECT destination, k, data, "
+                    f"{OP} = '{DELETE}'{seq} FROM ({cur})").collect()
     for g, members in groups.items():
         after = _after(kept, SHARED.format(group=g), to)   # table groups: member positions
+        late = _late_group(members.values())
+        if late and after is not None:   # each member's floor still holds (shared_changes_sql's floors)
+            after = shifted(after, -late)
         floors = {d: p for m in members.values() for d, p in _floors(m).items()}
         c = last_change_sql(shared_changes_sql([m.src for m in members.values()], after, to, floors), ["destination", "k"])
+        has = SEQ.strip("`").lower() in cols.get(g, set())
+        newer = f" AND (t.{SEQ} IS NULL OR c.{SEQ} > t.{SEQ})" if late else ""
+        put = (f", t.{SEQ} = c.{SEQ}" if late else f", t.{SEQ} = NULL") if has else ""
+        seq = (f", {SEQ}", f", c.{SEQ}") if late else ("", "")
         stmts[g] = (f"MERGE INTO {_target(schema, SHARED.format(group=g))} t USING ({c}) c ON t.destination = "
-                    f"c.destination AND t.k = c.k WHEN MATCHED THEN UPDATE SET t.data = c.data, t.deleted = "
-                    f"c.{OP} = '{DELETE}' WHEN NOT MATCHED THEN INSERT (destination, k, data, deleted) VALUES "
-                    f"(c.destination, c.k, c.data, c.{OP} = '{DELETE}')")
+                    f"c.destination AND t.k = c.k WHEN MATCHED{newer} THEN UPDATE SET t.data = c.data, t.deleted = "
+                    f"c.{OP} = '{DELETE}'{put} WHEN NOT MATCHED THEN INSERT (destination, k, data, deleted{seq[0]}) "
+                    f"VALUES (c.destination, c.k, c.data, c.{OP} = '{DELETE}'{seq[1]})")
     done = _each(session, stmts, threads)
     _save(session, schema, [(SHARED.format(group=g), *_at(to), r, s) for g, (r, s) in done.items()])
     if again:
