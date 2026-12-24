@@ -109,12 +109,14 @@ class Table:
 
     def snapshot_exprs(self, typed: bool = False) -> list | None:
         """Each column as the snapshot table gives it: its own (typed: cast to the source's type), or (one it lacks)
-        its default, else NULL; untyped, None when it has every column (or its columns weren't read: aligned())."""
+        its default, else NULL; untyped, None when it has every column (or its columns weren't read: aligned()). A
+        collated key (CdcLog.collations) is cast either way: its snapshot column is a plain STRING."""
         have = set(self.snapshot_columns)
-        if not typed and (not have or all(c.lower() in have for c in self.src.columns)):
+        coll = collated(self.src)
+        if not typed and not coll and (not have or all(c.lower() in have for c in self.src.columns)):
             return None
         defaults = getattr(self.src, "defaults", {}) or {}
-        return [(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" if typed else _q(c)) if not have or c.lower() in have else
+        return [(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" if typed or c in coll else _q(c)) if not have or c.lower() in have else
                 f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}" for c, ty in self.src.columns.items()]
 
     def _member_snapshot(self, source, table: str) -> str:
@@ -126,8 +128,10 @@ class Table:
         sources = [source] if isinstance(source, str) else sorted(source)
         have = set((self.snapshot_columns or {}).get(sources[0], ()))   # one table: the same columns for each
         defaults = getattr(self.src, "defaults", {}) or {}
+        coll = collated(self.src)
         cols = [f"{_lit(sources[0])} AS {_q(SOURCE)}" if len(sources) == 1 else _q(SOURCE)] + [
-            _q(c) if not have or c.lower() in have else f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
+            (f"CAST({_q(c)} AS {ty}) AS {_q(c)}" if c in coll else _q(c)) if not have or c.lower() in have else
+            f"CAST({defaults.get(c) or 'NULL'} AS {ty}) AS {_q(c)}"
             for c, ty in self.src.columns.items() if c != SOURCE]
         if SOURCE not in have and list((self.snapshot_table or {}).values()).count(table) == 1:   # its own table
             return f"SELECT {', '.join(cols)} FROM {table}"
@@ -213,15 +217,23 @@ def keyed(src):
 def method_of(src, silver_name: str) -> tuple:
     """(method, only_changed) for a route's silver name and a keyed() source (the one place that decides it): a
     keyless table without before images is always append, its inserts appended; one keyed by its whole row takes its
-    route, but MERGE for shared or AUTO CDC (a group matches the landing's stored key, the pipeline the event's)."""
+    route, but MERGE for shared or AUTO CDC (a group matches the landing's stored key, the pipeline the event's), as
+    for a collated key (CdcLog.collations: both match the key's text byte for byte)."""
     if not src.keys:
         return "append", False
     method, only = FROM_ROUTE[silver_name]
+    if method in ("shared", "auto_cdc") and collated(src):
+        return "merge", only
     if method in ("shared", "auto_cdc") and getattr(src, "whole_row", False):   # a slow table's route: skip idle rounds
         return "merge", True
     if method == "shared" and not getattr(src, "shareable", True):   # a moved table reads two logs; a group scans one
         return "merge", False
     return method, only
+
+
+def collated(src) -> set:
+    """A source's collated key columns (CdcLog.collations)."""
+    return set(getattr(src, "collations", None) or {})
 
 
 def from_route(src, route, snapshot_table=None, position=None) -> Table:
@@ -515,11 +527,13 @@ def patch(session, t: Table, schema: str, name: str, patch_table: str, keys_tabl
 
 def merge_sql(src, target: str, after, to, changes: str | None = None) -> str:
     """Each key's last change after `after` up to `to` into the silver table: deletes, then updates and inserts
-    (changes: the keys' last changes already chosen, late_merge_sql's)."""
+    (changes: the keys' last changes already chosen, late_merge_sql's). A collated key is set too: 'ABC' onto the
+    row 'abc' matches it, and the row takes the source's newer text."""
     from lfc_change_source.contract import DELETE, OP, last_change_sql
     cols = list(src.columns)
     on = " AND ".join(f"t.{_q(k)} {KEY_EQ} c.{_q(k)}" for k in src.keys)
-    sets = ", ".join(f"t.{_q(c)} = c.{_q(c)}" for c in cols if c not in src.keys)
+    coll = collated(src)
+    sets = ", ".join(f"t.{_q(c)} = c.{_q(c)}" for c in cols if c not in src.keys or c in coll)
     names = ", ".join(_q(c) for c in cols)
     vals = ", ".join(f"c.{_q(c)}" for c in cols)
     changes = changes or last_change_sql(src.changes_sql(after, to), src.keys)

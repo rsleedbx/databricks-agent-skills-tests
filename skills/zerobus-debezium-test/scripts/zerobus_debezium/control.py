@@ -43,13 +43,17 @@ def _next(wh, table: str, col: str = "n") -> int:
 
 
 def introspect(wh, schema: str, source: str, engine: str, database: str, src_schema: str, service: str = "",
-               by: str = "route", connection: str | None = None) -> list:
+               by: str = "route", connection: str | None = None, doc: dict | None = None) -> list:
     """An introspection of the source asked for and run on the warehouse (remote_query): the runs' rows
     (introspection_runs). source: its UC connection's name, or (connection given) a name of its own, no dot in it,
-    read through that connection (an n:1 run's sources, one connection reaching them all)."""
+    read through that connection (an n:1 run's sources, one connection reaching them all). doc: a source catalog
+    file's (lfc_source_catalog.source_file), its documents recorded instead (no connection)."""
     n = _next(wh, f"{schema}.{history.REQUEST}")
     wh.sql(f"INSERT INTO {schema}.{history.REQUEST} VALUES ({n}, {_lit(source)}, {_lit(engine)}, {_lit(database)}, "
            f"{_lit(src_schema)}, {_lit(by)}, current_timestamp(), 'the route''s start', {_lit(service or None)})")
+    if doc is not None:   # what the catalog file holds, as an introspection through a connection would give it
+        from lfc_source_catalog import source_file
+        return history.run_pending(wh, schema, introspect=lambda *_, **__: source_file.documents(doc))
     return history.run_pending(wh, schema, via="remote_query",
                                connection_for=(lambda s: connection) if connection else None)
 

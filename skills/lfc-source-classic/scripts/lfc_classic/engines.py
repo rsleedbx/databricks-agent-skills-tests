@@ -85,9 +85,10 @@ class Cockroach:
         return (f"for i in $(seq {wait_s // 2}); do {self.ready()} && exit 0; sleep 2; done; "
                 f"tail -20 {self.log()}; exit 1")
 
-    def sql(self, q: str, fmt: str = "csv") -> str:
-        """q (one or more statements; SET CLUSTER SETTING alone) through the SQL client."""
-        return f"{self._bin()} sql --insecure --host=localhost:{self.port} --format={fmt} -e {shlex.quote(q)}"
+    def sql(self, q: str, fmt: str = "csv", database: str = "") -> str:
+        """q (one or more statements; SET CLUSTER SETTING alone) through the SQL client, in database if given."""
+        db = f" --database={shlex.quote(database)}" if database else ""
+        return f"{self._bin()} sql --insecure --host=localhost:{self.port}{db} --format={fmt} -e {shlex.quote(q)}"
 
     def workload(self, kind: str, init: bool, args: str = "", log: str = "") -> str:
         """cockroach workload init|run <kind> (tpcc, kv, bank, ...) against this node; run with log: detached, its

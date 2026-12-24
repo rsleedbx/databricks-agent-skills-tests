@@ -116,9 +116,10 @@ def export(slot: Slot, database: str, schema: str, tables: list, uri: str, curso
 
 def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, sleep=time.sleep):
     """route.Route.rounds' snapshot: once the relay has copied the export, each table's files into the snapshot
-    schema, typed by the source's columns through --connection (remote_schema), its position the cursor."""
+    schema, typed by the source's columns (route.columns_read: --source-catalog, else --connection), its position the
+    cursor."""
     def take(dests: dict) -> dict:
-        a, t0 = r.a, time.time()
+        t0 = time.time()
         want = {p for p, _, _ in slot.files_ls(box) if p.startswith(SNAP + "/")}
         while not want <= cp.sent:
             if time.time() - t0 > wait_s:
@@ -126,7 +127,7 @@ def file_snapshot(r, cp, slot: Slot, box: str, cursor: str, wait_s: int = 1800, 
             sleep(2)
         copied = time.time() - t0
         r.export_copy_s = round(time.time() - getattr(cp, "started", t0), 1)   # the relay's start to the last file in
-        cols = remote_schema.columns(r.wh, r.e.name, a.connection, a.database, a.source_schema, tables=set(dests))
+        cols = r.columns_read(set(dests))   # --source-catalog's file, else through --connection
         r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         tables, rows = {}, {}
         for t in dests:
