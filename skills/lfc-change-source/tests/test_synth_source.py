@@ -61,7 +61,7 @@ class SynthSourceTest(unittest.TestCase):
         self.src.rows = lambda q: asked.append(q) or []
         self.src.so_far(3)
         self.assertNotIn("UNION ALL", asked[-1])   # no CT table: every event
-        self.assertTrue(asked[-1].endswith("WHERE round <= 3 GROUP BY 1, 2, 3"), asked[-1])
+        self.assertTrue(asked[-1].endswith("WHERE e.round <= 3 GROUP BY 1, 2, 3"), asked[-1])
         self.src.spec.capture["b"] = synth_sql.CT
         self.src.so_far(3)
         self.assertIn("round <= 3 AND tbl NOT IN ('b') GROUP BY 1, 2, 3 UNION ALL", asked[-1])

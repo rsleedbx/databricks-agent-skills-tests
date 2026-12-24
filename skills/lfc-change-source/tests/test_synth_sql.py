@@ -98,7 +98,7 @@ class SynthSql(unittest.TestCase):
 
     def test_events_as_debeziums_sink_writes_them(self):
         q = synth_sql.log_sql(SPEC, "t", "`c`.`s`.`_synth_events`", 1, "`c`.`s`.cdc_log")
-        self.assertTrue(q.startswith("INSERT INTO `c`.`s`.cdc_log (target_table, destination, operation, key, value)"))
+        self.assertTrue(q.startswith("INSERT INTO `c`.`s`.cdc_log (target_table, destination, partition, operation, key, value)"))
         self.assertIn("map('ignoreNullFields', 'false')", q)   # a NULL column is in after, as Debezium sends it
         self.assertIn("datediff(", q)                            # a date as days
         self.assertIn("unix_micros(CAST(", q)                    # DATETIME2(7): nanoseconds
