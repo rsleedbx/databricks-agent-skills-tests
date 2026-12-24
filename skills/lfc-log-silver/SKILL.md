@@ -47,6 +47,11 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
 - `build` makes each merged table from its current rows and keeps the run's position in `<silver schema>._log_silver`;
   `apply` runs one MERGE a table of each key's last change after it, `threads` at once; `only_changed` skips a table
   with no event past its position (one grouped query finds them).
+- A round reads each table's events by the source's own order (its position, after < seq <= to), not by when they
+  landed, so the MERGE needs no sequence check: an older event landing after a newer one was merged, or after a delete,
+  is never read. Neither is any event that lands at or below a position a round already read: a log must land a
+  table's events in source order (or carry RESOLVED positions, as a changefeed's). Local Spark:
+  `tests/test_out_of_order.py`.
 - A newer snapshot of a table (a gateway tags each snapshot's rows) replaces the older one: views and builds read
   only the newest snapshot and the changes after it, a MERGE table whose snapshot is newer than the one it was built
   from is rebuilt from the log, and so is a shared group when a member's is (the state keeps each one's snapshot).
