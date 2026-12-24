@@ -38,7 +38,7 @@ class Sh:
         if self.refuse and self.refuse in cmd:
             return 1, "", "ERROR: user root does not have VIEWACTIVITY privilege\n"
         rows = COLS if "information_schema.columns" in cmd else KEYS if "pg_constraint" in cmd else SIZES
-        return 0, json.dumps(rows, indent=2) + "\n", ""
+        return 0, json.dumps(rows, indent=2, sort_keys=True) + "\n", ""   # its names sorted, as CockroachDB prints them
 
 
 class Api:
