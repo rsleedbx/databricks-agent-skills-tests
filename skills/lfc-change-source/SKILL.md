@@ -55,7 +55,10 @@ own (`qbc`; `jdbc_job`, Spark's jdbc read in a serverless job of [scripts/lfc_ch
 for an engine with no query-based connector; or `intake` for any other arrival, a gateway's staging included:
 `intake.gateway` copies it by name with its position). `qbc` and `jdbc_job` are `SNAPSHOTS`' methods, each with
 `snapshot()` and `snapshot_table()`; `jobs` runs a notebook once as a serverless job for them and for
-`producer.WorkspaceDebeziumServer`.
+`producer.WorkspaceDebeziumServer`. A source's tables are read in parallel under its **source cap**
+(`source_cap`: 8 queries at once a connection unless `limit()` says otherwise, one semaphore shared by every caller
+in the process; a job elsewhere gets `share()`, the cap split among the jobs started at once), so several sources on
+one small server never get more queries than it takes.
 
 A shared adapter matters for cost: one scan filtered by source and table can replace a change-feed plan per source,
 which is what grows with the sources (lfc-medallion's `references/performance-reasoning.md`).

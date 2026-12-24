@@ -233,6 +233,7 @@
    ],
    "uses": [
     "lfc-rest",
+    "lfc-source-catalog",
     "lfc-source-cloud-vm"
    ],
    "requires": [],

@@ -2032,8 +2032,8 @@ class PlanSnapshots(unittest.TestCase):
                             link=lambda *a: None, log=lambda m: None, claim=lambda *a: True, qbc=[], plan_now=plan,
                             file=lambda n: n, wh=None, T="`c`.`s`")
 
-        def snap(api, wh, engine, how, conn, cat, sch, name, tables, keys, nb, pkg):
-            calls.append((how, conn, sch, tables, nb, pkg))
+        def snap(api, wh, engine, how, conn, cat, sch, name, tables, keys, nb, pkg, at_once=1):
+            calls.append((how, conn, sch, tables, nb, pkg, at_once))
             return {"state": "COMPLETED", "seconds": 1, "tables": {t: t for t in tables}}
         with mock.patch.object(vm.uc, "create_connection", side_effect=lambda api, body: made.append(body)), \
                 mock.patch.object(workspace, "snapshot", side_effect=snap), \
@@ -2051,6 +2051,8 @@ class PlanSnapshots(unittest.TestCase):
         self.assertEqual(calls[0][3], {"Trade": ("tpce1", "tpce1.dbo", "Trade")})   # on master: database.schema.table
         self.assertEqual(calls[1][3], {"broker": ("tpce1", "dbo", "broker")})
         self.assertEqual((calls[0][4], calls[0][5]), ("/Users/me@x/jdbc_snapshot", "pkg"))
+        from lfc_change_source import source_cap
+        self.assertEqual(calls[0][6], source_cap.cap("ms-conn") // 2)   # 2 jdbc jobs at once: each half the cap
 
     def test_the_size_rule_stays_on_but_an_export_takes_every_table(self):
         from types import SimpleNamespace

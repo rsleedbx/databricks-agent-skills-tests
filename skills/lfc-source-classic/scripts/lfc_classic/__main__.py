@@ -5,6 +5,8 @@
     python -m lfc_classic workload cockroachdb --profile P --name N tpcc --init --args=--warehouses=10
     python -m lfc_classic workload cockroachdb --profile P --name N tpcc "--args=--warehouses=10 --duration=10m" --log L
     python -m lfc_classic sh --profile P --name N "ls -la /local_disk0/lfc"
+    python -m lfc_classic catalog cockroachdb --profile P --name N --database tpcc --schema public \
+        --out /Volumes/C/S/io/cockroachdb/catalog/tpcc.public.json   # the catalog file a route reads (--source-catalog)
     python -m lfc_classic down --profile P --name N [--delete]
 
 up prints one JSON line: cluster_id, url, files (the Volume folder the database's nodelocal://self/ is), engine,
@@ -21,7 +23,7 @@ import time
 
 from lfc_rest import compute as cluster
 
-from . import engines
+from . import catalog, engines
 
 
 def _api(profile):
@@ -127,6 +129,12 @@ def main(argv: list[str] | None = None) -> int:
     y.add_argument("--name", required=True)
     y.add_argument("script")
     y.add_argument("args", nargs=argparse.REMAINDER)
+    c = sub.add_parser("catalog", help="the source catalog file (lfc_source_catalog.source_file) into the Volume")
+    c.add_argument("engine")
+    c.add_argument("--name", default="")
+    c.add_argument("--database", required=True)
+    c.add_argument("--schema", required=True)
+    c.add_argument("--out", required=True, help="a /Volumes/... file")
     s = sub.add_parser("sh")
     s.add_argument("--name", required=True)
     s.add_argument("script")
@@ -149,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     with cluster.Shell(api, _cid(api, name)) as sh:
         if a.cmd == "py":
             print(sh.python(script_call(a.script, a.args), timeout_s=3600) or "")
+            return 0
+        if a.cmd == "catalog":
+            print(json.dumps(catalog.write(api, sh, engines.get(a.engine), a.database, a.schema, a.out)))
             return 0
         if a.cmd == "sh":
             rc, out, err = sh.run(a.script)

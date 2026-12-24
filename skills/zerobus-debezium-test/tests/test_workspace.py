@@ -36,8 +36,8 @@ class FakeQbc:
 
 
 class FakeJdbc:
-    def snapshot(self, api, conn, tables, catalog, schema, notebook, package):
-        self.called = (conn, tables, notebook, package)
+    def snapshot(self, api, conn, tables, catalog, schema, notebook, package, at_once=1):
+        self.called = (conn, tables, notebook, package, at_once)
         return {"state": "COMPLETED", "url": "https://h/jobs/runs/9", "seconds": 7}
 
     def snapshot_table(self, catalog, schema, table):
@@ -62,9 +62,41 @@ class Snapshot(unittest.TestCase):
         j = FakeJdbc()
         with mock.patch.dict(workspace.SNAPSHOTS, {"jdbc": j}):
             got = workspace.snapshot(API, Wh(), "db2", "jdbc", "conn-jdbc", "c", "s_snap_jdbc", "unused",
-                                     {"customers": ("LFCDB", "DBZ", "CUSTOMERS")}, {}, "/Users/me/jdbc_snapshot", "pkg")
-        self.assertEqual(j.called, ("conn-jdbc", ["DBZ.CUSTOMERS"], "/Users/me/jdbc_snapshot", "pkg"))
+                                     {"customers": ("LFCDB", "DBZ", "CUSTOMERS")}, {}, "/Users/me/jdbc_snapshot", "pkg",
+                                     at_once=4)
+        self.assertEqual(j.called, ("conn-jdbc", ["DBZ.CUSTOMERS"], "/Users/me/jdbc_snapshot", "pkg", 4))
         self.assertEqual((got["tables"], got["link"]), ({"customers": "c.s_snap_jdbc.customers"}, "https://h/jobs/runs/9"))
+
+    def test_remote_query_reads_in_parallel_under_the_source_cap(self):
+        # one columns read a schema, then the tables' reads at once, at most the connection's cap
+        import threading
+        import time
+
+        from lfc_change_source import source_cap
+        source_cap.limit("conn-rq", 3)
+        lock, state, seen = threading.Lock(), {"now": 0, "most": 0}, []
+
+        def read(wh, conn, database, src, target, typed, option):
+            with lock:
+                state["now"] += 1
+                state["most"] = max(state["most"], state["now"])
+            time.sleep(0.02)
+            with lock:
+                state["now"] -= 1
+                seen.append(target)
+            return {"rows": len(target)}
+        names = [f"t{i}" for i in range(9)]
+        cols = mock.Mock(return_value={n: {"id": "INT"} for n in names})
+        with mock.patch.object(workspace.remote_schema, "columns", cols), \
+                mock.patch.object(workspace.remote_schema, "stored", lambda c: c), \
+                mock.patch.object(workspace.intake, "remote_query", read):
+            got = workspace.snapshot(API, Wh(), "sqlserver", "remote_query", "conn-rq", "c", "s_snap", "unused",
+                                     {n: ("db", "dbo", n) for n in names}, {})
+        self.assertEqual(cols.call_count, 1)
+        self.assertEqual(state["most"], 3)
+        self.assertEqual(len(seen), 9)
+        self.assertEqual(list(got["tables"]), names)
+        self.assertEqual(got["rows"], {n: len(workspace.destination.q("c", "s_snap", n)) for n in names})
 
     def test_another_method_is_refused(self):
         with self.assertRaises(ValueError):

@@ -20,7 +20,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
-for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver"):   # a checkout: the sibling skills' packages, when not installed
+for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver",
+            "lfc-source-catalog"):   # a checkout: the sibling skills' packages, when not installed
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
 from lfc_change_source.cdc_log import RESOLVED, SEQUENCES  # noqa: E402
@@ -48,6 +49,10 @@ def add_args(ap) -> None:
     ap.add_argument("--cleanup", action="store_true", help="remove what this producer made, and stop")
     ap.add_argument("--with-schema", action="store_true", help="with --cleanup: the route's schema too (its change "
                                                                 "log, Volume and control tables): a schema of the run's own")
+    ap.add_argument("--source-catalog", default="", help="a source catalog file (lfc_source_catalog.source_file, "
+                    "a /Volumes/... path or a local one): the columns, keys and introspection read from it, not "
+                    "through --connection (a source no UC connection reaches: one on a classic cluster; PostgreSQL's "
+                    "dialect: remote_schema.FILE_ENGINES)")
     ap.add_argument("--database", default="", help="SQL Server, MySQL, PostgreSQL, CockroachDB, Db2: the tables' database")
     ap.add_argument("--service", default="", help="Oracle: the PDB (the connector's pdb.name, QBC's catalog)")
     ap.add_argument("--keys", default="", help="table=col1+col2,...: each table's key; default: its primary key "
@@ -211,7 +216,8 @@ class Route:
     of what it makes (kind: the producer's name's prefix, "dbz" in the workspace, "dbzvm" on a host)."""
 
     def __init__(self, a, kind: str, entry: str):
-        missing = [f"--{k}" for k in RUN_ONLY if not a.cleanup and getattr(a, k.replace("-", "_")) is None]
+        missing = [f"--{k}" for k in RUN_ONLY if not a.cleanup and getattr(a, k.replace("-", "_")) is None
+                   and not (k == "connection" and getattr(a, "source_catalog", ""))]   # a catalog file: no connection
         if missing:
             raise SystemExit(f"{entry}: {' '.join(missing)} (or --cleanup)")
         if snap_rules.observe_refused(a.observe, a.rounds):
@@ -251,22 +257,24 @@ class Route:
         self.keys = {k: [c for c in v.split("+") if c] for k, v in (x.split("=", 1) for x in a.keys.split(",") if x)}
         self.precision = {k.lower(): int(v) for k, v in (x.split("=", 1) for x in a.precision.split(",") if x)}
         self.table_precision: dict = {}   # {table: {column: digits}} read from the source
-        why = connection_refused(uc.connection(self.api, a.connection), self.how, e.name)
-        if why:   # checked before Debezium starts too
-            raise SystemExit(why)
+        if a.connection:
+            why = connection_refused(uc.connection(self.api, a.connection), self.how, e.name)
+            if why:   # checked before Debezium starts too
+                raise SystemExit(why)
+        elif not self.catalog_file():
+            raise SystemExit("--connection, or --source-catalog for a source no UC connection reaches")
         self.wh = Warehouse.pick(self.api)
         self.kinds: dict = {}   # {table: {column: kind}}: a time of day, a CHAR: what its stored type doesn't say
-        if self.how != "jdbc":   # the source's columns, through the connection (not a TYPE JDBC one)
-            cols = remote_schema.columns(self.wh, e.name, a.connection, a.database or a.service, a.source_schema,
-                                         tables=set(self.tables), pdb=a.service)
+        cols = self.columns_read(set(self.tables))
+        if cols is not None:   # the source's columns (not through a TYPE JDBC connection)
             self.kinds = {t: remote_schema.column_kinds(cs) for t, cs in cols.items()}
-        if not self.keys and self.how != "jdbc":   # each table's primary key
+        if not self.keys and cols is not None:   # each table's primary key
             self.keys = {t: k for t, k in remote_schema.keys(cols).items() if k}
-            print(f"keys through {a.connection}: {self.keys or 'none'}; keyless: "
+            print(f"keys through {a.source_catalog or a.connection}: {self.keys or 'none'}; keyless: "
                   f"{', '.join(t for t in self.tables if t not in self.keys) or 'none'}", flush=True)
-        if self.how != "jdbc":   # each temporal column's digits, where the events' unit depends on them (--precision wins)
-            got = remote_schema.precision(self.wh, e.name, a.connection, a.database or a.service, a.source_schema,
-                                          pdb=a.service)
+        if cols is not None:   # each temporal column's digits, where the events' unit depends on them (--precision wins)
+            got = {} if self.catalog_file() else remote_schema.precision(   # a file's dialect: microseconds
+                self.wh, e.name, a.connection, a.database or a.service, a.source_schema, pdb=a.service)
             for (t, c), p in got.items():
                 if t in self.tables:
                     self.table_precision.setdefault(t, {})[c.lower()] = p
@@ -312,8 +320,9 @@ class Route:
         try:
             for q in control.ddl(self.control):
                 wh.sql(q)
-            runs = control.introspect(wh, self.control, a.connection, self.e.name, a.database or a.service,
-                                      a.source_schema, a.service, by=self.api.me()["userName"])
+            runs = control.introspect(wh, self.control, self.source_name, self.e.name,
+                                      a.database or a.service, a.source_schema, a.service,
+                                      by=self.api.me()["userName"], doc=self.catalog_file())
             bad = [r for r in runs if r.get("status") != "ok"]
             if bad:
                 raise RuntimeError(f"introspection: {bad[0].get('error')}")
@@ -334,7 +343,7 @@ class Route:
         """The next routing round (control.plan): the source's latest introspection and the events its log showed
         since the last round, under the run's policy (plan_policy). The plan in force, the one silver carries out."""
         pol = self.plan_policy() or None
-        plan = control.plan(self.wh, self.control, self.a.connection, self.log,
+        plan = control.plan(self.wh, self.control, self.source_name, self.log,
                             f"{self.names['prefix']}.{self.a.source_schema}.", policy=pol,
                             tables=list(self.tables))   # the run's tables in scope, not every one in the schema
         summary, problems = rounds.plan_check(plan, self.tables, pol)   # checked before anything is built on it
@@ -373,15 +382,46 @@ class Route:
             out.setdefault(m, []).append(t)
         return out
 
-    def source_columns(self) -> dict | None:
-        """{table: the source's columns now}, through the connection (remote_schema; not a TYPE JDBC one): a column the
-        source dropped is drift then, whatever its events still carry. None when it can't be read (said)."""
-        a = self.a
+    @property
+    def source_name(self) -> str:
+        """The source's name in the control tables (introspection, plan, runs): its UC connection's, else (a catalog
+        file, no connection) the producer's own."""
+        return self.a.connection or self.names["name"]
+
+    def catalog_file(self) -> dict | None:
+        """--source-catalog's file (lfc_source_catalog.source_file), read once: a /Volumes path through the Files API,
+        else a local file; None without one."""
+        path = getattr(self.a, "source_catalog", "")
+        if not path:
+            return None
+        if getattr(self, "_catalog_doc", None) is None:
+            from lfc_source_catalog import source_file
+            if path.startswith("/Volumes/"):
+                text = self.api.download(path).decode()
+            else:
+                with open(os.path.expanduser(path)) as f:
+                    text = f.read()
+            self._catalog_doc = source_file.loads(text)
+        return self._catalog_doc
+
+    def columns_read(self, tables=None) -> dict | None:
+        """{table: [{"name", "type", "pk", "default"}]} of the source: from --source-catalog's file, else through the
+        connection (remote_schema); None through a TYPE JDBC one (it can't run remote_query)."""
+        a, doc = self.a, self.catalog_file()
+        if doc is not None:
+            return remote_schema.columns_of(remote_schema.file_rows(doc, a.source_schema), tables)
         if self.how == "jdbc":
             return None
+        return remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, a.source_schema,
+                                     tables=tables, pdb=a.service)
+
+    def source_columns(self) -> dict | None:
+        """{table: the source's columns now} (columns_read: a catalog file's are as it was read): a column the
+        source dropped is drift then, whatever its events still carry. None when it can't be read (said)."""
         try:
-            got = remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, a.source_schema,
-                                        tables=set(self.tables), pdb=a.service)
+            got = self.columns_read(set(self.tables))
+            if got is None:
+                return None
             return {t: [c["name"] for c in cs] for t, cs in got.items()}
         except Exception as x:  # noqa: BLE001 -- the round goes on with the events' drift only
             print(f"source columns not read: {str(x)[:200]}", file=sys.stderr)
@@ -401,7 +441,7 @@ class Route:
     def started(self, action: str, ok: bool, error: str = "") -> None:
         """The producer's start in cdc_runs (the Runs page)."""
         try:
-            control.capture_run(self.wh, self.control, self.a.connection, self.log, len(self.tables), action,
+            control.capture_run(self.wh, self.control, self.source_name, self.log, len(self.tables), action,
                                 "ok" if ok else "failed", error)
         except Exception as x:  # noqa: BLE001
             print(f"cdc_runs: {x}", file=sys.stderr)
@@ -430,7 +470,7 @@ class Route:
             got_s = snapshot(dests)
             snaps, rows, took, at = got_s["tables"], got_s["rows"], got_s["took"], got_s["at"]
             try:   # the Runs page: each table's snapshot, as the connection's methods record theirs
-                control.snapshot_runs(wh, self.control, a.connection, snap_rules.SNAP_METHOD[self.how],
+                control.snapshot_runs(wh, self.control, self.source_name, snap_rules.SNAP_METHOD[self.how],
                                       {"tables": snaps, "rows": rows, "state": "COMPLETED",
                                        "seconds": got_s.get("seconds")}, at)
             except Exception as x:  # noqa: BLE001
@@ -439,6 +479,9 @@ class Route:
             at = positions(wh, log, self.seq, dests)   # the snapshot's position: each table's newest event, before it
             snaps, rows, took = {}, {}, {}
         for how, group in ({} if snapshot else self.methods()).items():   # qbc's pipeline for the big tables only, remote_query the small
+            if not a.connection:   # a catalog file's source: only a snapshot of the producer's own (run_cdf's files)
+                raise SystemExit(f"the {how} snapshot reads through --connection; with --source-catalog alone, the "
+                                 "producer's own snapshot (run_cdf without --snap: its export)")
             got_s = workspace.snapshot(self.api, wh, e.name, how, a.connection, self.catalog, n["snap"], n["pipeline"],
                                        {t: (a.database or a.service, a.source_schema, t) for t in group}, self.keys,
                                        a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
@@ -454,11 +497,11 @@ class Route:
                 took[how] += f", flows {ev['flows']}" + (f", {len(ev['errors'])} warning(s): {ev['errors'][0]}"
                                                          if ev["errors"] else "")
             try:   # the Runs page: each table's snapshot
-                control.snapshot_runs(wh, self.control, a.connection, how, got_s, at)
+                control.snapshot_runs(wh, self.control, self.source_name, how, got_s, at)
             except Exception as x:  # noqa: BLE001
                 print(f"snapshot_runs: {x}", file=sys.stderr)
         try:   # the Runs page: the silver rounds' start
-            control.ingestion_run(wh, self.control, a.connection, (self.plan or {}).get("round") or 0, log, snaps)
+            control.ingestion_run(wh, self.control, self.source_name, (self.plan or {}).get("round") or 0, log, snaps)
         except Exception as x:  # noqa: BLE001
             print(f"ingestion_runs: {x}", file=sys.stderr)
         self.claim("snapshot", True, f"{took}: {rows}")
