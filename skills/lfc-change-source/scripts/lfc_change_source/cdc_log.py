@@ -186,10 +186,20 @@ class CdcLog:
     # (lfc_log_silver silver.late_merge_sql, apply_shared; a history: history.merge_sql, the version before it ended at
     # it); 0: every event lands in source order, nothing read again
     late: int = 0
+    # {key column: Databricks collation} (collation.of the source column's): a case- or accent-insensitive source key
+    # typed STRING COLLATE <it> in columns, so every comparison silver makes on it (MERGE, joins, PARTITION BY) is the
+    # source's; a key of another type, or not a key: refused
+    collations: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if self.seq not in SEQUENCES:
             raise ValueError(f"seq {self.seq!r}: one of {', '.join(SEQUENCES)}")
+        if self.collations:
+            from .collation import typed
+            for c, coll in self.collations.items():
+                if c not in self.keys or not str(self.columns.get(c, "")).strip().upper().startswith("STRING"):
+                    raise ValueError(f"{self.destination}: collation {coll} on {c}: only a STRING key takes one")
+            self.columns = {c: typed(t, self.collations.get(c, "")) for c, t in self.columns.items()}
         if self.late and (self.seq in TEXT or self.late < 0):
             raise ValueError(f"{self.destination}: late needs a number position kind and late >= 0, not {self.seq} "
                              f"with {self.late}")

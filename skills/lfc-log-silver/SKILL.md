@@ -96,7 +96,11 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   AUTO CDC can't take it), is checkpointed, and keeps no history; it is a set, so rows the source holds twice are one. Without before images a
   keyless table is left out while observed (a view can't pick its rows, and it has no route to decide): it shows up
   at the first `step`, built from its snapshot at its position and then appended; checkpoints leave it out too (its
-  rows are its log's inserts).
+  rows are its log's inserts). A case- or accent-insensitive source key (SQL Server `_CI_AS`, MySQL `_ci`) is given
+  its key collation (lfc-change-source `collation.of`, `CdcLog(collations=)`): typed `STRING COLLATE` in the log's
+  columns and cast so from its snapshot, every match is the source's, and a MERGE sets the key to its newer text; a
+  shared group or AUTO CDC matches a key's text byte for byte, so such a table is kept by MERGE.
+  `tests/live_collation.py` shows it with and without.
 - `flowthrough.checkpoint(session, schema, sources, to, into)`: an internal resnapshot of each table at `to`, from silver
   (`silver.checkpoint`), recorded so later rounds start there, then the log's changes up to `to` trimmed (lfc-change-
   source `land.trim`): a rebuild or a view no longer replays every change since the first snapshot.
