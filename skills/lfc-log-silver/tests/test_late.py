@@ -4,6 +4,9 @@ CdcLog (seq lsn) over VARIANT events.
 - late (CdcLog.late, silver.late_merge_sql): a round reads `late` below its position again and applies only each key's
   newest event, kept in <table>__seen; an older event landing late, after a delete too, is never applied, a newer one
   landing below the position is, one landing below the lookback is not read (the bound), a replay changes nothing.
+- late in a shared group (silver.apply_shared), a history (history.merge_sql) and a table group (GroupLog: its
+  table and its history): the same events, the same rows as the 1:1 table; a history the same versions as one rebuilt
+  from every landed event, a late version between two others and the one before it ended at it.
 - producer (CdcLog.producer, cdc_log.complete_sql): with several producers landing a table's events, the watermark is
   the smallest of each one's newest, so a slower producer's events land before a round reads past them.
 
@@ -23,7 +26,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
-from lfc_log_silver import silver  # noqa: E402
+from lfc_change_source.group_log import GroupLog  # noqa: E402
+from lfc_log_silver import history, silver  # noqa: E402
 
 T = Position("lsn", "5")
 SNAPSHOT = {1: "s", 2: "s", 3: "s", 6: "s"}   # read at T
@@ -38,6 +42,7 @@ ROUND_2 = [(20, "update", 1, "b"),            # older than key 1's 30: never app
            (12, "create", 4, "a"),            # a replay of an applied event
            (40, "create", 5, "a")]
 LATE = 20
+ROWS = {1: "c", 3: "z", 4: "a", 5: "a", 6: "s"}   # after round 2 with LATE: 6's lsn 9 below the lookback
 
 
 def delta_spark():
@@ -58,9 +63,9 @@ def delta_spark():
     return configure_spark_with_delta_pip(b).getOrCreate()
 
 
-def value(lsn, op, i, v, producer=0):
+def value(lsn, op, i, v, producer=0, dest="d.public.t"):
     after = "null" if op == "delete" else f'{{"id": {i}, "v": "{v}"}}'
-    return (f"('d.public.t', {producer}, '{op}', parse_json('{{\"id\": {i}}}'), parse_json('{{\"after\": {after}, "
+    return (f"('{dest}', {producer}, '{op}', parse_json('{{\"id\": {i}}}'), parse_json('{{\"after\": {after}, "
             f"\"source\": {{\"lsn\": {lsn}}}}}'))")
 
 
@@ -161,6 +166,114 @@ class Late(unittest.TestCase):
     def test_late_refused_where_it_can_t_count_back(self):
         with self.assertRaises(ValueError):
             CdcLog("d", "l", "t", "d.public.t", ["id"], {"id": "INT"}, seq="gateway_cursor", late=10)
+
+
+class Routes(unittest.TestCase):
+    """The events above through a shared group, a history and a table group, by their entry points."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = delta_spark()
+        if cls.s is None:
+            raise unittest.SkipTest("delta-spark and Java")
+        cls.drop = silver._drop_kind
+        silver._drop_kind = lambda *a, **k: None   # local Spark has no information_schema; each schema is new
+        for t in ("snap", "snap_m1", "snap_m2"):
+            cls.s.sql(f"DROP TABLE IF EXISTS {t}")
+            cls.s.sql(f"CREATE TABLE {t} (id INT, v STRING)")
+            cls.s.sql(f"INSERT INTO {t} VALUES {', '.join(f'({i}, {v!r})' for i, v in SNAPSHOT.items())}")
+
+    @classmethod
+    def tearDownClass(cls):
+        silver._drop_kind = cls.drop
+
+    def landed(self, events, dests=("d.public.t",)):
+        self.s.sql("CREATE OR REPLACE TEMP VIEW llog AS SELECT * FROM VALUES "
+                   f"{', '.join(value(*e, dest=d) for d in dests for e in events)} "
+                   "AS t(destination, partition, operation, key, value)")
+
+    def schema(self, name):
+        sch = f"`spark_catalog`.`{name}`"
+        self.s.sql(f"DROP SCHEMA IF EXISTS {sch} CASCADE")
+        self.s.sql(f"CREATE SCHEMA {sch}")
+        silver.ensure_state(self.s, sch)
+        return sch
+
+    def rows(self, q):
+        return {r[0]: r[1] for r in self.s.sql(q).collect()}
+
+    def versions(self, q, but=6):   # (id, v, start, end); `but`: below the lookback, in a rebuild only
+        return sorted((r[0], r[1], int(str(r[2])), None if r[3] is None else int(str(r[3])))
+                      for r in self.s.sql(q).collect() if r[0] != but)
+
+    def run_all(self, statements):
+        for q in [statements] if isinstance(statements, str) else statements:
+            self.s.sql(q)
+
+    def shared(self, late):
+        sch = self.schema(f"sh{late}")
+        tabs = {"t": silver.Table(source(late), method="shared", group="0", snapshot_table="snap", position=T)}
+        self.landed(ROUND_1)
+        silver.build_shared(self.s, tabs, sch, Position("lsn", "30"), threads=1)
+        self.landed(ROUND_1 + ROUND_2)
+        silver.apply_shared(self.s, tabs, sch, Position("lsn", "40"), threads=1)
+        return sch, tabs
+
+    def test_a_shared_group_applies_a_late_newer_event(self):
+        sch, tabs = self.shared(LATE)
+        self.assertEqual(self.rows(f"SELECT id, v FROM {sch}.t"), ROWS)
+        again = silver.apply_shared(self.s, tabs, sch, Position("lsn", "40"), threads=1)
+        self.assertEqual(again["0"][0], 0)   # read again, nothing newer: no row rewritten
+
+    def test_off_a_shared_group_misses_it(self):   # late 0: as before, and no _seq column
+        sch, _ = self.shared(0)
+        self.assertEqual(self.rows(f"SELECT id, v FROM {sch}.t")[3], "s")
+        cols = [r[0] for r in self.s.sql(f"DESCRIBE {sch}.`_latest_merged_0`").collect()]
+        self.assertNotIn("_seq", cols)
+
+    def hist(self, late):
+        sch = self.schema(f"hi{late}")
+        tabs = {"t": silver.Table(source(late), snapshot_table="snap", position=T)}
+        self.landed(ROUND_1)
+        history.run(self.s, tabs, sch, Position("lsn", "30"), threads=1, first=True)
+        self.landed(ROUND_1 + ROUND_2)
+        history.run(self.s, tabs, sch, Position("lsn", "40"), threads=1)
+        self.s.sql(history.build_sql(tabs["t"], f"{sch}.`rebuilt`", Position("lsn", "40")))
+        q = "SELECT id, v, __START_AT, __END_AT FROM {}"
+        return self.versions(q.format(f"{sch}.`t__history`")), self.versions(q.format(f"{sch}.`rebuilt`"))
+
+    def test_a_history_takes_late_versions_between_others(self):
+        got, rebuilt = self.hist(LATE)
+        self.assertEqual(got, rebuilt)
+        self.assertIn((1, "a", 10, 20), got)   # ended at the late version, not at 30
+        self.assertIn((1, "b", 20, 30), got)
+
+    def test_off_a_history_misses_them(self):
+        got, rebuilt = self.hist(0)
+        self.assertIn((1, "a", 10, 30), got)
+        self.assertNotEqual(got, rebuilt)
+
+    def test_a_table_group_reads_each_member_s_lookback(self):
+        members = {m: CdcLog(m, "llog", "t", f"{m}.public.t", ["id"], {"id": "INT", "v": "STRING"}, seq="lsn",
+                             late=LATE) for m in ("m1", "m2")}
+        g = GroupLog.of(members)
+        pos = {m: T for m in members}
+        t = silver.Table(g, snapshot_table={m: f"snap_{m}" for m in members}, position=pos)
+        dests = [m.destination for m in members.values()]
+        to1, to2 = Position("lsn", "30"), Position("lsn", "40")
+        self.landed(ROUND_1, dests)
+        self.run_all(silver.late_build_sql(t, "`default`.`grp`", to1))
+        self.s.sql(history.build_sql(t, "`default`.`grp_h`", to1))
+        self.landed(ROUND_1 + ROUND_2, dests)
+        after = {m: to1 for m in members}
+        self.run_all(silver.late_merge_sql(g, "`default`.`grp`", after, to2, pos))
+        self.run_all(history.merge_sql(t, "`default`.`grp_h`", after, to2))
+        self.s.sql(history.build_sql(t, "`default`.`grp_hr`", to2))
+        q = "SELECT id, v, __START_AT, __END_AT FROM {} WHERE _source = '{}'"
+        for m in members:
+            self.assertEqual(self.rows(f"SELECT id, v FROM `default`.`grp` WHERE _source = '{m}'"), ROWS)
+            self.assertEqual(self.versions(q.format("`default`.`grp_h`", m)),
+                             self.versions(q.format("`default`.`grp_hr`", m)))
 
 
 class Producers(unittest.TestCase):

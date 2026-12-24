@@ -57,7 +57,8 @@ lfc_log_silver.silver.run: one silver round for every spec by its silver method:
 lfc_log_silver.history.unreplayed: change events without a producer's replays (a source whose positions are send times, replays_ns > 0) | silver spec, sql text -> sql text
 lfc_log_silver.history.at_position: the snapshot as of its position: a key changed since takes its row before its first change (before images), else the snapshot | silver spec, sql text -> sql text
 lfc_log_silver.history.build_sql: a versions table built from the snapshot's rows and every change after its position up to `to` | silver spec, versions table, position -> sql text
-lfc_log_silver.history.merge_sql: a round's MERGE into a versions table: new versions inserted, each touched key's open version ended | silver spec, versions table, position -> sql text
+lfc_log_silver.history.merge_sql: a round's MERGE into a versions table: new versions inserted, each touched key's open version ended (a late source's: each version still open at its lookback) | silver spec, versions table, position -> sql text
+lfc_log_silver.history.reads_after: where a history round's read of the log starts, its lookback below its position for a late source | silver spec, position -> position
 lfc_log_silver.history.split: whether a spec's versions table is kept as an append-only versions part and a narrow ends part under a view (ENDS, a keyed source without replays) | silver spec -> -
 lfc_log_silver.history.key_filter_sql: the condition each touched key meets on a versions table's key columns (an IN list a column) | silver spec, keys -> sql text
 lfc_log_silver.history.key_filters: the key_filter_sql of each spec with few touched keys after its position, read from the change log | session, silver spec, position -> sql text
@@ -122,7 +123,9 @@ lfc_log_silver.log_slice.update: the round's log slices written by MODE and set 
 lfc_log_silver.log_slice.clear: no read takes a log slice (after a round) | - -> -
 lfc_log_silver.silver.seen_target: a late table's side table of each key changed within its lookback and its newest position | silver table -> table name
 lfc_log_silver.silver.late_of: how far below a round's position a source's events can still land | change source -> number
-lfc_log_silver.silver.lookback: the position a lookback below a position, never below a snapshot's | change source, position -> position
+lfc_log_silver.silver.lookback: the position a lookback below a position, never below a snapshot's (member positions: each member's) | change source, position -> position
+lfc_log_silver.silver._least: a number position's value, or the least of member positions' | position -> number
+lfc_log_silver.silver._late_group: how far below its position a shared group's events can land, its members' largest | silver specs -> number
 lfc_log_silver.silver.late_build_sql: a late table's build and its side table, empty | silver spec, silver table, position -> sql text
 lfc_log_silver.silver.late_target: a late table's staged round changes, next to it | silver table -> table name
 lfc_log_silver.silver.late_merge_sql: a late table's round: the lookback's changes staged once, the MERGE of those newer than each key's seen position, then the side table moved | change source, silver table, position -> sql text

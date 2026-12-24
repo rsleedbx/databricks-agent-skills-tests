@@ -217,8 +217,8 @@ class Settings:
     # its positions (at-least-once after a producer's restart; 0: none)
     synth_replay: int = 0
     # --synth-producer zerobus, one producer: the percent of keys whose round's events land with the next round,
-    # below positions already landed (synth_source.Landing.late); silver's tables read with a lookback of a round
-    # (CdcLog.late), checked against every landed event
+    # below positions already landed (synth_source.Landing.late); silver's tables, table groups, shared groups and
+    # histories read with a lookback of a round (CdcLog.late), checked against every landed event
     synth_late: int = 0
     # --synth: tables one transaction writes, comma-separated ("*": every table): their events of a source and order
     # in the round share one position and land in one statement (synth_sql.Spec.txn); "": none
