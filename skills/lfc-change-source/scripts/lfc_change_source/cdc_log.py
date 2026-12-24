@@ -43,6 +43,18 @@ SEQUENCES = {
 TEXT = {"gateway_cursor", "hlc", "scn_rs"}   # positions compared as text
 
 
+def complete_sql(fq: str, seq_sql: str, group_sql: str, producer_sql: str = "", where: str = "true") -> str:
+    """A query of each group's complete position in a log (g, v): the newest event's seq_sql, so every event at or
+    below it has landed when one producer lands them in source order; with producer_sql (what names each producer
+    that lands in order: a partition, a task, a stream), the smallest of the producers' newest, since a slower one
+    can still land events below a faster one's. A producer with nothing to send keeps its place by landing a
+    'resolved' row at its position; one that never landed a row for the group doesn't hold it back."""
+    if not producer_sql:
+        return f"SELECT {group_sql} AS g, max({seq_sql}) AS v FROM {fq} WHERE {where} GROUP BY 1"
+    return (f"SELECT g, min(v) AS v FROM (SELECT {group_sql} AS g, {producer_sql} AS p, max({seq_sql}) AS v FROM {fq} "
+            f"WHERE {where} GROUP BY 1, 2) GROUP BY g")
+
+
 def position_of(kind: str, n) -> str:
     """A position's value of kind from a number (a snapshot's T, a start of 0), in the form the kind's events compare
     in: scn_rs's SCN zero-padded to 20 digits (with no rs_id it sorts before that SCN's changes, which carry whole rows
@@ -165,10 +177,21 @@ class CdcLog:
     # how its source captures changes, when the transport can do either: "ct" (SQL Server change tracking: each key's
     # net change a read, so a history of it keeps net versions, not every change) or "cdc"; "": the transport's own
     capture: str = ""
+    # an SQL expression over a log row naming the producer whose events land in source order (a partition, a task, a
+    # stream: `partition`), when several write the table's events: the watermark is then the smallest of each one's
+    # newest (complete_sql); "": one producer, the newest event's
+    producer: str = ""
+    # how far below a read's position an event can still land, in its position kind's units (a number kind only):
+    # silver reads that far back again each round and applies an event only when it is the key's newest
+    # (lfc_log_silver silver.late_merge_sql); 0: every event lands in source order, nothing read again
+    late: int = 0
 
     def __post_init__(self):
         if self.seq not in SEQUENCES:
             raise ValueError(f"seq {self.seq!r}: one of {', '.join(SEQUENCES)}")
+        if self.late and (self.seq in TEXT or self.late < 0):
+            raise ValueError(f"{self.destination}: late needs a number position kind and late >= 0, not {self.seq} "
+                             f"with {self.late}")
 
     def _kind(self, p: Position | None) -> str | None:
         """A position as a SQL literal of its kind (a number, or text for TEXT kinds)."""
@@ -339,16 +362,19 @@ class CdcLog:
                 f"FROM {self._from(after, to)} WHERE {' AND '.join(where)}")
 
     def watermark(self, session, kind: str | None = None) -> Position | None:
-        """The latest event's position for this table (the log is append-only: every earlier event is in), or, for a
-        kind with RESOLVED, the newest resolved position landed for it (later events can still arrive below the
-        newest event's: a changefeed's files from several nodes); None with no event for it yet."""
+        """The position every event of this table has landed up to: its newest event's (the log is append-only and its
+        producer lands them in source order), with `producer` the smallest of each producer's newest (complete_sql),
+        or for a kind with RESOLVED the newest resolved position landed for it (later events can still arrive below
+        the newest event's: a changefeed's files from several nodes); None with no event for it yet."""
         if self.seq in RESOLVED:
-            rows = session.sql(f"SELECT max({RESOLVED[self.seq]}) AS v FROM {self.fq} "
-                               f"WHERE destination = '{self.destination}' AND operation = 'resolved'").collect()
+            q = (f"SELECT max({RESOLVED[self.seq]}) AS v FROM {self.fq} "
+                 f"WHERE destination = '{self.destination}' AND operation = 'resolved'")
         else:
-            rows = session.sql(f"SELECT max({SEQUENCES[self.seq]}) AS v FROM {self.fq} "
-                               f"WHERE destination = '{self.destination}'").collect()
-        return Position(self.seq, str(rows[0][0])) if rows[0][0] is not None else None
+            each = complete_sql(self.fq, SEQUENCES[self.seq], "destination", self.producer,
+                                f"destination = '{self.destination}'")
+            q = f"SELECT max(v) AS v FROM ({each})"
+        v = session.sql(q).collect()[0][0]
+        return Position(self.seq, str(v)) if v is not None else None
 
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)

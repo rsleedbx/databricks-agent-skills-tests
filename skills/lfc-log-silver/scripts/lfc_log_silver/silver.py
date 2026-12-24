@@ -467,29 +467,117 @@ def appended(session, tables: dict, schema: str, to, threads: int = 16, first: b
     return done
 
 
-def merge_sql(src, target: str, after, to) -> str:
-    """Each key's last change after `after` up to `to` into the silver table: deletes, then updates and inserts."""
+def merge_sql(src, target: str, after, to, changes: str | None = None) -> str:
+    """Each key's last change after `after` up to `to` into the silver table: deletes, then updates and inserts
+    (changes: the keys' last changes already chosen, late_merge_sql's)."""
     from lfc_change_source.contract import DELETE, OP, last_change_sql
     cols = list(src.columns)
     on = " AND ".join(f"t.{_q(k)} {KEY_EQ} c.{_q(k)}" for k in src.keys)
     sets = ", ".join(f"t.{_q(c)} = c.{_q(c)}" for c in cols if c not in src.keys)
     names = ", ".join(_q(c) for c in cols)
     vals = ", ".join(f"c.{_q(c)}" for c in cols)
-    return (f"MERGE INTO {target} t USING ({last_change_sql(src.changes_sql(after, to), src.keys)}) c ON {on} "
+    changes = changes or last_change_sql(src.changes_sql(after, to), src.keys)
+    return (f"MERGE INTO {target} t USING ({changes}) c ON {on} "
             f"WHEN MATCHED AND c.{OP} = '{DELETE}' THEN DELETE "
             + (f"WHEN MATCHED THEN UPDATE SET {sets} " if sets else "")
             + f"WHEN NOT MATCHED AND c.{OP} <> '{DELETE}' THEN INSERT ({names}) VALUES ({vals})")
 
 
+SEEN = "__seen"   # a late table's side table: <table>__seen, each key changed within its lookback and its newest _seq
+
+
+def seen_target(target: str) -> str:
+    """A late table's side table, next to it: `<schema>`.`<table>__seen`."""
+    return target[:-1] + SEEN + "`"
+
+
+def late_of(src) -> int:
+    """How far below a round's position its events can still land (CdcLog.late); 0 for a source that doesn't say,
+    or one silver doesn't key."""
+    return int(getattr(src, "late", 0) or 0) if keyed(src).keys else 0
+
+
+def lookback(src, at, floor=None):
+    """The position `late` below `at` (None: None), never below floor (a snapshot's position: its events are in the
+    snapshot already)."""
+    from lfc_change_source.contract import Position
+    if at is None:
+        return None
+    lo = int(at.value) - late_of(src)
+    if floor is not None and floor.kind == at.kind:
+        lo = max(lo, int(floor.value))
+    return Position(at.kind, str(lo))
+
+
+def _seen_cols(src) -> tuple:
+    from lfc_change_source.contract import SEQ
+    keys = [_q(k) for k in keyed(src).keys]
+    return keys, ", ".join(keys + [SEQ])
+
+
+def late_build_sql(t: Table, target: str, to=None) -> list:
+    """A late table's build: build_sql, then its side table, empty (seeded from a second read of the log, an event
+    landing between the two reads would count as applied and never be): the first round after it applies the
+    lookback's newest changes once."""
+    src = keyed(t.src)
+    _, cols = _seen_cols(src)
+    return [build_sql(t, target, to), f"CREATE OR REPLACE TABLE {seen_target(target)} AS SELECT {cols} FROM "
+            f"({_late_changes(src, None, None)}) WHERE false"]
+
+
+def late_target(target: str) -> str:
+    """A late table's round's changes, read once a round: `<schema>`.`<table>__late`."""
+    return target[:-1] + "__late`"
+
+
+def _late_changes(src, lo, to) -> str:
+    from lfc_change_source.contract import last_change_sql
+    return last_change_sql(src.changes_sql(lo, to), src.keys)
+
+
+class Steps(list):
+    """A table's statements run in order whose affected rows are statement `counted`'s (default: the last one)."""
+
+    def __init__(self, steps, counted: int = -1):
+        super().__init__(steps)
+        self.counted = counted
+
+
+def late_merge_sql(src, target: str, after, to, floor=None) -> list:
+    """A late table's round over the events after the lookback below `after` up to `to`, the log read once: its
+    side table made if missing (a table built before late was set: empty, so the round applies the lookback's newest
+    once); each key's last change staged in <table>__late (both MERGEs read it, so an event landing meanwhile is
+    neither applied nor seen until a later round); merge_sql's MERGE of a staged change only when it is newer than
+    the key's seen one (or the key has none: its applied change is below the lookback), so an older event landing
+    late, after a delete too, is never applied, a later one landing below `after` is, and one applied already isn't
+    again; then the side table kept to each key's newest (an entry at or below the next round's lookback dropped: no
+    event that old is read again). Its rows: the MERGE's."""
+    from lfc_change_source.contract import SEQ
+    src = keyed(src)
+    keys, cols = _seen_cols(src)
+    on = " AND ".join(f"s.{k} <=> c.{k}" for k in keys)
+    lo = lookback(src, after, floor)
+    gone = lookback(src, to, floor)
+    drop = (f" WHEN NOT MATCHED BY SOURCE AND s.{SEQ}.v <= {int(gone.value)} THEN DELETE" if gone is not None else "")
+    made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
+            f"({_late_changes(src, None, None)}) WHERE false")
+    stage = f"CREATE OR REPLACE TABLE {late_target(target)} AS {_late_changes(src, lo, to)}"
+    c = f"SELECT * FROM {late_target(target)}"
+    new = (f"SELECT c.* FROM ({c}) c LEFT JOIN {seen_target(target)} s ON {on} "   # a seen _seq is never NULL
+           f"WHERE s.{SEQ} IS NULL OR c.{SEQ} > s.{SEQ}")
+    seen = (f"MERGE INTO {seen_target(target)} s USING ({c}) c ON {on} WHEN MATCHED AND c.{SEQ} > s.{SEQ} THEN UPDATE "
+            f"SET s.{SEQ} = c.{SEQ} WHEN NOT MATCHED THEN INSERT ({cols}) VALUES "
+            f"({', '.join('c.' + x for x in cols.split(', '))}){drop}")
+    return Steps([made, stage, merge_sql(src, target, lo, to, changes=new), seen], counted=2)
+
+
 def _each(session, statements: dict, threads: int, failed: list | None = None) -> dict:
     """{name: statement} run `threads` at once: {name: (affected rows or None, seconds)}; a statement may be a list,
-    run in order (its last one's rows). failed: a statement that raises is left out and its (name, error) added there,
+    run in order (its last one's rows, or a Steps' counted one's). failed: a statement that raises is left out and its (name, error) added there,
     the others still run; else the first error raises."""
     def run(sql):
-        r = None
-        for q in [sql] if isinstance(sql, str) else sql:
-            r = session.sql(q).collect()
-        return r
+        out = [session.sql(q).collect() for q in ([sql] if isinstance(sql, str) else sql)]
+        return out[getattr(sql, "counted", -1)] if out else None
 
     def one(item):
         name, sql = item
@@ -530,7 +618,8 @@ def build(session, tables: dict, schema: str, to, threads: int = 16) -> dict:
     again by the next apply, the same result for SCD type 1). {name: (None, seconds)}."""
     ensure_state(session, schema)
     tables = aligned(session, tables)
-    done = _each(session, {n: build_sql(t, _target(schema, n), to) for n, t in tables.items()}, threads)
+    done = _each(session, {n: (late_build_sql if late_of(t.src) else build_sql)(t, _target(schema, n), to)
+                           for n, t in tables.items()}, threads)
     _save(session, schema, [(n, *_at(to), 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
     return done
 
@@ -591,7 +680,8 @@ def changed(session, tables: dict, schema: str, to, kept: dict | None = None) ->
 def _read_from(srcs: list, after, to) -> list | None:
     """idle()'s reads for one target: [(log, destination, member, position)], or None when it can't be idle (no kept
     position, a member without one, a moved table kept at or before its cut: its old log isn't read; a table with
-    foreign key actions: its parents' deletes change it too). A moved table or its actions are found through a
+    foreign key actions: its parents' deletes change it too; a late source: its events can land below the position).
+    A moved table or its actions are found through a
     wrapper (by_row, fk), which passes their attributes on."""
     from lfc_change_source.group_log import member_at
     from lfc_change_source.moved import _le
@@ -600,6 +690,8 @@ def _read_from(srcs: list, after, to) -> list | None:
     out = []
     for s in srcs:
         if getattr(s, "edges", None):
+            return None
+        if late_of(s):   # its events can land below its position: never quiet, so never moved past one (CdcLog.late)
             return None
         cut = getattr(s, "cut", None)
         if cut is not None and (isinstance(after, dict) or _le(after, cut)):
@@ -683,8 +775,11 @@ def apply_statements(session, tables: dict, schema: str, to, changed_schema: lis
     def after(n):
         return _after(kept, n, to)
     rebuilt = aligned(session, {n: tables[n] for n in redo})
-    stmts = {n: build_sql(rebuilt[n], _target(schema, n), to) for n in redo}
-    stmts.update({n: merge_sql(t.src, _target(schema, n), after(n), to) for n, t in todo.items() if n not in redo})
+    stmts = {n: (late_build_sql if late_of(rebuilt[n].src) else build_sql)(rebuilt[n], _target(schema, n), to)
+             for n in redo}
+    stmts.update({n: (late_merge_sql(t.src, _target(schema, n), after(n), to, t.position) if late_of(t.src) else
+                      merge_sql(t.src, _target(schema, n), after(n), to))
+                  for n, t in todo.items() if n not in redo})
     return stmts
 
 

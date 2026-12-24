@@ -120,3 +120,10 @@ lfc_log_silver.log_slice.marker: the last read's time and floors from a log slic
 lfc_log_silver.log_slice.files_sql: one MERGE into the log slice: the events of the change log's files written since its last read past their floors (a new or changed key from the whole log), those at or below their floor dropped, its marker set | change log, floor, marker -> sql text
 lfc_log_silver.log_slice.update: the round's log slices written by MODE and set for its reads; a failed one leaves the change log | session, silver spec, silver schema, silver state, position, [change log], [log slice] -> [log slice], table names
 lfc_log_silver.log_slice.clear: no read takes a log slice (after a round) | - -> -
+lfc_log_silver.silver.seen_target: a late table's side table of each key changed within its lookback and its newest position | silver table -> table name
+lfc_log_silver.silver.late_of: how far below a round's position a source's events can still land | change source -> number
+lfc_log_silver.silver.lookback: the position a lookback below a position, never below a snapshot's | change source, position -> position
+lfc_log_silver.silver.late_build_sql: a late table's build and its side table, empty | silver spec, silver table, position -> sql text
+lfc_log_silver.silver.late_target: a late table's staged round changes, next to it | silver table -> table name
+lfc_log_silver.silver.late_merge_sql: a late table's round: the lookback's changes staged once, the MERGE of those newer than each key's seen position, then the side table moved | change source, silver table, position -> sql text
+lfc_log_silver.silver.Steps: a table's statements run in order whose affected rows are one chosen statement's | sql texts -> statement list

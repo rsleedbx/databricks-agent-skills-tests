@@ -143,7 +143,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
 from lfc_change_source import comments, debezium, land, pipeline, tracing  # noqa: E402
-from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, position_of  # noqa: E402
+from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, complete_sql, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
@@ -1794,8 +1794,8 @@ def uptos(v: Vm) -> dict:
     --dbz-shards a source has K producers, each its own order; a round runs silver only once every source's expected
     changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
     k = v.destp[v.dbs[0].i].count(".") + 1   # every source's prefix has as many parts
-    got = {r[0]: r[1] for r in v.q(f"SELECT substring_index(destination, '.', {k}), max({v.seqx}) FROM {v.log_table} "
-                                   "GROUP BY 1")} if v.dbs else {}
+    got = {r[0]: r[1] for r in v.q(complete_sql(v.log_table, v.seqx, f"substring_index(destination, '.', {k})"))
+           } if v.dbs else {}
     return {db.i: Position(v.e.seq, str(got[v.destp[db.i]]) if got.get(v.destp[db.i]) is not None
                            else t_position(v, db.i)) for db in v.dbs}
 
