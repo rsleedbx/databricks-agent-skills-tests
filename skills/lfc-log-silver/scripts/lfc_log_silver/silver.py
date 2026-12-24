@@ -501,7 +501,8 @@ def patch_sql(t: Table, target: str, patch_table: str, keys_table: str, at, to) 
     last = (f"SELECT l.* FROM ({last_sql(src, f'SELECT * FROM {patch_table}', at, to)}) l "
             f"WHERE EXISTS (SELECT 1 FROM (SELECT {typed} FROM {keys_table}) k WHERE {on_k})")
     rest = [c for c in src.columns if c not in keys]
-    c = (f"SELECT {', '.join(f'k.{_q(x)}' for x in keys)}"
+    # a key's text from its patch row or last change (a collated key: the source's newer text), else the key list's
+    c = (f"SELECT {', '.join(f'coalesce(l.{_q(x)}, k.{_q(x)}) AS {_q(x)}' for x in keys)}"
          + "".join(f", l.{_q(x)}" for x in rest)
          + f", l.{OP} IS NULL OR l.{OP} = '{DELETE}' AS __gone "
          f"FROM (SELECT DISTINCT {typed} FROM {keys_table}) k LEFT JOIN ({last}) l ON {on_k}")

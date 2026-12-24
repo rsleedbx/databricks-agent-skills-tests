@@ -113,6 +113,7 @@ class PatchSql(unittest.TestCase):
         sql = silver.patch_sql(silver.Table(s, "merge"), "`c`.`s`.`t`", "`c`.`s`.`t_patch`", "`c`.`s`.`t_keys`",
                                Position("lsn", "100"), Position("lsn", "200"))
         self.assertIn("WHEN MATCHED THEN UPDATE SET t.`id` = c.`id`, t.`v` = c.`v`", sql)
+        self.assertIn("SELECT coalesce(l.`id`, k.`id`) AS `id`, l.`v`", sql)   # the source's text, not the list's
         self.assertIn("CAST(`id` AS STRING COLLATE UTF8_LCASE_RTRIM) AS `id` FROM `c`.`s`.`t_keys`", sql)
 
     def test_only_a_merge_table(self):
