@@ -107,6 +107,14 @@ class PatchSql(unittest.TestCase):
         self.assertIn("WHEN MATCHED THEN UPDATE SET t.`v` = c.`v`", sql)
         self.assertIn("WHEN NOT MATCHED AND NOT c.__gone THEN INSERT (`id`, `v`)", sql)
 
+    def test_a_collated_key_set_to_its_newer_text(self):
+        s = CdcLog("s1", LOG, "t", "s1.dbo.t", ["id"], {"id": "STRING", "v": "STRING"}, seq="lsn",
+                   collations={"id": "UTF8_LCASE_RTRIM"})
+        sql = silver.patch_sql(silver.Table(s, "merge"), "`c`.`s`.`t`", "`c`.`s`.`t_patch`", "`c`.`s`.`t_keys`",
+                               Position("lsn", "100"), Position("lsn", "200"))
+        self.assertIn("WHEN MATCHED THEN UPDATE SET t.`id` = c.`id`, t.`v` = c.`v`", sql)
+        self.assertIn("CAST(`id` AS STRING COLLATE UTF8_LCASE_RTRIM) AS `id` FROM `c`.`s`.`t_keys`", sql)
+
     def test_only_a_merge_table(self):
         for m in ("view", "shared", "auto_cdc"):
             with self.assertRaisesRegex(ValueError, "a patch goes into a MERGE table"):

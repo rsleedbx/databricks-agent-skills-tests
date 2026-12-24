@@ -485,7 +485,8 @@ def appended(session, tables: dict, schema: str, to, threads: int = 16, first: b
 def patch_sql(t: Table, target: str, patch_table: str, keys_table: str, at, to) -> str:
     """A patch into a MERGE table (lfc_change_source.patch: some keys' rows read again from the source after `at`):
     for each key in keys_table, its patch row at `at` or its last change after it up to `to` (combine.last_sql,
-    silver's rule with the patch as the snapshot); a key with neither, or whose last is a delete, is deleted. Other
+    silver's rule with the patch as the snapshot); a key with neither, or whose last is a delete, is deleted (a
+    collated key set to its newer text). Other
     keys untouched; the table's kept position stays `to`. Only a MERGE table: a view reads its snapshot, a group its
     stored keys (take a new snapshot there)."""
     from lfc_change_source.contract import DELETE, OP
@@ -505,7 +506,8 @@ def patch_sql(t: Table, target: str, patch_table: str, keys_table: str, at, to) 
          + f", l.{OP} IS NULL OR l.{OP} = '{DELETE}' AS __gone "
          f"FROM (SELECT DISTINCT {typed} FROM {keys_table}) k LEFT JOIN ({last}) l ON {on_k}")
     on = " AND ".join(f"t.{_q(k)} {KEY_EQ} c.{_q(k)}" for k in keys)
-    sets = ", ".join(f"t.{_q(x)} = c.{_q(x)}" for x in rest)
+    coll = collated(src)   # a collated key takes the source's newer text, as merge_sql sets it
+    sets = ", ".join(f"t.{_q(x)} = c.{_q(x)}" for x in src.columns if x not in keys or x in coll)
     names = ", ".join(_q(x) for x in src.columns)
     vals = ", ".join(f"c.{_q(x)}" for x in src.columns)
     return (f"MERGE INTO {target} t USING ({c}) c ON {on} WHEN MATCHED AND c.__gone THEN DELETE "
