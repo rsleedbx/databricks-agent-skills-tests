@@ -49,6 +49,13 @@ class Spec:
     # every change
     capture: dict = field(default_factory=dict)
     database: str = field(default="")
+    position: str = "change_lsn"   # the position kind its events carry (POSITIONS: cdc_log.SEQUENCES' names)
+    # tables one transaction writes: their events of a (source, order in the round) share one position and land in
+    # one statement (TPC-C's new order: order, new_order, order_line), all in one group of counts (changes)
+    txn: tuple = ()
+    hot_keys: int = 0    # a round's snapshot updates: hot_share percent of them on the first hot_keys keys
+    hot_share: int = 0
+    before: bool = False   # an update's and a delete's event carries the row before it (value.before)
 
     def keys(self, table: str) -> list:
         return [c for c in self.tables[table] if c.get("primary_key")]
@@ -159,6 +166,9 @@ def round_sql(spec: Spec, rnd: int, events: str) -> list:
     for t in spec.tables:
         groups.setdefault(tuple(spec.changes.get(t, (spec.creates, spec.snapshot_updates, spec.recent_updates))),
                           []).append(t)
+    if spec.txn and not any(set(spec.txn) <= set(ts) for ts in groups.values()):
+        raise ValueError(f"Spec.txn: {', '.join(spec.txn)} not one group of counts (a transaction's tables share "
+                         "their positions)")
     at = 0
     for (creates, snaps, recents), tables in groups.items():
         q, n = _round_insert(spec, rnd, events, tables, creates, snaps, recents, at)
@@ -200,17 +210,24 @@ def _round_insert(spec: Spec, rnd: int, events: str, names: list, creates: int, 
     plan = _plan_sql(runs) if per > PLAN_VALUES else "VALUES " + ", ".join(
         f"({'NULL' if d is None else d + j}, {_lit(op)}, {v + j * dv}, {o + j})"
         for d, op, v, dv, o, n in runs for j in range(n)) + " AS p(d, op, v, o)"
-    tables = ", ".join(f"({_lit(t)}, {int(spec.rows[t])})" for t in names)
+    txn = min(spec.txn) if spec.txn else ""   # the transaction's tables order as one: their events tie
+    tables = ", ".join(f"({_lit(t)}, {int(spec.rows[t])}, {_lit(txn if t in spec.txn else t)})" for t in names)
+    snap = f"pmod(xxhash64({spec.seed}, t.tbl, s.id, {rnd}, p.o), greatest(t.rows, 1))"
+    if spec.hot_keys and spec.hot_share:   # a share of them on the first hot_keys keys
+        snap = (f"CASE WHEN pmod(xxhash64({spec.seed}, 'hot', t.tbl, s.id, {rnd}, p.o), 100) < {int(spec.hot_share)} "
+                f"THEN pmod(xxhash64({spec.seed}, t.tbl, s.id, {rnd}, p.o), least(greatest(t.rows, 1), "
+                f"{int(spec.hot_keys)})) ELSE {snap} END")
     keyed = sum(n for d, _, _, _, _, n in runs if d is not None)   # an empty table has no snapshot key to update
     n = len(spec.sources) * sum(per if int(spec.rows[t]) > 0 else keyed for t in names)
     first = f"{at} + " if at else ""
     return (
         f"INSERT INTO {events} SELECT s.id AS src, t.tbl, "
-        f"CASE WHEN p.d IS NULL THEN pmod(xxhash64({spec.seed}, t.tbl, s.id, {rnd}, p.o), greatest(t.rows, 1)) "
+        f"CASE WHEN p.d IS NULL THEN {snap} "
         f"ELSE t.rows + {base} + p.d END AS k, p.op AS operation, {rnd} * {span} + p.v AS ver, "
-        f"{T0} + {rnd} * {ROUND_SPAN} + ({first}row_number() OVER (ORDER BY t.tbl, s.id, p.o)) * 4 AS n, "
+        # a transaction's tables tie on (source, order): one position for their events there
+        f"{T0} + {rnd} * {ROUND_SPAN} + ({first}dense_rank() OVER (ORDER BY t.txn, s.id, p.o)) * 4 AS n, "
         f"{rnd} AS round "
-        f"FROM range({len(spec.sources)}) s, VALUES {tables} AS t(tbl, rows), {plan} "
+        f"FROM range({len(spec.sources)}) s, VALUES {tables} AS t(tbl, rows, txn), {plan} "
         f"WHERE p.d IS NOT NULL OR t.rows > 0"), n
 
 
@@ -256,11 +273,57 @@ def producer_sql(alias: str, producers: int) -> str:
     return f"pmod(xxhash64({alias}.src, {alias}.tbl, {alias}.k), {int(producers)})"
 
 
-def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str, producers: int = 1,
-            producer: int | None = None) -> str:
-    """Round rnd's events of a table, every source, into the change log as Debezium's Zerobus sink writes them:
-    destination <prefix>.<table>, key, value {after, op, source {change_lsn, commit_lsn, ...}, ts_ns}; with producers
-    > 1, only producer's events (producer_sql), its number in the log's partition column."""
+POSITIONS = ("change_lsn", "lsn", "scn", "scn_rs", "binlog", "hlc", "ts_ns")   # the kinds Spec.position takes
+
+
+def _position_sql(spec: Spec, n: str) -> tuple:
+    """A position n (SQL, a BIGINT) as an event of Spec.position's kind carries it: (the source struct's fields, the
+    value's own fields), each a named_struct's argument list ("" none), the way cdc_log.SEQUENCES reads it back to n
+    (hlc: text of n's fixed width, its logical part 0)."""
+    kind = spec.position
+    if kind == "change_lsn":
+        return f"'change_lsn', {_lsn(n)}, 'commit_lsn', {_lsn(n)}", ""
+    if kind == "lsn":
+        return f"'lsn', {n}", ""
+    if kind == "scn":
+        return f"'scn', CAST({n} AS STRING)", ""
+    if kind == "scn_rs":   # one change an SCN here: the redo address only orders within one
+        return f"'scn', CAST({n} AS STRING), 'rs_id', ' 0x000001.00000001.0010 '", ""
+    if kind == "binlog":   # file * 2^44 + pos * 4096 + row = n
+        return (f"'file', concat('mysql-bin.', lpad(CAST(shiftright({n}, 44) AS STRING), 6, '0')), "
+                f"'pos', shiftright({n}, 12) & 4294967295, 'row', {n} & 4095"), ""
+    if kind == "hlc":
+        return "", f"'updated', {hlc_sql(n)}"
+    if kind == "ts_ns":
+        return "", ""
+    raise ValueError(f"Spec.position: one of {', '.join(POSITIONS)}, not {kind}")
+
+
+def hlc_sql(n: str) -> str:
+    """Position n (SQL) as an HLC's text, <wall>.<logical>: n's digits (one width over a run's positions), logical 0."""
+    return f"concat(CAST({n} AS STRING), '.0000000000')"
+
+
+def _source_sql(spec: Spec, table: str, pre: str, n: str) -> str:
+    """An event's value.source at position n: the connector's names and its position fields."""
+    pos, _ = _position_sql(spec, n)
+    return (f"named_struct('connector', 'sqlserver', 'name', split_part({pre}, '.', 1), 'db', split_part({pre}, '.', "
+            f"2), 'schema', split_part({pre}, '.', 3), 'table', {_lit(table)}, 'snapshot', 'false'"
+            + (f", {pos}" if pos else "") + ")")
+
+
+def _events_from(spec: Spec, table: str, events: str, rnd: int) -> str:
+    """The events table for log_sql: with Spec.before each event's version before it too (pver: its key's event
+    before, a snapshot key's first change 0, a created key's create none)."""
+    if not spec.before:
+        return events
+    return (f"(SELECT *, coalesce(lag(ver) OVER (PARTITION BY src, k ORDER BY n), CASE WHEN k < {int(spec.rows[table])}"
+            f" THEN 0 END) AS pver FROM {events} WHERE tbl = {_lit(table)} AND round <= {int(rnd)})")
+
+
+def log_select_sql(spec: Spec, table: str, events: str, rnd: int, log: str, producers: int = 1,
+                   producer: int | None = None, where: str = "") -> str:
+    """log_sql's rows of one table, without the INSERT: the change log's columns and _n, the position."""
     cols = spec.tables[table]
     srcs = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({srcs}), e.src + 1)"
@@ -268,31 +331,50 @@ def log_sql(spec: Spec, table: str, events: str, rnd: int, log: str, producers: 
     key = ", ".join(f"{_lit(c['name'])}, {_encoded(c, typed[c['name']])}" for c in spec.keys(table))
     after = ", ".join(f"{_lit(c['name'])}, {_encoded(c, typed[c['name']])}" for c in cols)
     op = "CASE e.operation WHEN 'create' THEN 'c' WHEN 'update' THEN 'u' ELSE 'd' END"
-    src = (f"named_struct('connector', 'sqlserver', 'name', split_part({pre}, '.', 1), 'db', split_part({pre}, '.', 2), "
-           f"'schema', split_part({pre}, '.', 3), 'table', {_lit(table)}, 'snapshot', 'false', "
-           f"'change_lsn', {_lsn('e.n')}, 'commit_lsn', {_lsn('e.n')})")
+    before = ""
+    if spec.before:   # the row at the key's version before (none for a create)
+        was = ", ".join(f"{_lit(c['name'])}, {_encoded(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.pver'))}"
+                        for c in cols)
+        before = f"'before', CASE WHEN e.operation = 'create' OR e.pver IS NULL THEN NULL ELSE named_struct({was}) END, "
+    _, own = _position_sql(spec, "e.n")
     value = (f"named_struct('after', CASE WHEN e.operation = 'delete' THEN NULL ELSE named_struct({after}) END, "
-             f"'op', {op}, 'source', {src}, 'ts_ns', e.n)")
+             f"{before}'op', {op}, 'source', {_source_sql(spec, table, pre, 'e.n')}, 'ts_ns', e.n"
+             + (f", {own}" if own else "") + ")")
     opts = "map('ignoreNullFields', 'false')"
     by = f" AND {producer_sql('e', producers)} = {int(producer)}" if producers > 1 else ""
     part = int(producer) if producers > 1 else "NULL"
+    return (f"SELECT {_lit(log)} AS target_table, concat({pre}, '.', {_lit(table)}) AS destination, "
+            f"CAST({part} AS INT) AS partition, e.operation AS operation, "
+            f"parse_json(to_json(named_struct({key}), {opts})) AS key, parse_json(to_json({value}, {opts})) AS value, "
+            f"e.n AS _n FROM {_events_from(spec, table, events, rnd)} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd}"
+            f"{by}{f' AND ({where})' if where else ''}")
+
+
+def log_sql(spec: Spec, table, events: str, rnd: int, log: str, producers: int = 1,
+            producer: int | None = None, where: str = "") -> str:
+    """Round rnd's events of a table (or a list of them: one statement, a transaction's tables), every source, into
+    the change log as Debezium's Zerobus sink writes them: destination <prefix>.<table>, key, value {after, (before,)
+    op, source {names, the position's fields: Spec.position}, ts_ns}; with producers > 1, only producer's events
+    (producer_sql), its number in the log's partition column; where: a predicate on the events (e) besides."""
+    tables = [table] if isinstance(table, str) else list(table)
+    rows = " UNION ALL ".join(log_select_sql(spec, t, events, rnd, log, producers, producer, where) for t in tables)
     return (f"INSERT INTO {log} (target_table, destination, partition, operation, key, value) "
-            f"SELECT {_lit(log)}, concat({pre}, '.', {_lit(table)}), {part}, e.operation, "
-            f"parse_json(to_json(named_struct({key}), {opts})), parse_json(to_json({value}, {opts})) "
-            f"FROM {events} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd}{by} ORDER BY e.n")
+            f"SELECT target_table, destination, partition, operation, key, value FROM ({rows}) ORDER BY _n")
 
 
-def mark_sql(spec: Spec, table: str, rnd: int, log: str, producer: int) -> str:
+def mark_sql(spec: Spec, table: str, rnd: int, log: str, producer: int | None, at: str = "") -> str:
     """A producer's completeness mark for a table, every source: a 'resolved' row (not a change event) at round rnd's
-    last position, so the producer counts as landed up to there even with no event of its own (cdc_log.complete_sql;
-    an idle partition's heartbeat)."""
+    last position (at: a position's SQL instead), so the producer counts as landed up to there even with no event of
+    its own (cdc_log.complete_sql; an idle partition's heartbeat; an hlc log's RESOLVED, value.resolved)."""
     srcs = ", ".join(f"({_lit(p)})" for p in spec.sources)
-    at = T0 + rnd * ROUND_SPAN + (ROUND_SPAN - 1)
-    src = (f"named_struct('connector', 'sqlserver', 'table', {_lit(table)}, 'change_lsn', {_lsn(str(at))}, "
-           f"'commit_lsn', {_lsn(str(at))})")
+    at = at or str(T0 + rnd * ROUND_SPAN + (ROUND_SPAN - 1))
+    pos, own = _position_sql(spec, at)
+    src = f"named_struct('connector', 'sqlserver', 'table', {_lit(table)}" + (f", {pos}" if pos else "") + ")"
+    extra = (f", {own}" if own else "") + (f", 'resolved', {hlc_sql(at)}" if spec.position == "hlc" else "")
+    part = "NULL" if producer is None else int(producer)
     return (f"INSERT INTO {log} (target_table, destination, partition, operation, key, value) "
-            f"SELECT {_lit(log)}, concat(p, '.', {_lit(table)}), {int(producer)}, 'resolved', NULL, "
-            f"parse_json(to_json(named_struct('source', {src}, 'ts_ns', {at}))) FROM VALUES {srcs} AS s(p)")
+            f"SELECT {_lit(log)}, concat(p, '.', {_lit(table)}), CAST({part} AS INT), 'resolved', NULL, "
+            f"parse_json(to_json(named_struct('source', {src}, 'ts_ns', {at}{extra}))) FROM VALUES {srcs} AS s(p)")
 
 
 # a gateway's ids (its schema files name each table and column by one): a table's per source, a column's shared by
@@ -395,14 +477,16 @@ def gateway_sql(spec: Spec, tables: list, events: str, rnd: int, srcs: list, roo
             f"SELECT line FROM ({lines}) ORDER BY n")
 
 
-def expected_sql(spec: Spec, table: str, events: str, upto: int) -> str:
-    """Every source's rows of a table after round upto, _source first: each snapshot key at its last version (none:
-    0), each created key at its last, a key whose last event is a delete left out."""
+def expected_sql(spec: Spec, table: str, events: str, upto) -> str:
+    """Every source's rows of a table after round upto (an int; or a predicate on the events, alias e: the events a
+    reader holds, Landing.complete_sql), _source first: each snapshot key at its last version (none: 0), each created
+    key at its last, a key whose last event is a delete left out."""
     srcs = ", ".join(_lit(p) for p in spec.sources)
-    last = (f"SELECT src, k, max_by(operation, n) AS op, max_by(ver, n) AS ver FROM {events} "
-            f"WHERE tbl = {_lit(table)} AND round <= {upto} GROUP BY src, k")
+    held = f"e.round <= {int(upto)}" if isinstance(upto, int) else upto
+    last = (f"SELECT src, k, max_by(operation, n) AS op, max_by(ver, n) AS ver FROM {events} e "
+            f"WHERE tbl = {_lit(table)} AND {held} GROUP BY src, k")
     keys = (f"SELECT s.id AS src, r.id AS k FROM range({len(spec.sources)}) s, range({int(spec.rows[table])}) r "
-            f"UNION SELECT src, k FROM {events} WHERE tbl = {_lit(table)} AND round <= {upto}")
+            f"UNION SELECT src, k FROM {events} e WHERE tbl = {_lit(table)} AND {held}")
     return (f"SELECT element_at(array({srcs}), CAST(a.src + 1 AS INT)) AS _source, "
             f"{row_sql(spec, table, 'a.src', 'a.k', 'coalesce(l.ver, 0)')} "
             f"FROM ({keys}) a LEFT JOIN ({last}) l ON l.src = a.src AND l.k = a.k "

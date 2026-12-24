@@ -20,14 +20,14 @@ Measured numbers are kept with their configuration in the internal results store
 | Landing order within a table | One producer per table: nearly in order. Several producers per table (ranges on several nodes, partitions, tasks, streams): most events land after newer ones, up to about one flush or checkpoint interval late (changefeed, measured) | A table's round is one statement: in order, all at once |
 | Landing order across tables | Each table (and range) flushes on its own: a table's events land behind another's | Table by table, each table's round at once |
 | Completeness marks | Resolved marks every checkpoint interval (changefeed); Debezium's heartbeats go to their own topic, not a table's (a reader needs its own per-producer low mark) | None by default; with `--synth-producers` > 1 a mark per producer and table a round |
-| Production over time | A stream during the workload: a round's read falls in the middle of a burst | One burst a round, before the round reads |
-| Transactions across tables | One commit position for several tables (TPC-C new order: order, new_order, order_line, stock, district) | Positions table by table; none shared |
-| Hot keys | A few keys changed many times a second (TPC-C warehouse, district) | A snapshot key at most once a round, spread by hash |
-| Table volume mix | Uneven by the workload (TPC-C: order_line and stock most of the events) | Even unless a shape file sets each table's counts |
+| Production over time | A stream during the workload: a round's read falls in the middle of a burst | One burst a round, before the round reads; `--synth-head` lands part of it, the rest with the next round |
+| Transactions across tables | One commit position for several tables (TPC-C new order: order, new_order, order_line, stock, district) | Positions table by table; `--synth-txn` shares them |
+| Hot keys | A few keys changed many times a second (TPC-C warehouse, district) | Spread by hash; `--synth-hot-keys`, `--synth-hot-share` |
+| Table volume mix | Uneven by the workload (TPC-C: order_line and stock most of the events) | Even unless a shape file or `--synth-busy` sets them |
 | Producers | Several per table, unevenly loaded (lease or partition skew) | One by default; `--synth-producers`, `--synth-lag-rounds` |
-| Before images | Changefeed diff, PostgreSQL REPLICA IDENTITY FULL, MySQL full row images | After images only |
-| Replays | At-least-once after a producer restart (Debezium, Kafka, changefeed) | None |
-| Position kinds | lsn, binlog, scn, change_lsn, hlc, gateway cursor, ts_ns | change_lsn (SQL Server's shape), gateway cursor |
+| Before images | Changefeed diff, PostgreSQL REPLICA IDENTITY FULL, MySQL full row images | After images; `--before` adds them |
+| Replays | At-least-once after a producer restart (Debezium, Kafka, changefeed) | None; `--synth-replay` |
+| Position kinds | lsn, binlog, scn, change_lsn, hlc, gateway cursor, ts_ns | change_lsn by default; `--synth-position` |
 
 ## What synth should model (every engine, every transport)
 
@@ -44,15 +44,32 @@ are cut into commits or files, ordered, marked and landed changes.
    mark can be compared with one up to the newest event. **Built** with 1: each producer's mark per table at the last
    round it landed (round 0, just after the snapshot, before its first), `synth_sql.mark_sql`.
 3. **Streaming rounds:** a round's events landed over the round's time, with silver reading while they land, so a
-   round's position falls inside a burst.
+   round's position falls inside a burst. **Built** (`Landing.head`; `--synth-head PCT`, one producer): the first PCT
+   percent of a round's positions land with it and the rest with the next round, so the log is a prefix of the
+   source's positions that ends inside a round (tables early in the round whole, one cut, the rest not yet), checked
+   against the state at that prefix (`Landing.complete_sql`).
 4. **Transactions across tables:** groups of events in several tables sharing one position, in the workload's mix.
+   **Built** (`Spec.txn`; `--synth-txn a,b,c` or `*`): the tables' events of one source and order in the round share a
+   position and land in one statement; the tables need one group of counts.
 5. **Hot keys and table mix:** a share of a round's updates on a few keys, and each table's share of the events
    (already possible per table with a shape file; add a hot-key share). Balanced: even; skewed: one table and a few
-   keys with most of the events.
+   keys with most of the events. **Built** (`Spec.hot_keys`, `Spec.hot_share`; `--synth-hot-keys K --synth-hot-share
+   PCT`, `--synth-busy table:factor`): PCT percent of a round's snapshot updates on a table's first K keys, so a key
+   changes several times a round; one table's snapshot updates a factor times the others'.
 6. **Before images and replays:** optional before images (for keyless tables and history), and replays of a window
-   of events after a restart.
+   of events after a restart. **Built** (`Spec.before`, `Landing.replay`; `--before`, `--synth-replay PCT`): updates
+   and deletes carry the row at the key's version before; the last PCT percent of each batch landed with the round
+   before lands again with the next, at its positions (the expected state doesn't change).
 7. **Position kinds:** the same plan written in each engine's position kind (lsn, binlog, scn, hlc, ts_ns), not only
-   SQL Server's change_lsn, so every SEQUENCES kind is exercised.
+   SQL Server's change_lsn, so every SEQUENCES kind is exercised. **Built** (`Spec.position`; `--synth-position KIND`,
+   `synth_sql.POSITIONS`): the events carry the kind's fields, read back as it (hlc: `updated`, and resolved marks a
+   round, since its watermark reads only them).
+8. **Late events with no mark:** a source or transport that lands an event below positions already landed and has
+   no completeness mark to say so (several streams into one log, a retry that lands after newer events). Not seen in
+   the CockroachDB runs (resolved marks were never crossed), so synth is where a reader's lookback is tested.
+   **Built** (`Landing.late`; `--synth-late PCT`, one producer, `--silver merge`): PCT percent of the keys land each
+   round's events with the next round (a key's events still in order); silver's tables read with a lookback of a
+   round (`CdcLog.late`) and are checked against every landed event.
 
 ## What the real runs confirmed (for every reader)
 

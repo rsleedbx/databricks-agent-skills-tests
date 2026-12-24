@@ -201,4 +201,6 @@ zerobus_debezium.synth_source.producer: what a synthetic run's round writes: the
 zerobus_debezium.synth_source.gateway_entry: a synthetic source's table as its gateway's schema file gives it, or none without gateways | run, source, table -> schema entry
 zerobus_debezium.synth_source.captures: the tables a synthetic run's gateways read by change tracking: every keyed table, or (split) the keyed tables that don't grow | run, spec -> {table: ct}
 zerobus_debezium.synth_source.landing: how a run's synthetic rounds land in the change log, from its settings | run settings -> landing
+zerobus_debezium.synth_source.lookback: how far below a round's position a synthetic run's events can still land | run settings -> position distance
+zerobus_debezium.synth_source.shaped_spec: a synthetic spec with the run's transaction, hot key, busy table, before image and position kind settings applied | run settings, synthetic spec -> synthetic spec
 zerobus_debezium.vm.log_producer: the change log's producer column when several producers land a table's events | run settings -> sql text

@@ -941,6 +941,39 @@ class Silver(unittest.TestCase):
                 vm.sources_of(v).round_(v, 2, "before")
         self.assertEqual(ran, ["vm", "vm 2", "synth", "synth 2"])   # the module's functions, patched: by name
 
+    def test_synthetic_settings_shape_the_spec_and_are_checked(self):
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        from zerobus_debezium import synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2",
+                "--synth")
+        ok = parse(*base, "--synth-head", "40", "--synth-replay", "20", "--synth-txn", "a,b", "--synth-hot-keys", "2",
+                   "--synth-hot-share", "80", "--synth-busy", "c:5", "--synth-position", "binlog", "--before")
+        self.assertFalse(settings.check(ok))
+        key = [{"name": "id", "type": "long", "primary_key": True}]
+        spec = synth_source.shaped_spec(SimpleNamespace(s=ok), synth_sql.Spec({"a": key, "b": key, "c": key},
+                                                                                {"a": 9, "b": 9, "c": 9}, ["x.y"]))
+        self.assertEqual((spec.txn, spec.hot_keys, spec.hot_share, spec.position, spec.before),
+                         (("a", "b"), 2, 80, "binlog", True))
+        self.assertEqual(spec.changes, {"c": (3, 5, 0)})   # c's snapshot updates 5 times the others'
+        self.assertEqual(synth_source.landing(SimpleNamespace(s=ok)), synth_source.Landing(1, 0, 40, 20))
+        for bad, word in ((("--synth-head", "40", "--synth-producers", "2"), "SYNTH_HEAD"),
+                          (("--synth-position", "nope"), "SYNTH_POSITION"),
+                          (("--synth-hot-keys", "2"), "SYNTH_HOT_KEYS"),
+                          (("--synth-busy", "c"), "SYNTH_BUSY"),
+                          (("--synth-head", "40", "--synth-producer", "gateway"), "SYNTH_HEAD")):
+            self.assertIn(word, settings.check(parse(*base, *bad)) or "", bad)
+        self.assertIn("SYNTH_TXN", settings.check(parse(*base[:-1], "--synth-txn", "a")) or "")   # needs --synth
+        late = SimpleNamespace(s=parse(*base, "--synth-late", "30"))
+        self.assertFalse(settings.check(late.s))
+        self.assertEqual((synth_source.landing(late).late, synth_source.lookback(late)), (30, synth_sql.ROUND_SPAN))
+        self.assertEqual(synth_source.lookback(SimpleNamespace(s=ok)), 0)
+        for bad in (("--synth-late", "30", "--synth-head", "50"), ("--synth-late", "30", "--synth-position", "hlc")):
+            self.assertIn("SYNTH_LATE", settings.check(parse(*base, *bad)) or "", bad)
+        with self.assertRaises(ValueError):   # a busy table can't be one of the transaction's
+            synth_source.shaped_spec(SimpleNamespace(s=parse(*base, "--synth-txn", "*", "--synth-busy", "a:2")), spec)
+
     def test_the_bisection_reads_synthetic_sources_on_the_warehouse(self):   # no VM to ssh to
         from types import SimpleNamespace
         from unittest import mock
@@ -956,13 +989,14 @@ class Silver(unittest.TestCase):
             with mock.patch.object(vm, "schema_tables", return_value=[{"name": "t", "columns": cols}]), \
                     mock.patch.object(vm, "digest_spec", return_value=[{"name": "id", "type": "int"}]), \
                     mock.patch.object(vm.synth_source, "expected_sql", return_value="SELECT 1") as exp, \
-                    mock.patch.object(vm.synth_source, "landing", return_value=SimpleNamespace(complete=lambda n: n - 1)), \
+                    mock.patch.object(vm.synth_source, "landing",
+                                      return_value=SimpleNamespace(complete_sql=lambda n, ev: f"e.round <= {n - 1}")), \
                     mock.patch.object(checksum, "diff", side_effect=lambda spec, keys, a, b: sides.append(a) or
                                       {"counts": {}, "missing": [], "extra": [], "changed": [], "buckets": [],
                                        "depth": 0, "queries": 1}):
                 self.assertIn("rows and digest differ", vm.offending(v, db, "t"))
             if "--synth" in args:
-                exp.assert_called_once_with(v, "t", 1)   # the complete position's round
+                exp.assert_called_once_with(v, "t", "e.round <= 1")   # the complete position's events
                 v.use.assert_not_called()
             else:
                 self.assertEqual([c.args for c in v.use.call_args_list], [(1,), (1,)])   # db's, then the first again

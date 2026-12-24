@@ -1595,7 +1595,7 @@ def sources(v: Vm, i: int) -> dict:
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
             replays_ns=v.replay, before=v.s.before and not ins, binhex=v.s.engine == "mysql",
-            producer=log_producer(v))
+            producer=log_producer(v), late=synth_source.lookback(v))
     return out
 
 
@@ -3214,11 +3214,12 @@ class VmSources:
         return None
 
 
-def synth_upto(v: Vm) -> int:
-    """--synth: the last round every producer has landed (a slow one --synth-lag-rounds behind): what a reader up to
-    the complete position holds."""
-    return synth_source.landing(v).complete(getattr(v, "synth_round", 0)) if not synth_source.gateway(v) else \
-        getattr(v, "synth_round", 0)
+def synth_upto(v: Vm):
+    """--synth: what a reader up to the complete position holds: the events every producer has landed (a slow one
+    --synth-lag-rounds behind, a round's --synth-head share), as a predicate on the events (Landing.complete_sql);
+    a gateway's: the last round written."""
+    n = getattr(v, "synth_round", 0)
+    return n if synth_source.gateway(v) else synth_source.landing(v).complete_sql(n, f"{v.T}.{synth_source.EVENTS}")
 
 
 class SynthSources:

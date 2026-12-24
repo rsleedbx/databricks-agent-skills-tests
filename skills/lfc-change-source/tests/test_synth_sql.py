@@ -79,14 +79,14 @@ class SynthSql(unittest.TestCase):
         spec = replace(SPEC, changes={"t": (10, 2, 4), "small": (0, 0, 0)})
         ins = synth_sql.round_sql(spec, 2, "e")[1:]
         self.assertEqual(len(ins), 1)   # small: no events, no statement
-        self.assertIn("VALUES ('t', 50) AS t(tbl, rows)", ins[0])
+        self.assertIn("VALUES ('t', 50, 't') AS t(tbl, rows, txn)", ins[0])
         two = replace(SPEC, tables={**SPEC.tables, "u": COLS}, rows={**SPEC.rows, "u": 7},
                       changes={"t": (10, 2, 4), "u": (0, 3, 0)})
         a, b = synth_sql.round_sql(two, 2, "e")[1:3]
         events_t = 2 * (10 + 5 + 2 + 4)   # 2 sources: creates, the specials, snapshot updates, recent
-        self.assertIn("(row_number() OVER (ORDER BY", a)   # the first group from the round's first position
-        self.assertNotIn("+ row_number()", a)
-        self.assertIn(f"({events_t} + row_number() OVER (ORDER BY t.tbl, s.id, p.o)) * 4", b)
+        self.assertIn("(dense_rank() OVER (ORDER BY", a)   # the first group from the round's first position
+        self.assertNotIn("+ dense_rank()", a)
+        self.assertIn(f"({events_t} + dense_rank() OVER (ORDER BY t.txn, s.id, p.o)) * 4", b)
 
     def test_a_pad_column_is_its_width_of_hashes(self):
         from dataclasses import replace
@@ -103,7 +103,8 @@ class SynthSql(unittest.TestCase):
         self.assertIn("datediff(", q)                            # a date as days
         self.assertIn("unix_micros(CAST(", q)                    # DATETIME2(7): nanoseconds
         self.assertIn("CASE WHEN e.operation = 'delete' THEN NULL", q)
-        self.assertTrue(q.endswith("WHERE e.tbl = 't' AND e.round = 1 ORDER BY e.n"))
+        self.assertIn("WHERE e.tbl = 't' AND e.round = 1", q)
+        self.assertTrue(q.endswith(") ORDER BY _n"))   # in position order
 
     def test_a_gateways_schema_file_reads_back_as_its_entry(self):
         from lfc_change_source import gateway_staging
