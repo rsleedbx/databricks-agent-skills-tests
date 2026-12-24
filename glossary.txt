@@ -13,6 +13,9 @@ route: where a table is built: pipeline or merge (lfc-medallion) (not: via)
 catalog query: a SQL file that reads a source's catalog, never its rows: columns, keys, size, activity, version
 size rows: a size query's rows: per table its row estimates (rows_est, rows_alt, rows_size) and bytes
 column rows: a columns catalog query's rows: per column its table, position, name and type pieces
+source catalog file: one JSON file of a source's catalog query rows (column rows, key rows, size rows), read where the source runs, for a reader no connection reaches (lfc_source_catalog.source_file)
+query runner: a function that runs one SQL text on a source with the engine's own client and returns its rows, as {column: value} in order
+client output: the text an engine's own SQL client prints for a query
 checksum: a table's COUNT(*) and the sum of its rows' MD5 digests, the same on any engine (lfc_medallion.checksum)
 checksum bucket: the rows whose key's MD5 starts with a hex prefix: the part of a table bisect() compares at one depth
 baseline checksum: a source table's checksum the run keeps up to date by the rows each round changes, instead of reading the table again (zerobus_debezium.vm.source_digests)

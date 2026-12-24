@@ -71,12 +71,19 @@ zerobus_debezium.remote_schema.hops: the catalog's three hops for an engine and 
 zerobus_debezium.source.Run._hop: one catalog hop's rows, its statements in one VM command (a shell loop over the databases where a query reaches only its own) | statements [x] -> rows
 zerobus_debezium.source.Run.catalog: SQL Server's catalog in three hops on the host, its columns into catalog.tsv | sources [x] -> {(database, schema): tables}
 zerobus_debezium.remote_schema.keys: each table's primary key columns | {table: columns} -> {table: key}
+zerobus_debezium.remote_schema.pg_type: a PostgreSQL-dialect data type's Databricks type, as the schema query maps it | data type, precision, scale -> type
+zerobus_debezium.remote_schema.literal: a column default kept only when it is a literal, its cast cut off | default -> default
+zerobus_debezium.remote_schema.file_rows: the schema query's rows from a source catalog file, mapped as through a connection | source catalog file, schema -> rows
+zerobus_debezium.remote_schema.columns_of: each table's columns from schema rows already read | rows, tables -> {table: columns}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
 zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason
 zerobus_debezium.route.positions: each table's newest event position in the change log, the snapshot's position | warehouse, log, engine, destinations [x] -> {table: position}
 zerobus_debezium.route.check: each silver table against the snapshot and the change log up to a position | warehouse, silver schema, CDC layers, snapshot tables, position [x] -> {table: (extra, missing)}
 zerobus_debezium.route.Route: one producer's run whichever host runs Debezium: settings checked, workspace signed in, the names of what it makes | settings, kind, entry point [x] -> route
 zerobus_debezium.route.Route.prepare: the connection checked, the warehouse, each table's key, the source's login and capture | route [x] -> login
+zerobus_debezium.route.Route.catalog_file: the source catalog file the route was given, read once | route [x] -> source catalog file
+zerobus_debezium.route.Route.columns_read: the source's columns from its source catalog file, else through its connection | route, tables [x] -> {table: columns}
+zerobus_debezium.route.Route.source_name: the source's name in the control tables: its connection's, else the producer's | route -> source
 zerobus_debezium.route.Route.rounds: once the producer streams: changes landed, the snapshot, the CDC layer, the silver rounds | route, producer [x] -> claims
 zerobus_debezium.route.Route.cleanup: the workspace's side of what one producer made removed | route, folders, secrets [x] -> exit code
 zerobus_debezium.run_in_ws.main: Debezium Server in a workspace notebook into the change log, then the route's rounds | argv [x] -> exit code
@@ -88,7 +95,7 @@ zerobus_debezium.route.lag_s: how far a producer is behind its source, its newes
 zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind its source, up to a timeout | warehouse, log, prefix, lag, timeout [x] -> caught up, lag, seconds waited
 zerobus_debezium.workspace.own_log: a view of one producer's events in the shared change log, in its silver schema, for its dashboard, the log's comments given first so the view takes them | warehouse, silver schema, log, prefix [x] -> -
 zerobus_debezium.control.ddl: every control table the dashboard's config pages read, in the route's schema | schema -> SQL
-zerobus_debezium.control.introspect: an introspection of the source asked for and run on the warehouse through its UC connection | warehouse, schema, source, engine, database, source schema [x] -> introspection runs
+zerobus_debezium.control.introspect: an introspection of the source asked for and run on the warehouse through its UC connection, or recorded from its source catalog file | warehouse, schema, source, engine, database, source schema, [source catalog file] [x] -> introspection runs
 zerobus_debezium.control.introspect_all: every source's introspection asked for at once and run together (several sources at a time) through one connection | warehouse, schema, source, engine, database, source schema [x] -> introspection run
 zerobus_debezium.control.plan: the next routing round asked for and run, the plan from the latest introspection and the change log | warehouse, schema, source, log, prefix [x] -> plan
 zerobus_debezium.control.capture_run: the producer's start recorded in cdc_runs | warehouse, schema, source, log, tables, action, status [x] -> -

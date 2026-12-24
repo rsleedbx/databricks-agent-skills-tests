@@ -584,6 +584,9 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_ready.py"])
     s.check("lfc_classic: a classic cluster found, made or started; bash and spawn through a context; refused engines (fake REST)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-classic/tests/test_classic.py"])
+    s.check("lfc_classic catalog: the source catalog file read with the engine's client on the driver, NULL either way, a refused size view's fallback, put in the Volume (stub shell)",
+            ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
+             SK / "lfc-source-classic/tests/test_classic_catalog.py"])
     s.check("check_defaults.py: the stated defaults (defaults.yaml) still match the code",
             ["python3", R / "bin/check_defaults.py"])
     s.check("check_defaults.py: a drifted phrase fails", s.sh(
@@ -622,6 +625,9 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_roles.py"])
     s.check("zerobus-debezium-test workspace: snapshot dispatch, CDC layer kinds, producer settings, cleanup that keeps going; run_in_ws --cleanup by name (fakes)",
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_workspace.py"])
+    s.check("zerobus-debezium-test source catalog file: its rows mapped as through a connection, the route's columns from a file, the introspection recorded from it (fakes)",
+            ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
+             SK / "zerobus-debezium-test/tests/test_source_catalog_file.py"])
     s.check("zerobus-debezium-test workspace_server: why the loop stops, no count without an idle timeout, local files copied when changed, the notebook sets the library's widgets",
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_workspace_server.py"])
     s.check("zerobus-debezium-test compare_routes: the comparison table and a change log's rate (fake warehouse)",
@@ -658,6 +664,9 @@ def main(argv: list[str]) -> int:
     s.check("lfc_source_catalog: schema.yaml and stats.yaml from the catalog (three statements, types per engine, keys, sizes; fake session)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
              SK / "lfc-source-catalog/tests/test_introspect.py"])
+    s.check("lfc_source_catalog source_file: a source catalog file through a query runner, its documents introspect's through a connection (values as text too), the size fallback (fake client)",
+            ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
+             SK / "lfc-source-catalog/tests/test_source_file.py"])
     s.check("lfc_source_catalog history: on demand, kept by run (rows, changes between runs, pending requests, a failed run recorded; fake session)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-catalog/tests/test_history.py"])
     s.check("statschema readers: a model's roles in build order, its signals, comments and parameters, the marked rate",

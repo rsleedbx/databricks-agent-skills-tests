@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import io
 import os
-import re
 import tarfile
 
 # vm's: the type map, the literal default rule and the inner query are one, whichever way the schema is read
@@ -21,18 +20,13 @@ NULL = r"\N"   # COPY's NULL, as export.py writes it: vm.CSV's nullValue reads b
 
 
 def db_type(data_type: str, precision, scale) -> str:
-    """A PostgreSQL-dialect data_type's Databricks type, as FETCH's CASE gives it."""
-    if data_type == "numeric":
-        return f"DECIMAL({precision},{scale})"
-    return _vm.PG_TYPES.get(data_type, "STRING")
+    """A PostgreSQL-dialect data_type's Databricks type, as FETCH's CASE gives it (remote_schema.pg_type)."""
+    return _vm.remote_schema.pg_type(data_type, precision, scale)
 
 
 def literal(default: str) -> str:
-    """A column default kept only when it's a literal (quoted, or a number), its cast cut off; else ''."""
-    num, cast = _vm.LITERAL_DEFAULT
-    if default and (default.startswith("'") or re.search(num, default)):
-        return re.sub(cast, "", default)
-    return ""
+    """A column default kept only when it's a literal (remote_schema.literal)."""
+    return _vm.remote_schema.literal(default)
 
 
 def schema_rows(v, db) -> list[tuple]:

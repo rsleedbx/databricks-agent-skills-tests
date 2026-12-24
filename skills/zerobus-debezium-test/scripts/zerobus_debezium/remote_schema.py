@@ -16,8 +16,8 @@ DTYPE = {"sqlserver": "CASE c.data_type WHEN 'int' THEN 'integer' WHEN 'decimal'
                       "'timestamp without time zone' WHEN 'datetime' THEN 'timestamp without time zone' WHEN "
                       "'datetimeoffset' THEN 'timestamp with time zone' WHEN 'time' THEN 'time without time zone' WHEN "
                       "'char' THEN 'character' WHEN 'nchar' THEN 'character' ELSE c.data_type END"}
-# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale); anything else STRING), as the
-# schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
+# a PostgreSQL-dialect data_type's Databricks type (numeric: DECIMAL(precision,scale), STRING when unconstrained;
+# anything else STRING), as the schema query's CASE and host_reads.schema_rows (SCHEMA_VIA=volume) both map it
 PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boolean": "BOOLEAN", "double precision": "DOUBLE",
             "real": "FLOAT", "date": "DATE", "timestamp without time zone": "TIMESTAMP_NTZ",
             "timestamp with time zone": "TIMESTAMP", "time without time zone": "TIME", "time with time zone": "TIMETZ",
@@ -38,7 +38,8 @@ FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype}
 # a source's schema through the UC connection: table, ordinal, column, Databricks type, 1 in the key, a literal default
 # FETCH's Databricks type of a PostgreSQL-dialect data_type, and its literal default (FETCH_CATALOG's too)
 TYPE_CASE = ("CASE data_type " + " ".join(f"WHEN '{k}' THEN '{t}'" for k, t in PG_TYPES.items())
-             + " WHEN 'numeric' THEN CONCAT('DECIMAL(', numeric_precision, ',', numeric_scale, ')') ELSE 'STRING' END")
+             + " WHEN 'numeric' THEN COALESCE(CONCAT('DECIMAL(', numeric_precision, ',', COALESCE(numeric_scale, 0), ')'),"
+             " 'STRING') ELSE 'STRING' END")
 DEFAULT_LITERAL = (f"COALESCE(CASE WHEN LEFT(column_default, 1) = CHR(39) OR column_default RLIKE '{LITERAL_DEFAULT[0]}'"
                    f"\n                     THEN REGEXP_REPLACE(column_default, '{LITERAL_DEFAULT[1]}', '') END, '')")
 FETCH = ("SELECT table_name, ordinal_position, column_name,\n       " + TYPE_CASE + ", in_pk,\n       " + DEFAULT_LITERAL
@@ -293,6 +294,51 @@ def column_kinds(cols: list) -> dict:
     return {c["name"]: KINDS[c["type"]] for c in cols if c["type"] in KINDS}
 
 
+def pg_type(data_type: str, precision, scale) -> str:
+    """A PostgreSQL-dialect data_type's Databricks type, as FETCH's CASE gives it (TYPE_CASE)."""
+    if data_type == "numeric":   # unconstrained (no precision): STRING, as no DECIMAL holds every value
+        return f"DECIMAL({precision},{scale or 0})" if precision is not None else "STRING"
+    return PG_TYPES.get(data_type, "STRING")
+
+
+def literal(default) -> str:
+    """A column default kept only when it's a literal (quoted, or a number), its cast cut off; else '' (FETCH's
+    DEFAULT_LITERAL)."""
+    import re
+    num, cast = LITERAL_DEFAULT
+    default = "" if default is None else str(default)
+    if default and (default.startswith("'") or re.search(num, default)):
+        return re.sub(cast, "", default)
+    return ""
+
+
+FILE_ENGINES = ("postgres", "yugabytedb", "cockroachdb")   # a catalog file's rows mapped here: PostgreSQL's dialect
+
+
+def file_rows(doc: dict, schema: str | None = None) -> list:
+    """The schema query's rows (rows()'s: table, ordinal, column, Databricks type, 1 in the key, a literal default)
+    from a source catalog file (lfc_source_catalog.source_file: introspect's columns and keys rows, read where the
+    database runs), mapped as FETCH maps them through a connection. schema: the file's, checked."""
+    if doc["engine"] not in FILE_ENGINES:
+        raise ValueError(f"a catalog file's {doc['engine']} rows have no type mapping here yet: "
+                         f"{', '.join(FILE_ENGINES)}")
+    if schema is not None and str(doc["schema"]) != schema:
+        raise ValueError(f"the catalog file is schema {doc['schema']}'s, not {schema}'s")
+    pk = {(r[1], r[3]) for r in doc["keys"] if r[0] == "P"}
+    out = [(r[0], int(r[1]), r[2], pg_type(r[3], r[5], r[6]), int((r[0], r[2]) in pk), literal(r[9]))
+           for r in doc["columns"]]
+    return sorted(out, key=lambda r: (r[0], r[1]))
+
+
+def columns_of(got: list, tables=None) -> dict:
+    """columns() of schema rows already read (rows(), file_rows())."""
+    out: dict = {}
+    for r in got:
+        if tables is None or r[0] in tables:
+            out.setdefault(r[0], []).append({"name": r[2], "type": r[3], "pk": bool(int(r[4] or 0)), "default": r[5] or ""})
+    return out
+
+
 def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") -> list:
     """The schema query's rows for the engine (table, ordinal, column, Databricks type, 1 in the key, a literal
     default[, a timestamp's digits of fraction]) through the UC connection conn."""
@@ -308,11 +354,7 @@ def rows(wh, engine: str, conn: str, database: str, schema: str, pdb: str = "") 
 
 def columns(wh, engine: str, conn: str, database: str, schema: str, tables=None, pdb: str = "") -> dict:
     """{table: [{"name", "type", "pk", "default"}, in order]}: the tables named (default: every table)."""
-    out: dict = {}
-    for r in rows(wh, engine, conn, database, schema, pdb):
-        if tables is None or r[0] in tables:
-            out.setdefault(r[0], []).append({"name": r[2], "type": r[3], "pk": bool(int(r[4] or 0)), "default": r[5] or ""})
-    return out
+    return columns_of(rows(wh, engine, conn, database, schema, pdb), tables)
 
 
 def names(wh, engine: str, conn: str, database: str, schemas: list, pdb: str = "") -> dict:

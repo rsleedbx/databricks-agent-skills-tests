@@ -2,7 +2,11 @@ lfc_classic.engines.get: how a database engine runs on a classic cluster's drive
 lfc_classic.__main__.up: the volume, the classic cluster and the engine installed and started with its files folder in the volume | engine, catalog, schema, volume -> cluster id, files folder [x]
 lfc_classic.__main__.default_name: the classic cluster's name when none is given | engine -> name [x]
 lfc_classic.__main__.down: each engine's server stopped and its context closed, then the classic cluster terminated | name -> cluster id [x]
-lfc_classic.__main__.main: the up, sql, workload, sh and down commands | arguments -> exit code [x]
+lfc_classic.__main__.main: the up, sql, workload, py, sh, catalog and down commands | arguments -> exit code [x]
+lfc_classic.catalog.rows: a query's rows from the engine client's JSON output, NULL as None | client output -> rows
+lfc_classic.catalog.runner: a function that runs one catalog query through the engine's client on the driver | shell, engine, database -> query runner [x]
+lfc_classic.catalog.read: the source catalog file's content of a database on the classic cluster | shell, engine, database, schema -> source catalog file [x]
+lfc_classic.catalog.write: the source catalog file read on the driver and put in a volume | shell, engine, database, schema, volume path -> path, tables [x]
 lfc_classic.__main__.script_call: the Python that runs a local script's main with its arguments in an execution context | script file, arguments -> python text
 changefeed_order.report: how a changefeed's files landed in a folder: files by node, lateness below the newest landed event, events at or below a landed resolved mark, a key's events out of order | changefeed folder -> report
 changefeed_order.files: a folder's files in landing order | folder -> file list
