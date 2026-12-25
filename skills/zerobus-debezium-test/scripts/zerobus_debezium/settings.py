@@ -235,6 +235,10 @@ class Settings:
     # key's net change a read) or split (ct for the tables that don't grow, the dimensions; cdc for those that do,
     # the busy facts). A table without a primary key is cdc either way (change tracking needs one)
     synth_capture: str = "cdc"
+    # --synth: the source engine whose events the sources' look like (synth_sql.Spec.engine: SQLSERVER, POSTGRESQL,
+    # MYSQL, ORACLE): a gateway's cursor grammar, operations and delete columns, Debezium's source block and
+    # idempotency_key; pair it with that engine's --synth-position (lsn, change_lsn, binlog, scn_rs). "": synth's own
+    synth_engine: str = ""
 
 
 def changes_wait(s: Settings) -> int:
@@ -397,6 +401,7 @@ def check(s: Settings) -> str:
         return ("SYNTH_PRODUCERS, SYNTH_LAG_ROUNDS: with --synth and --synth-producer zerobus; producers 1 or more, a "
                 "lag needs 2 producers or more and fewer rounds of lag than --synth-rounds")
     from lfc_change_source.synth_sql import POSITIONS
+    ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE")
     zb = s.synth and s.synth_producer == "zerobus"
     if (s.synth_head != 100 or s.synth_replay or s.synth_late or s.synth_position != "change_lsn") and not zb:
         return "SYNTH_HEAD, SYNTH_REPLAY, SYNTH_LATE, SYNTH_POSITION: with --synth and --synth-producer zerobus"
@@ -414,6 +419,10 @@ def check(s: Settings) -> str:
         return "SYNTH_HOT_KEYS, SYNTH_HOT_SHARE: both or neither; keys 1 or more, a share 1 to 100 percent"
     if s.synth_busy and not re.fullmatch(r"[^:,]+:[1-9][0-9]*", s.synth_busy):
         return "SYNTH_BUSY: <table>:<factor>, the factor a whole number 1 or more"
+    if s.synth_engine and (not s.synth or s.synth_engine.upper() not in ENGINES):
+        return f"SYNTH_ENGINE: with --synth, one of {', '.join(ENGINES)}"
+    if s.synth_engine and s.synth_capture == "split":   # CT's digits and CDC's ~v cursors in one member's position
+        return "SYNTH_ENGINE: with --synth-capture cdc or ct (split mixes two cursor grammars under one position)"
     if s.synth_capture not in ("cdc", "ct", "split") or (s.synth_capture != "cdc" and s.synth_producer != "gateway"):
         return ("SYNTH_CAPTURE: cdc, ct or split; ct and split with --synth-producer gateway only (Debezium's SQL Server "
                 "connector reads CDC only)")

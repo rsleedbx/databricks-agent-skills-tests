@@ -34,7 +34,9 @@ lfc_change_source.synth_sql.key_span: how many keys apart a table's new keys are
 lfc_change_source.synth_sql.log_sql: a round's events of a table written to the change log as Debezium's Zerobus sink writes them | - -> sql text
 lfc_change_source.synth_sql.gateway_entry: a synthetic source's table as a gateway's schema file gives it: its table id, columns by column id, keys | spec, table, source -> schema entry
 lfc_change_source.synth_sql.gateway_schema: a synthetic source's table's schema file as a gateway writes it into its staging, and its path there | spec, table, source -> path, file text
-lfc_change_source.synth_sql.gateway_cursor: a gateway's cursor text of a position, 20 digits, ordered as text | - -> cursor
+lfc_change_source.synth_sql.gateway_cursor: a gateway's cursor text of a position, 20 digits or the engine's grammar (as gateway_cursor_sql), ordered as text | - -> cursor
+lfc_change_source.synth_sql.gateway_line_shape: how a synthetic source's engine writes a table's gateway change lines: cursor grammar, operations, delete columns | spec, table -> line shape
+lfc_change_source.synth_sql.gateway_cursor_sql: a change line's cursor at a position in the synthetic source's engine's grammar, ordered as text | - -> sql text
 lfc_change_source.synth_sql.net_sql: a change-tracking table's events as change tracking reports them, each key's net change a round with its last version | - -> sql text
 lfc_change_source.synth_sql.gateway_line_sql: a round's events of a table, the synthetic sources one gateway carries, as that gateway's change lines with their positions | - -> sql text
 lfc_change_source.synth_sql.gateway_sql: a round's change lines of some tables, the synthetic sources one gateway carries, written as one change file in its staging | - -> sql text
@@ -90,3 +92,5 @@ lfc_change_source.patch.ident: a column as the source's SQL quotes it | engine -
 lfc_change_source.patch.literal: a key's value as a literal of the source's SQL | engine -> sql text
 lfc_change_source.patch.where: the source's predicate naming a part's keys | engine, key columns, keys -> sql text
 lfc_change_source.patch.fetch: some keys' rows read again from the source through a UC connection, in parts at once under the source cap, into one patch | session, engine, connection, keys, columns [x] -> patch, rows, parts
+lfc_change_source.synth_diff.shape: every field path of a decoded event with its JSON types, a row's columns as one field | event -> {path: types}
+lfc_change_source.synth_diff.diff: the field paths a synthetic event lacks, adds or types apart from a real one | real event, synthetic event -> {missing, extra, types}

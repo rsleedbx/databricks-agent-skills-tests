@@ -62,6 +62,45 @@ GATEWAY = {"sample": "gateway/cdc_history_update.jsonl", "position": "gateway_cu
            "schema": "gateway/target_schema.0.json: metadata/table_schemas/<table id>/, each column id's name and type",
            "not recorded yet": "a snapshot's parquet (read through intake.gateway, checked live on a 500-table run)"}
 
+# A gateway's change lines by source engine (and, for SQL Server, by how a table is captured), as real gateways wrote
+# them (lfcddemo's four engines, 2026-12-25): cursor.sequence's grammar (each part fixed width, so text orders it),
+# what cursor.lsn and cursor.seqNum hold, which columns a delete's data has (keys: the key columns only; row: every
+# column, the old row; a keyless table's delete is always its row), a create's operation (REPLACE: change tracking
+# reports an insert as an upsert), whether a read gives each key's net change (change tracking) or every change, and
+# cursor.timestamp's unit, and whether an insert and an update list their column ids (updated_columns).
+# synth_sql.Spec.engine writes these.
+GATEWAY_LINES = {
+    ("SQLSERVER", "ct"): {"sequence": "version (20 digits)", "lsn": None, "seqNum": "base64 of 10 zero bytes",
+                          "delete": "keys", "create": "REPLACE", "net": True, "timestamp": "ms"},
+    ("SQLSERVER", "cdc"): {"sequence": "~v00001-<LSN, 20 upper-case hex>-<n, 20 digits>",
+                           "lsn": "base64 of the 10-byte LSN", "seqNum": "base64 of the 10-byte LSN",
+                           "delete": "row", "create": "INSERT", "net": False, "timestamp": "ms"},
+    ("POSTGRESQL", "cdc"): {"sequence": "<LSN high 32 bits, 8 upper-case hex>/<low 32 bits, 8 upper-case hex>-"
+                                        "<ordinal, 19 digits>", "lsn": None, "seqNum": None,
+                            "delete": "keys", "create": "INSERT", "net": False, "timestamp": "ms"},
+    ("MYSQL", "cdc"): {"sequence": "binlog.<file, 6 digits>-<pos, 20 digits>-<row, 20 digits>", "lsn": None,
+                       "seqNum": None, "delete": "keys", "create": "INSERT", "net": False, "timestamp": "s"},
+    ("ORACLE", "cdc"): {"sequence": "v0003-<SCN, 16 hex>-<seq, 16 hex>", "lsn": "base64 of the SCN's decimal text",
+                        "seqNum": "base64 of seq's decimal text", "delete": "row", "create": "INSERT", "net": False,
+                        "timestamp": "s", "updated_columns": True},
+}
+GATEWAY_D = {"INSERT": 101, "DELETE": 102, "UPDATE": 103, "REPLACE": 122}   # a change line's d by its operation
+
+# Debezium's source block by connector besides the position's own fields (Spec.position's), as tests/samples/debezium
+# holds them: what synth_sql.Spec.engine writes there
+DEBEZIUM_SOURCE = {
+    "SQLSERVER": ("connector sqlserver", "name", "db", "schema", "table", "snapshot", "version", "sequence (null)",
+                  "event_serial_no", "ts_ms", "ts_us", "ts_ns"),
+    "POSTGRESQL": ("connector postgresql", "name", "db", "schema", "table", "snapshot", "version",
+                   "sequence ([commit lsn, lsn] as text)", "txId", "xmin, origin, origin_lsn (null)", "ts_ms", "ts_us",
+                   "ts_ns"),
+    "MYSQL": ("connector mysql", "name", "db", "table (no schema)", "snapshot", "version", "sequence (null)",
+              "server_id", "thread", "gtid, query (null)", "ts_ms", "ts_us", "ts_ns"),
+    "ORACLE": ("connector oracle", "name", "db", "schema", "table", "snapshot", "version", "sequence (null)",
+               "commit_scn, start_scn (text)", "row_id", "ssn", "txId (hex text)", "txSeq", "user_name", "redo_thread",
+               "redo_sql, lcr_position (null)", "commit_ts_ms, start_ts_ms", "ts_ms", "ts_us", "ts_ns"),
+}
+
 CHANGEFEED = {"sample": "object_store/changefeed_orders.ndjson", "position": "hlc",
               "event": "after (the row; null for a delete), key (an array, key order), updated (<wall ns>.<logical>)",
               "resolved": "<time>.RESOLVED files: {resolved: <hlc>}, every change up to it arrived",

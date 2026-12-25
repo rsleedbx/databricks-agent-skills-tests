@@ -71,6 +71,12 @@ class SynthSourceTest(unittest.TestCase):
         self.answers["src,"] = [(0, "a", "create", 3), (0, "a", "update", 2), (1, "b", "delete", 1)]
         self.assertEqual(self.src.so_far(2), {0: {"a": {"create": 3, "update": 2}}, 1: {"b": {"delete": 1}}})
 
+    def test_so_far_counts_a_replace_create_as_the_update_it_lands_as(self):
+        from dataclasses import replace
+        self.answers["src,"] = [(0, "a", "create", 3), (0, "a", "update", 2), (0, "b", "create", 1)]
+        self.src.spec = replace(self.src.spec, engine="SQLSERVER", capture={"a": synth_sql.CT})
+        self.assertEqual(self.src.so_far(2), {0: {"a": {"update": 5}, "b": {"create": 1}}})   # b: CDC, an INSERT
+
     def test_a_master_records_folders_under_its_key(self):
         ran = []
         m = ss.Master("c.masters", ran.append, lambda q: [("a", "p1")])

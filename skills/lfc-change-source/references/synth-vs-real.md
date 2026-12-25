@@ -28,6 +28,7 @@ Measured numbers are kept with their configuration in the internal results store
 | Before images | Changefeed diff, PostgreSQL REPLICA IDENTITY FULL, MySQL full row images | After images; `--before` adds them |
 | Replays | At-least-once after a producer restart (Debezium, Kafka, changefeed) | None; `--synth-replay` |
 | Position kinds | lsn, binlog, scn, change_lsn, hlc, gateway cursor, ts_ns | change_lsn by default; `--synth-position` |
+| An engine's event shape | Each engine's gateway cursor grammar (SQL Server CT version / CDC `~v`, PostgreSQL `<hi>/<lo>-<n>`, MySQL `binlog.<file>-<pos>-<row>`, Oracle `v0003-<SCN>-<seq>`), operations (SQL Server CT REPLACE), a delete's columns (keys or row), Debezium's source block per connector, idempotency_key, PostgreSQL's default replica identity, Oracle's NUMBER as text | synth's own (SQL Server-like) by default; `--synth-engine` |
 
 ## What synth should model (every engine, every transport)
 
@@ -78,3 +79,11 @@ are cut into commits or files, ordered, marked and landed changes.
   misses nothing.
 - With several producers per table, the newest landed event is not a complete position: a reader needs resolved marks
   or the smallest of each producer's newest (`cdc_log.complete_sql`).
+9. **An engine's event shape:** a synthetic source's events written as that engine's, through either transport:
+   the gateway's change lines (cursor grammar, `d` codes, REPLACE for a SQL Server change-tracking insert, a
+   delete's key columns only where the engine sends those, Oracle's `updated_columns` and NUMBER as text) and
+   Debezium's (the connector's source block, `idempotency_key`, PostgreSQL's default replica identity before images,
+   no key for a keyless table). **Built** (`Spec.engine`; `--synth-engine sqlserver|postgresql|mysql|oracle`, with
+   that engine's `--synth-position`): each engine's lines and events diff clean against the recorded real ones
+   (`synth_diff`, `tests/test_synth_engines.py`). Not yet: Oracle's upper-case names, a keyless SQL Server CDC
+   table's update as a DELETE and an INSERT, heartbeat rows, a gateway's snapshot parquet layout per engine.
