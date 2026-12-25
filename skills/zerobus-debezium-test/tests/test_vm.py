@@ -908,7 +908,8 @@ class Silver(unittest.TestCase):
         base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
         self.assertFalse(settings.check(parse(*base, "--synth", "--synth-engine", "postgresql",
                                               "--synth-position", "lsn")))
-        for bad in (("--synth", "--synth-engine", "db3"), ("--synth-engine", "mysql")):
+        for bad in (("--synth", "--synth-engine", "db3"), ("--synth-engine", "mysql"),
+                    ("--synth", "--synth-engine", "sqlserver", "--synth-producer", "gateway", "--synth-capture", "split")):
             self.assertIn("SYNTH_ENGINE", settings.check(parse(*base, *bad)) or "", bad)
         s = parse(*base, "--synth", "--synth-engine", "oracle", "--synth-position", "scn_rs")
         spec = synth_sql.Spec({"t": [{"name": "id", "type": "long", "primary_key": True}]}, {"t": 1}, ["a.b.c"])

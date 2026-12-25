@@ -1658,8 +1658,8 @@ def t_position(v: Vm, i: int) -> str:
     the slot, so each replays over the snapshot, each key's last winning)."""
     if v.s.engine == "yugabytedb" and v.e.seq == "lsn":
         return position_of("lsn", 0)
-    if v.e.seq == "gateway_cursor":   # a gateway's: its cursor's text at T (synth_sql.gateway_cursor)
-        return gateway_cursor(v.dbs[i - 1].t_ns)
+    if v.e.seq == "gateway_cursor":   # a gateway's: its cursor's text at T, in --synth-engine's grammar
+        return gateway_cursor(v.dbs[i - 1].t_ns, v.s.synth_engine.upper(), v.s.synth_capture)
     return position_of(v.e.seq, v.dbs[i - 1].t_ns)
 
 

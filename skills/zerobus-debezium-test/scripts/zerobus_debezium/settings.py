@@ -421,6 +421,8 @@ def check(s: Settings) -> str:
         return "SYNTH_BUSY: <table>:<factor>, the factor a whole number 1 or more"
     if s.synth_engine and (not s.synth or s.synth_engine.upper() not in ENGINES):
         return f"SYNTH_ENGINE: with --synth, one of {', '.join(ENGINES)}"
+    if s.synth_engine and s.synth_capture == "split":   # CT's digits and CDC's ~v cursors in one member's position
+        return "SYNTH_ENGINE: with --synth-capture cdc or ct (split mixes two cursor grammars under one position)"
     if s.synth_capture not in ("cdc", "ct", "split") or (s.synth_capture != "cdc" and s.synth_producer != "gateway"):
         return ("SYNTH_CAPTURE: cdc, ct or split; ct and split with --synth-producer gateway only (Debezium's SQL Server "
                 "connector reads CDC only)")

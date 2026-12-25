@@ -92,6 +92,17 @@ class Engines(unittest.TestCase):
                 self.assertEqual(by_n, sorted(by_n), cell)
                 self.assertEqual(len(set(map(len, by_n))), 1, cell)   # fixed width
 
+    def test_t_in_python_is_the_lines_sequence_so_the_split_at_t_holds(self):
+        for engine, capture in CELLS:
+            with self.subTest(cell=(engine, capture)):
+                got, _ = self.lines(engine, capture)
+                for n, x in got:
+                    self.assertEqual(synth_sql.gateway_cursor(n, engine, capture), x["cursor"]["sequence"])
+                ns = sorted(n for n, _ in got)
+                t = synth_sql.gateway_cursor(ns[len(ns) // 2], engine, capture)   # T as vm.t_position makes it
+                after = [n for n, x in got if x["cursor"]["sequence"] > t]
+                self.assertEqual(sorted(after), [n for n in ns if n > ns[len(ns) // 2]])
+
     def test_a_delete_carries_the_keys_or_the_row_as_the_engine_does(self):
         for cell, keys_only in ((("SQLSERVER", "ct"), True), (("SQLSERVER", "cdc"), False),
                                 (("POSTGRESQL", "cdc"), True), (("MYSQL", "cdc"), True), (("ORACLE", "cdc"), False)):

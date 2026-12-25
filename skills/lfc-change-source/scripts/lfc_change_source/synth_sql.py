@@ -464,9 +464,24 @@ def gateway_schema(spec: Spec, table: str, i: int) -> tuple:
     return f"metadata/table_schemas/{e['id']}/target_schema.0.json", json.dumps(doc, indent=2)
 
 
-def gateway_cursor(n: int) -> str:
-    """A gateway's cursor of position n: 20 digits, so text orders it (gateway_sql's, synth.gateway's)."""
-    return f"{int(n):020d}"
+CT = "ct"   # Spec.capture: change tracking
+
+
+def gateway_cursor(n: int, engine: str = "", capture: str = "cdc") -> str:
+    """A gateway's cursor.sequence of position n, as gateway_cursor_sql writes it, so text orders it: synth's own (no
+    engine) and SQL Server change tracking 20 digits, else the engine's grammar (formats.GATEWAY_LINES)."""
+    n = int(n)
+    if not engine or (engine == "SQLSERVER" and capture == CT):
+        return f"{n:020d}"
+    if engine == "SQLSERVER":
+        return f"~v00001-{n:020X}-{1:020d}"
+    if engine == "POSTGRESQL":
+        return f"{n >> 32:08X}/{n & 0xFFFFFFFF:08X}-{0:019d}"
+    if engine == "MYSQL":
+        return f"binlog.{n >> 44:06d}-{(n >> 12) & 0xFFFFFFFF:020d}-{n & 4095:020d}"
+    if engine == "ORACLE":
+        return f"v0003-{n:016x}-{0:016d}"
+    raise ValueError(f"gateway_cursor: engine SQLSERVER, POSTGRESQL, MYSQL or ORACLE, not {engine}")
 
 
 def _gateway_value(c: dict, v: str) -> str:
@@ -480,9 +495,6 @@ def _gateway_value(c: dict, v: str) -> str:
     if t == "binary":
         return f"base64({v})"
     return v
-
-
-CT = "ct"   # Spec.capture: change tracking
 
 
 def net_sql(events: str, table, rnd: int | None = None, upto: int | None = None) -> str:
