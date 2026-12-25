@@ -135,8 +135,11 @@ class SynthSource:
     def so_far(self, n: int, landing: Landing | None = None) -> dict:
         """{source index: {table: {operation: events}}} of rounds 1 to n (landing: those landed once round n is
         written, Landing.landed_sql), a change-tracking table's as change tracking reports them (synth_sql.net_sql:
-        each key's net change a round)."""
+        each key's net change a round); a create the engine writes as REPLACE (SQL Server change tracking,
+        synth_sql.gateway_line_shape) counted as the update the reader lands it as."""
         ct = [t for t in self.spec.tables if self.spec.capture.get(t) == synth_sql.CT]
+        replace = {t for t in self.spec.tables if (synth_sql.gateway_line_shape(self.spec, t) or {}).get("create")
+                   == "REPLACE"}
         where = landing.landed_sql(n, events=self.events) if landing else f"e.round <= {n}"
         q = f"SELECT src, tbl, operation, count(*) FROM {self.events} e WHERE {where}"
         if ct:
@@ -144,7 +147,9 @@ class SynthSource:
                   f"SELECT src, tbl, operation, count(*) FROM ({synth_sql.net_sql(self.events, ct, upto=n)}) ")
         have: dict = {}
         for src, tbl, op, k in self.rows(q + " GROUP BY 1, 2, 3"):
-            have.setdefault(int(src), {}).setdefault(tbl, {})[op] = int(k)
+            ops = have.setdefault(int(src), {}).setdefault(tbl, {})
+            op = "update" if op == "create" and tbl in replace else op
+            ops[op] = ops.get(op, 0) + int(k)
         return have
 
     def digests(self, spec_of: dict, tables: list, upto: int, checksum) -> dict:
