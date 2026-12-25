@@ -64,6 +64,19 @@ class Spec:
         return [c for c in self.tables[table] if c.get("primary_key")]
 
 
+def engine_named(spec: Spec) -> Spec:
+    """The spec with its columns named as the engine's catalog names them (formats.GATEWAY_ENGINE's names: Oracle's
+    dictionary in upper case, PK, DT, OPS): both paths then carry those names (a change line's schema file, Debezium's
+    key and after). Table names stay as given (a shape names an Oracle table in upper case: TRADE like trade)."""
+    from dataclasses import replace
+
+    from .formats import GATEWAY_ENGINE
+    if not spec.engine or GATEWAY_ENGINE[spec.engine]["names"] != "upper":
+        return spec
+    return replace(spec, tables={t: [{**c, "name": c["name"].upper()} for c in cols]
+                                 for t, cols in spec.tables.items()})
+
+
 def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
@@ -105,7 +118,7 @@ def value_sql(spec: Spec, table: str, c: dict, src: str, k: str, ver: str) -> st
         v = f"substr(lower(hex({a})), 1, 1)"
     elif t == "boolean":
         v = f"{a} % 2 = 0"
-    elif c["name"] == PAD and spec.pads.get(table):
+    elif c["name"].lower() == PAD and spec.pads.get(table):
         return _pad_sql(h, int(spec.pads[table]))
     else:
         v = f"substr(lower(hex({h})), 1, CAST(1 + {a} % 16 AS INT))"
@@ -440,13 +453,76 @@ GATEWAY_TABLE, GATEWAY_COLUMN = "T_synth_{src}_{t}", "C_synth_{t}_{c}"
 GATEWAY_TYPES = {"long": "LONG", "integer": "INTEGER", "short": "SHORT"}   # a schema file's names (sql_type's inverse)
 
 
+# Spec.engine's ids (formats.GATEWAY_ENGINE's grammar): num's numbers (a source's database, a table's object)
+_ID_NUM = {"SQLSERVER": (5, 900000001), "POSTGRESQL": (16390, 16391)}
+_ORACLE_CON = 137
+
+
+def _md5(x: str, upper: bool = False) -> str:
+    import hashlib
+    h = hashlib.md5(x.encode()).hexdigest()
+    return h.upper() if upper else h
+
+
+def _id_grammar(spec: Spec) -> str:
+    from .formats import GATEWAY_ENGINE
+    return GATEWAY_ENGINE[spec.engine]["ids"] if spec.engine else ""
+
+
+def gateway_table_id(spec: Spec, t: int, i: int) -> str:
+    """Source i's table t's (its index in the sorted tables) id in the engine's grammar (synth's own: T_synth_<i>_<t>)."""
+    g = _id_grammar(spec)
+    if g == "num":
+        db, obj = _ID_NUM[spec.engine]
+        return f"T_synth_{db + i}_{obj + t}"
+    if g == "md5":
+        return f"T_{_md5(f'synth.{i}.{t}')}"
+    if g == "MD5":
+        return f"T_{_md5(str(i), True)}_{_ORACLE_CON}_{_md5(str(t), True)}"
+    return GATEWAY_TABLE.format(src=i, t=t)
+
+
+def gateway_table_id_sql(spec: Spec, t: int, i: str) -> str:
+    """gateway_table_id as SQL of a source index i (SQL): the same text."""
+    g = _id_grammar(spec)
+    if g == "num":
+        db, obj = _ID_NUM[spec.engine]
+        return f"concat('T_synth_', CAST({db} + {i} AS STRING), '_{obj + t}')"
+    if g == "md5":
+        return f"concat('T_', md5(concat('synth.', CAST({i} AS STRING), '.{t}')))"
+    if g == "MD5":
+        return f"concat('T_', upper(md5(CAST({i} AS STRING))), '_{_ORACLE_CON}_{_md5(str(t), True)}')"
+    return f"concat('T_synth_', CAST({i} AS STRING), '_{t}')"
+
+
+def gateway_column_id(spec: Spec, t: int, c: int) -> str:
+    """Table t's column c's id, every source's copy of the table the same (one change line statement a table): the
+    engine's grammar (synth's own: C_synth_<t>_<c>)."""
+    g = _id_grammar(spec)
+    if g == "num":
+        db, obj = _ID_NUM[spec.engine]
+        return f"C_synth_{db}_{obj + t}_{c + 1}"
+    if g == "md5":
+        return "C_" + format(int(_md5(f"synth.{t}.{c}"), 16), "x")   # leading zeros dropped, as MySQL's
+    if g == "MD5":
+        return f"C_{_md5('synth', True)}_{_ORACLE_CON}_{_md5(str(t), True)}_{_md5(str(c), True)}"
+    return GATEWAY_COLUMN.format(t=t, c=c)
+
+
+def gateway_keys(spec: Spec, table: str) -> list:
+    """The key columns' names a gateway's schema file lists: the table's keys; with Spec.engine, a keyless table's
+    every column (its primaryKey <table>_pk: the whole row is the key)."""
+    keys = [c["name"] for c in spec.keys(table)]
+    return keys or ([c["name"] for c in spec.tables[table]] if spec.engine else [])
+
+
 def gateway_entry(spec: Spec, table: str, i: int) -> dict:
     """Source i's table as gateway_staging.schemas() gives it: {"id", "columns": [(name, SQL type, column id)],
     "keys"} (its catalog and schema: the source's prefix, <database>.<schema>), and "capture": ct or cdc."""
     t = sorted(spec.tables).index(table)
-    return {"id": GATEWAY_TABLE.format(src=i, t=t), "keys": [c["name"] for c in spec.keys(table)],
+    return {"id": gateway_table_id(spec, t, i), "keys": gateway_keys(spec, table),
             "capture": spec.capture.get(table, "cdc"),
-            "columns": [(c["name"], db_type(c), GATEWAY_COLUMN.format(t=t, c=j))
+            "columns": [(c["name"], db_type(c), gateway_column_id(spec, t, j))
                         for j, c in enumerate(spec.tables[table])]}
 
 
@@ -457,7 +533,8 @@ def gateway_schema(spec: Spec, table: str, i: int) -> tuple:
     catalog, schema = spec.sources[i].split(".", 1)
     cols = {c["name"]: c for c in spec.tables[table]}
     doc = {"schemas": [{"catalog": catalog, "schema": schema, "tables": [{
-        "name": table, "uoid": e["id"], "objectType": "TABLE", "primaryKey": {"columns": e["keys"]},
+        "name": table, "uoid": e["id"], "objectType": "TABLE",
+        "primaryKey": {**({"name": f"{table}_pk"} if spec.engine else {}), "columns": e["keys"]},
         "columns": [{"name": n, "type": GATEWAY_TYPES.get(cols[n]["type"], ty), "uoid": cid,
                      "notNull": bool(cols[n].get("primary_key"))} for n, ty, cid in e["columns"]]}]}]}
     import json
@@ -560,54 +637,112 @@ def gateway_cursor_sql(spec: Spec, table: str, n: str) -> str:
 
 
 def gateway_line_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list) -> str:
-    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as its change lines: (n, line), each
-    line a JSON text of table_id (uoid, catalog, schema, name), cursor (gateway_cursor_sql: the position, ordered as
-    text), txnID, operation and data by column id. Synth's own shape (no Spec.engine): INSERT, UPDATE, DELETE, every
-    column (a delete's too; a NULL in it). With Spec.engine (formats.GATEWAY_LINES): d codes, a create as the
-    engine writes it (REPLACE for SQL Server change tracking), a delete's data the key columns only where the
-    engine sends those (a keyless table's delete always its row), schemaVersion. A change-tracking table
-    (Spec.capture; with Spec.engine, only SQL Server's): each key's net change of the round (net_sql), its row at its last
-    version; else every change (CDC)."""
+    """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as its change lines: (n, o, line),
+    each line a JSON text of table_id (uoid, catalog, schema, name), cursor (gateway_cursor_sql: the position, ordered
+    as text), txnID, operation and data by column id; o orders lines at one position. Synth's own shape (no
+    Spec.engine): INSERT, UPDATE, DELETE, every column (a delete's too; a NULL in it). With Spec.engine
+    (formats.GATEWAY_LINES, GATEWAY_ENGINE): d codes, ids in the engine's grammar, a create as the engine writes it
+    (REPLACE for SQL Server change tracking), a delete's data the key columns only where the engine sends those (a
+    keyless table's delete always its row), a keyless table's update a DELETE of the row before (o 0) and an INSERT
+    of the row after (o 1) at its position, schemaVersion. A change-tracking table (Spec.capture; with Spec.engine,
+    only SQL Server's): each key's net change of the round (net_sql), its row at its last version; else every change
+    (CDC)."""
     from .formats import GATEWAY_D
     t = sorted(spec.tables).index(table)
     d = gateway_line_shape(spec, table)
     allp = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({allp}), e.src + 1)"
     cols = list(enumerate(spec.tables[table]))
+    keyless = d is not None and not spec.keys(table)
 
-    def value(c: dict) -> str:   # Oracle's gateway sends a NUMBER as its text
-        v = _gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.ver'))
+    def value(c: dict, ver: str = "e.ver") -> str:   # Oracle's gateway sends a NUMBER as its text
+        v = _gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', ver))
         return f"CAST({v} AS STRING)" if spec.engine == "ORACLE" and c["type"] in NUMBERS else v
 
-    def data(only_keys: bool) -> str:
-        return ", ".join(f"{_lit(GATEWAY_COLUMN.format(t=t, c=j))}, {value(c)}"
+    def data(only_keys: bool, ver: str = "e.ver") -> str:
+        return ", ".join(f"{_lit(gateway_column_id(spec, t, j))}, {value(c, ver)}"
                          for j, c in cols if not only_keys or c.get("primary_key"))
     tid_d = ", 'd', 350" if d else ""
-    tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
+    tid = (f"named_struct('uoid', {gateway_table_id_sql(spec, t, 'e.src')}, 'catalog', split_part({pre}, '.', "
            f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)}{tid_d})")
     net = spec.capture.get(table) == CT and (d is None or d["net"])
     src = f"({net_sql(events, table, rnd)})" if net else events
     create = d["create"] if d else "INSERT"
-    op = f"CASE e.operation WHEN 'create' THEN {_lit(create)} WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END"
-    extra = ""
-    if d is not None:
-        codes = " ".join(f"WHEN {_lit(k)} THEN {v}" for k, v in GATEWAY_D.items())
-        extra = f"'d', CASE {op} {codes} END, 'schemaVersion', 0, "
+    codes = " ".join(f"WHEN {_lit(k)} THEN {v}" for k, v in GATEWAY_D.items())
     opts = "map('ignoreNullFields', 'false')"
+    ids = ", ".join(_lit(gateway_column_id(spec, t, j)) for j, _ in cols)
 
-    ids = ", ".join(_lit(GATEWAY_COLUMN.format(t=t, c=j)) for j, _ in cols)
-
-    def line(delete: bool) -> str:
+    def line(op: str, delete: bool, ver: str = "e.ver") -> str:   # op: the operation's SQL
         only_keys = delete and d is not None and d["delete"] == "keys" and bool(spec.keys(table))
         listed = f", 'updated_columns', array({ids})" if d and d.get("updated_columns") and not delete else ""
+        extra = f"'d', CASE {op} {codes} END, 'schemaVersion', 0, " if d is not None else ""
         return (f"to_json(named_struct({extra}'table_id', {tid}, 'cursor', named_struct("
                 f"{gateway_cursor_sql(spec, table, 'e.n')}), 'txnID', CAST(e.n AS STRING), 'operation', {op}, "
-                f"'data', named_struct({data(only_keys)}){listed}), {opts})")
-    text, gone = line(False), line(True)
+                f"'data', named_struct({data(only_keys, ver)}){listed}), {opts})")
+    op = f"CASE e.operation WHEN 'create' THEN {_lit(create)} WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END"
+    text, gone = line(op, False), line(op, True)
     if gone != text:   # a delete's line is shaped apart (its keys only, no updated_columns)
         text = f"CASE WHEN e.operation = 'delete' THEN {gone} ELSE {text} END"
-    return (f"SELECT e.n AS n, {text} AS line FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
-            f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)})")
+    where = (f"e.tbl = {_lit(table)} AND e.round = {rnd} AND e.src IN ({', '.join(str(int(i)) for i in srcs)})")
+    if not keyless:
+        return f"SELECT e.n AS n, 0 AS o, {text} AS line FROM {src} e WHERE {where}"
+    # a keyless table: an update is the row before's DELETE and the row after's INSERT, one position
+    was = (f"(SELECT *, coalesce(lag(ver) OVER (PARTITION BY src, k ORDER BY n), 0) AS pver FROM {events} "
+           f"WHERE tbl = {_lit(table)} AND round <= {int(rnd)})")
+    pair = (f"SELECT e.n AS n, 0 AS o, {line(_lit('DELETE'), True, 'e.pver')} AS line FROM {was} e "
+            f"WHERE {where} AND e.operation = 'update' UNION ALL "
+            f"SELECT e.n AS n, 1 AS o, {line(_lit('INSERT'), False)} AS line FROM {was} e "
+            f"WHERE {where} AND e.operation = 'update'")
+    return f"SELECT e.n AS n, 0 AS o, {text} AS line FROM {src} e WHERE {where} AND e.operation <> 'update' " \
+           f"UNION ALL {pair}"
+
+
+def gateway_snapshot_sql(spec: Spec, table: str, i: int, root: str, job: int, at: str = "") -> str:
+    """Source i's rows of a table at T as a gateway's snapshot (formats.GATEWAY_ENGINE):
+    <root>/snapshot/<table id>/<job>/ parquet, the columns by id (typed as the engine sends them: Oracle's NUMBER as
+    text), __sequence (the engine's: SQL Server '', the others the cursor at T, at) and __operation INSERT."""
+    from .formats import GATEWAY_ENGINE
+    t = sorted(spec.tables).index(table)
+    seq = GATEWAY_ENGINE[spec.engine]["snapshot_sequence"] if spec.engine else "cursor"
+    cols = []
+    for j, c in enumerate(spec.tables[table]):
+        v = value_sql(spec, table, c, str(int(i)), "r.id", "0")
+        v = f"CAST({v} AS STRING)" if spec.engine == "ORACLE" and c["type"] in NUMBERS else v
+        cols.append(f"{v} AS {_q(gateway_column_id(spec, t, j))}")
+    rows = int(spec.rows[table])
+    path = f"{root}/snapshot/{gateway_table_id(spec, t, i)}/{int(job)}"
+    return (f"INSERT OVERWRITE DIRECTORY {_lit(path)} USING PARQUET SELECT {', '.join(cols)}, "
+            f"{_lit(at if seq == 'cursor' else '')} AS __sequence, 'INSERT' AS __operation "
+            f"FROM range(0, {rows}, 1, {max(1, -(-rows // ROWS_A_FILE))}) r")
+
+
+def gateway_token(spec: Spec, table: str, i: int, job: int, at: str = "") -> tuple:
+    """(its path under the gateway's root, its text): source i's table's snapshot token,
+    metadata/snapshot/table_tokens/<table id>.json, a finished snapshot as a gateway writes it."""
+    import json
+    from .formats import GATEWAY_ENGINE
+    tid = gateway_table_id(spec, sorted(spec.tables).index(table), i)
+    seq = at if (GATEWAY_ENGINE[spec.engine]["snapshot_sequence"] if spec.engine else "cursor") == "cursor" else ""
+    return (f"metadata/snapshot/table_tokens/{tid}.json",
+            json.dumps({"jobRequestTimestamp": int(job), "schemaVersion": 0, "startCursor": {"sequence": seq},
+                        "endCursor": {"sequence": seq}, "state": "FINISHED"}, separators=(",", ":")))
+
+
+def heartbeat_sql(spec: Spec, rnd: int, log: str, producer: int | None = None) -> str:
+    """Round rnd's Debezium heartbeat rows (formats.DEBEZIUM_HEARTBEAT: Spec.engine's connector sends them), one a
+    source's server at the round's last position: destination __debezium-heartbeat.<server>, operation change, key
+    {serverName}, value {ts_ms}, its idempotency_key. "" when the engine's run recorded none."""
+    from .formats import DEBEZIUM_HEARTBEAT
+    if spec.engine not in DEBEZIUM_HEARTBEAT:
+        return ""
+    at = T0 + rnd * ROUND_SPAN + (ROUND_SPAN - 1)
+    srcs = ", ".join(f"({_lit(x)})" for x in dict.fromkeys(p.split('.', 1)[0] for p in spec.sources))
+    part = "NULL" if producer is None else int(producer)
+    return (f"INSERT INTO {log} (target_table, destination, partition, operation, idempotency_key, key, value) "
+            f"SELECT {_lit(log)}, concat('__debezium-heartbeat.', s), CAST({part} AS INT), 'change', "
+            f"sha2(concat_ws('|', '__debezium-heartbeat', s, '{at}'), 256), "
+            f"parse_json(to_json(named_struct('serverName', s))), "
+            f"parse_json(to_json(named_struct('ts_ms', {at} DIV 1000000))) FROM VALUES {srcs} AS h(s)")
 
 
 GATEWAY_TABLES_A_FILE = 15   # a change file's tables (one statement): a gateway's files mix its tables, as a real one's
@@ -619,7 +754,7 @@ def gateway_sql(spec: Spec, tables: list, events: str, rnd: int, srcs: list, roo
     first = min(sorted(spec.tables).index(t) for t in tables)
     lines = " UNION ALL ".join(gateway_line_sql(spec, t, events, rnd, srcs) for t in tables)
     return (f"INSERT OVERWRITE DIRECTORY {_lit(f'{root}/cdc/r{rnd:06d}-{first:04d}')} USING TEXT "
-            f"SELECT line FROM ({lines}) ORDER BY n")
+            f"SELECT line FROM ({lines}) ORDER BY n, o")
 
 
 def expected_sql(spec: Spec, table: str, events: str, upto) -> str:

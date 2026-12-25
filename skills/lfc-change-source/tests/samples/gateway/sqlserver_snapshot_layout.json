@@ -1,0 +1,26 @@
+{
+  "what": "a SQL Server gateway's snapshot of the lfcddemo tables (intpk by change tracking, dtix and cdcpk by CDC), read from its staging volume",
+  "paths": {
+    "snapshot": "snapshot/<table id>/<jobRequestTimestamp>/part-00000-<uuid>.c000.snappy.parquet (also qbc_checkpoint/, _spark_metadata/)",
+    "token": "metadata/snapshot/table_tokens/<table id>.json",
+    "schema": "metadata/table_schemas/<table id>/target_schema.0.json"
+  },
+  "parquet": {
+    "T_JTAoBehLtCH_5_901578250": {"table": "intpk", "rows": 1000,
+      "columns": [["C_JTAoBehLtCH_5_901578250_1", "int"], ["C_JTAoBehLtCH_5_901578250_2", "timestamp"],
+                  ["C_JTAoBehLtCH_5_901578250_3", "string"], ["__sequence", "string"], ["__operation", "string"]],
+      "first": {"C_JTAoBehLtCH_5_901578250_1": 622041, "C_JTAoBehLtCH_5_901578250_2": "2026-12-25 11:20:55.895301",
+                "C_JTAoBehLtCH_5_901578250_3": "update", "__sequence": "", "__operation": "INSERT"}},
+    "T_JTAoBehLtCH_5_965578478": {"table": "dtix", "rows": 1000,
+      "columns": [["C_JTAoBehLtCH_5_965578478_1", "int"], ["C_JTAoBehLtCH_5_965578478_2", "timestamp"],
+                  ["C_JTAoBehLtCH_5_965578478_3", "string"], ["__sequence", "string"], ["__operation", "string"]],
+      "first": {"C_JTAoBehLtCH_5_965578478_1": 622861, "C_JTAoBehLtCH_5_965578478_2": "2026-12-25 11:55:35.920571",
+                "C_JTAoBehLtCH_5_965578478_3": "insert", "__sequence": "", "__operation": "INSERT"}}
+  },
+  "token": {"jobRequestTimestamp": 1798222435915, "schemaVersion": 0, "startCursor": {"sequence": ""},
+            "endCursor": {"sequence": ""}, "state": "FINISHED"},
+  "keyless_schema": {"catalog": "lfcddemo", "schema": "lfcddemo", "name": "dtix",
+                     "primaryKey": {"name": "dtix_pk", "columns": ["pk", "dt", "ops"]},
+                     "columns": [["pk", "INTEGER"], ["dt", "TIMESTAMP"], ["ops", "STRING"]],
+                     "keys": ["name", "objectType", "primaryKey", "columns", "uoid"]}
+}

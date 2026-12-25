@@ -39,6 +39,14 @@ lfc_change_source.synth_sql.gateway_line_shape: how a synthetic source's engine 
 lfc_change_source.synth_sql.gateway_cursor_sql: a change line's cursor at a position in the synthetic source's engine's grammar, ordered as text | - -> sql text
 lfc_change_source.synth_sql.net_sql: a change-tracking table's events as change tracking reports them, each key's net change a round with its last version | - -> sql text
 lfc_change_source.synth_sql.gateway_line_sql: a round's events of a table, the synthetic sources one gateway carries, as that gateway's change lines with their positions | - -> sql text
+lfc_change_source.synth_sql.gateway_table_id: a synthetic source's table's id in its engine's grammar | - -> table id
+lfc_change_source.synth_sql.gateway_table_id_sql: a synthetic source's table's id in its engine's grammar as SQL of the source | - -> sql text
+lfc_change_source.synth_sql.gateway_column_id: a synthetic table's column id in its engine's grammar, every source's copy the same | - -> column id
+lfc_change_source.synth_sql.gateway_keys: the key columns a synthetic table's gateway schema file lists, a keyless table's every column | - -> column names
+lfc_change_source.synth_sql.gateway_snapshot_sql: a synthetic source's table at T as a gateway's snapshot files in its staging | - -> sql text
+lfc_change_source.synth_sql.gateway_token: a synthetic source's table's finished snapshot token as a gateway writes it | - -> (path, text)
+lfc_change_source.synth_sql.heartbeat_sql: a round's Debezium heartbeat rows, one a synthetic server, where its engine sends them | - -> sql text
+lfc_change_source.synth_sql.engine_named: a synthetic spec with its columns named as its engine's catalog names them | - -> spec
 lfc_change_source.synth_sql.gateway_sql: a round's change lines of some tables, the synthetic sources one gateway carries, written as one change file in its staging | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text
 lfc_change_source.synth_source.canonical: a statschema model's tables as a source catalog's canonical schema, generation rules left out | model tables -> tables
@@ -53,6 +61,7 @@ lfc_change_source.synth_source.SynthSource.snapshot_folders: the table-source fo
 lfc_change_source.synth_source.SynthSource.round: a round's change events into the events table and from it what the producer writes | round, producer -> events table [x]
 lfc_change_source.synth_source.ZerobusLog.write: a round's events of every table into the change log, as Debezium's Zerobus sink writes them | events table [x] -> change log [x]
 lfc_change_source.synth_source.GatewayStaging.setup: every synthetic source's schema files in its gateway's staging | spec -> schema files [x]
+lfc_change_source.synth_source.GatewayStaging.snapshots: every synthetic source's table snapshots and tokens in its gateway's staging, with an engine | spec -> snapshot files [x]
 lfc_change_source.synth_source.GatewayStaging.keys: a gateway's key column ids for each of its tables, as its schema files give them, from the spec | spec, gateway -> {table id: key column ids}
 lfc_change_source.synth_source.GatewayStaging.write: a round's change files, one a table and gateway, in each gateway's staging | events table [x] -> change files [x]
 lfc_change_source.synth_source.SynthSource.so_far: every synthetic source's change events by table and operation up to a round | events table [x] -> {source: {table: {operation: events}}}

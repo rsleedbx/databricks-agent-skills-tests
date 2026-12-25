@@ -111,6 +111,7 @@ routing tables: routing_plan, routing_decisions and routing_iteration: a person 
 plan rows: routing_plan's rows: per table a round's role, class, cell, snapshot method, snapshot export, history, log, keys and why
 snapshot export: what a file snapshot method's source export writes: parquet, csv, bcp, backup or tsv (none for a query)
 before images: each change event's row as it was before the change (CockroachDB's diff); a keyless table with them is kept by its whole row
+heartbeat: a change-log row a Debezium connector writes on a timer, no table's change (destination __debezium-heartbeat.<server>, operation change)
 cdc request: a row of cdc_request: a person's ask to start or restart a source's provisional change capture
 cdc run: a row of cdc_runs: one start or restart of a source's change capture
 ingestion request: a row of ingestion_start: a person's confirmation that a plan's real ingestion runs

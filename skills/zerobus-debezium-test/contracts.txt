@@ -207,6 +207,7 @@ zerobus_debezium.vm.synth_schema: the synthetic sources' schema, the model's, in
 zerobus_debezium.vm.vm_digests: every table's checksum at each VM source, by source_digests | run [x] -> checksum
 zerobus_debezium.synth_source.expected_sql: the query of a table's expected state after a round, every synthetic source's rows | run, table, round -> SQL
 zerobus_debezium.synth_source.gateway: whether a synthetic run's sources write through gateways' staging | run -> yes or no
+zerobus_debezium.synth_source.gateway_snapshot: a synthetic run's gateway snapshots in each staging, read back through the gateway reader | run, job -> claim gateway-snapshot [x]
 zerobus_debezium.synth_source.gateways: each synthetic gateway's staging, its own volume's <gateway id> folder, and the sources it carries | run -> {gateway: (staging, sources)}
 zerobus_debezium.synth_source.producer: what a synthetic run's round writes: the change log, or each gateway's change files | run -> producer
 zerobus_debezium.synth_source.gateway_entry: a synthetic source's table as its gateway's schema file gives it, or none without gateways | run, source, table -> schema entry

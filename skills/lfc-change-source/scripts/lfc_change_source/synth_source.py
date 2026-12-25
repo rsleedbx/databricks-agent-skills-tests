@@ -132,11 +132,12 @@ class SynthSource:
             self.run(q)
         producer.write(self, n)
 
-    def so_far(self, n: int, landing: Landing | None = None) -> dict:
+    def so_far(self, n: int, landing: Landing | None = None, gateway: bool = False) -> dict:
         """{source index: {table: {operation: events}}} of rounds 1 to n (landing: those landed once round n is
         written, Landing.landed_sql), a change-tracking table's as change tracking reports them (synth_sql.net_sql:
         each key's net change a round); a create the engine writes as REPLACE (SQL Server change tracking,
-        synth_sql.gateway_line_shape) counted as the update the reader lands it as."""
+        synth_sql.gateway_line_shape) counted as the update the reader lands it as; gateway, with Spec.engine: a
+        keyless table's update as the delete and create it lands as (synth_sql.gateway_line_sql)."""
         ct = [t for t in self.spec.tables if self.spec.capture.get(t) == synth_sql.CT]
         replace = {t for t in self.spec.tables if (synth_sql.gateway_line_shape(self.spec, t) or {}).get("create")
                    == "REPLACE"}
@@ -149,7 +150,9 @@ class SynthSource:
         for src, tbl, op, k in self.rows(q + " GROUP BY 1, 2, 3"):
             ops = have.setdefault(int(src), {}).setdefault(tbl, {})
             op = "update" if op == "create" and tbl in replace else op
-            ops[op] = ops.get(op, 0) + int(k)
+            split = gateway and op == "update" and self.spec.engine and not self.spec.keys(tbl)
+            for o in (("delete", "create") if split else (op,)):
+                ops[o] = ops.get(o, 0) + int(k)
         return have
 
     def digests(self, spec_of: dict, tables: list, upto: int, checksum) -> dict:
@@ -280,8 +283,9 @@ class ZerobusLog:
             list(pool.map(src.run, jobs))
         marks = [synth_sql.mark_sql(sp, t, r, self.log, p, at)
                  for r, p, at in L.marks(n, sp.position in RESOLVED, src.events) for t in sp.tables]
+        beat = synth_sql.heartbeat_sql(sp, n, self.log)   # Spec.engine's connector's heartbeats, a server a round
         with ThreadPoolExecutor(AT_ONCE) as pool:
-            list(pool.map(src.run, marks))
+            list(pool.map(src.run, marks + ([beat] if beat else [])))
 
 
 class GatewayStaging:
@@ -295,11 +299,29 @@ class GatewayStaging:
 
     def setup(self, src: SynthSource) -> int:
         """Every table's schema file of every source, in its gateway's staging, AT_ONCE at once: how many."""
-        files = [(f"{root}/{path}", text) for root, srcs in self.gateways.values() for i in srcs
-                 for path, text in (synth_sql.gateway_schema(src.spec, t, i) for t in src.spec.tables)]
+        return self._put_all([(f"{root}/{path}", text) for root, srcs in self.gateways.values() for i in srcs
+                              for path, text in (synth_sql.gateway_schema(src.spec, t, i) for t in src.spec.tables)])
+
+    def _put_all(self, files: list) -> int:
+        """Write (path, text) files, AT_ONCE at once: how many."""
         with ThreadPoolExecutor(AT_ONCE) as pool:
             list(pool.map(lambda f: self.put(f[0], f[1].encode()), files))
         return len(files)
+
+    def snapshots(self, src: SynthSource, job: int) -> int:
+        """With Spec.engine: every table's snapshot of every source in its gateway's staging, as the gateway lays it
+        out (synth_sql.gateway_snapshot_sql, its token: gateway_token), at T (its cursor: synth_sql.gateway_cursor of
+        T0), AT_ONCE at once: how many (0 without an engine: the run's own snapshot only)."""
+        sp = src.spec
+        if not sp.engine:
+            return 0
+        at = {t: synth_sql.gateway_cursor(synth_sql.T0, sp.engine, sp.capture.get(t, "cdc")) for t in sp.tables}
+        jobs = [(root, i, t) for root, srcs in self.gateways.values() for i in srcs for t in sp.tables if sp.rows.get(t)]
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(lambda j: src.run(synth_sql.gateway_snapshot_sql(sp, j[2], j[1], j[0], job, at[j[2]])), jobs))
+        self._put_all([(f"{root}/{path}", text) for root, i, t in jobs
+                       for path, text in [synth_sql.gateway_token(sp, t, i, job, at[t])]])
+        return len(jobs)
 
     def write(self, src: SynthSource, n: int) -> None:
         """Round n's change files: each gateway's, synth_sql.GATEWAY_TABLES_A_FILE tables a file (a statement), its
