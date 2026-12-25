@@ -52,9 +52,10 @@ def alike(entry: dict) -> dict | None:
         head, _, n = str(cid).rpartition("_")
         if head != "C" + tid[1:] or not n.isdigit():
             return None
-        # the one entry of the row whose id ends in _<n> (an id is C<uoid>_<n>: _1 doesn't end _11 or _21)
-        out[c] = (f"try_element_at(map_values(map_filter(CAST(value:data AS MAP<STRING, VARIANT>), "
-                  f"(k, v) -> endswith(k, '_{n}'))), 1)::{t} AS {quote(c)}")
+        # the one entry of the row whose id ends in _<n> (an id is C<uoid>_<n>: _1 doesn't end _11 or _21); try_cast:
+        # another table's column <n> (a row the destination filter drops) is NULL, as the read by column id gives
+        out[c] = (f"try_cast(try_element_at(map_values(map_filter(CAST(value:data AS MAP<STRING, VARIANT>), "
+                  f"(k, v) -> endswith(k, '_{n}'))), 1) AS {t}) AS {quote(c)}")
     return out
 
 

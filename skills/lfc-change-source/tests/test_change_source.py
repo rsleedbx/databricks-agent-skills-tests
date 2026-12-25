@@ -269,11 +269,11 @@ class GroupLog(unittest.TestCase):
         b = from_gateway("fis.t002", self.LOG, entry("_cKAr_7_11147085"), "fis.t002.trade")
         self.assertIn("value:data.`C_cKAr_5_1893581784_1`::BIGINT AS `id`", a.column_exprs())   # one table: direct
         g = G.of({"fis.t001": a, "fis.t002": b})
-        self.assertIn("try_element_at(map_values(map_filter(CAST(value:data AS MAP<STRING, VARIANT>), (k, v) -> "
-                      "endswith(k, '_1'))), 1)::BIGINT AS `id`", g.column_exprs())
-        self.assertIn("endswith(k, '_3'))), 1)::TIMESTAMP AS `ts`", " ".join(g.column_exprs()))
-        self.assertEqual(g.stored_values()["id"], "try_element_at(map_values(map_filter(CAST(data AS MAP<STRING, "
-                         "VARIANT>), (k, v) -> endswith(k, '_1'))), 1)::BIGINT")   # a stored row (value:data as data)
+        self.assertIn("try_cast(try_element_at(map_values(map_filter(CAST(value:data AS MAP<STRING, VARIANT>), (k, v) -> "
+                      "endswith(k, '_1'))), 1) AS BIGINT) AS `id`", g.column_exprs())
+        self.assertIn("endswith(k, '_3'))), 1) AS TIMESTAMP) AS `ts`", " ".join(g.column_exprs()))
+        self.assertEqual(g.stored_values()["id"], "try_cast(try_element_at(map_values(map_filter(CAST(data AS MAP<STRING, "
+                         "VARIANT>), (k, v) -> endswith(k, '_1'))), 1) AS BIGINT)")   # a stored row (value:data as data)
         odd = {**entry("_x"), "columns": [("id", "BIGINT", "C_y_1"), ("ts", "TIMESTAMP", "C_x_3")]}
         self.assertIsNone(from_gateway("fis.t003", self.LOG, odd, "fis.t003.trade").alike)   # not the id's form
         moved = {**entry("_z"), "columns": [("id", "BIGINT", "C_z_1"), ("ts", "TIMESTAMP", "C_z_4")]}
