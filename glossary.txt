@@ -49,6 +49,9 @@ position: a place in a change log's order: its kind (lsn, binlog, scn, change_ls
 complete position: a position every event of a table has landed up to: its newest event's with one producer, the smallest of each producer's newest with several, or a changefeed's newest resolved mark (lfc_change_source.cdc_log.complete_sql)
 lookback: how far below a round's position a change source's events can still land (CdcLog.late); a late table's round reads that far back again and applies only each key's newest change, kept in <table>__seen
 classic cluster: an all-purpose cluster in the workspace on classic compute; here a single-node one whose driver runs a source database (lfc_classic), its files folder a UC Volume
+slot database: a source database a test runs and reaches by lfc-slot's words (up, sql, files): on a source VM over ssh (lfc_source_contract.slot.Slot), or on a classic cluster's driver (classic_slot.ClassicSlot)
+slot record: a slot database's JSON on a classic cluster's driver (/local_disk0/lfc/slots/<name>.json): its client, database flag, ready check, files folder and login, written by lfc_classic up, read by driver_slot
+relay: the files a source writes on its host copied as they come into a Volume, a lane at a time (lfc_source_contract.relay); in place: listed where they're written, nothing copied
 member positions: a position for each member of a table group ({_source: position}), each member read from its own; kept in _log_silver.position as one JSON object (not: group position)
 table group: one source table across every source of a run that has it (the routing plan's group, classify_many): one silver table and one history, keyed by _source and the table's key (not: shared group)
 member: one source's copy of a table in a table group: its destination and its _source (the destination's prefix)

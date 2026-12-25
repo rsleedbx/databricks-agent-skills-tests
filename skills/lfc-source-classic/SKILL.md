@@ -37,6 +37,11 @@ python -m lfc_classic down --profile P --name N [--keep-cluster | --delete]
   `lfc_source_catalog.source_file`) and writes one JSON file into the Volume. A route then takes
   `--source-catalog <that file>` instead of `--connection`: no UC connection reaches a database on the driver. The
   file is the catalog when it was read; write it again after a schema change.
+- `up` also writes the database's slot record on the driver (`/local_disk0/lfc/slots/<engine>.json`). A route then
+  reaches the database with `--classic-cluster <name>` in place of `--slot-host`:
+  `lfc_source_contract.classic_slot.ClassicSlot` sends the VM's `lfc-slot` words (`up`, `sql`, `files`) through one
+  execution context. The changefeed's files are read where they land in the Volume, with no relay copy:
+  `python -m zerobus_debezium.run_cdf ... --classic-cluster N --source-catalog <file>`.
 
 - `up` makes the schema and volume when missing, finds the cluster by name (default `<you>-lfc-classic-<engine>`) or
   makes it (newest LTS runtime, single user, single node, 8 cores: `Standard_D8ds_v5`, `m5d.2xlarge`,

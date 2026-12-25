@@ -7,6 +7,8 @@ lfc_classic.catalog.rows: a query's rows from the engine client's JSON output, N
 lfc_classic.catalog.runner: a function that runs one catalog query through the engine's client on the driver | shell, engine, database -> query runner [x]
 lfc_classic.catalog.read: the source catalog file's content of a database on the classic cluster | shell, engine, database, schema -> source catalog file [x]
 lfc_classic.catalog.write: the source catalog file read on the driver and put in a volume | shell, engine, database, schema, volume path -> path, tables [x]
+lfc_classic.engines.Cockroach.slot_record: the slot record of CockroachDB on the driver, its client in tsv as the VM's | files folder -> slot record
+lfc_classic.__main__.slot_record_sh: the bash that writes a slot record on the driver | name, slot record -> bash text
 lfc_classic.__main__.script_call: the Python that runs a local script's main with its arguments in an execution context | script file, arguments -> python text
 changefeed_order.report: how a changefeed's files landed in a folder: files by node, lateness below the newest landed event, events at or below a landed resolved mark, a key's events out of order | changefeed folder -> report
 changefeed_order.files: a folder's files in landing order | folder -> file list

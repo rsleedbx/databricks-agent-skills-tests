@@ -83,6 +83,9 @@ zerobus_debezium.route.Route: one producer's run whichever host runs Debezium: s
 zerobus_debezium.route.Route.prepare: the connection checked, the warehouse, each table's key, the source's login and capture | route [x] -> login
 zerobus_debezium.route.Route.catalog_file: the source catalog file the route was given, read once | route [x] -> source catalog file
 zerobus_debezium.route.Route.columns_read: the source's columns from its source catalog file, else through its connection | route, tables [x] -> {table: columns}
+zerobus_debezium.route.Route.slot: the source's slot database, on a classic cluster's driver or on a source VM, one a run | route [x] -> slot database
+zerobus_debezium.route.Route.close_slot: a classic slot database's execution context closed | route -> - [x]
+zerobus_debezium.route.Route.source_host: where the source runs, as a claim says it | route -> text
 zerobus_debezium.route.Route.source_name: the source's name in the control tables: its connection's, else the producer's | route -> source
 zerobus_debezium.route.Route.rounds: once the producer streams: changes landed, the snapshot, the CDC layer, the silver rounds | route, producer [x] -> claims
 zerobus_debezium.route.Route.cleanup: the workspace's side of what one producer made removed | route, folders, secrets [x] -> exit code
@@ -152,7 +155,7 @@ zerobus_debezium.compare_routes.hlc_position: a silver schema's last round's pos
 zerobus_debezium.compare_routes.against: what a route's silver is checked against, the source as of its position when read, else the source now | digests -> rows and digest
 zerobus_debezium.perf.folder: the perf runs folder given or in LFC_PERF_DIR, when its recorder is beside it | folder [x] -> folder
 zerobus_debezium.perf.write: a run's performance record piped to the perf store's recorder, never failing the run | performance record, folder [x] -> written
-zerobus_debezium.run_cdf.copy_text: a relay copy cost as text, files, MB, seconds and MB/s each way | copy cost -> text
+zerobus_debezium.run_cdf.copy_text: a relay copy cost as text, files, MB, seconds and MB/s each way (in place: files and MB only) | copy cost, in place -> text
 zerobus_debezium.run_cdf.record_copy: the relay's copy times and sizes, the export apart from the changes, as a performance record | route, settings, copy costs [x] -> -
 zerobus_debezium.compare_routes.workload_line: what a comparison ran on, the schema and where its model came from, the workload and its load | settings, workload -> text
 zerobus_debezium.source.db_names: a source of the run as the source names it: its own database and the engine's schema in it, or (one database) the shared database and a schema of its own | settings, names -> database, schema

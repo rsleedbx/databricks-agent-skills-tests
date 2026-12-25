@@ -527,6 +527,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-contract/scripts/test_jdbc.py"])
     s.check("lfc_source_contract.slot: ssh words (own key, admin as owner), ssh failures retried, a refused key not, words checked first, the contract",
             ["python3", "-I", SK / "lfc-source-contract/scripts/test_slot.py"])
+    s.check("lfc_source_contract.classic_slot: Slot's words on a classic cluster's driver (driver_slot through a fake context in local bash), stdin and output whole, files in the Volume, the relay in place",
+            ["python3", "-I", SK / "lfc-source-contract/scripts/test_classic_slot.py"])
     s.check("lfc_source_contract.cdc: publication FOR TABLE created, kept, tables added, a failed add explained; the slot (fake cursor)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-contract/scripts/test_cdc.py"])
     s.check("lfc-saas-pipeline: package calls (fake API), each notebook and its bundle read the same tables through the same connection",
@@ -582,7 +584,7 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_check.py"])
     s.check("ready.py: saved profile and catalog; previews turned on only as admin (fake REST)",
             ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_ready.py"])
-    s.check("lfc_classic: a classic cluster found, made or started; bash and spawn through a context; refused engines (fake REST)",
+    s.check("lfc_classic: a classic cluster found, made or started; bash and spawn through a context; refused engines; the slot record (fake REST)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-classic/tests/test_classic.py"])
     s.check("lfc_classic catalog: the source catalog file read with the engine's client on the driver, NULL either way, a refused size view's fallback, put in the Volume (stub shell)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
@@ -628,6 +630,8 @@ def main(argv: list[str]) -> int:
     s.check("zerobus-debezium-test source catalog file: its rows mapped as through a connection, the route's columns from a file, the introspection recorded from it (fakes)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
              SK / "zerobus-debezium-test/tests/test_source_catalog_file.py"])
+    s.check("zerobus-debezium-test classic route: --classic-cluster in --slot-host's place, the route's ClassicSlot of the cluster found by name (fakes)",
+            [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_classic_route.py"])
     s.check("zerobus-debezium-test workspace_server: why the loop stops, no count without an idle timeout, local files copied when changed, the notebook sets the library's widgets",
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_workspace_server.py"])
     s.check("zerobus-debezium-test compare_routes: the comparison table and a change log's rate (fake warehouse)",

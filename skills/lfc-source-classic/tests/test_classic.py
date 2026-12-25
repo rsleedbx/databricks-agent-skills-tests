@@ -88,6 +88,26 @@ class Clusters(unittest.TestCase):
             cluster.parsed("Traceback ...")
 
 
+class SlotRecord(unittest.TestCase):
+    """The slot record lfc_source_contract.driver_slot reads: the client as the VM's lfc-slot runs it (tsv)."""
+
+    def test_record_and_its_bash(self):
+        import base64
+        import re
+        from lfc_classic import __main__ as cli
+        e = engines.get("cockroachdb")
+        rec = e.slot_record("/Volumes/c/s/io/cockroachdb")
+        self.assertEqual(rec["sql"][-1], "--format=tsv")
+        self.assertIn("--insecure", rec["sql"])
+        self.assertEqual((rec["database"].format("tpcc"), rec["files"], rec["login"]["port"]),
+                         ("--database=tpcc", "/Volumes/c/s/io/cockroachdb", 26257))
+        self.assertEqual(rec["ready"], e.ready())
+        sh = cli.slot_record_sh("cockroachdb", rec)
+        self.assertTrue(sh.endswith(f"> {cli.SLOTS}/cockroachdb.json"))
+        data = re.search(r"echo (\S+) \| base64 -d", sh).group(1)
+        self.assertEqual(json.loads(base64.b64decode(data)), rec)
+
+
 class Engines(unittest.TestCase):
     def test_cockroach_as_the_vm_starts_it(self):
         e = engines.get("cockroachdb")

@@ -17,6 +17,7 @@ version, context (the execution context the server is a child of: kept open, as 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import sys
 import time
@@ -65,8 +66,18 @@ def up(api, engine: str, catalog: str, schema: str, volume: str = "io", name: st
                 else:
                     raise RuntimeError(f"{engine}: {nodes} nodes not initialized: {sh.run(e.init())[1][-500:]}")
         sh.check(e.wait(), timeout_s=600)
+        sh.check(slot_record_sh(e.name, e.slot_record(files)))   # what lfc_source_contract.ClassicSlot reads
     return {"cluster_id": cid, "url": cluster.url(api, cid), "name": name, "engine": engine, "version": e.version,
             "files": files, "nodelocal": "nodelocal://self/", "context": owner, "nodes": nodes}
+
+
+SLOTS = "/local_disk0/lfc/slots"   # lfc_source_contract.driver_slot.HOME
+
+
+def slot_record_sh(name: str, rec: dict) -> str:
+    """Bash writing the slot record <SLOTS>/<name>.json on the driver."""
+    data = base64.b64encode(json.dumps(rec, indent=1).encode()).decode()
+    return f"mkdir -p {SLOTS} && echo {data} | base64 -d > {SLOTS}/{name}.json"
 
 
 def down(api, name: str, delete: bool = False, keep_cluster: bool = False) -> str:
