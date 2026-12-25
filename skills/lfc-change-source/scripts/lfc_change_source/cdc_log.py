@@ -263,7 +263,7 @@ class CdcLog:
         out = {}
         for c, t in self.columns.items():
             e = self.exprs.get(c)
-            out[c] = (e.removesuffix(f" AS {quote(c)}").replace(self.ROW + ":", col + ":").replace(self.ROW + ".", col + ":")
+            out[c] = (e.removesuffix(f" AS {quote(c)}").replace(self.ROW + ":", col + ":").replace(self.ROW + ".", col + ":").replace(self.ROW, col)
                       if e else debezium.typed(f"{col}:{quote(c)}", t, self.kinds.get(c), self.precision.get(c), binhex=self.binhex))
         return out
 

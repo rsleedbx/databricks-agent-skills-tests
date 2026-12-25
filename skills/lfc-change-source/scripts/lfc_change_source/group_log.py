@@ -125,7 +125,9 @@ class GroupLog(CdcLog):
                     raise ValueError(f"{one.table}.{c}: {cols[c]} in one member, {t} in {s}: type the members alike "
                                      "(their union schema)")
             for a, d in merged.items():
-                for c, v in getattr(m, a).items():
+                # a gateway's members: each its own table id in its column ids, read relative to the event's (alike)
+                own = getattr(m, "alike", None) if a == "exprs" and make is GatewayGroupLog else None
+                for c, v in (own or getattr(m, a)).items():
                     if d.setdefault(c, v) != v and a != "defaults":   # a column read one way for every member
                         raise ValueError(f"{one.table}.{c}: its {a} is {d[c]!r} in one member, {v!r} in {s}: "
                                          "every member reads a column alike")
