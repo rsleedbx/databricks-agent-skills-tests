@@ -17,7 +17,8 @@ database already; a test makes one.
    kept by its whole row (`lfc_change_source.by_row`): rows the source holds twice are one row there.
 
 Run a route with `--engine sqlserver --database <db> --source-schema dbo --tables <t1,t2,...> --connection <conn>`,
-and, for the source's login, `--host`, `--port`, `--user` and `--password-file`.
+and, for the source's login, `--host`, `--port`, `--user` and `--password-file` (or `--password-env <VAR>`, a variable
+the caller set from its secret store, so no password file is needed).
 
 **Temporal columns.** Debezium sends a `DATETIME` (0 to 3 digits of fraction) as milliseconds, a `DATETIME2(7)` and a
 `TIME(7)` as nanoseconds. The routes read each column's digits from `information_schema` (`remote_schema.precision`);

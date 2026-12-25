@@ -83,6 +83,8 @@ def add_args(ap) -> None:
     ap.add_argument("--port", type=int)
     ap.add_argument("--user", help="Debezium's login, instead of the slot's lfc_user (Oracle: c##dbzuser)")
     ap.add_argument("--password-file", help="--user's password: a file (0600)")
+    ap.add_argument("--password-env", help="--user's password: this environment variable of the run (set from a "
+                                           "secret file by the caller, never on the command line)")
     ap.add_argument("--password-container-env", help="--user's password: this variable in the database's container, "
                                                       "read through the VM admin login (Informix's informix)")
     ap.add_argument("--rounds", type=int, default=2)
@@ -216,6 +218,21 @@ def round_to(marks: list, seq: str):
     return pick(marks, key=lambda x: (len(x.value), x.value))
 
 
+def login_password(a, slot) -> str:
+    """--user's password: from --password-file, --password-env (a variable the caller set) or
+    --password-container-env (read in the database's container)."""
+    if a.password_file:
+        with open(os.path.expanduser(a.password_file)) as f:
+            return f.read().strip()
+    if a.password_env:
+        if not os.environ.get(a.password_env):
+            raise SystemExit(f"--password-env {a.password_env}: the variable isn't set (or is empty)")
+        return os.environ[a.password_env]
+    if a.password_container_env:
+        return slot.container(f"printenv {a.password_container_env}", a.admin_key, a.owner).strip()
+    raise SystemExit("--user needs --password-file, --password-env or --password-container-env")
+
+
 class Route:
     """One producer's run, whichever host runs Debezium: the settings checked, the workspace signed in, and the names
     of what it makes (kind: the producer's name's prefix, "dbz" in the workspace, "dbzvm" on a host)."""
@@ -311,14 +328,7 @@ class Route:
                     self.table_precision.setdefault(t, {})[c.lower()] = p
         slot = self.slot()
         if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
-            if a.password_file:
-                with open(os.path.expanduser(a.password_file)) as f:
-                    pw = f.read().strip()
-            elif a.password_container_env:
-                pw = slot.container(f"printenv {a.password_container_env}", a.admin_key, a.owner).strip()
-            else:
-                raise SystemExit("--user needs --password-file or --password-container-env")
-            conn = {"host": a.host, "port": a.port, "user": a.user, "password": pw}
+            conn = {"host": a.host, "port": a.port, "user": a.user, "password": login_password(a, slot)}
         else:
             info = slot.up(a.engine, over_limit=True)   # running already: up only gives its login
             conn = {"host": info["host"], "port": info["port"], "user": info["user"], "password": info.pop("password")}

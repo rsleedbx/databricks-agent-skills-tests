@@ -77,6 +77,7 @@ zerobus_debezium.remote_schema.file_rows: the schema query's rows from a source 
 zerobus_debezium.remote_schema.columns_of: each table's columns from schema rows already read | rows, tables -> {table: columns}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
 zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason
+zerobus_debezium.route.login_password: --user's password from a file, an environment variable the caller set, or the database's container | settings, slot -> password
 zerobus_debezium.route.positions: each table's newest event position in the change log, the snapshot's position | warehouse, log, engine, destinations [x] -> {table: position}
 zerobus_debezium.route.check: each silver table against the snapshot and the change log up to a position | warehouse, silver schema, CDC layers, snapshot tables, position [x] -> {table: (extra, missing)}
 zerobus_debezium.route.Route: one producer's run whichever host runs Debezium: settings checked, workspace signed in, the names of what it makes | settings, kind, entry point [x] -> route
