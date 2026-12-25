@@ -257,6 +257,29 @@ class GroupLog(unittest.TestCase):
             G.of({"db.s1": from_gateway("db.s1", self.LOG, entry, "db.s1.t"),
                   "db.s2": from_gateway("db.s2", self.LOG, other, "db.s2.t")})
 
+    def test_a_real_gateways_members_each_with_its_own_table_id_read_alike(self):
+        # a gateway names a table T<uoid> and its columns C<uoid>_<n>: every source's table has its own uoid
+        from lfc_change_source.gateway_log import from_gateway
+        from lfc_change_source.group_log import GroupLog as G
+
+        def entry(uoid):
+            return {"id": f"T{uoid}", "keys": ["id"],
+                    "columns": [("id", "BIGINT", f"C{uoid}_1"), ("ts", "TIMESTAMP", f"C{uoid}_3")]}
+        a = from_gateway("fis.t001", self.LOG, entry("_cKAr_5_1893581784"), "fis.t001.trade")
+        b = from_gateway("fis.t002", self.LOG, entry("_cKAr_7_11147085"), "fis.t002.trade")
+        self.assertIn("value:data.`C_cKAr_5_1893581784_1`::BIGINT AS `id`", a.column_exprs())   # one table: direct
+        g = G.of({"fis.t001": a, "fis.t002": b})
+        self.assertIn("try_element_at(map_values(map_filter(CAST(value:data AS MAP<STRING, VARIANT>), (k, v) -> "
+                      "endswith(k, '_1'))), 1)::BIGINT AS `id`", g.column_exprs())
+        self.assertIn("endswith(k, '_3'))), 1)::TIMESTAMP AS `ts`", " ".join(g.column_exprs()))
+        self.assertEqual(g.stored_values()["id"], "try_element_at(map_values(map_filter(CAST(data AS MAP<STRING, "
+                         "VARIANT>), (k, v) -> endswith(k, '_1'))), 1)::BIGINT")   # a stored row (value:data as data)
+        odd = {**entry("_x"), "columns": [("id", "BIGINT", "C_y_1"), ("ts", "TIMESTAMP", "C_x_3")]}
+        self.assertIsNone(from_gateway("fis.t003", self.LOG, odd, "fis.t003.trade").alike)   # not the id's form
+        moved = {**entry("_z"), "columns": [("id", "BIGINT", "C_z_1"), ("ts", "TIMESTAMP", "C_z_4")]}
+        with self.assertRaisesRegex(ValueError, "exprs"):   # another column number: still read two ways
+            G.of({"fis.t001": a, "fis.t004": from_gateway("fis.t004", self.LOG, moved, "fis.t004.trade")})
+
     def test_drift_checks_each_member_against_its_own_columns(self):
         g = self.group({"id": "INT", "v": "STRING", "w": "INT"})   # only p2 has w (and a default for it)
         q = g.drift_sql(None, None)

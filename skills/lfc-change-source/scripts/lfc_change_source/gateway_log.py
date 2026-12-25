@@ -33,8 +33,29 @@ def from_gateway(name: str, log: str, entry: dict, destination: str) -> "Gateway
     (gateway_staging.schemas()'s entry), positions the gateway's cursor."""
     cols = {c: t for c, t, _ in entry["columns"]}
     exprs = {c: f"value:data.{quote(cid)}::{t} AS {quote(c)}" for c, t, cid in entry["columns"]}
-    return GatewayLog(name, log, destination.split(".")[-1], destination, list(entry["keys"]), cols,
-                      seq="gateway_cursor", exprs=exprs, capture=entry.get("capture", ""))
+    g = GatewayLog(name, log, destination.split(".")[-1], destination, list(entry["keys"]), cols,
+                   seq="gateway_cursor", exprs=exprs, capture=entry.get("capture", ""))
+    g.alike = alike(entry)
+    return g
+
+
+def alike(entry: dict) -> dict | None:
+    """{column: its read by column number from the event's row alone}, the same text for every table with the same
+    column numbers, so a table group's members (one table of each source, each its own table id in its column ids)
+    read alike (GroupLog.of), and a stored row (value:data kept as one column, stored_values) reads it too; None
+    when a column id isn't C<the table id without its T>_<column number>, as a gateway names them."""
+    tid = str(entry.get("id") or "")
+    if not tid.startswith("T"):
+        return None
+    out = {}
+    for c, t, cid in entry["columns"]:
+        head, _, n = str(cid).rpartition("_")
+        if head != "C" + tid[1:] or not n.isdigit():
+            return None
+        # the one entry of the row whose id ends in _<n> (an id is C<uoid>_<n>: _1 doesn't end _11 or _21)
+        out[c] = (f"try_element_at(map_values(map_filter(CAST(value:data AS MAP<STRING, VARIANT>), "
+                  f"(k, v) -> endswith(k, '_{n}'))), 1)::{t} AS {quote(c)}")
+    return out
 
 
 def build(session, schema: str, snapshot: list, steps: list, columns: list[str], keys: list[str]):
