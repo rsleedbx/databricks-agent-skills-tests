@@ -33,11 +33,10 @@ EPOCH_US = 946684800000000   # 2000-01-01, the first time a timestamp takes
 @dataclass
 class Spec:
     """N sources of one schema: tables {name: statschema columns}, rows {name: rows each source has at T}, sources:
-    each source's destination prefix (<server>.<database>.<schema>), engine as formats.DEBEZIUM names it."""
+    each source's destination prefix (<server>.<database>.<schema>); engine: the events' look (below)."""
     tables: dict
     rows: dict
     sources: list
-    engine: str = "SQLSERVER"
     seed: int = 0
     creates: int = 3
     snapshot_updates: int = 1
@@ -56,6 +55,10 @@ class Spec:
     hot_keys: int = 0    # a round's snapshot updates: hot_share percent of them on the first hot_keys keys
     hot_share: int = 0
     before: bool = False   # an update's and a delete's event carries the row before it (value.before)
+    # the source engine whose events these look like (formats.GATEWAY_LINES, formats.DEBEZIUM_SOURCE: SQLSERVER,
+    # POSTGRESQL, MYSQL, ORACLE): a gateway's cursor grammar, operations and delete columns, Debezium's source block
+    # and idempotency_key; "": synth's own shape (a 20-digit gateway cursor, INSERT, every column on a delete)
+    engine: str = ""
 
     def keys(self, table: str) -> list:
         return [c for c in self.tables[table] if c.get("primary_key")]
@@ -144,6 +147,7 @@ def snapshot_table_sql(spec: Spec, table: str, target: str) -> str:
             f"FROM range({len(spec.sources)}) s, range({int(spec.rows[table])}) r")
 
 
+NUMBERS = ("long", "integer", "short", "decimal", "double", "float")   # a NUMBER in Oracle
 PAD = "pad"   # a sized shape's filler column (Spec.pads): a row's width
 
 
@@ -267,6 +271,12 @@ def _encoded(c: dict, v: str) -> str:
     return v
 
 
+def _enc(spec: Spec, c: dict, v: str) -> str:
+    """_encoded, and for Spec.engine ORACLE a number as its text (a NUMBER, decimal.handling.mode=string)."""
+    e = _encoded(c, v)
+    return f"CAST({e} AS STRING)" if spec.engine == "ORACLE" and c["type"] in NUMBERS else e
+
+
 def producer_sql(alias: str, producers: int) -> str:
     """The producer an event goes through (0..producers-1): by its source, table and key, so a key's events stay in one
     producer's order (as a partition, a task or a node keeps them)."""
@@ -304,12 +314,47 @@ def hlc_sql(n: str) -> str:
     return f"concat(CAST({n} AS STRING), '.0000000000')"
 
 
+# Spec.engine's source fields besides the position's (formats.DEBEZIUM_SOURCE), each SQL of {n} (the position), {pre}
+# (the source's prefix, <server>.<database>.<schema>) and {table}
+_NULL = "CAST(NULL AS STRING)"
+# a column's default as Debezium fills a NOT NULL column a PostgreSQL delete's before image lacks (encoded)
+_ZERO = {"long": "0", "integer": "0", "short": "0", "double": "0", "float": "0", "decimal": "'0'", "date": "0",
+         "timestamp": "0", "boolean": "false", "binary": "''"}
+_SOURCE = {
+    "SQLSERVER": {"schema": True, "fields": {"sequence": _NULL, "event_serial_no": "1"}},
+    "POSTGRESQL": {"schema": True, "fields": {
+        "sequence": "concat('[\"', CAST({n} AS STRING), '\",\"', CAST({n} AS STRING), '\"]')", "txId": "{n}",
+        "xmin": "CAST(NULL AS BIGINT)", "origin": _NULL, "origin_lsn": "CAST(NULL AS BIGINT)"}},
+    "MYSQL": {"schema": False, "fields": {"sequence": _NULL, "server_id": "1", "thread": "1", "gtid": _NULL,
+                                          "query": _NULL}},
+    "ORACLE": {"schema": True, "fields": {
+        "sequence": _NULL, "commit_scn": "CAST({n} AS STRING)", "start_scn": "CAST({n} AS STRING)",
+        "row_id": "'AAAAAAAAAAAAAAAAAA'", "ssn": "0", "txId": "lpad(lower(hex({n})), 16, '0')", "txSeq": "1",
+        "user_name": "upper(split_part({pre}, '.', 3))", "redo_thread": "1", "redo_sql": _NULL, "lcr_position": _NULL,
+        "commit_ts_ms": "{n} DIV 1000000", "start_ts_ms": "{n} DIV 1000000"}},
+}
+
+
 def _source_sql(spec: Spec, table: str, pre: str, n: str) -> str:
-    """An event's value.source at position n: the connector's names and its position fields."""
+    """An event's value.source at position n: the connector's names and its position fields (Spec.position); with
+    Spec.engine, that connector's name and other fields (_SOURCE) and ts_ms/us/ns from the position (it is ts_ns)."""
     pos, _ = _position_sql(spec, n)
-    return (f"named_struct('connector', 'sqlserver', 'name', split_part({pre}, '.', 1), 'db', split_part({pre}, '.', "
-            f"2), 'schema', split_part({pre}, '.', 3), 'table', {_lit(table)}, 'snapshot', 'false'"
-            + (f", {pos}" if pos else "") + ")")
+    if not spec.engine:
+        return (f"named_struct('connector', 'sqlserver', 'name', split_part({pre}, '.', 1), 'db', split_part({pre}, "
+                f"'.', 2), 'schema', split_part({pre}, '.', 3), 'table', {_lit(table)}, 'snapshot', 'false'"
+                + (f", {pos}" if pos else "") + ")")
+    try:
+        d = _SOURCE[spec.engine]
+    except KeyError:
+        raise ValueError(f"Spec.engine: one of {', '.join(sorted(_SOURCE))}, not {spec.engine}") from None
+    head = (f"'connector', {_lit(spec.engine.lower())}, 'version', '3.7.0.Final', 'name', split_part({pre}, '.', 1), "
+            f"'db', split_part({pre}, '.', 2), "
+            + (f"'schema', split_part({pre}, '.', 3), " if d["schema"] else "")
+            + f"'table', {_lit(table)}, 'snapshot', 'false', 'ts_ms', {n} DIV 1000000, 'ts_us', {n} DIV 1000, "
+              f"'ts_ns', {n}")
+    own = {k: v.format(n=n, pre=pre, table=_lit(table)) for k, v in d["fields"].items()}
+    rest = ", ".join(f"{_lit(k)}, {v}" for k, v in own.items())   # none is a position's own field (_position_sql)
+    return f"named_struct({head}, {rest}" + (f", {pos}" if pos else "") + ")"
 
 
 def _events_from(spec: Spec, table: str, events: str, rnd: int) -> str:
@@ -328,14 +373,19 @@ def log_select_sql(spec: Spec, table: str, events: str, rnd: int, log: str, prod
     srcs = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({srcs}), e.src + 1)"
     typed = {c["name"]: value_sql(spec, table, c, "e.src", "e.k", "e.ver") for c in cols}
-    key = ", ".join(f"{_lit(c['name'])}, {_encoded(c, typed[c['name']])}" for c in spec.keys(table))
-    after = ", ".join(f"{_lit(c['name'])}, {_encoded(c, typed[c['name']])}" for c in cols)
+    key = ", ".join(f"{_lit(c['name'])}, {_enc(spec, c, typed[c['name']])}" for c in spec.keys(table))
+    after = ", ".join(f"{_lit(c['name'])}, {_enc(spec, c, typed[c['name']])}" for c in cols)
     op = "CASE e.operation WHEN 'create' THEN 'c' WHEN 'update' THEN 'u' ELSE 'd' END"
     before = ""
     if spec.before:   # the row at the key's version before (none for a create)
-        was = ", ".join(f"{_lit(c['name'])}, {_encoded(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.pver'))}"
+        was = ", ".join(f"{_lit(c['name'])}, {_enc(spec, c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.pver'))}"
                         for c in cols)
         before = f"'before', CASE WHEN e.operation = 'create' OR e.pver IS NULL THEN NULL ELSE named_struct({was}) END, "
+        if spec.engine == "POSTGRESQL" and spec.keys(table):   # REPLICA IDENTITY DEFAULT: no before for an update;
+            # a delete's the key and every other column's default (Debezium fills a missing NOT NULL column with it)
+            dflt = ", ".join(f"{_lit(c['name'])}, " + (_enc(spec, c, typed[c['name']]) if c.get("primary_key")
+                                                       else _ZERO.get(c["type"], "''")) for c in cols)
+            before = f"'before', CASE WHEN e.operation = 'delete' THEN named_struct({dflt}) END, "
     _, own = _position_sql(spec, "e.n")
     value = (f"named_struct('after', CASE WHEN e.operation = 'delete' THEN NULL ELSE named_struct({after}) END, "
              f"{before}'op', {op}, 'source', {_source_sql(spec, table, pre, 'e.n')}, 'ts_ns', e.n"
@@ -343,9 +393,15 @@ def log_select_sql(spec: Spec, table: str, events: str, rnd: int, log: str, prod
     opts = "map('ignoreNullFields', 'false')"
     by = f" AND {producer_sql('e', producers)} = {int(producer)}" if producers > 1 else ""
     part = int(producer) if producers > 1 else "NULL"
-    return (f"SELECT {_lit(log)} AS target_table, concat({pre}, '.', {_lit(table)}) AS destination, "
-            f"CAST({part} AS INT) AS partition, e.operation AS operation, "
-            f"parse_json(to_json(named_struct({key}), {opts})) AS key, parse_json(to_json({value}, {opts})) AS value, "
+    dest = f"concat({pre}, '.', {_lit(table)})"
+    keyv = (f"parse_json(to_json(named_struct({key}), {opts}))" if key or not spec.engine
+            else "CAST(NULL AS VARIANT)")   # a keyless table: Debezium sends no key
+    # Spec.engine: Debezium's sink's idempotency_key, the same for an event landed again (a replay)
+    idem = f"sha2(concat_ws('|', {dest}, CAST(e.n AS STRING), e.operation), 256) AS idempotency_key, " \
+        if spec.engine else ""
+    return (f"SELECT {_lit(log)} AS target_table, {dest} AS destination, "
+            f"CAST({part} AS INT) AS partition, e.operation AS operation, {idem}"
+            f"{keyv} AS key, parse_json(to_json({value}, {opts})) AS value, "
             f"e.n AS _n FROM {_events_from(spec, table, events, rnd)} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd}"
             f"{by}{f' AND ({where})' if where else ''}")
 
@@ -358,8 +414,9 @@ def log_sql(spec: Spec, table, events: str, rnd: int, log: str, producers: int =
     (producer_sql), its number in the log's partition column; where: a predicate on the events (e) besides."""
     tables = [table] if isinstance(table, str) else list(table)
     rows = " UNION ALL ".join(log_select_sql(spec, t, events, rnd, log, producers, producer, where) for t in tables)
-    return (f"INSERT INTO {log} (target_table, destination, partition, operation, key, value) "
-            f"SELECT target_table, destination, partition, operation, key, value FROM ({rows}) ORDER BY _n")
+    cols = "target_table, destination, partition, operation, " + ("idempotency_key, " if spec.engine else "") + \
+        "key, value"
+    return f"INSERT INTO {log} ({cols}) SELECT {cols} FROM ({rows}) ORDER BY _n"
 
 
 def mark_sql(spec: Spec, table: str, rnd: int, log: str, producer: int | None, at: str = "") -> str:
@@ -442,26 +499,102 @@ def net_sql(events: str, table, rnd: int | None = None, upto: int | None = None)
             f"FROM {events} WHERE {where} GROUP BY src, tbl, round, k")
 
 
+def gateway_line_shape(spec: Spec, table: str) -> dict | None:
+    """The table's row of formats.GATEWAY_LINES (Spec.engine, and for SQL Server how the table is captured), None
+    for synth's own shape."""
+    if not spec.engine:
+        return None
+    from .formats import GATEWAY_LINES
+    cap = spec.capture.get(table, "cdc") if spec.engine == "SQLSERVER" else "cdc"
+    try:
+        return GATEWAY_LINES[(spec.engine, cap)]
+    except KeyError:
+        raise ValueError(f"Spec.engine: one of {', '.join(sorted({e for e, _ in GATEWAY_LINES}))}, "
+                         f"not {spec.engine}") from None
+
+
+def _hex(n: str, width: int, upper: bool = True) -> str:
+    h = f"lpad(lower(hex({n})), {width}, '0')"
+    return f"upper({h})" if upper else h
+
+
+def gateway_cursor_sql(spec: Spec, table: str, n: str) -> str:
+    """A change line's cursor at position n (SQL, a BIGINT), named_struct's arguments: sequence in the engine's
+    grammar (fixed width, so text orders it as n), lsn and seqNum, the timestamps (the write's time) and d. Synth's
+    own: a 20-digit sequence (gateway_cursor)."""
+    d = gateway_line_shape(spec, table)
+    if d is None:
+        return f"'sequence', lpad(CAST({n} AS STRING), 20, '0'), 'formatVersion', 0"
+    lsn = seq = "CAST(NULL AS STRING)"
+    if spec.engine == "SQLSERVER" and d["net"]:   # a change tracking version
+        sequence, seq = f"lpad(CAST({n} AS STRING), 20, '0')", "'AAAAAAAAAAAAAA=='"
+    elif spec.engine == "SQLSERVER":   # ~v<version>-<LSN>-<n>: the LSN is n, 10 bytes
+        sequence = f"concat('~v00001-', {_hex(n, 20)}, '-', lpad('1', 20, '0'))"
+        lsn = seq = f"base64(unhex({_hex(n, 20)}))"
+    elif spec.engine == "POSTGRESQL":   # <high>/<low>-<ordinal>
+        sequence = (f"concat({_hex(f'shiftright({n}, 32)', 8)}, '/', {_hex(f'({n} & 4294967295)', 8)}, '-', "
+                    f"lpad('0', 19, '0'))")
+    elif spec.engine == "MYSQL":   # n = file * 2^44 + pos * 4096 + row, as the binlog position kind cuts it
+        sequence = (f"concat('binlog.', lpad(CAST(shiftright({n}, 44) AS STRING), 6, '0'), '-', "
+                    f"lpad(CAST(shiftright({n}, 12) & 4294967295 AS STRING), 20, '0'), '-', "
+                    f"lpad(CAST({n} & 4095 AS STRING), 20, '0'))")
+    else:   # ORACLE: v0003-<SCN>-<seq>, the SCN n
+        sequence = f"concat('v0003-', {_hex(n, 16, upper=False)}, '-', lpad('0', 16, '0'))"
+        lsn, seq = f"base64(CAST(CAST({n} AS STRING) AS BINARY))", "base64(CAST('0' AS BINARY))"
+    ms = "unix_millis(current_timestamp())"
+    ts = f"({ms} DIV 1000) * 1000" if d["timestamp"] == "s" else ms
+    return (f"'d', 172, 'formatVersion', 0, 'sequence', {sequence}, 'lsn', {lsn}, 'seqNum', {seq}, 'timestamp', {ts}, "
+            f"'timestampUtc', {ts}, 'extractionTimestamp', {ms}")
+
+
 def gateway_line_sql(spec: Spec, table: str, events: str, rnd: int, srcs: list) -> str:
     """Round rnd's events of a table, the sources srcs (indexes) a gateway carries, as its change lines: (n, line), each
-    line a JSON text of table_id (uoid, catalog, schema, name), cursor (sequence: the position, 20 digits, ordered as
-    text), txnID, operation (INSERT, UPDATE, DELETE) and data by column id, every column (a delete's too, as a gateway
-    sends it; a NULL in it). A change-tracking table (Spec.capture): each key's net change of the round (net_sql), its
-    row at its last version; else every change (CDC)."""
+    line a JSON text of table_id (uoid, catalog, schema, name), cursor (gateway_cursor_sql: the position, ordered as
+    text), txnID, operation and data by column id. Synth's own shape (no Spec.engine): INSERT, UPDATE, DELETE, every
+    column (a delete's too; a NULL in it). With Spec.engine (formats.GATEWAY_LINES): d codes, a create as the
+    engine writes it (REPLACE for SQL Server change tracking), a delete's data the key columns only where the
+    engine sends those (a keyless table's delete always its row), schemaVersion. A change-tracking table
+    (Spec.capture; with Spec.engine, only SQL Server's): each key's net change of the round (net_sql), its row at its last
+    version; else every change (CDC)."""
+    from .formats import GATEWAY_D
     t = sorted(spec.tables).index(table)
+    d = gateway_line_shape(spec, table)
     allp = ", ".join(_lit(p) for p in spec.sources)
     pre = f"element_at(array({allp}), e.src + 1)"
-    data = ", ".join(f"{_lit(GATEWAY_COLUMN.format(t=t, c=j))}, "
-                     f"{_gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.ver'))}"
-                     for j, c in enumerate(spec.tables[table]))
+    cols = list(enumerate(spec.tables[table]))
+
+    def value(c: dict) -> str:   # Oracle's gateway sends a NUMBER as its text
+        v = _gateway_value(c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.ver'))
+        return f"CAST({v} AS STRING)" if spec.engine == "ORACLE" and c["type"] in NUMBERS else v
+
+    def data(only_keys: bool) -> str:
+        return ", ".join(f"{_lit(GATEWAY_COLUMN.format(t=t, c=j))}, {value(c)}"
+                         for j, c in cols if not only_keys or c.get("primary_key"))
+    tid_d = ", 'd', 350" if d else ""
     tid = (f"named_struct('uoid', concat('T_synth_', CAST(e.src AS STRING), '_{t}'), 'catalog', split_part({pre}, '.', "
-           f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)})")
-    src = f"({net_sql(events, table, rnd)})" if spec.capture.get(table) == CT else events
-    line = (f"to_json(named_struct('table_id', {tid}, 'cursor', named_struct('sequence', lpad(CAST(e.n AS STRING), 20, "
-            f"'0'), 'formatVersion', 0), 'txnID', CAST(e.n AS STRING), 'operation', CASE e.operation WHEN 'create' "
-            f"THEN 'INSERT' WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END, 'data', named_struct({data})), "
-            "map('ignoreNullFields', 'false'))")
-    return (f"SELECT e.n AS n, {line} AS line FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
+           f"1), 'schema', split_part({pre}, '.', 2), 'name', {_lit(table)}{tid_d})")
+    net = spec.capture.get(table) == CT and (d is None or d["net"])
+    src = f"({net_sql(events, table, rnd)})" if net else events
+    create = d["create"] if d else "INSERT"
+    op = f"CASE e.operation WHEN 'create' THEN {_lit(create)} WHEN 'update' THEN 'UPDATE' ELSE 'DELETE' END"
+    extra = ""
+    if d is not None:
+        codes = " ".join(f"WHEN {_lit(k)} THEN {v}" for k, v in GATEWAY_D.items())
+        extra = f"'d', CASE {op} {codes} END, 'schemaVersion', 0, "
+    opts = "map('ignoreNullFields', 'false')"
+
+    ids = ", ".join(_lit(GATEWAY_COLUMN.format(t=t, c=j)) for j, _ in cols)
+
+    def line(delete: bool) -> str:
+        only_keys = delete and d is not None and d["delete"] == "keys" and bool(spec.keys(table))
+        listed = f", 'updated_columns', array({ids})" if d and d.get("updated_columns") and not delete else ""
+        return (f"to_json(named_struct({extra}'table_id', {tid}, 'cursor', named_struct("
+                f"{gateway_cursor_sql(spec, table, 'e.n')}), 'txnID', CAST(e.n AS STRING), 'operation', {op}, "
+                f"'data', named_struct({data(only_keys)}){listed}), {opts})")
+    text, gone = line(False), line(True)
+    if gone != text:   # a delete's line is shaped apart (its keys only, no updated_columns)
+        text = f"CASE WHEN e.operation = 'delete' THEN {gone} ELSE {text} END"
+    return (f"SELECT e.n AS n, {text} AS line FROM {src} e WHERE e.tbl = {_lit(table)} AND e.round = {rnd} "
             f"AND e.src IN ({', '.join(str(int(i)) for i in srcs)})")
 
 

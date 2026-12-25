@@ -91,7 +91,7 @@ def lookback(v) -> int:
 
 
 def shaped_spec(v, spec):
-    """--synth-txn, --synth-hot-keys/share, --synth-busy, --synth-position, --before: the spec as these settings
+    """--synth-txn, --synth-hot-keys/share, --synth-busy, --synth-position, --synth-engine, --before: the spec as these settings
     shape its events (each setting's default leaves it as it was)."""
     s = v.s
     txn = tuple(sorted(spec.tables)) if s.synth_txn == "*" else tuple(sorted(x.strip() for x in s.synth_txn.split(",")
@@ -108,7 +108,7 @@ def shaped_spec(v, spec):
         if txn and t in txn:
             raise ValueError("--synth-busy: not a table of --synth-txn (a transaction's tables share their counts)")
     return replace(spec, txn=txn, changes=changes, hot_keys=s.synth_hot_keys, hot_share=s.synth_hot_share,
-                   before=bool(s.before), position=s.synth_position)
+                   before=bool(s.before), position=s.synth_position, engine=s.synth_engine.upper())
 
 
 def setup(v) -> None:

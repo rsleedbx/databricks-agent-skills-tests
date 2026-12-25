@@ -900,6 +900,21 @@ class Silver(unittest.TestCase):
             self.assertEqual(src.destination, f"{v.destp[3]}.customers")
             self.assertEqual(vm.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
 
+    def test_a_synth_engine_is_an_engine_and_reaches_the_spec(self):
+        from types import SimpleNamespace
+
+        from lfc_change_source import synth_sql
+        from zerobus_debezium import settings, synth_source
+        base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
+        self.assertFalse(settings.check(parse(*base, "--synth", "--synth-engine", "postgresql",
+                                              "--synth-position", "lsn")))
+        for bad in (("--synth", "--synth-engine", "db3"), ("--synth-engine", "mysql")):
+            self.assertIn("SYNTH_ENGINE", settings.check(parse(*base, *bad)) or "", bad)
+        s = parse(*base, "--synth", "--synth-engine", "oracle", "--synth-position", "scn_rs")
+        spec = synth_sql.Spec({"t": [{"name": "id", "type": "long", "primary_key": True}]}, {"t": 1}, ["a.b.c"])
+        got = synth_source.shaped_spec(SimpleNamespace(s=s), spec)
+        self.assertEqual((got.engine, got.position), ("ORACLE", "scn_rs"))
+
     def test_a_split_capture_is_ct_for_the_tables_that_dont_grow(self):
         from types import SimpleNamespace
 
