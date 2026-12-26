@@ -30,12 +30,14 @@ SLICED.add(GatewayLog)   # its events are a landed log's rows: a round slice hol
 
 def from_gateway(name: str, log: str, entry: dict, destination: str) -> "GatewayLog":
     """A gateway's table in a landed change log (land.gateway): its columns from the event's data by column id
-    (gateway_staging.schemas()'s entry), positions the gateway's cursor."""
+    (gateway_staging.schemas()'s entry), positions the gateway's cursor; .gateway: the entry's staging root ("": not
+    given)."""
     cols = {c: t for c, t, _ in entry["columns"]}
     exprs = {c: f"value:data.{quote(cid)}::{t} AS {quote(c)}" for c, t, cid in entry["columns"]}
     g = GatewayLog(name, log, destination.split(".")[-1], destination, list(entry["keys"]), cols,
                    seq="gateway_cursor", exprs=exprs, capture=entry.get("capture", ""))
     g.alike = alike(entry)
+    g.gateway = entry.get("gateway", "")
     return g
 
 

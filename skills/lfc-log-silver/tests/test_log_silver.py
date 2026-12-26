@@ -1009,6 +1009,43 @@ class SourceSchemaDrift(unittest.TestCase):
 
 
 
+class OneGatewayAMember(unittest.TestCase):
+    """A member has one position for all its tables: tables from two gateways (CT digits, CDC ~v...) are refused."""
+
+    @staticmethod
+    def group(table, gateways):   # {member: its gateway's staging root}
+        from lfc_change_source.group_log import GroupLog
+        return GroupLog.of({m: from_gateway(m, LOG, dict(ENTRY, id=table, gateway=g), f"{m}.{table}")
+                            for m, g in gateways.items()})
+
+    def test_a_member_on_two_gateways_is_refused(self):
+        from lfc_log_silver import flowthrough
+        srcs = {"trade": self.group("trade", {"fis.t001": "/V/b", "fis.t002": "/V/b"}),
+                "account": self.group("account", {"fis.t001": "/V/c", "fis.t002": "/V/b"})}
+        to = {"fis.t001": Position("gateway_cursor", "~v00001-0A-1"), "fis.t002": Position("gateway_cursor", "9")}
+        with self.assertRaisesRegex(ValueError, r"1 member\(s\).*fis\.t001: /V/b \(trade\), /V/c \(account\)"):
+            flowthrough.one_gateway_a_member(srcs, to)
+        with self.assertRaisesRegex(ValueError, "more than one gateway"):   # step refuses it before any read
+            flowthrough.step(None, "c.silver", srcs, to, None)
+
+    def test_a_member_a_gateway_passes(self):   # the fix: the tenant as two members, one a gateway
+        from lfc_log_silver import flowthrough
+        srcs = {"trade": self.group("trade", {"fis.t001": "/V/b"}),
+                "account": self.group("account", {"fisc.t001": "/V/c"})}
+        flowthrough.one_gateway_a_member(srcs, {"fis.t001": Position("gateway_cursor", "9"),
+                                                "fisc.t001": Position("gateway_cursor", "~v00001-0A-1")})
+        flowthrough.one_gateway_a_member(srcs)   # no `to` given: by member
+        flowthrough.one_gateway_a_member({"t": from_gateway("gw", LOG, dict(ENTRY, id="t"), "db.s.t")},
+                                         Position("gateway_cursor", "9"))   # no gateway known: not checked
+
+    def test_one_position_for_every_table_is_one_member(self):
+        from lfc_log_silver import flowthrough
+        srcs = {"trade": self.group("trade", {"fis.t001": "/V/b"}),
+                "account": self.group("account", {"fisc.t001": "/V/c"})}
+        with self.assertRaisesRegex(ValueError, "every table"):
+            flowthrough.one_gateway_a_member(srcs, Position("gateway_cursor", "9"))
+
+
 class OneLogAGroup(unittest.TestCase):
     """A shared group scans one log: a table moved to its own log after the plan is kept by MERGE, its route says so."""
 

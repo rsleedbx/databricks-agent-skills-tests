@@ -322,6 +322,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     from lfc_change_source import tracing
     from lfc_routing import routing
     started = time.time()
+    one_gateway_a_member(sources, to)
     sources = _keyed(sources)
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
@@ -387,6 +388,30 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
             "auto_cdc_changed": any(w["silver"] == "auto_cdc" or (o or {}).get("silver") == "auto_cdc"
                                     and (o or {}).get("method") != "append" for _, o, w in moves)}   # appended: no pipeline
 
+
+
+def one_gateway_a_member(sources: dict, to=None) -> None:
+    """Refuses a member (a table group's _source, or a source's name) whose tables come from more than one gateway
+    (GatewayLog.gateway, its staging root). A round brings every table of a member up to the member's one position
+    (`to`), and two gateways' cursors don't compare: change tracking's are digits, CDC's ~v<version>-<LSN>-<n>, which
+    sorts above every digit string, and each gateway lands at its own pace. Such a member's tables of one gateway stop
+    updating with no error. The trade-off: no position is kept per gateway; a source carried by two gateways is two
+    members (a _source each, as `<gateway's prefix>.<source>`), so its n:1 rows carry two _source values. `to` one
+    Position (not member positions): every table is at it, so all of them are one member here."""
+    by: dict = {}
+    for n, src in sources.items():
+        parts = getattr(src, "parts", None) or {getattr(src, "name", n): src}
+        for m, part in parts.items():
+            m = m if isinstance(to, dict) or to is None else "every table (one position)"
+            g = getattr(part, "gateway", "")
+            if g:
+                by.setdefault(m, {}).setdefault(g, n)
+    bad = {m: gs for m, gs in by.items() if len(gs) > 1}
+    if bad:
+        shown = "; ".join(f"{m}: {', '.join(f'{g} ({t})' for g, t in gs.items())}" for m, gs in sorted(bad.items())[:5])
+        raise ValueError(f"{len(bad)} member(s) with tables from more than one gateway ({shown}): a member has one "
+                         "position for all its tables and two gateways' cursors don't compare; make each gateway's "
+                         "tables their own member (another _source)")
 
 
 def one_log_a_group(tables: dict, routes: dict) -> list:

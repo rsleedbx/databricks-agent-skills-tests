@@ -295,6 +295,7 @@ class GatewayStaging(unittest.TestCase):
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "gateway")
 
     def test_schema_file_to_columns_and_changes_sql(self):   # from the captured schema file
+        from lfc_change_source import gateway_log
         from lfc_change_source import gateway_staging as gs
         text = open(os.path.join(self.here, "target_schema.0.json")).read()
         p = "/Volumes/c/s/staging/g/metadata/table_schemas/T_HuC79qK_50284_50300/target_schema.0.json"
@@ -302,6 +303,9 @@ class GatewayStaging(unittest.TestCase):
             collect=lambda: [types.SimpleNamespace(p=p, value=text)]))
         t = gs.schemas(session, "/Volumes/c/s/staging/g")[("src_db", "lob_124", "history")]
         self.assertEqual(t["id"], "T_HuC79qK_50284_50300")
+        self.assertEqual(t["gateway"], "/Volumes/c/s/staging/g")   # which gateway staged it, carried to its GatewayLog
+        self.assertEqual(gateway_log.from_gateway("lob_124", "`c`.`s`.`cdc_log`", t, "src_db.lob_124.history").gateway,
+                         "/Volumes/c/s/staging/g")
         self.assertEqual(t["keys"], ["h_t_id", "h_b_id", "h_a_id", "h_delta", "h_time", "h_filler"])   # keyless: all
         self.assertIn(("h_delta", "DECIMAL(12,2)", "C_HuC79qK_50284_50300_4"), t["columns"])
         self.assertEqual(gs.sql_type("INTEGER"), "INT")
