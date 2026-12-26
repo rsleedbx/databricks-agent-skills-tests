@@ -164,6 +164,7 @@ visudo -cq
 install -d -o slot -g slot -m 700 ~slot/.ssh
 touch ~slot/.ssh/authorized_keys; chown slot:slot ~slot/.ssh/authorized_keys; chmod 600 ~slot/.ssh/authorized_keys
 step "disk guard (lfc-disk-guard.timer: a warning at 80% of /var/lib/containers, never deletes)"
+if [ ! -f "$here/lfc_disk_guard.py" ]; then echo "WARN: no $here/lfc_disk_guard.py: disk guard not installed"; else
 install -m 755 "$here/lfc_disk_guard.py" /usr/local/sbin/lfc-disk-guard
 [ -e /etc/lfc-disk-guard.env ] || printf 'THRESHOLD=80\nWATCH=/var/lib/containers\nLOG=/var/log/lfc-disk-guard.log\n' \
   > /etc/lfc-disk-guard.env
@@ -187,6 +188,7 @@ OnUnitActiveSec=5min
 WantedBy=timers.target
 EOF
 systemctl daemon-reload; systemctl enable --now lfc-disk-guard.timer >/dev/null 2>&1
+fi
 if [ -n "${MASTERS_URL:-}" ]; then step "masters from object storage"; masters_import; fi
 if [ "$STORAGE" = local ]; then echo "OK: databases on the data disk at $D (no JuiceFS), lfc-slot installed, HOST=$HOST"
 else echo "OK: $VOLUME mounted at /mnt/jfs (cache $CACHE_MB MiB), lfc-slot installed, HOST=$HOST"; fi

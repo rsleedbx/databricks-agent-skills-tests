@@ -11,7 +11,7 @@ S=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT; f
 # lfc-slot as installed on a VM: the lfc_vm zipapp
 python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from lfc_vm.cli import build; build(sys.argv[2])' "$S" "$T/lfc-slot" >/dev/null || exit 1
 ln -s lfc-slot "$T/lfc-vm"                                   # lfc-vm masters ...: the same zipapp
-mkdir -p "$T/setup" && cp "$S/slot-vm-setup.sh" "$S/disk-setup.sh" "$S/slot-ssh.sh" "$T/lfc-slot" "$T/setup/"   # setup as shipped
+mkdir -p "$T/setup" && cp "$S/slot-vm-setup.sh" "$S/disk-setup.sh" "$S/slot-ssh.sh" "$S/lfc_disk_guard.py" "$T/lfc-slot" "$T/setup/"   # setup as shipped
 ok() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 SAS_SIG=TESTSIG
 mkdir -p "$T/bin" "$T/fp/bin" "$T/fp/run" "$T/fp/db" "$T/fp/envs" "$T/fp/eng" "$T/blob"

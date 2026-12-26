@@ -75,7 +75,7 @@ A clone of a master uses the master's admin env file (`$SECRETS/<engine>.env`, t
 
 ## Set up (once per VM)
 
-`scripts/slot-vm-setup.sh` does steps 1 and 2 on a new Ubuntu 24.04 VM with a blank data disk, as root, from a folder holding it, `disk-setup.sh`, `slot.sh` and `slot-ssh.sh`. First write `/etc/juicefs/azure.env` (the connection string, [juicefs-branches.md](juicefs-branches.md), "Access"), then:
+`scripts/slot-vm-setup.sh` does steps 1 and 2 on a new Ubuntu 24.04 VM with a blank data disk, as root, from a folder holding it, `disk-setup.sh`, `slot.sh`, `slot-ssh.sh` and `lfc_disk_guard.py`. First write `/etc/juicefs/azure.env` (the connection string, [juicefs-branches.md](juicefs-branches.md), "Access"), then:
 
 ```bash
 VOLUME=<volume> BUCKET=https://<container>.core.windows.net HOST=<public IP> SLOT_SETTINGS='MAX_PER_OWNER=0' \
