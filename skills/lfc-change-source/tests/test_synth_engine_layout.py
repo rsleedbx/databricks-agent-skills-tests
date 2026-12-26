@@ -226,6 +226,34 @@ class Layout(unittest.TestCase):
         self.assertEqual(sorted(json.loads(r["v"])["after"]), ["DT", "OPS", "PK"])
 
 
+class Before(unittest.TestCase):
+    def test_a_keyless_tables_debezium_update_and_delete_carry_the_row_before_with_an_engine(self):
+        s = spark()
+        if s is None:
+            raise unittest.SkipTest("pyspark and Java")
+        ev, log = "ev_before", "before_log"
+        for x in (ev, log):
+            s.sql(f"DROP TABLE IF EXISTS {x}")
+        base = spec("")
+        for q in synth_sql.round_sql(base, 1, ev):
+            s.sql(q.replace(" CLUSTER BY (tbl)", " USING parquet"))
+        s.sql(f"CREATE TABLE {log} (target_table STRING, destination STRING, partition INT, operation STRING, "
+              "idempotency_key STRING, key VARIANT, value VARIANT) USING parquet")
+        for e in ENGINES:
+            sp = replace(spec(e), position={"SQLSERVER": "change_lsn", "POSTGRESQL": "lsn", "MYSQL": "binlog",
+                                            "ORACLE": "scn_rs"}[e])
+            s.sql(synth_sql.log_sql(sp, "dtix", ev, 1, log))
+            s.sql(synth_sql.log_sql(sp, "intpk", ev, 1, log))
+        rows = s.sql(f"SELECT destination, operation, to_json(value:before) AS b FROM {log}").collect()
+        dtix = [r for r in rows if r["destination"].endswith("dtix") and r["operation"] in ("update", "delete")]
+        self.assertTrue(dtix)
+        self.assertTrue(all(r["b"] not in (None, "null") for r in dtix))   # every keyless change: its row before
+        upd = [r for r in rows if r["destination"].endswith("intpk") and r["operation"] == "update"]
+        self.assertTrue(all(r["b"] in (None, "null") for r in upd))   # a keyed table's: as before (no Spec.before)
+        self.assertEqual([c["name"] for c in synth_sql.engine_columns("ORACLE", COLS)], ["PK", "DT", "OPS"])
+        self.assertEqual(synth_sql.engine_columns("MYSQL", COLS), COLS)
+
+
 def _norm(row: tuple) -> tuple:
     """A row's values as text both sides agree on: a timestamp's 'T' and trailing zeros of its fraction dropped."""
     out = []

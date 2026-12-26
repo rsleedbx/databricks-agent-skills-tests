@@ -46,6 +46,7 @@ lfc_change_source.synth_sql.gateway_keys: the key columns a synthetic table's ga
 lfc_change_source.synth_sql.gateway_snapshot_sql: a synthetic source's table at T as a gateway's snapshot files in its staging | - -> sql text
 lfc_change_source.synth_sql.gateway_token: a synthetic source's table's finished snapshot token as a gateway writes it | - -> (path, text)
 lfc_change_source.synth_sql.heartbeat_sql: a round's Debezium heartbeat rows, one a synthetic server, where its engine sends them | - -> sql text
+lfc_change_source.synth_sql.engine_columns: columns named as a synthetic source's engine's catalog names them | - -> columns
 lfc_change_source.synth_sql.engine_named: a synthetic spec with its columns named as its engine's catalog names them | - -> spec
 lfc_change_source.synth_sql.gateway_sql: a round's change lines of some tables, the synthetic sources one gateway carries, written as one change file in its staging | - -> sql text
 lfc_change_source.synth_sql.expected_sql: a table's expected state after a round, every synthetic source | - -> sql text

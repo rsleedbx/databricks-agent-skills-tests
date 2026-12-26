@@ -112,6 +112,12 @@ def shaped_spec(v, spec):
                                           position=s.synth_position, engine=s.synth_engine.upper()))
 
 
+def keyless_before(v) -> bool:
+    """Whether a keyless table's Debezium events carry the row before in this run without --before: --synth-engine's
+    (synth_sql._before: each engine's keyless setup sends it), not through a gateway (no before images there)."""
+    return bool(v.s.synth and v.s.synth_engine and not gateway(v))
+
+
 def gateway_snapshot(v, job: int) -> None:
     """With --synth-engine and --synth-producer gateway: every table's snapshot of every source in its gateway's
     staging (GatewayStaging.snapshots), then each gateway's tables read back through gateway_staging (its schema
@@ -144,7 +150,8 @@ def setup(v) -> None:
     shape = read_shape(s.synth_shape) if s.synth_shape else {}
     if shape:   # the model's tables sized, copied and padded as the shape says
         v.model_tables = shaped(v.model_tables, shape)
-    tables = canonical(v.model_tables)
+    tables = [{**t, "columns": synth_sql.engine_columns(s.synth_engine.upper(), t["columns"])}   # Oracle's: upper
+              for t in canonical(v.model_tables)]
     rows = rows_at(v.model_tables, s.sf)
     if s.synth_rows:   # a real fill's counts (the model's rule doesn't know its parents' caps)
         with open(os.path.expanduser(s.synth_rows)) as f:

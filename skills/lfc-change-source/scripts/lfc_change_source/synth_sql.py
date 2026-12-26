@@ -64,17 +64,22 @@ class Spec:
         return [c for c in self.tables[table] if c.get("primary_key")]
 
 
-def engine_named(spec: Spec) -> Spec:
-    """The spec with its columns named as the engine's catalog names them (formats.GATEWAY_ENGINE's names: Oracle's
-    dictionary in upper case, PK, DT, OPS): both paths then carry those names (a change line's schema file, Debezium's
-    key and after). Table names stay as given (a shape names an Oracle table in upper case: TRADE like trade)."""
-    from dataclasses import replace
-
+def engine_columns(engine: str, columns: list) -> list:
+    """Columns named as the engine's catalog names them (formats.GATEWAY_ENGINE's names: Oracle's dictionary in upper
+    case, PK, DT, OPS); the others as they are."""
     from .formats import GATEWAY_ENGINE
-    if not spec.engine or GATEWAY_ENGINE[spec.engine]["names"] != "upper":
-        return spec
-    return replace(spec, tables={t: [{**c, "name": c["name"].upper()} for c in cols]
-                                 for t, cols in spec.tables.items()})
+    if not engine or GATEWAY_ENGINE[engine]["names"] != "upper":
+        return columns
+    return [{**c, "name": c["name"].upper()} for c in columns]
+
+
+def engine_named(spec: Spec) -> Spec:
+    """The spec with its columns named as its engine's catalog names them (engine_columns): both paths then carry
+    those names (a change line's schema file, Debezium's key and after). Table names stay as given (a shape names an
+    Oracle table in upper case: TRADE like trade). A run's canonical schema takes the same names (its reader reads a
+    VARIANT's fields by them, case-sensitive)."""
+    from dataclasses import replace
+    return replace(spec, tables={t: engine_columns(spec.engine, cols) for t, cols in spec.tables.items()})
 
 
 def _q(name: str) -> str:
@@ -370,10 +375,17 @@ def _source_sql(spec: Spec, table: str, pre: str, n: str) -> str:
     return f"named_struct({head}, {rest}" + (f", {pos}" if pos else "") + ")"
 
 
+def _before(spec: Spec, table: str) -> bool:
+    """Whether a table's Debezium events carry the row before: Spec.before; with Spec.engine, a keyless table's always
+    (each engine's keyless setup sends it: PostgreSQL REPLICA IDENTITY FULL, SQL Server CDC, MySQL's full row image,
+    Oracle's full supplemental logging: the real dtix events), so a reader finds the row an update or delete replaces."""
+    return spec.before or bool(spec.engine and not spec.keys(table))
+
+
 def _events_from(spec: Spec, table: str, events: str, rnd: int) -> str:
-    """The events table for log_sql: with Spec.before each event's version before it too (pver: its key's event
-    before, a snapshot key's first change 0, a created key's create none)."""
-    if not spec.before:
+    """The events table for log_sql: with a before image (_before) each event's version before it too (pver: its
+    key's event before, a snapshot key's first change 0, a created key's create none)."""
+    if not _before(spec, table):
         return events
     return (f"(SELECT *, coalesce(lag(ver) OVER (PARTITION BY src, k ORDER BY n), CASE WHEN k < {int(spec.rows[table])}"
             f" THEN 0 END) AS pver FROM {events} WHERE tbl = {_lit(table)} AND round <= {int(rnd)})")
@@ -390,7 +402,7 @@ def log_select_sql(spec: Spec, table: str, events: str, rnd: int, log: str, prod
     after = ", ".join(f"{_lit(c['name'])}, {_enc(spec, c, typed[c['name']])}" for c in cols)
     op = "CASE e.operation WHEN 'create' THEN 'c' WHEN 'update' THEN 'u' ELSE 'd' END"
     before = ""
-    if spec.before:   # the row at the key's version before (none for a create)
+    if _before(spec, table):   # the row at the key's version before (none for a create)
         was = ", ".join(f"{_lit(c['name'])}, {_enc(spec, c, value_sql(spec, table, c, 'e.src', 'e.k', 'e.pver'))}"
                         for c in cols)
         before = f"'before', CASE WHEN e.operation = 'create' OR e.pver IS NULL THEN NULL ELSE named_struct({was}) END, "
