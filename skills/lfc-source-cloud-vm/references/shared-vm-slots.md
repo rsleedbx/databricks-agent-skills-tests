@@ -132,6 +132,8 @@ WantedBy=multi-user.target
 
 `systemctl enable --now podman-restart lfc-jfs` (the Redis container runs with `--restart=always`).
 
+Disk guard: `lfc-disk-guard.timer` runs `/usr/local/sbin/lfc-disk-guard` ([`scripts/lfc_disk_guard.py`](../scripts/lfc_disk_guard.py); `--force` prints the report whatever the disk use) every 5 minutes. At `THRESHOLD` % used (default 80) of `/var/lib/containers` it writes a warning to the journal (`journalctl -t lfc-disk-guard`) and `/var/log/lfc-disk-guard.log`: the 10 largest `.ldf` files and, in each running SQL Server container, each database's log size and `log_reuse_wait_desc`. It never deletes anything. Settings in `/etc/lfc-disk-guard.env` (`THRESHOLD`, `WATCH`, `LOG`).
+
 YugabyteDB binds its YSQL port to its advertise address only, so `up` gives its container a static address on the Podman network, `10.88.200.<port - 30000 + 10>` (10.88.200.10 for port 30000): keep that range free of other containers on the VM. Db2's first start is slow; `up` waits for its setup to finish (15 minutes at most).
 
 ## Connect from a workspace
