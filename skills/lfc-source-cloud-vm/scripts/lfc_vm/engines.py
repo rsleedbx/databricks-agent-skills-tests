@@ -191,14 +191,18 @@ def login_sql(e: Engine, pw: str) -> str:
                 f"\"{p}\" DEFAULT TABLESPACE users QUOTA UNLIMITED ON users'; ELSE EXECUTE IMMEDIATE 'ALTER USER "
                 f"lfc_user IDENTIFIED BY \"{p}\"'; END IF; END;\n/\n"
                 "GRANT CREATE SESSION, SELECT ANY TABLE, SELECT_CATALOG_ROLE TO lfc_user;\n")
-    if n == "sqlserver":    # the login, then a user in every user database with the read rights
+    if n == "sqlserver":    # the login, then a user in every user database with the read rights; VIEW CHANGE
+        # TRACKING on every schema (dbo and the user schemas): it has no database-level form, and a schema grant covers a
+        # table tracked later by ALTER TABLE ... ENABLE CHANGE_TRACKING, which the utility's per-table grants don't
         return (f"IF SUSER_ID('lfc_user') IS NULL CREATE LOGIN [lfc_user] WITH PASSWORD = N'{p}', CHECK_POLICY = OFF; "
                 f"ELSE ALTER LOGIN [lfc_user] WITH PASSWORD = N'{p}', CHECK_POLICY = OFF;\n"
                 "DECLARE @d sysname, @s nvarchar(max); DECLARE c CURSOR LOCAL FOR SELECT name FROM sys.databases WHERE "
                 "database_id > 4 AND state_desc = 'ONLINE'; OPEN c; FETCH c INTO @d; WHILE @@FETCH_STATUS = 0 BEGIN "
                 "SET @s = N'USE ' + QUOTENAME(@d) + N'; IF USER_ID(''lfc_user'') IS NULL CREATE USER [lfc_user] FOR "
                 "LOGIN [lfc_user]; ALTER ROLE db_datareader ADD MEMBER [lfc_user]; GRANT VIEW DATABASE STATE, VIEW "
-                "DEFINITION TO [lfc_user];'; EXEC (@s); FETCH c INTO @d; END;\n")
+                "DEFINITION TO [lfc_user]; DECLARE @q nvarchar(max) = N''''; SELECT @q += N''GRANT VIEW CHANGE TRACKING "
+                "ON SCHEMA::'' + QUOTENAME(name) + N'' TO [lfc_user];'' FROM sys.schemas WHERE schema_id = 1 OR "
+                "(schema_id >= 5 AND schema_id < 16384); EXEC (@q);'; EXEC (@s); FETCH c INTO @d; END;\n")
     if n == "db2":          # lfc-source-setup's engine-db2.md grant (the login is an OS user: prep made it)
         return "GRANT DBADM ON DATABASE TO USER lfc_user;\n"
     if n == "informix":

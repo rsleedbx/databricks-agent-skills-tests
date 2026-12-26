@@ -112,6 +112,11 @@ class Engines(unittest.TestCase):
             self.assertTrue(engines.probe(e).endswith("\n"))
             self.assertEqual(bool(e.admin_key), bool(e.env_new), e.name)
 
+    def test_sqlserver_login_grants_view_change_tracking_on_every_schema(self):
+        sql = engines.login_sql(engines.get("sqlserver"), "p")
+        self.assertIn("GRANT VIEW CHANGE TRACKING ON SCHEMA::", sql)   # no database-level form: a schema covers tables tracked later
+        self.assertIn("schema_id = 1 OR (schema_id >= 5 AND schema_id < 16384)", sql)   # dbo and the user schemas
+
     def test_login_password_quoted(self):
         self.assertIn("PASSWORD 'a''b'", engines.login_sql(engines.get("postgres"), "a'b"))
 

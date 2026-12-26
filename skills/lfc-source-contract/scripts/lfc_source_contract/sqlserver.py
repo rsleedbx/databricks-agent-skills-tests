@@ -149,6 +149,14 @@ def fix_permissions_sql(user: str, tables: str) -> str:
     return f"EXEC dbo.lakeflowFixPermissions @User = '{user}', @Tables = '{tables}';"
 
 
+def schema_grants_sql(user: str, schemas: list) -> str:
+    """GRANT SELECT and VIEW CHANGE TRACKING on each schema to the user. The utility grants per table, so a table
+    tracked later by ALTER TABLE ... ENABLE CHANGE_TRACKING is left without VIEW CHANGE TRACKING and the gateway
+    fails validation; a schema grant covers it. VIEW CHANGE TRACKING has no database-level form: a schema is the
+    widest scope. For a gateway source only: a test of missing permissions grants per table instead."""
+    return "".join(f"GRANT SELECT, VIEW CHANGE TRACKING ON SCHEMA::[{_name(s)}] TO [{_name(user)}];\n" for s in schemas)
+
+
 def cleanup_cdc_sql() -> str:
     """EXEC of the utility's CDC cleanup (change tracking tables in the database are affected too)."""
     return f"EXEC dbo.{PROCS['cdc']} @Mode = 'CLEANUP';"

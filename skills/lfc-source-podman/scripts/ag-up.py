@@ -195,7 +195,8 @@ class Setup:
             raise Fail(f"utility script failed on {n}-p", p.returncode)
         csv = ",".join(f"dbo.{t}" for t in self.tables)
         out = self.sq("p", sqlserver.setup_sql("cdc", csv.split(","), self.user) + "\n"
-                           + sqlserver.fix_permissions_sql(self.user, csv) + "\n",
+                           + sqlserver.fix_permissions_sql(self.user, csv) + "\n"
+                           + sqlserver.schema_grants_sql(self.user, ["dbo"]),
                       db=self.db, check=False, echo_err=False)
         for line in out.stdout.splitlines():
             if re.search("✓|⚠|ERROR|RESULT", line):

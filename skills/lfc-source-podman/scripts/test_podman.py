@@ -108,6 +108,7 @@ class AgUp(unittest.TestCase):
         self.assertIn("N'lfcags' WITH (ENDPOINT_URL = N'tcp://lfcags:5022'", ag_sql)
         self.assertIn("CLUSTER_TYPE = NONE", ag_sql)
         self.assertIn("'$(LFC_PW)'", up.login_sid_sql("lfc_user"))   # sqlcmd substitutes it, not the shell
+        self.assertIn('schema_grants_sql(self.user, ["dbo"])', (HERE / "ag-up.py").read_text())   # a table tracked later is covered
 
     def test_log_backup_job(self):
         sql = ag.LOG_BACKUP_JOB_SQL
