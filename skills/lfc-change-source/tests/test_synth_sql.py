@@ -128,7 +128,7 @@ class SynthSql(unittest.TestCase):
         q = synth_sql.gateway_sql(gw, ["t", "small"], "`c`.`s`.`_synth_events`", 3, [1], "/Volumes/c/s/gw2/gw2")
         self.assertTrue(q.startswith("INSERT OVERWRITE DIRECTORY '/Volumes/c/s/gw2/gw2/cdc/r000003-0000' USING TEXT "
                                      "SELECT line FROM ("))   # one file the tables, each line its JSON text
-        self.assertTrue(q.endswith(") ORDER BY n"))   # every table's lines in position order
+        self.assertTrue(q.endswith(") ORDER BY n, o"))   # every table's lines in position order (o: within one)
         self.assertIn("WHERE e.tbl = 't' AND e.round = 3 AND e.src IN (1) UNION ALL SELECT", q)
         self.assertIn("map('ignoreNullFields', 'false')", q)   # a NULL column is in data
         for col in synth_sql.gateway_entry(gw, "t", 1)["columns"]:

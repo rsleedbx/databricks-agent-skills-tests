@@ -1598,7 +1598,9 @@ def sources(v: Vm, i: int) -> dict:
             precision={c: p for (tb, c), p in getattr(v, "precision", {}).get(i, {}).items() if tb == t["name"]},
             cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
             defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=v.replay, before=v.s.before and not ins, binhex=v.s.engine == "mysql",
+            replays_ns=v.replay, binhex=v.s.engine == "mysql",
+            before=(v.s.before or (synth_source.keyless_before(v) and not any(c.get("primary_key") for c in t["columns"])))
+            and not ins,
             producer=log_producer(v), late=synth_source.lookback(v))
     return out
 
@@ -1691,7 +1693,7 @@ def plan_policy(v: Vm) -> dict:
     cell: shared, view, merge_round, merge_changed), so the plan, and the dashboard, say what the run does."""
     s = v.s
     out = {"engine": s.engine, "snapshot_method": snaps.SNAP_METHOD.get(s.snap, s.snap),
-           "keyless_whole_row": bool(s.before),
+           "keyless_whole_row": bool(s.before or synth_source.keyless_before(v)),
            "history": "all" if getattr(v, "hist", None) is None else sorted(v.hist),
            "silver_chosen": {t.lower(): m for t, m in chosen_cells(v, v.tables).items()}}
     if s.small_max_bytes:

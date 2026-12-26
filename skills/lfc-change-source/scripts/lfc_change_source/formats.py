@@ -60,7 +60,8 @@ GATEWAY = {"sample": "gateway/cdc_history_update.jsonl", "position": "gateway_cu
                    "(after a schema change, separate commits share one LSN; only cursor.seqNum differs): each "
                    "record is its own change, ordered by sequence, then seqNum, then its line in the file",
            "schema": "gateway/target_schema.0.json: metadata/table_schemas/<table id>/, each column id's name and type",
-           "not recorded yet": "a snapshot's parquet (read through intake.gateway, checked live on a 500-table run)"}
+           "snapshot": "GATEWAY_ENGINE's layout (a SQL Server gateway's, 2026-12-25: tests/samples/gateway/"
+                       "sqlserver_snapshot_layout.json)"}
 
 # A gateway's change lines by source engine (and, for SQL Server, by how a table is captured), as real gateways wrote
 # them (lfcddemo's four engines, 2026-12-25): cursor.sequence's grammar (each part fixed width, so text orders it),
@@ -85,6 +86,27 @@ GATEWAY_LINES = {
                         "timestamp": "s", "updated_columns": True},
 }
 GATEWAY_D = {"INSERT": 101, "DELETE": 102, "UPDATE": 103, "REPLACE": 122}   # a change line's d by its operation
+
+# Beyond a change line, by engine (every capture), as the same gateways wrote them: the table and column id grammar
+# (num: T_<prefix>_<database number>_<object number>, a column's C_<its table's body>_<column number>, SQL Server and
+# PostgreSQL; md5: T_<md5>, C_<md5>, lower-case hex, MySQL; MD5: T_<MD5>_<container>_<MD5>, a column's
+# C_<its table's body>_<MD5>, upper-case hex, Oracle), how the source names a table and its columns (upper: Oracle's
+# dictionary, LFCDDEMO.INTPK, PK), and a snapshot row's __sequence (SQL Server's: '', CT and CDC; the others: not
+# recorded yet, the cursor at the snapshot assumed). For every engine: a keyless table's update is a DELETE of the old
+# row and an INSERT of the new at one cursor (dtix), and its schema file's primaryKey is every column, named
+# <table>_pk; a snapshot is snapshot/<table id>/<jobRequestTimestamp>/part-*.parquet of the columns by id (typed),
+# __sequence and __operation (INSERT), with metadata/snapshot/table_tokens/<table id>.json (jobRequestTimestamp,
+# schemaVersion, startCursor, endCursor, state FINISHED).
+GATEWAY_ENGINE = {
+    "SQLSERVER": {"ids": "num", "names": "as is", "snapshot_sequence": ""},
+    "POSTGRESQL": {"ids": "num", "names": "as is", "snapshot_sequence": "cursor"},
+    "MYSQL": {"ids": "md5", "names": "as is", "snapshot_sequence": "cursor"},
+    "ORACLE": {"ids": "MD5", "names": "upper", "snapshot_sequence": "cursor"},
+}
+
+# Debezium's heartbeat rows (heartbeat.interval.ms set), as the samples hold them: destination
+# __debezium-heartbeat.<topic prefix>, operation change, key {serverName}, value {ts_ms}; Oracle's run recorded none
+DEBEZIUM_HEARTBEAT = ("SQLSERVER", "POSTGRESQL", "MYSQL")
 
 # Debezium's source block by connector besides the position's own fields (Spec.position's), as tests/samples/debezium
 # holds them: what synth_sql.Spec.engine writes there

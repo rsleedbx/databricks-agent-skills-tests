@@ -107,8 +107,39 @@ def shaped_spec(v, spec):
         changes[t] = (c, u * int(k), r)
         if txn and t in txn:
             raise ValueError("--synth-busy: not a table of --synth-txn (a transaction's tables share their counts)")
-    return replace(spec, txn=txn, changes=changes, hot_keys=s.synth_hot_keys, hot_share=s.synth_hot_share,
-                   before=bool(s.before), position=s.synth_position, engine=s.synth_engine.upper())
+    return synth_sql.engine_named(replace(spec, txn=txn, changes=changes, hot_keys=s.synth_hot_keys,
+                                          hot_share=s.synth_hot_share, before=bool(s.before),
+                                          position=s.synth_position, engine=s.synth_engine.upper()))
+
+
+def keyless_before(v) -> bool:
+    """Whether a keyless table's Debezium events carry the row before in this run without --before: --synth-engine's
+    (synth_sql._before: each engine's keyless setup sends it), not through a gateway (no before images there)."""
+    return bool(v.s.synth and v.s.synth_engine and not gateway(v))
+
+
+def gateway_snapshot(v, job: int) -> None:
+    """With --synth-engine and --synth-producer gateway: every table's snapshot of every source in its gateway's
+    staging (GatewayStaging.snapshots), then each gateway's tables read back through gateway_staging (its schema
+    files, then each table's newest snapshot): claim gateway-snapshot, rows read = the spec's rows."""
+    from lfc_change_source import gateway_staging
+    t0 = time.time()
+    k = producer(v).snapshots(driver(v), job)
+    want = got = 0
+    for root, srcs in gateways(v).values():
+        found = gateway_staging.schemas(v.wh, root)
+        for i in srcs:
+            cat, sch = v.synth.sources[i].split(".", 1)
+            for t in v.synth.tables:
+                if not v.synth.rows.get(t):
+                    continue
+                st = gateway_staging.Staging(f"s{i}", root, found[(cat, sch, t)])
+                want += int(v.synth.rows[t])
+                got += int(v.one(f"SELECT count(*) FROM ({st.snapshot_sql()})") or 0)
+    v.claim("gateway-snapshot", k > 0 and got == want,
+            f"{k} table-source snapshot(s) in the gateways' staging, laid out as a {v.synth.engine} gateway's "
+            f"(snapshot/<table id>/{job}/, __sequence, __operation; tokens): {got} of {want} rows read back through "
+            f"gateway_staging ({round(time.time() - t0)}s)")
 
 
 def setup(v) -> None:
@@ -119,7 +150,8 @@ def setup(v) -> None:
     shape = read_shape(s.synth_shape) if s.synth_shape else {}
     if shape:   # the model's tables sized, copied and padded as the shape says
         v.model_tables = shaped(v.model_tables, shape)
-    tables = canonical(v.model_tables)
+    tables = [{**t, "columns": synth_sql.engine_columns(s.synth_engine.upper(), t["columns"])}   # Oracle's: upper
+              for t in canonical(v.model_tables)]
     rows = rows_at(v.model_tables, s.sf)
     if s.synth_rows:   # a real fill's counts (the model's rule doesn't know its parents' caps)
         with open(os.path.expanduser(s.synth_rows)) as f:
@@ -162,6 +194,8 @@ def setup(v) -> None:
                                      f"change a round), {len(tables) - ct} by CDC (every change)")
         v.observe("gateway-staging", f"{s.synth_gateways} gateway(s), {k} schema files in their staging: "
                                      + ", ".join(r for r, _ in gateways(v).values())[:300])
+        if v.synth.engine:   # the engine's snapshot layout in each staging, read back as a gateway's reader reads it
+            gateway_snapshot(v, int(time.time() * 1000))
     else:
         for q in zerobus_log_sql(v.log_table, v.me, s.log_partition == "table")[:1]:   # the change log's table (no producer to grant to)
             v.wh.sql(q)
@@ -209,7 +243,7 @@ def round_(v, n: int, part: str = "before") -> None:
             keys.setdefault(g, staging.keys(src, g))   # from the spec, once a run: no read of its schema files
             land.gateway(v.wh, root, v.log_table, g, keys=keys[g])
         v.gateway_keys = keys
-    have = src.so_far(n, None if gateway(v) else landing(v))
+    have = src.so_far(n, None if gateway(v) else landing(v), gateway=gateway(v))
     for i in range(1, v.s.nsrc + 1):
         v.write(f"m{n}{part}-{i}.json", json.dumps({"expect": have.get(i - 1, {}), "probe": "TRUE"}))
 

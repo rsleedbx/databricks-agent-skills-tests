@@ -77,6 +77,14 @@ class SynthSourceTest(unittest.TestCase):
         self.src.spec = replace(self.src.spec, engine="SQLSERVER", capture={"a": synth_sql.CT})
         self.assertEqual(self.src.so_far(2), {0: {"a": {"update": 5}, "b": {"create": 1}}})   # b: CDC, an INSERT
 
+    def test_so_far_counts_a_keyless_update_on_a_gateway_as_the_delete_and_create_it_lands_as(self):
+        from dataclasses import replace
+        self.answers["src,"] = [(0, "h", "update", 2), (0, "a", "update", 2)]
+        keyless = [{k: v for k, v in c.items() if k != "primary_key"} for c in self.src.spec.tables["a"]]
+        self.src.spec = replace(self.src.spec, engine="POSTGRESQL", tables={**self.src.spec.tables, "h": keyless})
+        self.assertEqual(self.src.so_far(2, gateway=True), {0: {"h": {"delete": 2, "create": 2}, "a": {"update": 2}}})
+        self.assertEqual(self.src.so_far(2), {0: {"h": {"update": 2}, "a": {"update": 2}}})   # Debezium's: an update
+
     def test_a_master_records_folders_under_its_key(self):
         ran = []
         m = ss.Master("c.masters", ran.append, lambda q: [("a", "p1")])

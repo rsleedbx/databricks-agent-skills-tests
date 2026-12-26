@@ -28,7 +28,7 @@ Measured numbers are kept with their configuration in the internal results store
 | Before images | Changefeed diff, PostgreSQL REPLICA IDENTITY FULL, MySQL full row images | After images; `--before` adds them |
 | Replays | At-least-once after a producer restart (Debezium, Kafka, changefeed) | None; `--synth-replay` |
 | Position kinds | lsn, binlog, scn, change_lsn, hlc, gateway cursor, ts_ns | change_lsn by default; `--synth-position` |
-| An engine's event shape | Each engine's gateway cursor grammar (SQL Server CT version / CDC `~v`, PostgreSQL `<hi>/<lo>-<n>`, MySQL `binlog.<file>-<pos>-<row>`, Oracle `v0003-<SCN>-<seq>`), operations (SQL Server CT REPLACE), a delete's columns (keys or row), Debezium's source block per connector, idempotency_key, PostgreSQL's default replica identity, Oracle's NUMBER as text | synth's own (SQL Server-like) by default; `--synth-engine` |
+| An engine's event shape | Each engine's gateway cursor grammar (SQL Server CT version / CDC `~v`, PostgreSQL `<hi>/<lo>-<n>`, MySQL `binlog.<file>-<pos>-<row>`, Oracle `v0003-<SCN>-<seq>`), operations (SQL Server CT REPLACE), a delete's columns (keys or row), Debezium's source block per connector, idempotency_key, PostgreSQL's default replica identity, Oracle's NUMBER as text and upper-case columns, ids, a keyless update as DELETE + INSERT, heartbeats, a gateway's snapshot layout | synth's own (SQL Server-like) by default; `--synth-engine` |
 
 ## What synth should model (every engine, every transport)
 
@@ -85,5 +85,12 @@ are cut into commits or files, ordered, marked and landed changes.
    Debezium's (the connector's source block, `idempotency_key`, PostgreSQL's default replica identity before images,
    no key for a keyless table). **Built** (`Spec.engine`; `--synth-engine sqlserver|postgresql|mysql|oracle`, with
    that engine's `--synth-position`): each engine's lines and events diff clean against the recorded real ones
-   (`synth_diff`, `tests/test_synth_engines.py`). Not yet: Oracle's upper-case names, a keyless SQL Server CDC
-   table's update as a DELETE and an INSERT, heartbeat rows, a gateway's snapshot parquet layout per engine.
+   (`synth_diff`, `tests/test_synth_engines.py`). Also built (`tests/test_synth_engine_layout.py`): table and column
+   ids in each engine's grammar; Oracle's columns in upper case on both paths (a shape names an Oracle table in upper
+   case); a keyless table's update as a DELETE of the old row and an INSERT of the new at one cursor, every engine (the
+   real `dtix` lines), with its schema file's whole-row `primaryKey`; Debezium's heartbeat rows (SQL Server,
+   PostgreSQL, MySQL); a gateway's snapshot in its staging as a real one lays it out (`snapshot/<table id>/<job>/`,
+   `__sequence`, `__operation`, a token), read back through `gateway_staging`. Not yet: an Oracle source prefix's
+   upper-case database and schema (the run's own prefixes), column ids per source (one a table, every source), a
+   non-SQL Server snapshot's `__sequence` (no real file recorded: the cursor at T assumed), Debezium snapshot `r`
+   rows (the run's snapshot stays out of the log).
