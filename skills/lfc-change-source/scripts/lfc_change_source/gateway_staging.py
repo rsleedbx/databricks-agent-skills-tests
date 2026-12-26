@@ -43,8 +43,8 @@ def sql_type(t: str) -> str:
 
 
 def schemas(session, root: str) -> dict:
-    """{(catalog, schema, table): {"id", "columns": [(name, SQL type, column id)], "keys"}}: every table's current
-    schema file (the largest n), in one read of the metadata folder."""
+    """{(catalog, schema, table): {"id", "columns": [(name, SQL type, column id)], "keys", "gateway": root}}: every
+    table's current schema file (the largest n), in one read of the metadata folder."""
     rows = session.sql(f"SELECT _metadata.file_path AS p, value FROM read_files('{root}/metadata/table_schemas/', "
                        "format => 'text', wholeText => true, recursiveFileLookup => true)").collect()
     latest: dict = {}
@@ -59,6 +59,8 @@ def schemas(session, root: str) -> dict:
     out = {}
     for _, text in latest.values():
         out.update(parse_schema(text))
+    for e in out.values():   # which gateway staged it: a member's tables from one gateway (flowthrough.one_gateway_a_member)
+        e["gateway"] = root
     return out
 
 

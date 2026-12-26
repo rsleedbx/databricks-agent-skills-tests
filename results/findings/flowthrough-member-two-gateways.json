@@ -1,0 +1,22 @@
+{
+  "id": "flowthrough-member-two-gateways",
+  "title": "A FlowThrough member whose tables come from two gateways stops updating one gateway's tables",
+  "kind": "tooling",
+  "status": "fixed",
+  "applies": {
+    "source": ["sqlserver"],
+    "route": ["lfc-scdc"],
+    "layer": ["silver"],
+    "topology": ["n:1"]
+  },
+  "found": {
+    "date": "2026-12-25",
+    "by": "n:1 silver over two separate gateways on one SQL Server AG primary: each tenant's busy tables on a CDC gateway, its other tables on a CT gateway, every tenant one member (_source) across both"
+  },
+  "symptom": "The CT gateway's tables stopped updating in silver while their changes kept landing in the change log; no round failed and no error was raised.",
+  "cause": "flowthrough.step brings every table of a member up to the member's one position. The two gateways' cursors don't compare: CT's are digit strings, CDC's ~v<version>-<LSN>-<n>, which sorts above every digit string, and each gateway lands at its own pace.",
+  "effect": "Silver showed no new changes for one gateway's tables of every member that spans both gateways.",
+  "fix": "flowthrough.one_gateway_a_member, run first in step: a member whose tables come from more than one gateway (GatewayLog.gateway, set from gateway_staging.schemas' staging root) is refused with a ValueError naming the member and its gateways. Make each gateway's tables their own member (another _source). Trade-off: no position is kept per gateway, so a source carried by two gateways shows as two _source values in the n:1 tables. tests/test_log_silver.py OneGatewayAMember.",
+  "where": ["skills/lfc-log-silver/scripts/lfc_log_silver/flowthrough.py", "skills/lfc-change-source/scripts/lfc_change_source/gateway_staging.py"],
+  "versions": []
+}
