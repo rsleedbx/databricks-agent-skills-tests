@@ -45,7 +45,7 @@ comment: a table's or a column's COMMENT in Unity Catalog: what it holds, its un
 change log: the append-only Delta table of change events every producer writes (cdc_log), or a view over one producer's
 change source: an lfc_change_source source: one source table's change events in a change log, with its columns, keys and position kind
 change events: a change source's rows in its change log: inserts, updates and deletes, each at a position (resolved marks aren't)
-position: a place in a change log's order: its kind (lsn, binlog, scn, change_lsn, hlc, ts_ns, gateway_cursor, ...) and its value
+position: a place in a change log's order: its kind (lsn, binlog, scn, change_lsn, hlc, ts_ns, gateway_cursor, iw_seq, ...) and its value
 complete position: a position every event of a table has landed up to: its newest event's with one producer, the smallest of each producer's newest with several, or a changefeed's newest resolved mark (lfc_change_source.cdc_log.complete_sql)
 lookback: how far below a round's position a change source's events can still land (CdcLog.late); a late table's round reads that far back again and applies only each key's newest change, kept in <table>__seen
 classic cluster: an all-purpose cluster in the workspace on classic compute; here a single-node one whose driver runs a source database (lfc_classic), its files folder a UC Volume
@@ -59,6 +59,7 @@ group change source: a change source over a table group's members: _source and t
 cursor family: a gateway cursor's family, cdc or ct: positions order only against their own family's
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
 snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
+append sink: an ingestion-workbench table in write_mode append: its seed's rows (__change_op S) and each read's changes (I, U, D, B), with __change_version and __run_id (lfc_change_source.iw_append lands it into a change log)
 shared snapshot: one snapshot table a table holding every source's rows at T, each row's source in _source, each source at its own T (not: union snapshot, combined snapshot)
 synthetic source: N sources of one schema made by synth_sql on the warehouse, no database: each row a function of (source, table, key, version), its snapshot files and change events written in SQL (not: fake source, mock source)
 expected state: the rows a synthetic source's tables hold after a round, computed from the same function (what a check compares silver with instead of reading a source)

@@ -684,6 +684,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_land_filtered.py"])
     s.check("lfc_change_source moved: a moved table read as its old log up to the cut and its new one after it (the overlap once)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_moved.py"])
+    s.check("lfc_change_source iw_append: an ingestion-workbench append sink's positions (run, then version), its snapshot and the landing INSERT (keyed; keyless with before rows)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_iw_append.py"])
     s.check("lfc_change_source producer: a split make before break (steps, order, the cut, refusals), Debezium properties retargeted",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_producer.py"])
     s.check("lfc_routing shapes: repeating tables grouped by shape (1,000 tenants: 2 groups, a variant, rows summed, classify once a group)",

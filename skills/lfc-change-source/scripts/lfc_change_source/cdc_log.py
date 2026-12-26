@@ -39,8 +39,10 @@ SEQUENCES = {
     "gateway_cursor": "value:cursor.sequence::STRING",
     # a CockroachDB changefeed's events landed by land.changefeed: the HLC, <wall ns>.<logical>, fixed width
     "hlc": "value:updated::STRING",
+    # an ingestion-workbench append sink's rows landed by iw_append.land: its run, then its version, fixed width
+    "iw_seq": "value:source:iw_seq::STRING",
 }
-TEXT = {"gateway_cursor", "hlc", "scn_rs"}   # positions compared as text
+TEXT = {"gateway_cursor", "hlc", "scn_rs", "iw_seq"}   # positions compared as text
 
 
 def complete_sql(fq: str, seq_sql: str, group_sql: str, producer_sql: str = "", where: str = "true") -> str:

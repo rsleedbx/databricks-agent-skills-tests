@@ -104,3 +104,8 @@ lfc_change_source.patch.where: the source's predicate naming a part's keys | eng
 lfc_change_source.patch.fetch: some keys' rows read again from the source through a UC connection, in parts at once under the source cap, into one patch | session, engine, connection, keys, columns [x] -> patch, rows, parts
 lfc_change_source.synth_diff.shape: every field path of a decoded event with its JSON types, a row's columns as one field | event -> {path: types}
 lfc_change_source.synth_diff.diff: the field paths a synthetic event lacks, adds or types apart from a real one | real event, synthetic event -> {missing, extra, types}
+lfc_change_source.iw_append.seq_sql: an append sink row's position as fixed-width text, its run then its version | - -> sql text
+lfc_change_source.iw_append.run_end: the position after every row of one append sink run | - -> position
+lfc_change_source.iw_append.snapshot: an append sink's newest seed copied into a snapshot table, with its position | session, append sink [x] -> snapshot table, position
+lfc_change_source.iw_append.land_sql: the INSERT that lands an append sink's change rows not landed yet into the change log in its Debezium shape | append sink, change log, position -> sql text
+lfc_change_source.iw_append.land: an append sink's change rows not landed yet landed into the change log, each run once | session, append sink, change log [x] -> rows

@@ -82,7 +82,7 @@ class CdcLog(unittest.TestCase):
         with self.assertRaises(ValueError):
             Log("x", "t", "t", "d", ["id"], {"id": "INT"}, seq="gtid")
         self.assertEqual(set(SEQUENCES), {"ts_ns", "binlog", "lsn", "scn", "scn_rs", "ifx_lsn", "db2_lsn", "change_lsn",
-                                          "gateway_cursor", "hlc"})
+                                          "gateway_cursor", "hlc", "iw_seq"})
         from lfc_change_source.cdc_log import TEXT, position_of
         self.assertIn("scn_rs", TEXT)   # padded SCN + rs_id: compared as text
         self.assertIn("COALESCE(value:source:rs_id::STRING, '')", SEQUENCES["scn_rs"])   # no rs_id keeps the SCN
