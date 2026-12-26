@@ -12,7 +12,7 @@ AG_NAME=lfc-ag ag-sql.py s --xe <since> writes       # the gateway's writes and 
 AG_NAME=lfc-ag ag-down.py                            # remove (add --keep-data to keep the files)
 ```
 
-`ag-up.py` creates both nodes, the endpoint certificate, the availability group with automatic seeding, a database with keyed tables, the connection's login with the same SID on both nodes, the utility objects and CDC on the primary, the server-scoped grants in `master` on both nodes (the availability group doesn't copy `master`), and an Extended Events session `lfc_watch` on each node that records every statement and error from a session whose application name starts with `lakeflow-connect`. The passwords are in `$AG_DIR/ag.env` (mode 600).
+`ag-up.py` creates both nodes, the endpoint certificate, the availability group with automatic seeding, a database with keyed tables, the connection's login with the same SID on both nodes, the utility objects and CDC on the primary, the server-scoped grants in `master` on both nodes (the availability group doesn't copy `master`), and an Extended Events session `lfc_watch` on each node that records every statement and error from a session whose application name starts with `lakeflow-connect`. It also makes the SQL Server Agent job `lfc_log_backup_nul` on both nodes: every 10 minutes, on the node that is primary, `BACKUP LOG ... TO DISK = 'NUL'` for each FULL-recovery database, so a long load doesn't grow the log until the disk is full (lab only: no restore chain). The passwords are in `$AG_DIR/ag.env` (mode 600).
 
 Then a UC connection (`SQLSERVER`, `trustServerCertificate=true`, host and port of the secondary), a gateway and an ingestion pipeline for the tables, as in `lfc-source-setup`.
 

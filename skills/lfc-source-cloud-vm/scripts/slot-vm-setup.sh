@@ -2,9 +2,10 @@
 # slot-vm-setup.sh: as root on a new Ubuntu 24.04 VM, make it a slot.sh host with its own JuiceFS volume:
 #   podman, fuse3, jq and the JuiceFS client; the data disk as XFS at /var/lib/containers (disk-setup.sh); Redis for the
 #   metadata (127.0.0.1 only, unless META_URL names another store); the volume formatted if it's new, mounted at /mnt/jfs at boot (lfc-jfs.service); slot.sh,
-#   slot-ssh.sh and the login user `slot` (references/shared-vm-slots.md). Safe to rerun.
+#   slot-ssh.sh and the login user `slot` (references/shared-vm-slots.md); lfc-disk-guard.timer (lfc_disk_guard.py: a
+#   warning in the journal and /var/log/lfc-disk-guard.log at 80% of /var/lib/containers). Safe to rerun.
 # Before it runs: /etc/juicefs/azure.env (mode 600) with AZURE_STORAGE_CONNECTION_STRING for the volume's container
-#   (references/juicefs-branches.md, "Access"). Next to it: disk-setup.sh, lfc-slot (python3 -m lfc_vm build lfc-slot), slot-ssh.sh.
+#   (references/juicefs-branches.md, "Access"). Next to it: disk-setup.sh, lfc-slot (python3 -m lfc_vm build lfc-slot), slot-ssh.sh, lfc_disk_guard.py.
 # Settings (environment): VOLUME (the JuiceFS volume name), BUCKET (https://<container>.core.windows.net), HOST (the
 #   address slot.sh prints), DISK (default /dev/disk/azure/scsi1/lun0), CACHE_MB (default half the data disk),
 #   SLOT_SETTINGS (more lines for /etc/lfc-slot.env, e.g. MAX_PER_OWNER=0), META_URL (a metadata store JuiceFS
@@ -162,6 +163,32 @@ echo 'slot ALL=(root) NOPASSWD: /usr/local/sbin/lfc-slot' > /etc/sudoers.d/lfc-s
 visudo -cq
 install -d -o slot -g slot -m 700 ~slot/.ssh
 touch ~slot/.ssh/authorized_keys; chown slot:slot ~slot/.ssh/authorized_keys; chmod 600 ~slot/.ssh/authorized_keys
+step "disk guard (lfc-disk-guard.timer: a warning at 80% of /var/lib/containers, never deletes)"
+if [ ! -f "$here/lfc_disk_guard.py" ]; then echo "WARN: no $here/lfc_disk_guard.py: disk guard not installed"; else
+install -m 755 "$here/lfc_disk_guard.py" /usr/local/sbin/lfc-disk-guard
+[ -e /etc/lfc-disk-guard.env ] || printf 'THRESHOLD=80\nWATCH=/var/lib/containers\nLOG=/var/log/lfc-disk-guard.log\n' \
+  > /etc/lfc-disk-guard.env
+cat > /etc/systemd/system/lfc-disk-guard.service <<EOF
+[Unit]
+Description=Warn when /var/lib/containers is filling (largest SQL Server logs and what holds them); never deletes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lfc-disk-guard
+EOF
+cat > /etc/systemd/system/lfc-disk-guard.timer <<EOF
+[Unit]
+Description=Run lfc-disk-guard every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload; systemctl enable --now lfc-disk-guard.timer >/dev/null 2>&1
+fi
 if [ -n "${MASTERS_URL:-}" ]; then step "masters from object storage"; masters_import; fi
 if [ "$STORAGE" = local ]; then echo "OK: databases on the data disk at $D (no JuiceFS), lfc-slot installed, HOST=$HOST"
 else echo "OK: $VOLUME mounted at /mnt/jfs (cache $CACHE_MB MiB), lfc-slot installed, HOST=$HOST"; fi

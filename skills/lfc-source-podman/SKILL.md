@@ -144,7 +144,7 @@ Reusable master database on local storage (load once, clone for each test): [ref
 
 ## SQL Server availability group
 
-[`scripts/ag-up.py <utility_script.sql>`](scripts/ag-up.py) runs two SQL Server 2022 containers as an Always On availability group with a readable secondary (`CLUSTER_TYPE = NONE`, synchronous commit), CDC and the utility objects on the primary, the same login and SID on both nodes, and an Extended Events session per node for the gateway's statements and errors. [`scripts/ag-sql.py p|s [db] [--xe ...]`](scripts/ag-sql.py) runs T-SQL on a node; [`scripts/ag-down.py`](scripts/ag-down.py) removes it. Each script prints its usage with no arguments. The Lakeflow test that uses it is the lfc-sqlserver-secondary skill.
+[`scripts/ag-up.py <utility_script.sql>`](scripts/ag-up.py) runs two SQL Server 2022 containers as an Always On availability group with a readable secondary (`CLUSTER_TYPE = NONE`, synchronous commit), CDC and the utility objects on the primary, the same login and SID on both nodes, and an Extended Events session per node for the gateway's statements and errors. A SQL Server Agent job `lfc_log_backup_nul` on each node backs up the log of every FULL-recovery database it is primary for to `NUL` every 10 minutes: an availability group needs FULL recovery, and without log backups the log fills the disk (no restore chain is kept). [`scripts/ag-sql.py p|s [db] [--xe ...]`](scripts/ag-sql.py) runs T-SQL on a node; [`scripts/ag-down.py`](scripts/ag-down.py) removes it. Each script prints its usage with no arguments. The Lakeflow test that uses it is the lfc-sqlserver-secondary skill.
 
 ## Configure the database for LFC
 

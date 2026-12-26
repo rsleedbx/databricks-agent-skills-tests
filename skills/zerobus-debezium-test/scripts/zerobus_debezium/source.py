@@ -336,6 +336,8 @@ class Run:
             self.on_secondary(always_on.cert_secondary_sql(pw) + always_on.ENDPOINT_SQL)
             self.sql(always_on.ag_primary_sql(name, "", self.box.alias, self.SECONDARY))
             self.on_secondary(always_on.ag_secondary_sql(name))
+            self.sql(always_on.LOG_BACKUP_JOB_SQL)   # the log stays small: no log backups, it fills the disk
+            self.on_secondary(always_on.LOG_BACKUP_JOB_SQL)
         except RuntimeError as x:
             raise Failed(f"availability group {name}: {x}") from None
         self.log(f"availability group {name}: {self.box.alias} primary, {self.SECONDARY} readable secondary")

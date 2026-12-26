@@ -109,6 +109,15 @@ class AgUp(unittest.TestCase):
         self.assertIn("CLUSTER_TYPE = NONE", ag_sql)
         self.assertIn("'$(LFC_PW)'", up.login_sid_sql("lfc_user"))   # sqlcmd substitutes it, not the shell
 
+    def test_log_backup_job(self):
+        sql = ag.LOG_BACKUP_JOB_SQL
+        self.assertIn("sp_delete_job @job_name = N'lfc_log_backup_nul'", sql)   # made again when run twice
+        self.assertIn("sys.fn_hadr_is_primary_replica(name) = 1", sql)   # the primary only
+        self.assertIn("TO DISK = N''''NUL''''", sql)
+        self.assertIn("@freq_subday_type = 4, @freq_subday_interval = 10", sql)   # every 10 minutes
+        self.assertNotIn("$(", sql)   # nothing for sqlcmd to substitute
+        self.assertNotIn("\nGO", sql)
+
     def test_refusals_before_any_container_call(self):
         up = load("ag-up.py")
         with contextlib.redirect_stderr(io.StringIO()):

@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from ag import (
     ENDPOINT_SQL,
+    LOG_BACKUP_JOB_SQL,
     Ag,
     ag_primary_sql,
     ag_secondary_sql,
@@ -171,6 +172,10 @@ class Setup:
         self.sq("p", ag_primary_sql(n, self.db, self.hp, self.hs), echo_err=True)
         self.sq("s", ag_secondary_sql(n))
         self.wait_synchronized()
+
+        log("log backup job lfc_log_backup_nul on both nodes (every 10 min, primary only, to NUL: no restore chain)")
+        for r in ("p", "s"):
+            self.sq(r, LOG_BACKUP_JOB_SQL)
 
         log(f"login {self.user} with the same SID on both nodes")
         sid_out = self.sq("p", login_sid_sql(self.user)).stdout

@@ -75,7 +75,7 @@ A clone of a master uses the master's admin env file (`$SECRETS/<engine>.env`, t
 
 ## Set up (once per VM)
 
-`scripts/slot-vm-setup.sh` does steps 1 and 2 on a new Ubuntu 24.04 VM with a blank data disk, as root, from a folder holding it, `disk-setup.sh`, `slot.sh` and `slot-ssh.sh`. First write `/etc/juicefs/azure.env` (the connection string, [juicefs-branches.md](juicefs-branches.md), "Access"), then:
+`scripts/slot-vm-setup.sh` does steps 1 and 2 on a new Ubuntu 24.04 VM with a blank data disk, as root, from a folder holding it, `disk-setup.sh`, `slot.sh`, `slot-ssh.sh` and `lfc_disk_guard.py`. First write `/etc/juicefs/azure.env` (the connection string, [juicefs-branches.md](juicefs-branches.md), "Access"), then:
 
 ```bash
 VOLUME=<volume> BUCKET=https://<container>.core.windows.net HOST=<public IP> SLOT_SETTINGS='MAX_PER_OWNER=0' \
@@ -131,6 +131,8 @@ WantedBy=multi-user.target
 ```
 
 `systemctl enable --now podman-restart lfc-jfs` (the Redis container runs with `--restart=always`).
+
+Disk guard: `lfc-disk-guard.timer` runs `/usr/local/sbin/lfc-disk-guard` ([`scripts/lfc_disk_guard.py`](../scripts/lfc_disk_guard.py); `--force` prints the report whatever the disk use) every 5 minutes. At `THRESHOLD` % used (default 80) of `/var/lib/containers` it writes a warning to the journal (`journalctl -t lfc-disk-guard`) and `/var/log/lfc-disk-guard.log`: the 10 largest `.ldf` files and, in each running SQL Server container, each database's log size and `log_reuse_wait_desc`. It never deletes anything. Settings in `/etc/lfc-disk-guard.env` (`THRESHOLD`, `WATCH`, `LOG`).
 
 YugabyteDB binds its YSQL port to its advertise address only, so `up` gives its container a static address on the Podman network, `10.88.200.<port - 30000 + 10>` (10.88.200.10 for port 30000): keep that range free of other containers on the VM. Db2's first start is slow; `up` waits for its setup to finish (15 minutes at most).
 

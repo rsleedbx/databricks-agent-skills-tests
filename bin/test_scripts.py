@@ -513,6 +513,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-I", SK / "lfc-source-cloud-vm/scripts/tests/test_masters.py"])
     s.check("lfc_vm: limits and env files, usage hours, the lock's bound (not inherited), the engine table, an env file that can't be replaced",
             ["python3", "-I", SK / "lfc-source-cloud-vm/scripts/tests/test_slots.py"])
+    s.check("lfc_disk_guard: settings, the .ldf list, container rows, the password kept in the container",
+            ["python3", "-I", SK / "lfc-source-cloud-vm/scripts/tests/test_disk_guard.py"])
     s.check("source contract: source_env.py on the fixtures and the default clients (sql_client.py)",
             ["python3", "-I", SK / "lfc-source-contract/scripts/test_source_env.py"])
     s.check("lfc-source-podman: host helpers, AG names and env, ag-down refusals, ag-sql calls (fake podman), ag-up checks, Lima and ssh config parsing",

@@ -118,6 +118,44 @@ def add_database_sql(n: str, db: str) -> str:
 """
 
 
+# A SQL Server Agent job, made on every replica: every 10 minutes, on each user database in FULL recovery for which
+# the node is the primary (or that is in no availability group), BACKUP LOG ... TO DISK = 'NUL'. An availability
+# group needs FULL recovery, and without log backups the log grows until the disk is full (a secondary that can't
+# grow its log goes SUSPECT). Lab only: NUL keeps no backup, so there is no restore chain. After a failover the new
+# primary's job takes over. Made again (dropped first) when run twice.
+LOG_BACKUP_JOB_SQL = """USE msdb;
+SET NOCOUNT ON;
+IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = N'lfc_log_backup_nul')
+  EXEC msdb.dbo.sp_delete_job @job_name = N'lfc_log_backup_nul', @delete_unused_schedule = 1;
+EXEC msdb.dbo.sp_add_job @job_name = N'lfc_log_backup_nul', @owner_login_name = N'sa',
+  @description = N'Lab: log backup to NUL every 10 min on the primary of each FULL database (no restore chain).';
+EXEC msdb.dbo.sp_add_jobstep @job_name = N'lfc_log_backup_nul', @step_name = N'backup log to NUL',
+  @subsystem = N'TSQL', @database_name = N'master', @command = N'
+SET NOCOUNT ON;
+DECLARE @db sysname, @sql nvarchar(600), @failed int = 0;
+DECLARE c CURSOR LOCAL FAST_FORWARD FOR
+  SELECT name FROM sys.databases
+  WHERE database_id > 4 AND state_desc = ''ONLINE'' AND recovery_model_desc = ''FULL''
+    AND (replica_id IS NULL OR sys.fn_hadr_is_primary_replica(name) = 1);
+OPEN c; FETCH NEXT FROM c INTO @db;
+WHILE @@FETCH_STATUS = 0 BEGIN
+  SET @sql = N''BACKUP LOG '' + QUOTENAME(@db) + N'' TO DISK = N''''NUL'''' WITH NO_COMPRESSION;'';
+  BEGIN TRY EXEC (@sql); END TRY
+  BEGIN CATCH
+    -- 4214: never had a full backup (not in an AG); anything else is reported in the job history
+    IF ERROR_NUMBER() <> 4214 BEGIN SET @failed += 1; PRINT @db + N'': '' + ERROR_MESSAGE(); END
+  END CATCH
+  FETCH NEXT FROM c INTO @db;
+END
+CLOSE c; DEALLOCATE c;
+IF @failed > 0 RAISERROR(N''log backup failed on %d database(s)'', 16, 1, @failed);';
+EXEC msdb.dbo.sp_add_jobschedule @job_name = N'lfc_log_backup_nul', @name = N'every 10 min',
+  @freq_type = 4, @freq_interval = 1, @freq_subday_type = 4, @freq_subday_interval = 10, @active_start_time = 0;
+EXEC msdb.dbo.sp_add_jobserver @job_name = N'lfc_log_backup_nul', @server_name = N'(local)';
+SELECT name, enabled FROM msdb.dbo.sysjobs WHERE name = N'lfc_log_backup_nul';
+"""
+
+
 def state_sql(db: str) -> str:
     """On the secondary: its copy of db's synchronization state (SYNCHRONIZED once seeded and caught up)."""
     return ("SET NOCOUNT ON; SELECT synchronization_state_desc FROM sys.dm_hadr_database_replica_states "
