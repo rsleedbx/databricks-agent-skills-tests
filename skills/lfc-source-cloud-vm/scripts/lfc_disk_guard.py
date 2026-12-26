@@ -111,7 +111,8 @@ def main(argv: list[str]) -> int:
     with open(cfg["LOG"], "a") as f:
         f.write(text)
     subprocess.run(["logger", "-t", "lfc-disk-guard"], input=text, text=True, check=False)
-    sys.stdout.write(text)
+    if argv or sys.stdout.isatty():   # under the timer systemd would put stdout in the journal a second time
+        sys.stdout.write(text)
     return 0
 
 
