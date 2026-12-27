@@ -18,3 +18,11 @@ changefeed_order.node_of: the node a changefeed data file's name says wrote it |
 lfc_classic.engines._Driver.slot_record: the slot record of PostgreSQL, MySQL or SQL Server on the driver, lfc_user's login with its password file | files folder -> slot record
 lfc_classic.engines._Driver.login: bash that makes lfc_user with the VM's rights, its password from its file on the driver | - -> bash
 lfc_classic.engines._Driver.sql: a query through the engine's admin client on the driver, rows as tsv or json | query, format, database -> bash
+lfc_classic.engines.apptainer_install: bash that installs Apptainer on the driver from its release package, its cache and temp folders on local disk | - -> bash
+lfc_classic.engines._Apptainer.install: bash that installs Apptainer and builds the engine's VM image as a writable sandbox on the driver's local disk | - -> bash
+lfc_classic.engines._Apptainer.prepare: bash that makes the engine's passwords and its env file (the VM's, the admin password from its file) on the driver | files folder -> bash
+lfc_classic.engines._Apptainer.stop: bash that shuts the engine down and ends its sandbox's processes | - -> bash
+lfc_classic.engines.Oracle.client: bash for the admin's sqlplus as sysdba in the sandbox, rows tab-separated, the database argument the PDB | - -> bash
+lfc_classic.engines.Db2.client: bash for the db2 command line as the instance owner in the sandbox, connected to the database argument | - -> bash
+lfc_classic.engines.Db2.wait: bash that waits for the image's setup, makes the VM's database and waits for it to answer | - -> bash
+lfc_classic.engines.Db2.login: bash that makes lfc_user an OS user in the sandbox and grants it the VM's rights | - -> bash

@@ -8,8 +8,9 @@ the VM's (lfc_vm.engines), so a classic run and a VM run start the same database
 
 PostgreSQL, MySQL and SQL Server are the runtime's Ubuntu packages (SQL Server: Microsoft's for that Ubuntu), each
 server run as its own OS user, listening on localhost only. Their passwords are made on the driver and stay there
-(<home>/*.pw, mode 600): the slot record names lfc_user's file, which driver_slot up reads. Only engines with a
-recorded classic run are here; the others are refused by name (NOT_YET).
+(<home>/*.pw, mode 600): the slot record names lfc_user's file, which driver_slot up reads. Oracle and Db2 are the
+VM's images run with Apptainer (the driver has no Docker or Podman), each a writable sandbox on local disk. Only
+engines with a recorded classic run are here; the others are refused by name (NOT_YET).
 """
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ import shlex
 from dataclasses import dataclass
 
 HOME = "/local_disk0/lfc"     # each engine's binaries, data and logs: <HOME>/<engine>
-# no classic run yet: their packages install on the runtime's Ubuntu (apt), add a record here with a run
-NOT_YET = ("oracle", "db2", "informix", "yugabytedb")
+# no classic run yet: add a record here with a run (an Ubuntu package, or the VM's image in Apptainer)
+NOT_YET = ("informix", "yugabytedb")
 
 
 def _vm(name: str):
@@ -324,7 +325,183 @@ class SqlServer(_Driver):
                 "done; pkill -x sqlservr; exit 1")
 
 
-ENGINES = {e.name: e for e in (Cockroach(), Postgres(), MySQL(), SqlServer())}
+APPTAINER = "1.6.1"
+APPTAINER_HOME = f"{HOME}/apptainer"
+APPTAINER_ENV = f"export APPTAINER_CACHEDIR={APPTAINER_HOME}/cache APPTAINER_TMPDIR={APPTAINER_HOME}/tmp"
+# capabilities the driver container doesn't have: Apptainer run as root asks for every one unless these are dropped
+# ("Requesting capability set ... while permitted capability set is ...")
+DROP_CAPS = "CAP_SYS_MODULE,CAP_SYS_RAWIO,CAP_SYS_TIME,CAP_MAC_OVERRIDE,CAP_MAC_ADMIN"
+
+
+def apptainer_install() -> str:
+    """bash: Apptainer from its GitHub release .deb (plus squashfuse, fuse2fs, uidmap), its cache and tmp on local
+    disk; skipped when it's there."""
+    deb = (f"https://github.com/apptainer/apptainer/releases/download/v{APPTAINER}/"
+           f"apptainer_{APPTAINER}_$(dpkg --print-architecture).deb")
+    return (f"set -e; mkdir -p {APPTAINER_HOME}/cache {APPTAINER_HOME}/tmp; command -v apptainer >/dev/null || "
+            f"{{ curl -sSfL -o /tmp/apptainer.deb {deb}; {APT} /tmp/apptainer.deb squashfuse fuse2fs uidmap >/dev/null; }}; "
+            "apptainer --version")
+
+
+@dataclass(frozen=True)
+class _Apptainer(_Driver):
+    """What Oracle and Db2 share: the VM's image (lfc_vm.engines) as an Apptainer sandbox on local disk
+    (<home>/image, writable), run as root with the flags the driver container allows (flags), its env file the VM's
+    (env_new) with the admin password from its file on the driver (<home>/env, mode 600); the admin's client a second
+    apptainer exec into the same sandbox."""
+    flags: str = ""
+
+    @property
+    def image(self) -> str:
+        return _vm(self.name).image
+
+    @property
+    def version(self) -> str:
+        return self.image.rsplit(":", 1)[1]
+
+    @property
+    def sandbox(self) -> str:
+        return f"{self.home}/image"
+
+    def _fixup(self) -> str:
+        return "true"
+
+    def install(self) -> str:
+        return (apptainer_install() + f" >/dev/null; {APPTAINER_ENV}; mkdir -p {self.home}; [ -d {self.sandbox}/etc ] || "
+                f"apptainer build --sandbox {self.sandbox} docker://{self.image} > {self.home}/build.log 2>&1 || "
+                f"{{ tail -20 {self.home}/build.log; exit 1; }}; {self._fixup()}; echo {self.image}")
+
+    def prepare(self, files: str) -> str:
+        env = "".join(line.format(pw="@@PW@@") + "\\n" for line in _vm(self.name).env_new)
+        return (super().prepare(files) + f" && pw=$(cat {self.pw('admin')}) && (umask 077; printf '{env}' | "
+                f"sed \"s/@@PW@@/$pw/\" > {self.home}/env) && mkdir -p {self.home}/data")
+
+    def _exec(self, cmd: str, verb: str = "exec") -> str:
+        return f"{APPTAINER_ENV}; exec apptainer -s {verb} --writable {self.flags} {self.sandbox} {cmd}"
+
+    def log(self, node: int = 0) -> str:
+        return f"{self.home}/server.log"
+
+    def pid_file(self) -> str:
+        return f"{self.home}/server.pid"
+
+    def _start(self, verb: str, run: str) -> list:
+        """The server's command: its pid kept (exec: the shell's pid is apptainer's), then apptainer verb run."""
+        cmd = f"echo $$ > {self.pid_file()}; {APPTAINER_ENV}; exec apptainer -s {verb} --writable {self.flags} {run}"
+        return ["bash", "-c", cmd]
+
+    def stop(self, wait_s: int = 120) -> str:
+        # the server's own shutdown, then the apptainer process start() kept the pid of (by pid: a pattern would also
+        # match this command's own text)
+        p = self.pid_file()
+        return (f"command -v apptainer >/dev/null || exit 0; {{ {self._shutdown()}; }} >/dev/null 2>&1 || true; "
+                f"p=$(cat {p} 2>/dev/null); [ -n \"$p\" ] || exit 0; kill $p 2>/dev/null; for i in $(seq {wait_s // 2}); "
+                f"do kill -0 $p 2>/dev/null || {{ rm -f {p}; exit 0; }}; sleep 2; done; kill -9 $p; rm -f {p}; exit 1")
+
+    def _shutdown(self) -> str:
+        return "true"
+
+
+@dataclass(frozen=True)
+class Oracle(_Apptainer):
+    """Oracle Database Free (the VM's gvenzl image), its server as the image's oracle user (uid 54321: Apptainer as
+    root with --no-privs, then --security; the image has no su), the CDB FREE and the PDB FREEPDB1 on localhost:1521;
+    the admin's client sqlplus / as sysdba in the sandbox, rows tab-separated, the database argument the PDB to switch
+    to. lfc_user is PDB-local (the VM's login)."""
+    name: str = "oracle"
+    port: int = 1521
+    flags: str = "--no-privs --security uid:54321,gid:54321"
+
+    def _fixup(self) -> str:
+        return f"chown -R 54321:54321 {self.sandbox}/opt/oracle"
+
+    def argv(self, files: str, node: int = 0, nodes: int = 1) -> list:
+        run = (f"--cleanenv --env-file {self.home}/env --env HOME=/opt/oracle --pwd /opt/oracle {self.sandbox} "
+               "/opt/oracle/container-entrypoint.sh")
+        return self._start("exec", run)
+
+    def client(self, wide: bool = False, header: bool = False) -> str:
+        head = "set heading on pagesize 50000" if header else "set heading off pagesize 0"
+        pre = (f"whenever sqlerror exit failure\nset markup csv on delimiter '$(printf '\\t')' quote off\n"
+               f"set feedback off verify off echo off\n{head}\n")
+        return (f"f=$(mktemp); chmod 644 $f; {{ printf '%s' \"{pre}\"; [ -n \"$1\" ] && echo \"ALTER SESSION SET "
+                "CONTAINER = $1;\"; cat; echo; echo exit; } > $f; "
+                f"{self._exec('sqlplus -s -L / as sysdba')} < $f")
+
+    def ready(self) -> str:
+        return (f"grep -qF {shlex.quote(_ready_log(self.name))} {self.log()} && echo 'SELECT 1 FROM dual;' | "
+                f"bash -c {shlex.quote(self.client())} x FREEPDB1 >/dev/null 2>&1")
+
+    def _shutdown(self) -> str:
+        return f"echo 'SHUTDOWN IMMEDIATE' | timeout 120 bash -c {shlex.quote(self.client())} x"
+
+
+@dataclass(frozen=True)
+class Db2(_Apptainer):
+    """Db2 Community (the VM's image) as root with the driver's missing capabilities dropped (no --privileged needed:
+    the driver's IPC limits are large already), its data on local disk (<home>/data as /database), localhost:50000;
+    after the image's setup the VM's LFCDB (DB2_DB: 4K-sector I/O when the disk needs it). The admin's client the db2
+    command line as db2inst1, connected to the database argument (LFCDB by default); lfc_user is an OS user in the
+    sandbox (Db2 checks the OS password), granted DBADM as on the VM."""
+    name: str = "db2"
+    port: int = 50000
+    flags: str = f"--drop-caps {DROP_CAPS}"
+    admin_db: str = "LFCDB"
+
+    def _fixup(self) -> str:
+        return f"mkdir -p {self.sandbox}/database"   # a --bind target must exist in a writable sandbox
+
+    def argv(self, files: str, node: int = 0, nodes: int = 1) -> list:
+        run = f"--env-file {self.home}/env --bind {self.home}/data:/database {self.sandbox}"
+        return self._start("run", run)
+
+    def _exec(self, cmd: str, verb: str = "exec") -> str:
+        # the instance owner's home is on /database (the VM's PERSISTENT_HOME=true): every exec binds it
+        return (f"{APPTAINER_ENV}; exec apptainer -s {verb} --writable {self.flags} --bind {self.home}/data:/database "
+                f"{self.sandbox} {cmd}")
+
+    def _as_instance(self, cmd: str) -> str:
+        return self._exec(f"su - db2inst1 -c {shlex.quote(cmd)}")
+
+    def client(self, wide: bool = False, header: bool = False) -> str:
+        x = "" if header else "-x "
+        return (f"f=$(mktemp); chmod 644 $f; {{ echo \"connect to ${{1:-{self.admin_db}}};\"; cat; }} > $f; "
+                f"( {self._exec(f'su - db2inst1 -c \"db2 {x}-t -s -f $f\"')} ); r=$?; rm -f $f; [ $r -lt 4 ]")
+
+    def ready(self) -> str:
+        return (f"grep -qF {shlex.quote(_ready_log(self.name))} {self.log()} && echo 'VALUES 1;' | "
+                f"bash -c {shlex.quote(self.client())} x >/dev/null 2>&1")
+
+    def wait(self, wait_s: int = 900) -> str:
+        setup = (f"for i in $(seq {wait_s // 5}); do grep -qF {shlex.quote(_ready_log(self.name))} {self.log()} && "
+                 f"break; sleep 5; done; ( {self._as_instance(_vm_db2_db())} ) >/dev/null")
+        return f"{setup} || {{ echo LFCDB not made; exit 1; }}; " + super().wait(wait_s)
+
+    def login(self) -> str:
+        line = f"printf 'lfc_user:%s\\n' \"$(cat {self.pw('lfc_user')})\""   # chpasswd's user:password
+        os_user = f"{line} | ( {self._exec('bash -c ' + shlex.quote(_vm_os_user()))} )"
+        return f"{os_user} && {super().login()}"
+
+    def _shutdown(self) -> str:
+        return f"( {self._as_instance('db2stop force')} )"
+
+
+def _ready_log(name: str) -> str:
+    from lfc_vm.engines import READY_LOG
+    return READY_LOG[name]
+
+
+def _vm_db2_db() -> str:
+    from lfc_vm.engines import DB2_DB
+    return DB2_DB
+
+
+def _vm_os_user() -> str:
+    from lfc_vm.engines import OS_USER
+    return OS_USER
+
+
+ENGINES = {e.name: e for e in (Cockroach(), Postgres(), MySQL(), SqlServer(), Oracle(), Db2())}
 
 
 def get(name: str):
