@@ -1,0 +1,55 @@
+# FlowThrough config app. Deploy into any workspace (README: Deploy):
+#   databricks bundle deploy -p <profile> --var warehouse_id=<id> [--var estimate_table=<catalog.schema.table>]
+#   databricks bundle run app -p <profile>
+bundle:
+  name: ft-config
+
+variables:
+  app_name:
+    description: the app's name (30 lowercase letters, digits or hyphens at most)
+    default: ft-config
+  warehouse_id:
+    description: SQL warehouse the app runs its queries on (serverless recommended)
+  estimate_table:
+    description: optional Unity Catalog table of estimate coefficients (key, value, unit, basis, ...); none hides the Estimate step
+    default: none
+  idle_minutes:
+    description: stop the app after this many minutes with no open tab; 0 keeps it running
+    default: "30"
+
+resources:
+  apps:
+    app:
+      name: ${var.app_name}
+      description: "FlowThrough config: a Lakeflow Connect-style wizard that writes a FlowThrough YAML"
+      source_code_path: ./
+      lifecycle:
+        started: true
+      config:
+        command: ["pnpm", "run", "start"]
+        env:
+          - name: DATABRICKS_WAREHOUSE_ID
+            value_from: sql-warehouse
+          - name: FT_ESTIMATE_TABLE
+            value: ${var.estimate_table}
+          - name: IDLE_MINUTES
+            value: ${var.idle_minutes}
+      resources:
+        - name: sql-warehouse
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+      # Queries, the connection list and source browsing run as the signed-in user.
+      user_api_scopes:
+        - sql
+        - catalog.connections:read
+      permissions:
+        - group_name: users
+          level: CAN_USE
+        # The app's own service principal, so it can stop itself when idle (a deploy replaces this list).
+        - service_principal_name: ${resources.apps.app.service_principal_client_id}
+          level: CAN_MANAGE
+
+targets:
+  default:
+    default: true
