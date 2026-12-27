@@ -211,7 +211,7 @@ class ApptainerEngines(unittest.TestCase):
         for e in (engines.get("oracle"), engines.get("db2")):
             p = e.prepare(f"/Volumes/c/s/io/{e.name}")
             self.assertIn(f"pw=$(cat {e.pw('admin')})", p)
-            self.assertIn(f"umask 077; printf", p)
+            self.assertIn("umask 077; printf", p)
             self.assertIn(f"> {e.home}/env", p)
             self.assertNotIn("Lfc", p.split("umask 077; [ -s")[0])   # no password in the text
 
@@ -226,7 +226,11 @@ class ApptainerEngines(unittest.TestCase):
         self.assertIn("DB2_4K_DEVICE_SUPPORT", db2.wait())
         self.assertIn("useradd -m lfc_user", db2.login())
         self.assertIn("GRANT DBADM", db2.login())
-        self.assertIn("[a]pptainer.*/local_disk0/lfc/oracle/image", ora.stop())
+        self.assertIn("printf 'lfc_user:%s", db2.login())          # chpasswd reads user:password
+        for e in (ora, db2):                                         # stopped by the pid start() kept, no pattern
+            self.assertIn(f"echo $$ > {e.home}/server.pid;", e.argv("/v")[2])
+            self.assertIn(f"p=$(cat {e.home}/server.pid", e.stop())
+            self.assertNotIn("pkill", e.stop())
 
 
 if __name__ == "__main__":

@@ -382,13 +382,21 @@ class _Apptainer(_Driver):
     def log(self, node: int = 0) -> str:
         return f"{self.home}/server.log"
 
+    def pid_file(self) -> str:
+        return f"{self.home}/server.pid"
+
+    def _start(self, verb: str, run: str) -> list:
+        """The server's command: its pid kept (exec: the shell's pid is apptainer's), then apptainer verb run."""
+        cmd = f"echo $$ > {self.pid_file()}; {APPTAINER_ENV}; exec apptainer -s {verb} --writable {self.flags} {run}"
+        return ["bash", "-c", cmd]
+
     def stop(self, wait_s: int = 120) -> str:
-        # the server's own shutdown, then what's left of this sandbox's apptainer ([a]: pgrep -f would match this
-        # command's own text)
-        pat = shlex.quote(f"[a]pptainer.*{self.sandbox}")
+        # the server's own shutdown, then the apptainer process start() kept the pid of (by pid: a pattern would also
+        # match this command's own text)
+        p = self.pid_file()
         return (f"command -v apptainer >/dev/null || exit 0; {{ {self._shutdown()}; }} >/dev/null 2>&1 || true; "
-                f"pkill -f {pat} || true; for i in $(seq {wait_s // 2}); do pgrep -f {pat} >/dev/null || exit 0; "
-                f"sleep 2; done; exit 1")
+                f"p=$(cat {p} 2>/dev/null); [ -n \"$p\" ] || exit 0; kill $p 2>/dev/null; for i in $(seq {wait_s // 2}); "
+                f"do kill -0 $p 2>/dev/null || {{ rm -f {p}; exit 0; }}; sleep 2; done; kill -9 $p; rm -f {p}; exit 1")
 
     def _shutdown(self) -> str:
         return "true"
@@ -410,7 +418,7 @@ class Oracle(_Apptainer):
     def argv(self, files: str, node: int = 0, nodes: int = 1) -> list:
         run = (f"--cleanenv --env-file {self.home}/env --env HOME=/opt/oracle --pwd /opt/oracle {self.sandbox} "
                "/opt/oracle/container-entrypoint.sh")
-        return ["bash", "-c", f"{APPTAINER_ENV}; exec apptainer -s exec --writable {self.flags} {run}"]
+        return self._start("exec", run)
 
     def client(self, wide: bool = False, header: bool = False) -> str:
         head = "set heading on pagesize 50000" if header else "set heading off pagesize 0"
@@ -445,7 +453,7 @@ class Db2(_Apptainer):
 
     def argv(self, files: str, node: int = 0, nodes: int = 1) -> list:
         run = f"--env-file {self.home}/env --bind {self.home}/data:/database {self.sandbox}"
-        return ["bash", "-c", f"{APPTAINER_ENV}; exec apptainer -s run --writable {self.flags} {run}"]
+        return self._start("run", run)
 
     def _exec(self, cmd: str, verb: str = "exec") -> str:
         # the instance owner's home is on /database (the VM's PERSISTENT_HOME=true): every exec binds it
@@ -470,7 +478,8 @@ class Db2(_Apptainer):
         return f"{setup} || {{ echo LFCDB not made; exit 1; }}; " + super().wait(wait_s)
 
     def login(self) -> str:
-        os_user = f"cat {self.pw('lfc_user')} | ( {self._exec('bash -c ' + shlex.quote(_vm_os_user()))} )"
+        line = f"printf 'lfc_user:%s\\n' \"$(cat {self.pw('lfc_user')})\""   # chpasswd's user:password
+        os_user = f"{line} | ( {self._exec('bash -c ' + shlex.quote(_vm_os_user()))} )"
         return f"{os_user} && {super().login()}"
 
     def _shutdown(self) -> str:
