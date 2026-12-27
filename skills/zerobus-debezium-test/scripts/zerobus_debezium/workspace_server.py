@@ -203,7 +203,8 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
              **engines.sink_properties(w["zb_endpoint"], host, w["zb_client_id"],
                                        dbutils.secrets.get(w["secret_scope"], w["zb_secret_key"]),
                                        f"{w['catalog']}.{w['schema']}.{w['log_table']}")}
-    props["quarkus.http.port"] = str(engines.free_port())   # not 8080: a classic driver can have it taken
+    port = str(engines.free_port())   # Debezium Server's HTTP, not 8080: a classic driver can have it taken
+    props["quarkus.http.port"] = port
     os.makedirs(f"{home}/config", exist_ok=True)
     conf = f"{home}/config/application.properties"   # mode 0600, local disk only: it holds the two secrets
     with os.fdopen(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -223,7 +224,8 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
     if os.path.exists(stop_file):
         os.remove(stop_file)
     env = {k: v for k, v in os.environ.items() if k not in JAVA_OPT_VARS}
-    env.update(JAVA_HOME=java, PATH=f"{java}/bin:{os.environ['PATH']}")
+    env.update(JAVA_HOME=java, PATH=f"{java}/bin:{os.environ['PATH']}", QUARKUS_HTTP_PORT=port)
+    print(f"Debezium Server's HTTP port: {port}")
     out = open(log, "w")  # noqa: SIM115 -- the child writes to it; closed in finally
     proc, why, streaming = None, "", False
     try:   # from here on, finally stops Debezium and removes the settings file
