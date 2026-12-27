@@ -60,7 +60,16 @@ class FileRows(unittest.TestCase):
         with self.assertRaises(ValueError):
             remote_schema.file_rows(DOC, "tpcc")
         with self.assertRaises(ValueError):
-            remote_schema.file_rows({**DOC, "engine": "mysql"})
+            remote_schema.file_rows({**DOC, "engine": "oracle"})
+
+    def test_mysql_and_sqlserver_types(self):
+        self.assertEqual([remote_schema.mysql_type(t) for t in ("int", "int unsigned", "tinyint(1)", "tinyint(4)",
+                                                                 "decimal(12,2)", "varchar(100)", "datetime(6)")],
+                         ["INT", "INT", "BOOLEAN", "SMALLINT", "DECIMAL(12,2)", "STRING", "TIMESTAMP_NTZ"])
+        self.assertEqual([remote_schema.file_type("sqlserver", t, p, s) for t, p, s in
+                          (("int", "10", "0"), ("decimal", "12", "2"), ("bit", None, None), ("datetime2", None, None),
+                           ("nvarchar", None, None))],
+                         ["INT", "DECIMAL(12,2)", "BOOLEAN", "TIMESTAMP_NTZ", "STRING"])
 
 
 class Route(unittest.TestCase):

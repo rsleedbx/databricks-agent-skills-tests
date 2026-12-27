@@ -312,7 +312,42 @@ def literal(default) -> str:
     return ""
 
 
-FILE_ENGINES = ("postgres", "yugabytedb", "cockroachdb")   # a catalog file's rows mapped here: PostgreSQL's dialect
+# SQL Server's information_schema type names as PostgreSQL's (DTYPE's CASE, for a catalog file's rows)
+MSSQL_AS_PG = {"int": "integer", "decimal": "numeric", "bit": "boolean", "float": "double precision",
+               "datetime2": "timestamp without time zone", "datetime": "timestamp without time zone",
+               "datetimeoffset": "timestamp with time zone", "time": "time without time zone", "char": "character",
+               "nchar": "character"}
+# MySQL's declared type's first word, as FETCH_MYSQL's CASE maps it (tinyint and decimal: mysql_type)
+MYSQL_TYPES = {"bigint": "BIGINT", "int": "INT", "mediumint": "INT", "smallint": "SMALLINT", "double": "DOUBLE",
+               "float": "FLOAT", "date": "DATE", "datetime": "TIMESTAMP_NTZ", "timestamp": "TIMESTAMP", "time": "TIME",
+               "char": "CHAR", "binary": "BINARY", "varbinary": "BINARY", "blob": "BINARY"}
+
+
+def mysql_type(column_type: str) -> str:
+    """A MySQL column_type's (its whole declared type: decimal(12,2), tinyint(1), int unsigned) Databricks type, as
+    FETCH_MYSQL's CASE gives it through a connection."""
+    import re
+    t = (column_type or "").lower()
+    base = re.match(r"[a-z]*", t).group(0)
+    if base == "tinyint":
+        return "BOOLEAN" if t.startswith("tinyint(1)") else "SMALLINT"
+    if base == "decimal":
+        m = re.search(r"\((\d+)(?:,(\d+))?\)", t)
+        return f"DECIMAL({m.group(1)},{m.group(2) or 0})" if m else "DECIMAL(10,0)"
+    return MYSQL_TYPES.get(base, "STRING")
+
+
+FILE_ENGINES = ("postgres", "yugabytedb", "cockroachdb", "sqlserver", "mysql")   # a catalog file's rows mapped here
+
+
+def file_type(engine: str, data_type: str, precision, scale) -> str:
+    """A catalog file column's Databricks type: MySQL's by its declared type, SQL Server's by its PostgreSQL name,
+    the PostgreSQL dialect's as is (pg_type)."""
+    if engine == "mysql":
+        return mysql_type(data_type)
+    if engine == "sqlserver":
+        data_type = MSSQL_AS_PG.get(data_type, data_type)
+    return pg_type(data_type, None if precision in (None, "") else int(precision), None if scale in (None, "") else int(scale))
 
 
 def file_rows(doc: dict, schema: str | None = None) -> list:
@@ -325,8 +360,8 @@ def file_rows(doc: dict, schema: str | None = None) -> list:
     if schema is not None and str(doc["schema"]) != schema:
         raise ValueError(f"the catalog file is schema {doc['schema']}'s, not {schema}'s")
     pk = {(r[1], r[3]) for r in doc["keys"] if r[0] == "P"}
-    out = [(r[0], int(r[1]), r[2], pg_type(r[3], r[5], r[6]), int((r[0], r[2]) in pk), literal(r[9]))
-           for r in doc["columns"]]
+    out = [(r[0], int(r[1]), r[2], file_type(doc["engine"], r[3], r[5], r[6]), int((r[0], r[2]) in pk),
+            literal(r[9])) for r in doc["columns"] if not (doc["engine"] == "sqlserver" and r[0] == "systranschemas")]
     return sorted(out, key=lambda r: (r[0], r[1]))
 
 

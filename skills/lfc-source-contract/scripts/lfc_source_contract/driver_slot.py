@@ -6,7 +6,8 @@ database's slot record, /local_disk0/lfc/slots/<name>.json, that lfc_classic wri
      "--format=tsv"], "database": "--database={}", "ready": "<bash: exit 0 when it answers>",
      "files": "/Volumes/c/s/io/cockroachdb", "login": {"host": "localhost", "port": 26257, "user": "root"}}
 
-    python3 driver_slot.py up <engine> <name> [...]     the login as one JSON line (password "": none on the driver)
+    python3 driver_slot.py up <engine> <name> [...]     the login as one JSON line (its password the record's
+                                                         login.password_file's, a file on the driver; else "")
     python3 driver_slot.py sql <name> [database] [--wide] < statements
     python3 driver_slot.py files <name> path|ls|rm <folder>
 
@@ -38,6 +39,17 @@ def record(name: str, home: str = HOME) -> dict:
         raise Fail(f"no slot record {path}: start the database with python -m lfc_classic up")
     with open(path) as f:
         return json.load(f)
+
+
+def login(rec: dict) -> dict:
+    """The record's login with its password: its password_file's (a file only the driver has), else "" (none)."""
+    got = dict(rec.get("login") or {})
+    path = got.pop("password_file", "")
+    password = ""
+    if path:
+        with open(path) as f:
+            password = f.read().strip()
+    return dict(got, password=password, engine=rec["engine"])
 
 
 def folder_of(rec: dict, folder: str) -> str:
@@ -73,7 +85,7 @@ def main(argv: list, stdin=None, out=None, home: str | None = None) -> int:
                 raise Fail(f"slot {argv[2]} is {rec.get('engine')}, not {argv[1]}")
             if subprocess.run(["bash", "-c", rec["ready"]], stdout=subprocess.DEVNULL).returncode:
                 raise Fail(f"{argv[2]}: not answering: python -m lfc_classic up {argv[1]} starts it")
-            out.write(json.dumps(dict(rec.get("login") or {}, password="", engine=rec["engine"])) + "\n")
+            out.write(json.dumps(login(rec)) + "\n")
             return 0
         if cmd == "sql":
             words = [w for w in argv[1:] if w != "--wide"]

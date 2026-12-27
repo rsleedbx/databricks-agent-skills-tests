@@ -17,3 +17,4 @@ lfc_source_contract.driver_slot.record: a slot database's slot record | name [x]
 lfc_source_contract.driver_slot.folder_of: a files folder under the slot record's, one level | slot record, folder -> path
 lfc_source_contract.driver_slot.files_ls: the files in a folder, oldest first | folder [x] -> paths, bytes, times
 lfc_source_contract.relay.stats: what a relay's copy cost for the lanes picked, files, bytes, seconds off the host and into the Volume, and their MB/s | lane costs, lane filter -> copy cost
+lfc_source_contract.driver_slot.login: a slot record's login with its password read from the record's password file on the driver | slot record -> login

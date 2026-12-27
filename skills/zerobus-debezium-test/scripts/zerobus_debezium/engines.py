@@ -77,12 +77,14 @@ class Engine:
         history's (default folder). On a UC Volume the history can't be appended to (Debezium reopens it: "Illegal
         seek"), so the workspace notebook keeps it on local disk and copies it to the Volume. tables: the
         table.include.list (default the test table). topic_prefix: the events' destination prefix (default the name's,
-        dashes as underscores); heartbeat_ms None: no heartbeat."""
+        dashes as underscores); heartbeat_ms None: no heartbeat. conn's snapshot_mode, given: Debezium's snapshot.mode
+        instead of no_data (initial: its own snapshot of each table, as read events, before the changes)."""
         p = {"connector.class": conn.get("connector") or self.connector, "name": name,
              "topic.prefix": topic_prefix or name.replace("-", "_"),
              "database.hostname": conn["host"], "database.port": str(conn["port"]),
              "database.user": conn["user"], "database.password": conn["password"],
              "table.include.list": tables or self.table, **COMMON, **self.props(conn),
+             **({"snapshot.mode": conn["snapshot_mode"]} if conn.get("snapshot_mode") else {}),
              **({"heartbeat.interval.ms": str(heartbeat_ms)} if heartbeat_ms is not None else {}),
              "offset.storage": "org.apache.kafka.connect.storage.FileOffsetBackingStore",
              "offset.storage.file.filename": f"{folder}/offsets.dat", "offset.flush.interval.ms": "1000"}

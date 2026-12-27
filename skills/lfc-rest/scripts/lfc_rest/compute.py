@@ -97,6 +97,18 @@ def terminate(api, cid: str, delete: bool = False) -> None:
         api.post(f"{CLUSTERS}/permanent-delete", {"cluster_id": cid})
 
 
+def grant(api, kind: str, object_id: str, level: str, group: str = "users") -> None:
+    """A permission level for a group added on a workspace object (kind: clusters, pipelines, jobs, ...; a PATCH:
+    adds, replaces nothing)."""
+    api.patch(f"/api/2.0/permissions/{kind}/{object_id}",
+              {"access_control_list": [{"group_name": group, "permission_level": level}]})
+
+
+def share(api, cid: str, level: str = "CAN_ATTACH_TO", group: str = "users") -> None:
+    """The cluster's permission level for a group added (every workspace user can see and attach to it)."""
+    grant(api, "clusters", cid, level, group)
+
+
 def url(api, cid: str) -> str:
     return f"{api.host.rstrip('/')}/compute/clusters/{cid}"
 

@@ -1,7 +1,7 @@
 """python -m lfc_classic: a source database on a workspace's classic cluster (its driver), its files folder a UC Volume.
 
     python -m lfc_classic up cockroachdb --profile P --catalog C --schema S [--volume io] [--name N] [--node-type T]
-    python -m lfc_classic sql cockroachdb --profile P --name N "SELECT 1"
+    python -m lfc_classic sql cockroachdb --profile P --name N "SELECT 1" [--database D]
     python -m lfc_classic workload cockroachdb --profile P --name N tpcc --init --args=--warehouses=10
     python -m lfc_classic workload cockroachdb --profile P --name N tpcc "--args=--warehouses=10 --duration=10m" --log L
     python -m lfc_classic sh --profile P --name N "ls -la /local_disk0/lfc"
@@ -47,6 +47,7 @@ def up(api, engine: str, catalog: str, schema: str, volume: str = "io", name: st
     uc.ensure_volume(api, catalog, schema, volume)
     name = name or default_name(api, engine)
     cid = cluster.ensure(api, name, node or cluster.node_type(api.host, 8), idle_minutes)
+    cluster.share(api, cid)   # users can view and attach (the database's tests run there)
     files = f"/Volumes/{catalog}/{schema}/{volume}/{engine}"
     with cluster.Shell(api, cid) as sh:
         sh.check(e.install())
@@ -66,6 +67,8 @@ def up(api, engine: str, catalog: str, schema: str, volume: str = "io", name: st
                 else:
                     raise RuntimeError(f"{engine}: {nodes} nodes not initialized: {sh.run(e.init())[1][-500:]}")
         sh.check(e.wait(), timeout_s=600)
+        if hasattr(e, "login"):   # lfc_user, its password the driver's file (driver_slot up gives it)
+            sh.check(e.login())
         sh.check(slot_record_sh(e.name, e.slot_record(files)))   # what lfc_source_contract.ClassicSlot reads
     return {"cluster_id": cid, "url": cluster.url(api, cid), "name": name, "engine": engine, "version": e.version,
             "files": files, "nodelocal": "nodelocal://self/", "context": owner, "nodes": nodes}
@@ -131,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         q.add_argument("engine")
         q.add_argument("--name", default="")
     sub.choices["sql"].add_argument("query")
+    sub.choices["sql"].add_argument("--database", default="", help="in this database (default: the engine's)")
     w = sub.choices["workload"]
     w.add_argument("kind")
     w.add_argument("--init", action="store_true")
@@ -175,7 +179,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "sh":
             rc, out, err = sh.run(a.script)
         elif a.cmd == "sql":
-            rc, out, err = sh.run(engines.get(a.engine).sql(a.query))
+            e = engines.get(a.engine)
+            rc, out, err = sh.run(e.sql(a.query, database=a.database) if a.database else e.sql(a.query))
         else:
             rc, out, err = sh.run(engines.get(a.engine).workload(a.kind, a.init, a.args, a.log), timeout_s=7200)
     sys.stdout.write(out)

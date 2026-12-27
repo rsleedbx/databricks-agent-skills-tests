@@ -12,12 +12,15 @@ import time
 ENDED = ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
 
 
-def submit(api, name: str, notebook: str, params: dict, cluster: dict | None = None) -> int:
-    """One run of the notebook with these widgets (strings): serverless, or on cluster (a new_cluster spec,
-    single_node's). Its run id."""
+def submit(api, name: str, notebook: str, params: dict, cluster: dict | str | None = None) -> int:
+    """One run of the notebook with these widgets (strings): serverless, or on cluster: a new_cluster spec
+    (single_node's), or a running cluster's id (existing_cluster_id: a database on its driver is localhost there).
+    Its run id."""
     task = {"task_key": "notebook", "notebook_task": {
         "notebook_path": notebook, "base_parameters": {k: str(v) for k, v in params.items()}}}
-    if cluster:
+    if isinstance(cluster, str) and cluster:
+        task["existing_cluster_id"] = cluster
+    elif cluster:
         task["new_cluster"] = cluster
     return api.post("/api/2.1/jobs/runs/submit", {"run_name": name, "tasks": [task]})["run_id"]
 
