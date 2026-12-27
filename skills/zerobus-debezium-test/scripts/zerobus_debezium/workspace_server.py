@@ -151,6 +151,19 @@ def stop_reason(now: float, start: float, streaming: bool, state: str, exited, s
     return ""
 
 
+def workspace_url(spark, sdk_host: str) -> str:
+    """The workspace's own URL, as Zerobus's OAuth takes it: the runtime's spark.databricks.workspaceUrl (a classic
+    cluster's SDK host is its regional control plane, centralus-c2.azuredatabricks.net, whose tokens Zerobus refuses
+    as "UC token is in invalid format"), else the SDK's host (serverless: the workspace's)."""
+    try:
+        got = spark.conf.get("spark.databricks.workspaceUrl", None)
+    except Exception:  # noqa: BLE001 -- a session without it
+        got = None
+    if got:
+        return got.rstrip("/") if "://" in got else f"https://{got.rstrip('/')}"
+    return sdk_host.rstrip("/")
+
+
 def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
     """Debezium Server for one producer, until a stop trigger: {"why", "rows", "failed"}; raises when it failed.
     widgets: WIDGETS' names (others take the defaults); workspace: a WorkspaceClient (default the notebook's)."""
@@ -167,7 +180,7 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
     if workspace is None:
         from databricks.sdk import WorkspaceClient
         workspace = WorkspaceClient()
-    host = workspace.config.host.rstrip("/")
+    host = workspace_url(spark, workspace.config.host)
 
     class _Api:   # the one call destination.endpoint() makes, on the notebook's client
         def get(self, path):

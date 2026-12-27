@@ -76,5 +76,16 @@ class OnTheSourcesCluster(unittest.TestCase):
         self.assertGreater(engines.free_port(), 0)
 
 
+    def test_zerobus_signs_in_at_the_workspaces_own_url(self):
+        from zerobus_debezium import workspace_server
+        conf = types.SimpleNamespace(get=lambda k, d=None: "adb-1.2.azuredatabricks.net")
+        self.assertEqual(workspace_server.workspace_url(types.SimpleNamespace(conf=conf),
+                                                        "https://centralus-c2.azuredatabricks.net"),
+                         "https://adb-1.2.azuredatabricks.net")
+        none = types.SimpleNamespace(conf=types.SimpleNamespace(get=lambda k, d=None: None))
+        self.assertEqual(workspace_server.workspace_url(none, "https://adb-9.azuredatabricks.net/"),
+                         "https://adb-9.azuredatabricks.net")
+
+
 if __name__ == "__main__":
     unittest.main()
