@@ -247,7 +247,8 @@ class MySQL(_Driver):
 
     def prepare(self, files: str) -> str:
         data = f"{self.home}/data"
-        return (super().prepare(files) + f" && mkdir -p {self.home}/files && touch {self.log()} && chown mysql {self.home} {self.home}/files {self.log()}"
+        return (super().prepare(files) + f" && mkdir -p {self.home}/files && touch {self.log()} && "
+                f"chown mysql {self.home} {self.home}/files {self.log()}"
                 f" && {{ [ -d {data}/mysql ] || mysqld --initialize-insecure --user=mysql --datadir={data} "
                 f"--secure-file-priv={self.home}/files --log-error={self.home}/init.log; }}")
 
