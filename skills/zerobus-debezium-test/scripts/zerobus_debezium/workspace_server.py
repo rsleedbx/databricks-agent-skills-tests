@@ -203,6 +203,7 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
              **engines.sink_properties(w["zb_endpoint"], host, w["zb_client_id"],
                                        dbutils.secrets.get(w["secret_scope"], w["zb_secret_key"]),
                                        f"{w['catalog']}.{w['schema']}.{w['log_table']}")}
+    props["quarkus.http.port"] = str(engines.free_port())   # not 8080: a classic driver can have it taken
     os.makedirs(f"{home}/config", exist_ok=True)
     conf = f"{home}/config/application.properties"   # mode 0600, local disk only: it holds the two secrets
     with os.fdopen(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:

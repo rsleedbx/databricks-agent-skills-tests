@@ -225,3 +225,4 @@ zerobus_debezium.classic_snap.ddl: a table's stored columns as a CREATE TABLE co
 zerobus_debezium.classic_snap.log_snapshot: Debezium's own snapshot as FlowThrough's: an empty snapshot table each, at the log's start, so silver is the log's read events and changes | route -> snapshot callable [x]
 zerobus_debezium.classic_snap.read_code: Python for the cluster's context that reads each table by spark.read.jdbc into its snapshot table, cast to the source's types | JDBC URL, driver, user, password file, tables -> Python
 zerobus_debezium.classic_snap.jdbc_snapshot: each table read by spark.read.jdbc to localhost on the source's own cluster, at its newest event's position | route, cluster id, login, password file, database, schema -> snapshot callable [x]
+zerobus_debezium.engines.free_port: a TCP port nothing listens on now, for Debezium Server's HTTP | - -> port

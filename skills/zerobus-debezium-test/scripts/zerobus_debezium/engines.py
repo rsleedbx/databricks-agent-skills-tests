@@ -616,11 +616,20 @@ def get(name: str) -> Engine:
         raise ValueError(f"engine is one of {sorted(ENGINES)}: {name}") from None
 
 
+def free_port() -> int:
+    """A TCP port nothing listens on now: Debezium Server's HTTP (quarkus.http.port), as a classic driver can have
+    8080 taken (CockroachDB's HTTP, the runtime's own)."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def sink_properties(endpoint: str, workspace_url: str, client_id: str, client_secret: str, table: str,
                     max_record_bytes: int | None = None) -> dict:
     """Debezium Server's Zerobus sink: envelope into one change-log table (unquoted catalog.schema.table), VARIANT
     fields sent as JSON text, no tombstones, the source's position as the idempotency key. max_record_bytes: the
-    largest event it sends (default the sink's own). Its HTTP port is a free one (quarkus.http.port 0)."""
+    largest event it sends (default the sink's own)."""
     return {**({"debezium.sink.zerobus.max.record.bytes": str(max_record_bytes)} if max_record_bytes else {}),
             "debezium.sink.type": "zerobus",
             "debezium.sink.zerobus.endpoint": endpoint,
@@ -635,9 +644,7 @@ def sink_properties(endpoint: str, workspace_url: str, client_id: str, client_se
             "debezium.sink.zerobus.json.flexible.fields.encoding": "string",
             "debezium.format.key": "json", "debezium.format.value": "json",
             "debezium.format.key.schemas.enable": "false", "debezium.format.value.schemas.enable": "false",
-            "quarkus.log.console.json": "false",
-            # its health endpoint on a free port, not 8080: a classic driver shares it (CockroachDB's HTTP, others)
-            "quarkus.http.port": "0"}
+            "quarkus.log.console.json": "false"}
 
 
 def render(props: dict) -> str:
