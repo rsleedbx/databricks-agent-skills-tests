@@ -217,3 +217,13 @@ zerobus_debezium.synth_source.landing: how a run's synthetic rounds land in the 
 zerobus_debezium.synth_source.lookback: how far below a round's position a synthetic run's events can still land | run settings -> position distance
 zerobus_debezium.synth_source.shaped_spec: a synthetic spec with the run's transaction, hot key, busy table, before image and position kind settings applied | run settings, synthetic spec -> synthetic spec
 zerobus_debezium.vm.log_producer: the change log's producer column when several producers land a table's events | run settings -> sql text
+zerobus_debezium.remote_schema.mysql_type: a MySQL column's declared type as the Databricks type a connection's schema query gives it | declared type -> Databricks type
+zerobus_debezium.remote_schema.file_type: a source catalog file column's Databricks type, by the engine's dialect | engine, data type, precision, scale -> Databricks type
+zerobus_debezium.run_in_ws.existing_cluster: a running classic cluster's id from its name or id | name -> cluster id [x]
+zerobus_debezium.run_in_ws.classic_snapshot: the snapshot FlowThrough starts from for a source on a classic cluster, Debezium's own or spark.read.jdbc to localhost | arguments, login -> snapshot callable
+zerobus_debezium.classic_snap.ddl: a table's stored columns as a CREATE TABLE column list | columns -> SQL
+zerobus_debezium.classic_snap.log_snapshot: Debezium's own snapshot as FlowThrough's: an empty snapshot table each, at the log's start, so silver is the log's read events and changes | route -> snapshot callable [x]
+zerobus_debezium.classic_snap.read_code: Python for the cluster's context that reads each table by spark.read.jdbc into its snapshot table, cast to the source's types | JDBC URL, driver, user, password file, tables -> Python
+zerobus_debezium.classic_snap.jdbc_snapshot: each table read by spark.read.jdbc to localhost on the source's own cluster, at its newest event's position | route, cluster id, login, password file, database, schema -> snapshot callable [x]
+zerobus_debezium.engines.free_port: a TCP port nothing listens on now, for Debezium Server's HTTP | - -> port
+zerobus_debezium.workspace_server.workspace_url: the workspace's own URL as Zerobus's OAuth takes it, the runtime's before the SDK's host | spark session, host -> workspace URL

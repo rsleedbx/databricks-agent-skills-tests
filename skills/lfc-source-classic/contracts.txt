@@ -15,3 +15,6 @@ changefeed_order.files: a folder's files in landing order | folder -> file list
 changefeed_order.wall: a changefeed's HLC position as its wall time | position -> nanoseconds
 changefeed_order.resolved_name: a resolved mark file's name as its wall time | file name -> nanoseconds
 changefeed_order.node_of: the node a changefeed data file's name says wrote it | file name -> node
+lfc_classic.engines._Driver.slot_record: the slot record of PostgreSQL, MySQL or SQL Server on the driver, lfc_user's login with its password file | files folder -> slot record
+lfc_classic.engines._Driver.login: bash that makes lfc_user with the VM's rights, its password from its file on the driver | - -> bash
+lfc_classic.engines._Driver.sql: a query through the engine's admin client on the driver, rows as tsv or json | query, format, database -> bash

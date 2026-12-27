@@ -102,6 +102,19 @@ class Classic(unittest.TestCase):
             info = self.s.up("cockroachdb", over_limit=True)
         self.assertEqual((info["host"], info["port"], info["user"], info["password"]), ("localhost", 26257, "root", ""))
 
+    def test_up_gives_the_password_files_password(self):   # PostgreSQL, MySQL, SQL Server: lfc_user's file
+        pw = os.path.join(self.tmp, "lfc_user.pw")
+        with open(pw, "w") as f:
+            f.write("Lfc0Aa1\n")
+        rec = {"engine": "postgres", "sql": ["cat"], "database": "{}", "ready": "true", "files": self.files,
+               "login": {"host": "localhost", "port": 5432, "user": "lfc_user", "password_file": pw}}
+        with open(os.path.join(self.tmp, "slots", "postgres.json"), "w") as f:
+            json.dump(rec, f)
+        with classic_slot.ClassicSlot(None, "1224-x", "postgres", shell=Shell(self.tmp)) as s:
+            info = s.up("postgres", over_limit=True)
+        self.assertEqual((info["user"], info["password"]), ("lfc_user", "Lfc0Aa1"))
+        self.assertNotIn("password_file", info)
+
     def test_up_refused_when_not_answering_or_another_engine(self):
         with open(os.path.join(self.tmp, "slots", "cockroachdb.json")) as f:
             rec = json.load(f)

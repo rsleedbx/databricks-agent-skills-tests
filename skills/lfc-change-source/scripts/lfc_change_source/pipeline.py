@@ -49,8 +49,9 @@ def upsert_pipeline(w, spec: dict) -> str:
 def grant_view(api, pipeline_id: str, group: str = "users") -> None:
     """CAN_VIEW for the workspace's users on a new pipeline, so anyone can follow its runs and events (a PATCH: adds,
     replaces nothing)."""
-    api.patch(f"/api/2.0/permissions/pipelines/{pipeline_id}",
-              {"access_control_list": [{"group_name": group, "permission_level": "CAN_VIEW"}]})
+    from . import _rest  # noqa: F401 -- lfc_rest on the path
+    from lfc_rest.compute import grant
+    grant(api, "pipelines", pipeline_id, "CAN_VIEW", group)
 
 
 def run_pipeline(w, pid: str, timeout: int = 3600, full_refresh: bool = False) -> str:

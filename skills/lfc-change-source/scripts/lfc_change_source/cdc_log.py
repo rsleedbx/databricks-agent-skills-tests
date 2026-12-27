@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from . import debezium
 from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, log_snapshot_sql, quote
 
+_MS_LSN = "COALESCE(value:source:change_lsn::STRING, value:source:commit_lsn::STRING)"   # a JSON null casts to NULL
 # the event field that orders a source's changes, as a BIGINT (moved from zerobus-debezium-test's silver generator)
 SEQUENCES = {
     "ts_ns": "value:ts_ns::BIGINT",
@@ -32,9 +33,11 @@ SEQUENCES = {
     "ifx_lsn": "value:source:change_lsn::BIGINT",
     "db2_lsn": "CAST(conv(substring(split_part(COALESCE(value:source:change_lsn, value:source:commit_lsn)::STRING, "
                "':', 3), -15), 16, 10) AS BIGINT)",
-    "change_lsn": "CAST(conv(split_part(value:source:change_lsn::STRING, ':', 1), 16, 10) AS BIGINT) * 281474976710656"
-                  " + CAST(conv(split_part(value:source:change_lsn::STRING, ':', 2), 16, 10) AS BIGINT) * 65536"
-                  " + CAST(conv(split_part(value:source:change_lsn::STRING, ':', 3), 16, 10) AS BIGINT)",
+    # SQL Server: a change's change_lsn; a row of Debezium's own snapshot (a read event) has none, only its commit_lsn,
+    # the LSN the snapshot was read at, which every later change's change_lsn is after
+    "change_lsn": "CAST(conv(split_part(" + _MS_LSN + ", ':', 1), 16, 10) AS BIGINT) * 281474976710656"
+                  " + CAST(conv(split_part(" + _MS_LSN + ", ':', 2), 16, 10) AS BIGINT) * 65536"
+                  " + CAST(conv(split_part(" + _MS_LSN + ", ':', 3), 16, 10) AS BIGINT)",
     # a Lakeflow Connect gateway's events landed by land.gateway: its cursor, text of fixed width in commit order
     "gateway_cursor": "value:cursor.sequence::STRING",
     # a CockroachDB changefeed's events landed by land.changefeed: the HLC, <wall ns>.<logical>, fixed width

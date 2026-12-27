@@ -45,6 +45,28 @@ from zerobus_debezium import destination, route, workspace  # noqa: E402
 connection_refused = route.connection_refused   # (its callers' name for it)
 
 
+def existing_cluster(api, name: str) -> str:
+    """A running cluster's id, by name or id."""
+    from lfc_rest import compute
+    c = compute.find(api, name)
+    return c["cluster_id"] if c else name
+
+
+def classic_snapshot(r, a, login: dict):
+    """rounds' snapshot for --classic-snapshot (None: the connection's, --snap)."""
+    if not a.classic_snapshot:
+        return None
+    if not a.classic_cluster:
+        raise SystemExit("--classic-snapshot: with --classic-cluster")
+    from zerobus_debezium import classic_snap
+    if a.classic_snapshot == "debezium":
+        return classic_snap.log_snapshot(r)
+    # lfc_user's password file on the driver (lfc_classic.engines); CockroachDB's insecure node: none
+    pw_file = "" if a.engine == "cockroachdb" else f"/local_disk0/lfc/{a.engine}/lfc_user.pw"
+    return classic_snap.jdbc_snapshot(r, existing_cluster(r.api, a.classic_cluster), login, pw_file,
+                                      a.database, a.source_schema)
+
+
 def main(argv=None) -> int:
     sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -54,6 +76,11 @@ def main(argv=None) -> int:
         ap.add_argument(f"--{k}")
     ap.add_argument("--node-type", help="run Debezium Server on a classic single-node cluster of this node type "
                                         "(e.g. Standard_D4ds_v5); default: serverless")
+    ap.add_argument("--debezium-cluster", default="", help="run Debezium Server on this running cluster (a name or "
+                    "id), e.g. --classic-cluster's, where the source's database is localhost")
+    ap.add_argument("--classic-snapshot", choices=("debezium", "jdbc"), help="with --classic-cluster: the snapshot "
+                    "FlowThrough starts from: debezium, Debezium's own (snapshot.mode=initial, its read events in the "
+                    "log); jdbc, spark.read.jdbc to localhost on that cluster")
     a = ap.parse_args(argv)
     route.stop_on_term()
     if not a.cleanup and None in (a.notebook, a.package, a.zb_client_id):
@@ -67,13 +94,16 @@ def main(argv=None) -> int:
     log = r.change_log(a.zb_client_id)
     r.wh.sql(f"CREATE VOLUME IF NOT EXISTS {destination.q(r.catalog, a.schema, a.volume)}")   # once, before the producer
     r.configure()
+    opts = {**({"diff": True} if a.engine == "cockroachdb" and r.before else {}),
+            **({"snapshot_mode": "initial"} if a.classic_snapshot == "debezium" else {})}
     params = workspace.producer_params(
         a.engine, a.package, r.catalog, a.schema, a.volume, login, a.service or a.database, a.scope, n["pw_key"],
         a.zb_client_id, n["tag"], a.publication or "dbz_publication", 7200,
         db_schema=a.source_schema if a.engine == "oracle" else "",
         tables=r.e.include(a.source_schema, r.tables, a.database),
-        conn_options=json.dumps({"diff": True}) if a.engine == "cockroachdb" and r.before else None)
-    cluster = jobs.single_node(r.api, a.node_type) if a.node_type else None
+        conn_options=json.dumps(opts) if opts else None)
+    cluster = (existing_cluster(r.api, a.debezium_cluster) if a.debezium_cluster
+               else jobs.single_node(r.api, a.node_type) if a.node_type else None)
     p = WorkspaceDebeziumServer(Spec(n["name"], log), r.api, a.notebook, n["folder"], params,
                                 wait_s=1800 if cluster else 900, cluster=cluster)   # a classic cluster starts first
     try:
@@ -81,7 +111,8 @@ def main(argv=None) -> int:
         p.start()
         r.started("start", True)
         r.claim("streaming", True, f"Debezium Server streaming {int(time.time() - t0)} s after submit ({p.run()['url']})")
-        r.rounds(p, a.notebook, alive=p.active)
+        r.rounds(p, a.notebook, alive=p.active,
+                 snapshot=classic_snapshot(r, a, login))
     except Exception as x:  # noqa: BLE001 -- recorded as a failed claim; the producer is stopped below
         r.claim("error", False, f"{type(x).__name__}: {str(x)[:500]}")
     finally:

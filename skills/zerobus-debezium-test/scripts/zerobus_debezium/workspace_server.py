@@ -151,6 +151,19 @@ def stop_reason(now: float, start: float, streaming: bool, state: str, exited, s
     return ""
 
 
+def workspace_url(spark, sdk_host: str) -> str:
+    """The workspace's own URL, as Zerobus's OAuth takes it: the runtime's spark.databricks.workspaceUrl (a classic
+    cluster's SDK host is its regional control plane, centralus-c2.azuredatabricks.net, whose tokens Zerobus refuses
+    as "UC token is in invalid format"), else the SDK's host (serverless: the workspace's)."""
+    try:
+        got = spark.conf.get("spark.databricks.workspaceUrl", None)
+    except Exception:  # noqa: BLE001 -- a session without it
+        got = None
+    if got:
+        return got.rstrip("/") if "://" in got else f"https://{got.rstrip('/')}"
+    return sdk_host.rstrip("/")
+
+
 def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
     """Debezium Server for one producer, until a stop trigger: {"why", "rows", "failed"}; raises when it failed.
     widgets: WIDGETS' names (others take the defaults); workspace: a WorkspaceClient (default the notebook's)."""
@@ -167,7 +180,7 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
     if workspace is None:
         from databricks.sdk import WorkspaceClient
         workspace = WorkspaceClient()
-    host = workspace.config.host.rstrip("/")
+    host = workspace_url(spark, workspace.config.host)
 
     class _Api:   # the one call destination.endpoint() makes, on the notebook's client
         def get(self, path):
@@ -203,6 +216,8 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
              **engines.sink_properties(w["zb_endpoint"], host, w["zb_client_id"],
                                        dbutils.secrets.get(w["secret_scope"], w["zb_secret_key"]),
                                        f"{w['catalog']}.{w['schema']}.{w['log_table']}")}
+    port = str(engines.free_port())   # Debezium Server's HTTP, not 8080: a classic driver can have it taken
+    props["quarkus.http.port"] = port
     os.makedirs(f"{home}/config", exist_ok=True)
     conf = f"{home}/config/application.properties"   # mode 0600, local disk only: it holds the two secrets
     with os.fdopen(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -222,7 +237,8 @@ def run(widgets: dict, spark, dbutils, workspace=None) -> dict:
     if os.path.exists(stop_file):
         os.remove(stop_file)
     env = {k: v for k, v in os.environ.items() if k not in JAVA_OPT_VARS}
-    env.update(JAVA_HOME=java, PATH=f"{java}/bin:{os.environ['PATH']}")
+    env.update(JAVA_HOME=java, PATH=f"{java}/bin:{os.environ['PATH']}", QUARKUS_HTTP_PORT=port)
+    print(f"Debezium Server's HTTP port: {port}")
     out = open(log, "w")  # noqa: SIM115 -- the child writes to it; closed in finally
     proc, why, streaming = None, "", False
     try:   # from here on, finally stops Debezium and removes the settings file

@@ -224,7 +224,7 @@ class WorkspaceDebeziumServer:
         self.api, self.notebook, self.folder, self.params = api, notebook, folder.rstrip("/"), dict(params)
         self.position_fn, self.wait_s, self.sleep = position_fn, wait_s, sleep or time.sleep
         self.run_id = None
-        self.cluster = cluster   # a new_cluster spec (jobs.single_node): classic compute; None: serverless
+        self.cluster = cluster   # a new_cluster spec (jobs.single_node) or a cluster id: classic compute; None: serverless
 
     def status(self) -> dict:
         """The notebook's status.json ({"state": starting|streaming|stopped|failed, "why", "rows"}), {} before one."""

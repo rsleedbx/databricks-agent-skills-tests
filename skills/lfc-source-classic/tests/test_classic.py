@@ -136,9 +136,54 @@ class Engines(unittest.TestCase):
 
     def test_no_classic_run_yet_refused(self):
         with self.assertRaisesRegex(ValueError, "no recorded run"):
-            engines.get("sqlserver")
+            engines.get("oracle")
         with self.assertRaises(ValueError):
             engines.get("nosuch")
+
+
+class DriverEngines(unittest.TestCase):
+    """PostgreSQL, MySQL and SQL Server: Ubuntu packages, each server its own OS user on localhost, the VM's flags,
+    passwords made on the driver, lfc_user's file in the slot record."""
+
+    def test_each_server_on_localhost_as_its_own_user_with_the_vms_flags(self):
+        pg, my, ms = (engines.get(n) for n in ("postgres", "mysql", "sqlserver"))
+        a = pg.argv("/Volumes/c/s/io/postgres")
+        self.assertEqual(a[:4], ["runuser", "-u", "postgres", "--"])
+        self.assertIn("wal_level=logical", a)
+        self.assertIn("listen_addresses=localhost", a)
+        a = my.argv("/Volumes/c/s/io/mysql")
+        self.assertIn("--user=mysql", a)
+        self.assertIn("--binlog-format=ROW", a)
+        self.assertIn("--gtid-mode=ON", a)
+        self.assertIn("--bind-address=127.0.0.1", a)
+        a = ms.argv("/Volumes/c/s/io/sqlserver")
+        self.assertIn("MSSQL_AGENT_ENABLED=true", a[2])
+        self.assertIn("runuser -u mssql", a[2])
+        self.assertNotIn("Lfc", a[2])   # sa's password read from its file, never in the command
+
+    def test_passwords_made_on_the_driver(self):
+        for n in ("postgres", "mysql", "sqlserver"):
+            e = engines.get(n)
+            p = e.prepare(f"/Volumes/c/s/io/{n}")
+            self.assertIn(f"{e.home}/lfc_user.pw", p)
+            self.assertIn("umask 077", p)
+            self.assertIn("$(cat " + e.pw("lfc_user") + ")", e.login())
+            self.assertNotIn("@@PW@@'", e.login().split("sed")[0][-5:])
+
+    def test_the_slot_record_names_lfc_users_password_file(self):
+        rec = engines.get("sqlserver").slot_record("/Volumes/c/s/io/sqlserver")
+        self.assertEqual(rec["login"], {"host": "localhost", "port": 1433, "user": "lfc_user",
+                                        "password_file": "/local_disk0/lfc/sqlserver/lfc_user.pw"})
+        self.assertEqual((rec["sql"][:2], rec["database"]), (["bash", "-c"], "{}"))
+
+    def test_json_rows_through_the_header_line(self):
+        import subprocess
+        tsv_json = engines.TSV_JSON
+        out = subprocess.run(["bash", "-c", tsv_json], input="a\tb\n--\t--\n1\tNULL\n", capture_output=True,
+                             text=True).stdout
+        self.assertEqual(json.loads(out), [{"a": "1", "b": "NULL"}])
+        self.assertIn("-P null=NULL", engines.get("postgres").sql("SELECT 1", fmt="json", database="lfc"))
+        self.assertIn(" -B $1", engines.get("mysql").sql("SELECT 1", fmt="json"))
 
 
 if __name__ == "__main__":

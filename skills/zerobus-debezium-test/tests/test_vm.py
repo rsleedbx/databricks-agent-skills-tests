@@ -1174,7 +1174,7 @@ class Silver(unittest.TestCase):
     def test_sqlserver_by_change_lsn_its_schema_query_and_its_audit_feed(self):
         e, seqx, replay = vm.ordering("sqlserver")
         self.assertEqual((e.seq, replay), ("change_lsn", 0))   # a replay keeps its change's LSN
-        self.assertIn("value:source:change_lsn::STRING", seqx)
+        self.assertIn("COALESCE(value:source:change_lsn::STRING, value:source:commit_lsn::STRING)", seqx)   # a snapshot row: commit_lsn
         q = vm.FETCH.format(conn="c", db="d", schema="dbo", hidden=vm.HIDDEN["sqlserver"], dtype=vm.DTYPE["sqlserver"])
         self.assertIn("WHEN 'int' THEN 'integer' WHEN 'decimal' THEN 'numeric'", q)   # as FETCH's CASE names them
         self.assertIn("c.table_name <> 'systranschemas'", q)
