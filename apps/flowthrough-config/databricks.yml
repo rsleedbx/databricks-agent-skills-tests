@@ -1,11 +1,13 @@
 # FlowThrough config app. Deploy into any workspace (README: Deploy):
 #   databricks bundle deploy -p <profile> --var warehouse_id=<id> [--var estimate_table=<catalog.schema.table>]
 #   databricks bundle run app -p <profile>
-#   python3 scripts/grant_self_stop.py --profile <profile>     # lets the app stop itself when idle
 bundle:
   name: ft-config
 
 variables:
+  app_name:
+    description: the app's name (30 lowercase letters, digits or hyphens at most)
+    default: ft-config
   warehouse_id:
     description: SQL warehouse the app runs its queries on (serverless recommended)
   estimate_table:
@@ -18,7 +20,7 @@ variables:
 resources:
   apps:
     app:
-      name: ft-config
+      name: ${var.app_name}
       description: "FlowThrough config: a Lakeflow Connect-style wizard that writes a FlowThrough YAML"
       source_code_path: ./
       lifecycle:

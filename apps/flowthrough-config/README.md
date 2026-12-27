@@ -26,7 +26,7 @@ by itself).
 ```bash
 cd apps/flowthrough-config
 pnpm install
-databricks bundle deploy -p <profile> --var warehouse_id=<warehouse id> [--var estimate_table=<catalog.schema.table>]
+databricks bundle deploy -p <profile> --var warehouse_id=<warehouse id> [--var estimate_table=<catalog.schema.table>] [--var app_name=<name>]
 databricks bundle run app -p <profile>      # only if the app isn't running yet
 ```
 

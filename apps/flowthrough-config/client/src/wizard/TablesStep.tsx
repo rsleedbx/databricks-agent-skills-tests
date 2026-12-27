@@ -67,18 +67,16 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
   }, [schemas, pattern]);
 
   const picked = new Set(state.schemas);
+  // A new tenant set invalidates the loaded tables: their tenant counts and the selection came from the old one.
+  const pickSchemas = (schemas: string[]) => {
+    setTables(null);
+    patch({ schemas, tables: [], hotTables: [] });
+  };
   const included = new Set(state.tables === '*' ? (tables ?? []).map((t) => t.table_name) : state.tables);
   const hot = new Set(state.hotTables);
 
   if (!type) {
-    return (
-      <Alert>
-        <AlertDescription>
-          Browsing {state.sourceType} isn&apos;t in this demo yet. The YAML step still writes a config; type the tenant
-          schemas and tables there.
-        </AlertDescription>
-      </Alert>
-    );
+    return <ManualTables state={state} patch={patch} />;
   }
 
   return (
@@ -127,10 +125,10 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
               value={pattern}
               onChange={(e) => setPattern(e.target.value)}
             />
-            <Button variant="outline" onClick={() => patch({ schemas: matching.map((s) => s.schema_name) })}>
+            <Button variant="outline" onClick={() => pickSchemas(matching.map((s) => s.schema_name))}>
               Select {matching.length} matching
             </Button>
-            <Button variant="ghost" onClick={() => patch({ schemas: [] })}>
+            <Button variant="ghost" onClick={() => pickSchemas([])}>
               Clear
             </Button>
             <span className="text-sm text-muted-foreground">{state.schemas.length} selected</span>
@@ -154,11 +152,9 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
                         aria-label={`tenant ${s.schema_name}`}
                         checked={picked.has(s.schema_name)}
                         onCheckedChange={(v) =>
-                          patch({
-                            schemas: v
-                              ? [...state.schemas, s.schema_name]
-                              : state.schemas.filter((x) => x !== s.schema_name),
-                          })
+                          pickSchemas(
+                            v ? [...state.schemas, s.schema_name] : state.schemas.filter((x) => x !== s.schema_name),
+                          )
                         }
                       />
                     </TableCell>
@@ -257,6 +253,54 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+const splitNames = (v: string) =>
+  v
+    .split(/[\s,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** Sources the demo can't browse yet: type the database, tenant schemas and tables. */
+function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
+  const tables = state.tables === '*' ? '*' : state.tables.join(', ');
+  return (
+    <div className="space-y-4">
+      <Alert>
+        <AlertDescription>
+          Browsing {state.sourceType} isn&apos;t in this demo yet: type the names (comma or space separated).
+        </AlertDescription>
+      </Alert>
+      <div className="space-y-1">
+        <Label htmlFor="m-db">Database</Label>
+        <Input id="m-db" className="w-72" value={state.database} onChange={(e) => patch({ database: e.target.value.trim() })} />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="m-schemas">Tenant schemas</Label>
+        <Input
+          id="m-schemas"
+          value={state.schemas.join(', ')}
+          onChange={(e) => patch({ schemas: splitNames(e.target.value), hotTables: [] })}
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="m-tables">Tables (every tenant), or *</Label>
+        <Input
+          id="m-tables"
+          value={tables}
+          onChange={(e) => {
+            const v = e.target.value.trim();
+            const next = v === '*' ? '*' : splitNames(v);
+            patch({ tables: next, hotTables: next === '*' ? state.hotTables : state.hotTables.filter((h) => next.includes(h)) });
+          }}
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="m-hot">Hot tables (seconds-level latency), optional</Label>
+        <Input id="m-hot" value={state.hotTables.join(', ')} onChange={(e) => patch({ hotTables: splitNames(e.target.value) })} />
+      </div>
     </div>
   );
 }

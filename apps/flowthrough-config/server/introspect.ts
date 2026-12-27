@@ -56,7 +56,8 @@ export function sourceQuery(type: Browsable, hop: Hop, database?: string, schema
         `WHERE t.is_ms_shipped = 0 AND s.name IN (${list(schemas)})`,
     };
   }
-  // PostgreSQL: no CT; "cdc" means logical replication, so the table flags are the primary key and replica identity.
+  // PostgreSQL: no CT; "cdc" means logical replication can carry the table's changes: replica identity full or index,
+  // or default (the primary key) when the table has one.
   if (hop === 'databases')
     return { database: 'postgres', query: 'SELECT datname AS database_name FROM pg_database WHERE NOT datistemplate' };
   const db = checkName(database ?? '');
@@ -64,7 +65,7 @@ export function sourceQuery(type: Browsable, hop: Hop, database?: string, schema
     return {
       database: db,
       query:
-        "SELECT n.nspname AS schema_name, COUNT(*) AS tables, 0 AS ct_tables, SUM(CASE WHEN c.relreplident IN ('f','i') THEN 1 ELSE 0 END) AS cdc_tables " +
+        "SELECT n.nspname AS schema_name, COUNT(*) AS tables, 0 AS ct_tables, SUM(CASE WHEN c.relreplident IN ('f','i') OR (c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'p')) THEN 1 ELSE 0 END) AS cdc_tables " +
         "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') " +
         "AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' GROUP BY n.nspname",
     };
@@ -73,7 +74,7 @@ export function sourceQuery(type: Browsable, hop: Hop, database?: string, schema
     query:
       'SELECT n.nspname AS schema_name, c.relname AS table_name, ' +
       "CASE WHEN EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'p') THEN 1 ELSE 0 END AS has_pk, " +
-      "0 AS ct_enabled, CASE WHEN c.relreplident IN ('f','i') THEN 1 ELSE 0 END AS cdc_enabled, " +
+      "0 AS ct_enabled, CASE WHEN c.relreplident IN ('f','i') OR (c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'p')) THEN 1 ELSE 0 END AS cdc_enabled, " +
       "CASE WHEN has_table_privilege(c.oid, 'SELECT') THEN 1 ELSE 0 END AS can_read_changes, " +
       'CAST(GREATEST(c.reltuples, 0) AS bigint) AS row_estimate, ' +
       '(SELECT COUNT(*) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS column_count ' +
