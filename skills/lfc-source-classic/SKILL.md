@@ -1,6 +1,6 @@
 ---
 name: lfc-source-classic
-description: "Run a source database on a Databricks workspace's own classic cluster (the driver of a single-node cluster), driven through the Command Execution API, its files (changefeeds, exports) written straight into a UC Volume: no VM, no relay. CockroachDB so far; other engines are refused by name until they have a classic run. Use for high-volume change and export tests inside one workspace."
+description: "Run a source database on a Databricks workspace's own classic cluster (the driver of a single-node cluster), driven through the Command Execution API, its files (changefeeds, exports) written straight into a UC Volume: no VM, no relay. CockroachDB, PostgreSQL, MySQL and SQL Server; other engines are refused by name until they have a classic run. Use for high-volume change and export tests inside one workspace."
 parent: lfc-source-setup
 ---
 
@@ -12,7 +12,34 @@ database's files folder is a UC Volume's folder, so what it writes there (a Cock
 the FlowThrough rounds read it as they read the shared VM's files, without the relay copy.
 
 The engine's version and server flags are the shared VM's (`lfc-source-cloud-vm`'s `lfc_vm.engines`), so a classic
-run and a VM run start the same database.
+run and a VM run start the same database. PostgreSQL, MySQL and SQL Server come from the runtime's Ubuntu (24.04)
+packages, so two versions differ from the VM's: MySQL 8.0 (the VM: 8.4) and SQL Server 2025 (the VM: 2022, whose
+packages stop at Ubuntu 22.04). Each runs as its own OS user on localhost, with Debezium's prerequisites on
+(PostgreSQL `wal_level=logical`; MySQL a ROW binlog, a server id and GTIDs; SQL Server Agent). `up` makes `lfc_user`
+with the VM's rights; its password and SQL Server's `sa` password are made on the driver and stay there
+(`/local_disk0/lfc/<engine>/*.pw`, mode 600). The slot record names `lfc_user`'s file, and the slot's `up` reads it
+(`driver_slot`), so a route gets the login without a password on the laptop.
+
+## Debezium on the same cluster
+
+A database on the driver is `localhost` there and nowhere else: serverless and other clusters can't reach it. So
+Debezium Server runs on the same cluster (`run_in_ws --debezium-cluster <name>`, a job run on that existing cluster),
+and FlowThrough's snapshot comes from Debezium or from that cluster:
+
+```bash
+python -m zerobus_debezium.run_in_ws --profile P --catalog C --schema S --engine postgres --slot-name pg \
+  --database lfc --source-schema lfc --tables customers,order_line --source-catalog /Volumes/C/S/io/postgres/catalog/lfc.lfc.json \
+  --classic-cluster N --classic-slot postgres --debezium-cluster N --classic-snapshot debezium \
+  --notebook <debezium-server-zerobus> --package <archive at a commit> --zb-client-id <id> --scope <scope> --capture --verify
+```
+
+- `--classic-snapshot debezium`: Debezium's own snapshot (`snapshot.mode=initial`): its read events are in the log
+  before the changes, and FlowThrough's snapshot is an empty table at the log's start (`classic_snap.log_snapshot`).
+  PostgreSQL, MySQL and SQL Server. CockroachDB's connector takes no snapshot of its own.
+- `--classic-snapshot jdbc`: `spark.read.jdbc` to localhost on that cluster (`classic_snap.jdbc_snapshot`), each table
+  at its newest event's position. Every engine; MySQL through the runtime's MariaDB driver.
+- `--package`: an archive at a commit (`.../archive/<sha>.zip`), not a branch: on an all-purpose cluster the job's
+  Python environment can keep an earlier install of the same URL.
 
 ## Run
 
@@ -21,6 +48,7 @@ cd skills/lfc-source-classic/scripts   # PYTHONPATH: lfc-rest, lfc-change-source
                                        # lfc-statschema scripts too
 python -m lfc_classic up cockroachdb --profile P --catalog C --schema S [--volume io] [--node-type T] [--name N]
 python -m lfc_classic sql cockroachdb --profile P "SET CLUSTER SETTING kv.rangefeed.enabled = true"
+python -m lfc_classic sql postgres --profile P --name N --database lfc "SELECT count(*) FROM lfc.customers"
 python -m lfc_classic workload cockroachdb --profile P tpcc --init --args=--warehouses=10
 python -m lfc_classic sql cockroachdb --profile P "CREATE CHANGEFEED FOR TABLE tpcc.order_line, tpcc.stock \
   INTO 'nodelocal://self/tpcc' WITH updated, resolved = '10s', diff, format = json, initial_scan = 'no'"
@@ -70,9 +98,13 @@ python -m lfc_classic down --profile P --name N [--keep-cluster | --delete]
 | A long command (a workload run) is detached with its log on the driver | A process that keeps the command's output open holds the command until its timeout |
 | A terminated cluster loses the database | Its data is on the driver's local disk; `up` installs and starts it again (`workload --init` again) |
 | `SET CLUSTER SETTING` runs alone | CockroachDB refuses it inside a multi-statement string |
-| An engine without a classic run (`postgres`, `mysql`, `sqlserver`, ...) is refused by name | Add its record to `lfc_classic/engines.py` (its Ubuntu package, the VM's version and flags) and run it |
+| Debezium Server's HTTP is on a port found free | CockroachDB's HTTP (8080) on the same driver made Quarkus fail at its start |
+| Zerobus signs in at the runtime's `spark.databricks.workspaceUrl` | A classic cluster's SDK host is the regional control plane, whose tokens Zerobus refuses ("UC token is in invalid format") |
+| A SQL Server snapshot row is ordered by its `commit_lsn` | Debezium's read events have no `change_lsn` |
+| An engine without a classic run (`oracle`, `db2`, ...) is refused by name | Add its record to `lfc_classic/engines.py` (its Ubuntu package, the VM's version and flags) and run it |
 
 ## Tests
 
 `python3 -m unittest skills/lfc-source-classic/tests/test_classic.py` (fake REST: cluster found, made or started; bash
-through a context; spawn; CockroachDB's argv; refused engines).
+through a context; spawn; each engine's argv, passwords and slot record; refused engines);
+`skills/zerobus-debezium-test/tests/test_classic_snap.py` (the two snapshots, Debezium on an existing cluster).
