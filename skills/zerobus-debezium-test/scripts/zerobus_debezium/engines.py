@@ -620,7 +620,7 @@ def sink_properties(endpoint: str, workspace_url: str, client_id: str, client_se
                     max_record_bytes: int | None = None) -> dict:
     """Debezium Server's Zerobus sink: envelope into one change-log table (unquoted catalog.schema.table), VARIANT
     fields sent as JSON text, no tombstones, the source's position as the idempotency key. max_record_bytes: the
-    largest event it sends (default the sink's own)."""
+    largest event it sends (default the sink's own). Its HTTP port is a free one (quarkus.http.port 0)."""
     return {**({"debezium.sink.zerobus.max.record.bytes": str(max_record_bytes)} if max_record_bytes else {}),
             "debezium.sink.type": "zerobus",
             "debezium.sink.zerobus.endpoint": endpoint,
@@ -635,7 +635,9 @@ def sink_properties(endpoint: str, workspace_url: str, client_id: str, client_se
             "debezium.sink.zerobus.json.flexible.fields.encoding": "string",
             "debezium.format.key": "json", "debezium.format.value": "json",
             "debezium.format.key.schemas.enable": "false", "debezium.format.value.schemas.enable": "false",
-            "quarkus.log.console.json": "false"}
+            "quarkus.log.console.json": "false",
+            # its health endpoint on a free port, not 8080: a classic driver shares it (CockroachDB's HTTP, others)
+            "quarkus.http.port": "0"}
 
 
 def render(props: dict) -> str:
