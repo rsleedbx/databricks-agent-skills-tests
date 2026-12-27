@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from . import debezium
 from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, log_snapshot_sql, quote
 
-_MS_LSN = "COALESCE(value:source:change_lsn, value:source:commit_lsn)::STRING"
+_MS_LSN = "COALESCE(value:source:change_lsn::STRING, value:source:commit_lsn::STRING)"   # a JSON null casts to NULL
 # the event field that orders a source's changes, as a BIGINT (moved from zerobus-debezium-test's silver generator)
 SEQUENCES = {
     "ts_ns": "value:ts_ns::BIGINT",
