@@ -1,0 +1,252 @@
+{
+  "$id": "flowthrough.schema.json",
+  "title": "FlowThrough config v0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "flowthrough": {
+      "type": "number",
+      "const": 1,
+      "description": "Config format version."
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "sqlserver",
+            "postgresql",
+            "mysql",
+            "oracle",
+            "db2",
+            "cockroachdb"
+          ],
+          "description": "Source database engine."
+        },
+        "connection": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Unity Catalog connection to the source."
+        },
+        "capture": {
+          "type": "string",
+          "enum": [
+            "ct",
+            "cdc",
+            "auto"
+          ],
+          "description": "ct: change tracking; cdc: change data capture; auto: CT for tables with a primary key, CDC for the rest."
+        },
+        "read_from": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "secondary"
+          ],
+          "description": "Where snapshots read: secondary needs ApplicationIntent=ReadOnly on the connection and read-only routing. Change tracking always reads the primary."
+        },
+        "snapshot": {
+          "type": "string",
+          "enum": [
+            "qbc",
+            "flowthrough",
+            "gateway"
+          ],
+          "description": "Which reader takes the first copy of each table."
+        }
+      },
+      "required": [
+        "type",
+        "connection",
+        "capture",
+        "read_from",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "tenants": {
+      "type": "object",
+      "properties": {
+        "database": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Source database that holds the tenants."
+        },
+        "schemas": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "description": "One schema per tenant."
+        },
+        "tables": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "*"
+            },
+            {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          ],
+          "description": "Tables every tenant has, or * for all."
+        }
+      },
+      "required": [
+        "database",
+        "schemas",
+        "tables"
+      ],
+      "additionalProperties": false
+    },
+    "transport": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "type": "string",
+          "enum": [
+            "gateway",
+            "debezium_zerobus",
+            "crdb_changefeed"
+          ],
+          "description": "How changes leave the source."
+        },
+        "tables_per_gateway": {
+          "description": "Gateway route: tables a gateway polls.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "route"
+      ],
+      "additionalProperties": false
+    },
+    "silver": {
+      "type": "object",
+      "properties": {
+        "catalog": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "history": {
+          "type": "boolean",
+          "description": "Keep every version of each row as well as the latest."
+        },
+        "round_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440,
+          "description": "Target time between bulk rounds."
+        }
+      },
+      "required": [
+        "catalog",
+        "schema",
+        "history",
+        "round_minutes"
+      ],
+      "additionalProperties": false
+    },
+    "tiers": {
+      "type": "object",
+      "properties": {
+        "bulk": {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "merge_round",
+                "merge_changed",
+                "view"
+              ]
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "additionalProperties": false
+        },
+        "hot": {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "auto_cdc"
+            },
+            "tables": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "description": "Source table names (every tenant) that need low latency."
+            },
+            "flows_per_pipeline": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "description": "AUTO CDC flows in one continuous pipeline."
+            },
+            "target_freshness": {
+              "description": "SDP target freshness (Beta), for example 5s.",
+              "type": "string",
+              "pattern": "^\\d+[smh]$"
+            }
+          },
+          "required": [
+            "method",
+            "tables",
+            "flows_per_pipeline"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "bulk"
+      ],
+      "additionalProperties": false
+    },
+    "cost": {
+      "type": "object",
+      "properties": {
+        "max_dbu_per_hour": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "flowthrough",
+    "source",
+    "tenants",
+    "transport",
+    "silver",
+    "tiers"
+  ],
+  "additionalProperties": false
+}

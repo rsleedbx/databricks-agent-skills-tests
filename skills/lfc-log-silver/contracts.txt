@@ -136,3 +136,14 @@ lfc_log_silver.silver.late_build_sql: a late table's build and its side table, e
 lfc_log_silver.silver.late_target: a late table's staged round changes, next to it | silver table -> table name
 lfc_log_silver.silver.late_merge_sql: a late table's round: the lookback's changes staged once, the MERGE of those newer than each key's seen position, then the side table moved | change source, silver table, position -> sql text
 lfc_log_silver.silver.Steps: a table's statements run in order whose affected rows are one chosen statement's | sql texts -> statement list
+lfc_log_silver.flowthrough.plan: a flowthrough config's setup plan, nothing created (flowthrough_plan.plan) | flowthrough config, session, estimate coefficients -> setup plan
+lfc_log_silver.flowthrough_plan.schema: flowthrough.schema.json read | - -> flowthrough config schema
+lfc_log_silver.flowthrough_plan.load: a flowthrough config from YAML text or a dict, validated, every error with its field path | flowthrough config -> flowthrough config
+lfc_log_silver.flowthrough_plan.base_name: the default names' base from a connection | connection -> name
+lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants a gateway up to tables a gateway | tenant, tables a tenant, tables a gateway -> tenant groups
+lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients
+lfc_log_silver.flowthrough_plan.hot_latency: a continuous AUTO CDC pipeline's apply latency, per flow times flows, never below one micro-batch | flows, estimate coefficients -> seconds
+lfc_log_silver.flowthrough_plan.estimate: tables, gateways, primaries, warehouses, round, freshness, hot latency and DBU an hour from the estimate coefficients | tenants, tables a tenant, round minutes, hot tables, estimate coefficients -> estimate
+lfc_log_silver.flowthrough_plan.tables_query: one catalog query over every tenant schema: per table keyed, change tracking, CDC and read grant | connection type, tenant -> sql text
+lfc_log_silver.flowthrough_plan.plan: a flowthrough config's setup plan; with check its connection, tables and catalog read, read-only statements only | flowthrough config, session, estimate coefficients [x] -> setup plan
+lfc_log_silver.flowthrough_plan.main: the setup plan from a YAML file, printed as text or JSON; 1 when a check fails, 2 when the config is invalid | argv [x] -> setup plan

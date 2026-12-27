@@ -139,12 +139,22 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   `"actions": {"click": {"type": "link", "urlTemplate": "{{ <url column> }}"}}`, the URL column only in the widget's
   query fields; a filter preset in a link is `/published/pages/<page>?o=<workspace id>&f_<page>%7E<filter>.s=<value>`.
 - A table read across logs (a cut-over: lfc-routing `routing.history_fq`) is a source like any other.
+- `flowthrough.plan(config, session=None, check=False, coefficients=None)`: a flowthrough config (the FlowThrough
+  YAML, [flowthrough.schema.json](scripts/lfc_log_silver/flowthrough.schema.json), the one file the ft-config app links
+  to) as its setup plan, a dry run: whole tenants a gateway (`tables_per_gateway`; else the coefficients'; else the
+  documented 250), the landing and silver jobs, one AUTO CDC flow per hot source table name, schemas, grants, source
+  prerequisites, warnings, and an estimate from estimate coefficients (a dict, a JSON file or a UC table).
+  `check=True` reads the connection (`DESCRIBE CONNECTION`), every tenant's tables (one `remote_query`: found, keyed,
+  change tracking or CDC on, read grant) and the catalog; it runs only SELECT, SHOW and DESCRIBE. On the laptop:
+  `python -m lfc_log_silver.flowthrough_plan flowthrough.yaml --check --profile P --coefficients TABLE`.
 
 ## Checks
 
 `python3 -m unittest skills/lfc-log-silver/tests/test_log_silver.py` checks, offline (fake session): each of the six
 cells reads the snapshot and the changes, the MERGE SQL (deletes first, a null-safe key match), each table merged from
 its own kept position, `only_changed`, a round by method (views on the first round only) and the AUTO CDC lists.
+`tests/test_flowthrough_plan.py`: the config's errors by field path, the gateway split, hot flows, warnings, the
+estimate (the app's numbers) and that check sends only read-only statements.
 
 `tests/live_upkeep.py` (PROFILE, WAREHOUSE, CATALOG): `flowthrough.upkeep` after a round compacts a hot view's log (rows
 unchanged, one event a key) and checkpoints a much-changed MERGE table by `DEEP CLONE` (rows unchanged, log trimmed,

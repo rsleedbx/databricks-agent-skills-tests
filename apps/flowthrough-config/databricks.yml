@@ -4,6 +4,11 @@
 bundle:
   name: ft-config
 
+# The app doesn't read the schema at run time; it is a link to the Python package's file.
+sync:
+  exclude:
+    - flowthrough.schema.json
+
 variables:
   app_name:
     description: the app's name (30 lowercase letters, digits or hyphens at most)
