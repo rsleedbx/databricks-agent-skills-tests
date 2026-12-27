@@ -317,9 +317,11 @@ class SqlServer(_Driver):
         return self._sqlcmd(f"{rows} -s \"$(printf '\\t')\"")
 
     def stop(self, wait_s: int = 120) -> str:
-        return (f"echo 'SHUTDOWN;' | bash -c {shlex.quote(self._sqlcmd('-b'))} x >/dev/null 2>&1 || true; "
-                f"for i in $(seq {wait_s // 2}); do pgrep -f /opt/mssql/bin/sqlservr >/dev/null || exit 0; sleep 2; "
-                "done; exit 1")
+        # SHUTDOWN WITH NOWAIT under a time limit (a plain SHUTDOWN can wait on the Agent's sessions), then the
+        # process by its name (pgrep -f would match this command's own text)
+        return (f"echo 'SHUTDOWN WITH NOWAIT;' | timeout 60 bash -c {shlex.quote(self._sqlcmd('-b'))} x >/dev/null "
+                f"2>&1 || true; for i in $(seq {wait_s // 2}); do pgrep -x sqlservr >/dev/null || exit 0; sleep 2; "
+                "done; pkill -x sqlservr; exit 1")
 
 
 ENGINES = {e.name: e for e in (Cockroach(), Postgres(), MySQL(), SqlServer())}
