@@ -296,6 +296,28 @@ const splitNames = (v: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
+/** A list-of-names input that keeps the typed text (so a separator can be typed) and reports the parsed names. The
+ *  text is replaced only when the names change from outside, e.g. a tenant change clearing the hot tables. */
+function NamesInput({ id, value, onNames }: { id: string; value: string; onNames: (text: string) => void }) {
+  const [text, setText] = useState(value);
+  const [seen, setSeen] = useState(value);
+  if (value !== seen) {
+    // adjust during render (not in an effect): keep the typed text if it already parses to the new names
+    setSeen(value);
+    if (splitNames(text).join(', ') !== value && !(text.trim() === '*' && value === '*')) setText(value);
+  }
+  return (
+    <Input
+      id={id}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        onNames(e.target.value);
+      }}
+    />
+  );
+}
+
 /** Sources the demo can't browse yet: type the database, tenant schemas and tables. */
 function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
   const tables = state.tables === '*' ? '*' : state.tables.join(', ');
@@ -317,19 +339,19 @@ function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
       </div>
       <div className="space-y-1">
         <Label htmlFor="m-schemas">Tenant schemas</Label>
-        <Input
+        <NamesInput
           id="m-schemas"
           value={state.schemas.join(', ')}
-          onChange={(e) => patch({ schemas: splitNames(e.target.value), hotTables: [] })}
+          onNames={(t) => patch({ schemas: splitNames(t), hotTables: [] })}
         />
       </div>
       <div className="space-y-1">
         <Label htmlFor="m-tables">Tables (every tenant), or *</Label>
-        <Input
+        <NamesInput
           id="m-tables"
           value={tables}
-          onChange={(e) => {
-            const v = e.target.value.trim();
+          onNames={(t) => {
+            const v = t.trim();
             const next = v === '*' ? '*' : splitNames(v);
             patch({
               tables: next,
@@ -340,10 +362,10 @@ function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
       </div>
       <div className="space-y-1">
         <Label htmlFor="m-hot">Hot tables (seconds-level latency), optional</Label>
-        <Input
+        <NamesInput
           id="m-hot"
           value={state.hotTables.join(', ')}
-          onChange={(e) => patch({ hotTables: splitNames(e.target.value) })}
+          onNames={(t) => patch({ hotTables: splitNames(t) })}
         />
       </div>
     </div>
