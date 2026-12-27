@@ -641,3 +641,9 @@ def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threa
     for g in sorted(joined):   # a group a table joined: rebuilt with all its members
         members = {n: t for n, t in tables.items() if t.method == "shared" and (t.group or "0") == g}
         silver.build_shared(session, members, schema, to, threads)
+
+
+def plan(config, session=None, check: bool = False, coefficients=None, epoch=None):
+    """A flowthrough config's setup plan, a dry run that creates nothing (flowthrough_plan.plan)."""
+    from . import flowthrough_plan
+    return flowthrough_plan.plan(config, session, check=check, coefficients=coefficients, epoch=epoch)

@@ -124,3 +124,7 @@ workspace: a Databricks workspace, reached through an lfc_rest Rest (generic)
 warehouse: a SQL warehouse's id (generic)
 argv: a script's command-line arguments (generic)
 claim: one PASS, FAIL or OBSERVED line a test run makes about what it checked (zerobus_debezium vm, the routes)
+flowthrough config: the FlowThrough YAML (flowthrough.schema.json): source, tenants, transport, silver, tiers and cost; the ft-config app writes it, flowthrough.plan reads it
+tenant: one source schema of a flowthrough config's tenants, the same tables in each (one member of every table group)
+setup plan: what a flowthrough config would create, nothing created: gateways and their tenants, jobs, hot pipelines, schemas, the change log, grants, source prerequisites, warnings, checks and an estimate (not: plan, which is routing's per table)
+estimate coefficients: measured or fitted numbers a setup plan's estimate multiplies ({key: value}: tables_per_gateway, silver_round_s_per_tenant, ...), from a UC table so the numbers stay out of the code

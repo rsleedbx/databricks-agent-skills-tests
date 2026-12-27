@@ -697,6 +697,9 @@ def main(argv: list[str]) -> int:
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "python", "-m", "unittest", "-q", SK / "lfc-routing/tests/test_ingest.py"])
     s.check("lfc_log_silver planned: cursor families, a group a log and family, upto below each log's newest, a round a family (fakes)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-log-silver/tests/test_planned.py"])
+    s.check("lfc_log_silver flowthrough_plan: a flowthrough config's errors by field, gateways by whole tenants, hot flows, warnings, the estimate, read-only checks (recording session)",
+            ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "-q",
+             SK / "lfc-log-silver/tests/test_flowthrough_plan.py"])
     s.check("lfc_routing routing: the four classes, groups and the rules out, the suggestion, cut-overs across logs, route changes, the snapshot method",
             ["python3", "-m", "unittest", "-q", SK / "lfc-routing/tests/test_routing.py"])
     s.check("lfc_routing classify: the plan from files (keys, observed over activity, decisions, round, the routing tables' rows)",

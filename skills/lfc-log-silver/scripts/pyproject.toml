@@ -7,6 +7,8 @@ dependencies = [
   "lfc-change-source",
   "lfc-rest",
   "lfc-routing",
+  "jsonschema",
+  "pyyaml",
 ]
 
 [build-system]
@@ -17,4 +19,4 @@ build-backend = "setuptools.build_meta"
 packages = ["lfc_log_silver"]
 
 [tool.setuptools.package-data]
-lfc_log_silver = ["lvdash/*.json"]
+lfc_log_silver = ["lvdash/*.json", "flowthrough.schema.json"]
