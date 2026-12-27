@@ -40,11 +40,13 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
 
-  const run = <T,>(label: string, p: Promise<T>, then: (v: T) => void) => {
+  const run = <T,>(label: string, p: Promise<T>, then: (v: T) => void, hint = '') => {
     setBusy(label);
     setError('');
     p.then(then)
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) =>
+        setError(hint && e.message.includes('FAILED_JDBC.CONNECTION') ? `${hint} (${e.message})` : e.message)
+      )
       .finally(() => setBusy(''));
   };
 
@@ -54,6 +56,19 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
     // Browse once a connection; the parent remounts this step when the connection changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const browse = (database: string) => {
+    patch({ database, schemas: [], tables: [], hotTables: [] });
+    setTables(null);
+    setSchemas(null);
+    run(
+      'schemas',
+      api.schemas(state.connection, type, database),
+      (r) => setSchemas(r.rows),
+      `The connection's user can't connect to database ${database}: check the name and its CONNECT grant.`
+    );
+  };
+  const [typedDb, setTypedDb] = useState('');
 
   const matching = useMemo(() => {
     if (!schemas) return [];
@@ -91,14 +106,7 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
         <Label htmlFor="database">Database</Label>
         {!dbs && busy === 'databases' && <Skeleton className="h-9 w-72" />}
         {dbs && (
-          <Select
-            value={state.database || undefined}
-            onValueChange={(database) => {
-              patch({ database, schemas: [], tables: [], hotTables: [] });
-              setTables(null);
-              run('schemas', api.schemas(state.connection, type, database), (r) => setSchemas(r.rows));
-            }}
-          >
+          <Select value={state.database || undefined} onValueChange={browse}>
             <SelectTrigger id="database" className="w-72">
               <SelectValue placeholder="Choose a database" />
             </SelectTrigger>
@@ -110,6 +118,27 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
               ))}
             </SelectContent>
           </Select>
+        )}
+        {type === 'POSTGRESQL' && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              PostgreSQL: the list comes from pg_database, read as the connection&apos;s user in the postgres database.
+              If that user can&apos;t connect to postgres, or a database is missing, type its name.
+            </p>
+            <div className="flex gap-2 items-center">
+              <Input
+                id="typed-database"
+                aria-label="Database name"
+                className="w-72"
+                placeholder="database name"
+                value={typedDb}
+                onChange={(e) => setTypedDb(e.target.value.trim())}
+              />
+              <Button variant="outline" disabled={!typedDb || busy !== ''} onClick={() => browse(typedDb)}>
+                Browse {typedDb || 'database'}
+              </Button>
+            </div>
+          </>
         )}
       </div>
 
@@ -153,7 +182,7 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
                         checked={picked.has(s.schema_name)}
                         onCheckedChange={(v) =>
                           pickSchemas(
-                            v ? [...state.schemas, s.schema_name] : state.schemas.filter((x) => x !== s.schema_name),
+                            v ? [...state.schemas, s.schema_name] : state.schemas.filter((x) => x !== s.schema_name)
                           )
                         }
                       />
@@ -211,7 +240,9 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
                         aria-label={`include ${t.table_name}`}
                         checked={included.has(t.table_name)}
                         onCheckedChange={(v) => {
-                          const next = v ? [...included, t.table_name] : [...included].filter((x) => x !== t.table_name);
+                          const next = v
+                            ? [...included, t.table_name]
+                            : [...included].filter((x) => x !== t.table_name);
                           patch({ tables: next, hotTables: state.hotTables.filter((h) => next.includes(h)) });
                         }}
                       />
@@ -223,7 +254,9 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
                         checked={hot.has(t.table_name)}
                         onCheckedChange={(v) =>
                           patch({
-                            hotTables: v ? [...state.hotTables, t.table_name] : state.hotTables.filter((x) => x !== t.table_name),
+                            hotTables: v
+                              ? [...state.hotTables, t.table_name]
+                              : state.hotTables.filter((x) => x !== t.table_name),
                           })
                         }
                       />
@@ -275,7 +308,12 @@ function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
       </Alert>
       <div className="space-y-1">
         <Label htmlFor="m-db">Database</Label>
-        <Input id="m-db" className="w-72" value={state.database} onChange={(e) => patch({ database: e.target.value.trim() })} />
+        <Input
+          id="m-db"
+          className="w-72"
+          value={state.database}
+          onChange={(e) => patch({ database: e.target.value.trim() })}
+        />
       </div>
       <div className="space-y-1">
         <Label htmlFor="m-schemas">Tenant schemas</Label>
@@ -293,13 +331,20 @@ function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
           onChange={(e) => {
             const v = e.target.value.trim();
             const next = v === '*' ? '*' : splitNames(v);
-            patch({ tables: next, hotTables: next === '*' ? state.hotTables : state.hotTables.filter((h) => next.includes(h)) });
+            patch({
+              tables: next,
+              hotTables: next === '*' ? state.hotTables : state.hotTables.filter((h) => next.includes(h)),
+            });
           }}
         />
       </div>
       <div className="space-y-1">
         <Label htmlFor="m-hot">Hot tables (seconds-level latency), optional</Label>
-        <Input id="m-hot" value={state.hotTables.join(', ')} onChange={(e) => patch({ hotTables: splitNames(e.target.value) })} />
+        <Input
+          id="m-hot"
+          value={state.hotTables.join(', ')}
+          onChange={(e) => patch({ hotTables: splitNames(e.target.value) })}
+        />
       </div>
     </div>
   );

@@ -25,6 +25,13 @@ function k(c: Coefficients, key: string): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
+// A continuous AUTO CDC pipeline runs its flows one micro-batch at a time and each micro-batch has a fixed cost, so a
+// pipeline with few flows is bounded below by that cost, not by the per-flow slope.
+export function hotLatency(flows: number, perFlowS: number | null, floorS: number | null): number | null {
+  if (perFlowS === null) return null;
+  return Math.max(floorS ?? 0, perFlowS * flows);
+}
+
 /** Each line is null when a coefficient it needs is missing. */
 export function estimate(input: EstimateInput, c: Coefficients): EstimateLine[] {
   const tables = input.tenants * input.tablesPerTenant;
@@ -47,8 +54,8 @@ export function estimate(input: EstimateInput, c: Coefficients): EstimateLine[] 
 
   const flows = Math.min(input.hotTables, input.flowsPerPipeline);
   const pipelines = input.hotTables > 0 ? ceil(input.hotTables, input.flowsPerPipeline) : 0;
-  const hp50 = k(c, 'hot_latency_p50_s_per_flow');
-  const hp90 = k(c, 'hot_latency_p90_s_per_flow');
+  const hotP50 = hotLatency(flows, k(c, 'hot_latency_p50_s_per_flow'), k(c, 'hot_latency_p50_floor_s'));
+  const hotP90 = hotLatency(flows, k(c, 'hot_latency_p90_s_per_flow'), k(c, 'hot_latency_p90_floor_s'));
 
   const whDbu = k(c, 'warehouse_dbu_per_hour');
   const gwDbu = k(c, 'gateway_dbu_per_hour');
@@ -70,8 +77,8 @@ export function estimate(input: EstimateInput, c: Coefficients): EstimateLine[] 
     { key: 'round_s', label: 'Bulk round (landing + silver)', value: round, unit: 's' },
     { key: 'bulk_fresh_p90_s', label: 'Bulk freshness, p90', value: bulkFreshP90, unit: 's' },
     { key: 'hot_pipelines', label: 'Hot-tier AUTO CDC pipelines', value: pipelines, unit: 'pipelines' },
-    { key: 'hot_p50_s', label: 'Hot-tier apply latency, p50', value: pipelines && hp50 !== null ? hp50 * flows : null, unit: 's' },
-    { key: 'hot_p90_s', label: 'Hot-tier apply latency, p90', value: pipelines && hp90 !== null ? hp90 * flows : null, unit: 's' },
+    { key: 'hot_p50_s', label: 'Hot-tier apply latency, p50', value: pipelines ? hotP50 : null, unit: 's' },
+    { key: 'hot_p90_s', label: 'Hot-tier apply latency, p90', value: pipelines ? hotP90 : null, unit: 's' },
     { key: 'dbu_per_hour', label: 'DBU an hour', value: dbu, unit: 'DBU/h' },
   ];
 }

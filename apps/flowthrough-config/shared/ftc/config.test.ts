@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildConfig, configYaml, starterNotebook } from './build';
 import { configErrors, configJsonSchema } from './config';
-import { estimate } from './estimate';
+import { estimate, hotLatency } from './estimate';
 import { summarizeTables } from './tables';
 import { toYaml } from './yaml';
 
@@ -38,7 +38,9 @@ describe('config', () => {
   });
 
   it('the committed JSON Schema matches the zod schema', () => {
-    const committed: unknown = JSON.parse(readFileSync(new URL('../../flowthrough.schema.json', import.meta.url), 'utf8'));
+    const committed: unknown = JSON.parse(
+      readFileSync(new URL('../../flowthrough.schema.json', import.meta.url), 'utf8')
+    );
     expect(committed).toEqual(configJsonSchema());
   });
 
@@ -52,7 +54,9 @@ describe('config', () => {
 
 describe('yaml', () => {
   it('quotes strings plain YAML would misread', () => {
-    expect(toYaml({ a: 'yes', b: '10', c: 'a b', d: 'ok', e: true, f: 3 })).toBe('a: "yes"\nb: "10"\nc: "a b"\nd: ok\ne: true\nf: 3\n');
+    expect(toYaml({ a: 'yes', b: '10', c: 'a b', d: 'ok', e: true, f: 3 })).toBe(
+      'a: "yes"\nb: "10"\nc: "a b"\nd: ok\ne: true\nf: 3\n'
+    );
   });
   it('nests maps and long lists', () => {
     const long = Array.from({ length: 9 }, (_, i) => `t${i}`);
@@ -94,6 +98,19 @@ describe('estimate', () => {
     expect(at(l, 'dbu_per_hour')).toBeNull();
   });
 
+  it('hot-tier latency never goes below the micro-batch floor', () => {
+    const floored = { ...c, hot_latency_p50_floor_s: 13, hot_latency_p90_floor_s: 19 };
+    const two = estimate(
+      { tenants: 1000, tablesPerTenant: 60, roundMinutes: 10, hotTables: 2, flowsPerPipeline: 10 },
+      floored
+    );
+    expect(at(two, 'hot_p50_s')).toBe(13);
+    expect(at(two, 'hot_p90_s')).toBe(19);
+    expect(hotLatency(30, 1.45, 13)).toBeCloseTo(43.5);
+    expect(hotLatency(2, 1.45, null)).toBeCloseTo(2.9);
+    expect(hotLatency(2, null, 13)).toBeNull();
+  });
+
   it('a missing coefficient gives null, not a guess', () => {
     const l = estimate({ tenants: 10, tablesPerTenant: 6, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 }, {});
     expect(at(l, 'gateways')).toBeNull();
@@ -104,7 +121,14 @@ describe('estimate', () => {
 describe('tables', () => {
   it('summarizes across tenants', () => {
     const row = (schema_name: string, table_name: string, has_pk = 1, ct = 1) => ({
-      schema_name, table_name, has_pk, ct_enabled: ct, cdc_enabled: 0, can_read_changes: 1, row_estimate: 10, column_count: 3,
+      schema_name,
+      table_name,
+      has_pk,
+      ct_enabled: ct,
+      cdc_enabled: 0,
+      can_read_changes: 1,
+      row_estimate: 10,
+      column_count: 3,
     });
     const s = summarizeTables([row('t1', 'a'), row('t2', 'a', 0), row('t1', 'b')]);
     expect(s).toEqual([
