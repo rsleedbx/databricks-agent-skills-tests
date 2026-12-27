@@ -57,14 +57,17 @@ export function configYaml(c: FlowthroughConfig): string {
 
 export const PACKAGE_ARCHIVE = 'https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip';
 
-/** The two cells of the starter notebook. flowthrough.run() is the next step: the app only writes the config today. */
+/** The two cells of the starter notebook: install the package, then plan() checks the source (read-only) and prints
+ *  what a deploy would create. Deploy (apply) is internal for now. */
 export function starterNotebook(yaml: string): string {
   return [
     `%pip install "${PACKAGE_ARCHIVE}#subdirectory=skills/lfc-log-silver/scripts"`,
     '',
-    `from lfc_log_silver import flowthrough; flowthrough.run("""`,
+    'from lfc_log_silver import flowthrough_plan',
+    `p = flowthrough_plan.plan("""`,
     yaml.trimEnd(),
-    `""")`,
+    `""", session=spark, check=True)`,
+    'print(p.summary())',
     '',
   ].join('\n');
 }

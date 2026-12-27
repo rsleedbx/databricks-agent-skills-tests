@@ -1,9 +1,10 @@
 # FlowThrough config app (demo)
 
 A Databricks App that walks through the same steps as the Lakeflow Connect ingestion wizard and writes a
-**FlowThrough config** (`flowthrough.yaml`) plus a starter notebook. It shows what a one-file setup could look like;
-`flowthrough.run()` isn't built yet, and the next step is `flowthrough.plan()`, a dry run that prints what it would
-create.
+**FlowThrough config** (`flowthrough.yaml`) plus a starter notebook. It shows what a one-file setup could look like.
+The notebook runs `flowthrough_plan.plan(..., check=True)`: a dry run that checks the source read-only and prints what a
+deploy would create. Deploy (apply) is internal for now. The notebook's `%pip install` line points at this repo's `main`
+branch archive, so it works only once `flowthrough_plan` is merged to `main`.
 
 | Step | What it does | How |
 |---|---|---|

@@ -70,8 +70,8 @@ export function OutputStep({ state }: { state: WizardState }) {
         <Textarea id="nb" readOnly className="font-mono text-xs h-48" value={notebook} />
         <CopyButton text={notebook} label="Copy notebook" />
         <p className="text-xs text-muted-foreground">
-          Not built yet: flowthrough.run(). Next comes flowthrough.plan(), a dry run that prints the gateways, pipelines
-          and cost it would create, and creates nothing until you confirm.
+          plan() checks the source and prints what it would create; deploy (apply) is internal for now. The install
+          line points at the main branch of the repo.
         </p>
       </div>
     </div>

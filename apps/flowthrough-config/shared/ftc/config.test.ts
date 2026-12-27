@@ -48,7 +48,11 @@ describe('config', () => {
     const yaml = configYaml(buildConfig(state));
     expect(yaml).toContain('connection: my-sqlserver');
     expect(yaml).toContain('schemas: [t001, t002, t003]');
-    expect(starterNotebook(yaml)).toContain('flowthrough.run("""');
+    const nb = starterNotebook(yaml);
+    expect(nb).toContain('p = flowthrough_plan.plan("""');
+    expect(nb).toContain('""", session=spark, check=True)');
+    expect(nb).toContain('print(p.summary())');
+    expect(nb).toContain('schemas: [t001, t002, t003]');
   });
 });
 
