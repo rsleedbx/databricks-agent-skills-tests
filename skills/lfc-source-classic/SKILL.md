@@ -1,6 +1,6 @@
 ---
 name: lfc-source-classic
-description: "Run a source database on a Databricks workspace's own classic cluster (the driver of a single-node cluster), driven through the Command Execution API, its files (changefeeds, exports) written straight into a UC Volume: no VM, no relay. CockroachDB, PostgreSQL, MySQL and SQL Server; other engines are refused by name until they have a classic run. Use for high-volume change and export tests inside one workspace."
+description: "Run a source database on a Databricks workspace's own classic cluster (the driver of a single-node cluster), driven through the Command Execution API, its files (changefeeds, exports) written straight into a UC Volume: no VM, no relay. CockroachDB, PostgreSQL, MySQL and SQL Server, plus Oracle and Db2 in Apptainer; other engines are refused by name until they have a classic run. Use for high-volume change and export tests inside one workspace."
 parent: lfc-source-setup
 ---
 
@@ -40,6 +40,23 @@ python -m zerobus_debezium.run_in_ws --profile P --catalog C --schema S --engine
   at its newest event's position. Every engine; MySQL through the runtime's MariaDB driver.
 - `--package`: an archive at a commit (`.../archive/<sha>.zip`), not a branch: on an all-purpose cluster the job's
   Python environment can keep an earlier install of the same URL.
+
+## Oracle and Db2 in Apptainer
+
+The driver has no Docker or Podman, so `oracle` and `db2` run the VM's images (`lfc_vm.engines`: Oracle Free 23,
+Db2 Community 11.5.9.0) with [Apptainer](https://apptainer.org/docs/user/main/), installed from its release `.deb`.
+`up` builds each image as a writable sandbox on local disk (`/local_disk0/lfc/<engine>/image`, its cache in
+`/local_disk0/lfc/apptainer`) and starts it as root with the flags the driver container allows: Oracle `--no-privs`
+then `--security uid:54321,gid:54321` (its image has no `su`), Db2 `--drop-caps` the five capabilities the container
+lacks, its data on local disk as `/database`, no `--privileged`. The env file is the VM's, written on the driver with
+the admin password from its file (mode 600). `up` then makes `lfc_user` with the VM's rights (Oracle: in `FREEPDB1`;
+Db2: an OS user in the sandbox, `LFCDB` made as on the VM). `sql oracle --database FREEPDB1` runs in that PDB as
+SYSDBA; `sql db2` connects to `LFCDB`. A UC connection of type `ORACLE` to `localhost` works from the same cluster
+through `remote_query(..., service_name => 'FREEPDB1', query => ...)` (`database` isn't an Oracle option).
+
+Debezium's Oracle prerequisites (ARCHIVELOG, supplemental logging, the LogMiner user) are zerobus-debezium-test's
+`engines._oracle_capture`, run through the slot's `sql`. Db2's ASN capture needs shell steps in the container, which
+`ClassicSlot.container` doesn't run yet: not done.
 
 ## Run
 
@@ -101,10 +118,12 @@ python -m lfc_classic down --profile P --name N [--keep-cluster | --delete]
 | Debezium Server's HTTP is on a port found free | CockroachDB's HTTP (8080) on the same driver made Quarkus fail at its start |
 | Zerobus signs in at the runtime's `spark.databricks.workspaceUrl` | A classic cluster's SDK host is the regional control plane, whose tokens Zerobus refuses ("UC token is in invalid format") |
 | A SQL Server snapshot row is ordered by its `commit_lsn` | Debezium's read events have no `change_lsn` |
-| An engine without a classic run (`oracle`, `db2`, ...) is refused by name | Add its record to `lfc_classic/engines.py` (its Ubuntu package, the VM's version and flags) and run it |
+| Apptainer runs as root with `--no-privs` or `--drop-caps` | Plain root asks for capabilities the driver container lacks (`Requesting capability set ... while permitted capability set is ...`); as a normal user or with `--fakeroot` it fails too |
+| Only this cluster reaches a database on its driver | A gateway can't run one on its own cluster either: its cluster refuses init scripts and Spark settings, from a cluster policy too |
+| An engine without a classic run (`informix`, `yugabytedb`) is refused by name | Add its record to `lfc_classic/engines.py` (its Ubuntu package, the VM's version and flags) and run it |
 
 ## Tests
 
 `python3 -m unittest skills/lfc-source-classic/tests/test_classic.py` (fake REST: cluster found, made or started; bash
-through a context; spawn; each engine's argv, passwords and slot record; refused engines);
+through a context; spawn; each engine's argv, passwords and slot record; Oracle and Db2's sandbox, flags and clients; refused engines);
 zerobus-debezium-test's `test_classic_snap.py` (the two snapshots, Debezium on an existing cluster).

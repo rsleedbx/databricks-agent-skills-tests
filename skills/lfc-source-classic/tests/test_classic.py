@@ -136,7 +136,7 @@ class Engines(unittest.TestCase):
 
     def test_no_classic_run_yet_refused(self):
         with self.assertRaisesRegex(ValueError, "no recorded run"):
-            engines.get("oracle")
+            engines.get("informix")
         with self.assertRaises(ValueError):
             engines.get("nosuch")
 
@@ -184,6 +184,49 @@ class DriverEngines(unittest.TestCase):
         self.assertEqual(json.loads(out), [{"a": "1", "b": "NULL"}])
         self.assertIn("-P null=NULL", engines.get("postgres").sql("SELECT 1", fmt="json", database="lfc"))
         self.assertIn(" -B $1", engines.get("mysql").sql("SELECT 1", fmt="json"))
+
+
+class ApptainerEngines(unittest.TestCase):
+    """Oracle and Db2: the VM's image as an Apptainer sandbox on local disk, root with the flags the driver allows,
+    the VM's env file with the admin password from its file, the client a second exec into the sandbox."""
+
+    def test_the_vms_image_in_a_sandbox_with_the_flags_the_driver_allows(self):
+        from lfc_vm.engines import ENGINES as VM
+        ora, db2 = engines.get("oracle"), engines.get("db2")
+        for e in (ora, db2):
+            self.assertEqual(e.image, VM[e.name].image)
+            self.assertIn(f"apptainer build --sandbox {e.home}/image docker://{e.image}", e.install())
+            self.assertIn("APPTAINER_CACHEDIR=/local_disk0/lfc/apptainer/cache", e.argv("/v")[2])
+        a = ora.argv("/v")[2]
+        self.assertIn("--no-privs --security uid:54321,gid:54321", a)
+        self.assertIn("container-entrypoint.sh", a)
+        self.assertIn("chown -R 54321:54321", ora.install())
+        a = db2.argv("/v")[2]
+        self.assertIn(f"--drop-caps {engines.DROP_CAPS}", a)
+        self.assertIn("--bind /local_disk0/lfc/db2/data:/database", a)
+        self.assertIn("mkdir -p /local_disk0/lfc/db2/image/database", db2.install())
+        self.assertNotIn("--privileged", a)
+
+    def test_the_env_file_takes_the_admin_password_from_its_file(self):
+        for e in (engines.get("oracle"), engines.get("db2")):
+            p = e.prepare(f"/Volumes/c/s/io/{e.name}")
+            self.assertIn(f"pw=$(cat {e.pw('admin')})", p)
+            self.assertIn(f"umask 077; printf", p)
+            self.assertIn(f"> {e.home}/env", p)
+            self.assertNotIn("Lfc", p.split("umask 077; [ -s")[0])   # no password in the text
+
+    def test_clients_and_slot_records(self):
+        ora, db2 = engines.get("oracle"), engines.get("db2")
+        self.assertIn("sqlplus -s -L / as sysdba", ora.client())
+        self.assertIn("ALTER SESSION SET CONTAINER = $1", ora.client())
+        self.assertIn('su - db2inst1 -c "db2 -x -t -s -f $f"', db2.client())
+        self.assertIn("connect to ${1:-LFCDB}", db2.client())
+        self.assertEqual(ora.slot_record("/v")["login"]["port"], 1521)
+        self.assertEqual(db2.slot_record("/v")["login"]["password_file"], "/local_disk0/lfc/db2/lfc_user.pw")
+        self.assertIn("DB2_4K_DEVICE_SUPPORT", db2.wait())
+        self.assertIn("useradd -m lfc_user", db2.login())
+        self.assertIn("GRANT DBADM", db2.login())
+        self.assertIn("[a]pptainer.*/local_disk0/lfc/oracle/image", ora.stop())
 
 
 if __name__ == "__main__":

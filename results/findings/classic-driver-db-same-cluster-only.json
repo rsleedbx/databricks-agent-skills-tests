@@ -1,0 +1,23 @@
+{
+  "id": "classic-driver-db-same-cluster-only",
+  "title": "A database on a classic driver is reachable only from that cluster, and a gateway can't host one",
+  "kind": "databricks-limit",
+  "status": "by-design",
+  "applies": {
+    "source": ["*"],
+    "route": ["lfc-qbc", "lfc-icdc", "lfc-scdc", "debezium-zerobus"],
+    "layer": ["source"],
+    "topology": ["*"]
+  },
+  "found": {
+    "date": "2026-12-27",
+    "by": "lfc-source-classic on an Azure workspace's classic cluster (DBR 17.3 LTS): PostgreSQL, MySQL, SQL Server, CockroachDB, and Oracle Free 23 and Db2 Community 11.5.9.0 in Apptainer"
+  },
+  "symptom": "A UC connection to localhost works from the cluster running the database (remote_query, spark.read.jdbc, Debezium Server there). A serverless warehouse fails FAILED_JDBC.CONNECTION; another classic cluster's TCP connect to the driver times out. A gateway pipeline refuses init scripts and Spark settings in its cluster, from a cluster policy too (GATEWAY_PIPELINE_INIT_SCRIPTS_NOT_ALLOWED, GATEWAY_PIPELINE_SPARK_CONF_NOT_ALLOWED).",
+  "cause": "localhost is each machine's own; the driver isn't reachable from serverless or other clusters; a gateway's cluster can't run a setup of our own.",
+  "effect": "Gateway and query-based connector tests need a database reachable over the network (a VM, a managed database). On classic compute, Debezium + Zerobus and FlowThrough's snapshot (remote_query or spark.read.jdbc) run on the database's own cluster.",
+  "fix": "Run the reader on the same cluster (lfc-source-classic, zerobus-debezium-test run_in_ws --debezium-cluster); use a VM for gateway tests.",
+  "versions": ["DBR 17.3 LTS", "Apptainer 1.6.1"],
+  "where": ["skills/lfc-source-classic/SKILL.md"],
+  "notes": "Everything is on the driver's local disk: a restart or the idle stop loses the database. A UC connection of type ORACLE takes service_name with remote_query, not database."
+}
