@@ -107,4 +107,4 @@ python -m lfc_classic down --profile P --name N [--keep-cluster | --delete]
 
 `python3 -m unittest skills/lfc-source-classic/tests/test_classic.py` (fake REST: cluster found, made or started; bash
 through a context; spawn; each engine's argv, passwords and slot record; refused engines);
-`skills/zerobus-debezium-test/tests/test_classic_snap.py` (the two snapshots, Debezium on an existing cluster).
+zerobus-debezium-test's `test_classic_snap.py` (the two snapshots, Debezium on an existing cluster).
