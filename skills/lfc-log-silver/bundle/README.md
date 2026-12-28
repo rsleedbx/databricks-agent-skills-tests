@@ -12,7 +12,7 @@ databricks bundle deploy -p <profile> [--var run_git_branch=<branch>]
 databricks bundle run flowthrough_plan -p <profile> --params catalog=<catalog>,schema=<schema>
 ```
 
-In the UI: Jobs & Pipelines → `flowthrough-plan` → **Run now with different parameters** → `catalog`, `schema` → Run.
+In the UI: Jobs & Pipelines → `flowthrough-plan` → **Run now with different settings** → `catalog`, `schema` → Run.
 
 Permissions: `users` get CAN_MANAGE_RUN, so anyone in the workspace can start a run and read its output. That fits
 a demo workspace. The run uses the deployer's grants, though, so a run started by one user can read sources and

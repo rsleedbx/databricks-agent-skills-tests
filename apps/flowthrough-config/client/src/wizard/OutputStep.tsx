@@ -119,7 +119,7 @@ export function OutputStep({
           Two cells: paste the part above &quot;# ---- new cell ----&quot; into the first cell and the rest into the
           second. plan() checks the source and prints what it would create; deploy (apply) is internal for now. Or, after Save,
           run skills/lfc-log-silver/notebooks/flowthrough_run with this catalog and schema: from a Git folder, or the
-          plan job&apos;s Run now with different parameters (README: Run it).
+          plan job&apos;s Run now with different settings (README: Run it).
         </p>
       </div>
     </div>
