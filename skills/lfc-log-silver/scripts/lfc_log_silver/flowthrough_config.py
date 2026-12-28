@@ -22,8 +22,11 @@ folds them into one flow a table name.
 """
 from __future__ import annotations
 
+import collections
+import functools
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flowthrough.schema.json")
@@ -46,6 +49,7 @@ class HotTable:
     tenants: list                    # the tenants with a table object for it
     trigger_interval: str | None = None
     target_freshness: str | None = None
+    conflicts: list = field(default_factory=list)   # other intervals the tenants' objects asked for (first kept)
 
 
 @dataclass
@@ -58,8 +62,10 @@ class Settings:
     database: str                    # the tenants' one source_catalog
     tenants: list                    # source_schema of each schema object, in order
     tables: list                     # the tenants' include_tables exact names; [] = every table ("*")
-    table_regexes: list              # include_tables regex selectors (plan reads them as "*" plus a note)
-    exclude_tables: list
+    table_regexes: list              # include_tables regex selectors (plan reads the tables with check)
+    include_names: list              # include_tables exact names, also when regexes are there
+    exclude_names: list              # exclude_tables exact names
+    exclude_regexes: list            # exclude_tables regex selectors
     catalog: str                     # the silver (destination) schema's catalog
     schema: str                      # the silver schema
     history: bool                    # scd_type SCD_TYPE_2
@@ -97,13 +103,19 @@ class Settings:
         return next((h.target_freshness for h in self.hot if h.target_freshness), None)
 
 
-def schema() -> dict:
+@functools.lru_cache(maxsize=1)
+def _schema_text() -> str:
     with open(SCHEMA_FILE) as fh:
-        return json.load(fh)
+        return fh.read()
 
 
-def _known_configuration() -> set:
-    return set(schema()["properties"]["configuration"]["properties"])
+def schema() -> dict:
+    return json.loads(_schema_text())
+
+
+@functools.lru_cache(maxsize=1)
+def _known_configuration() -> frozenset:
+    return frozenset(schema()["properties"]["configuration"]["properties"])
 
 
 def load(config) -> dict:
@@ -173,6 +185,10 @@ def rules(c: dict) -> list:
     dests = sorted({".".join(_dest(c, s)) for _, s in schemas})
     if len(dests) > 1:
         out.append(f"ingestion_definition.objects: every tenant goes to one destination schema (n:1); got {', '.join(dests)}")
+    seen = collections.Counter(s["source_schema"] for _, s in schemas)
+    dup = sorted(k for k, n in seen.items() if n > 1)
+    if dup:
+        out.append(f"ingestion_definition.objects: a tenant has one schema object; more than one for {', '.join(dup)}")
     dbs = sorted({s["source_catalog"] for _, s in schemas})
     if len(dbs) > 1:
         out.append(f"ingestion_definition.objects: one source_catalog a config; got {', '.join(dbs)}")
@@ -218,7 +234,10 @@ def settings(config) -> Settings:
     include = first.get("include_tables") or []
     exact = list(dict.fromkeys(t["exact_name"] for t in include if "exact_name" in t))
     regexes = [t["regex"] for t in include if "regex" in t]
-    excl = [t.get("exact_name") or t.get("regex") for t in first.get("exclude_tables") or []]
+    exclude = first.get("exclude_tables") or []
+    excl_names = [t["exact_name"] for t in exclude if "exact_name" in t]
+    excl_rx = [t["regex"] for t in exclude if "regex" in t]
+    kept = [t for t in exact if t not in excl_names and not any(re.fullmatch(r, t) for r in excl_rx)]
     engine = conf.get("flowthrough.source.engine")
     stype = idef.get("source_type") or ("POSTGRESQL" if engine else None)
     hot, overrides = {}, {}
@@ -228,10 +247,14 @@ def settings(config) -> Settings:
         if _is_hot(c, t):
             h = hot.setdefault(t["source_table"], HotTable(t["source_table"], []))
             h.tenants.append(t["source_schema"])
-            h.trigger_interval = h.trigger_interval or own.pop("trigger_interval", None)
-            h.target_freshness = h.target_freshness or own.pop("flowthrough.target_freshness", None)
-            own.pop("trigger_interval", None)
-            own.pop("flowthrough.target_freshness", None)
+            for attr, k in (("trigger_interval", "trigger_interval"), ("target_freshness", "flowthrough.target_freshness")):
+                v = own.pop(k, None)
+                if v is None:
+                    continue
+                if getattr(h, attr) is None:
+                    setattr(h, attr, v)
+                elif v != getattr(h, attr) and f"{k} {v}" not in h.conflicts:
+                    h.conflicts.append(f"{k} {v}")
             own.pop("flowthrough.method", None)
         if own:
             overrides[key] = own
@@ -244,7 +267,8 @@ def settings(config) -> Settings:
     return Settings(
         name=c["name"], connection=idef["connection_name"], source_type=stype,
         type=engine or (stype.lower() if stype else None), database=first["source_catalog"], tenants=tenants,
-        tables=[] if regexes else exact, table_regexes=regexes, exclude_tables=excl,
+        tables=[] if regexes else kept, table_regexes=regexes, include_names=exact, exclude_names=excl_names,
+        exclude_regexes=excl_rx,
         catalog=catalog, schema=sv, history=_tc(c, first, "scd_type", "SCD_TYPE_1") == "SCD_TYPE_2",
         capture=conf.get("flowthrough.capture") or (None if stype is None else "ct" if stype == "SQLSERVER" else "cdc"),
         capture_given="flowthrough.capture" in conf,

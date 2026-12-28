@@ -147,6 +147,9 @@ export function configRules(c: FlowthroughConfig): string[] {
   const dest = (cat?: string, sch?: string) => `${cat ?? c.catalog}.${sch ?? c.schema}`;
   const dests = new Set(schemas.map(({ s }) => dest(s.destination_catalog, s.destination_schema)));
   if (dests.size > 1) out.push(`ingestion_definition.objects: every tenant goes to one destination schema (n:1); got ${[...dests].join(', ')}`);
+  const names = schemas.map(({ s }) => s.source_schema);
+  const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))].sort();
+  if (dup.length) out.push(`ingestion_definition.objects: a tenant has one schema object; more than one for ${dup.join(', ')}`);
   const dbs = new Set(schemas.map(({ s }) => s.source_catalog));
   if (dbs.size > 1) out.push(`ingestion_definition.objects: one source_catalog a config; got ${[...dbs].join(', ')}`);
   const sel = (s: SchemaObject) => JSON.stringify([s.include_tables ?? null, s.exclude_tables ?? null]);
@@ -200,6 +203,14 @@ export interface ConfigView {
   maxDbuPerHour?: number;
 }
 
+/** A table object in the hot tier: flowthrough.method auto_cdc, or a trigger interval / target freshness and no
+ *  method (lfc_log_silver.flowthrough_config._is_hot). */
+export function isHot(t: TableObject): boolean {
+  const own = t.table_configuration ?? {};
+  if (own['flowthrough.method'] !== undefined) return own['flowthrough.method'] === 'auto_cdc';
+  return own.trigger_interval !== undefined || own['flowthrough.target_freshness'] !== undefined;
+}
+
 const num = (v: string | undefined) => (v === undefined ? undefined : Number(v));
 
 export function configView(c: FlowthroughConfig): ConfigView {
@@ -208,7 +219,7 @@ export function configView(c: FlowthroughConfig): ConfigView {
   const schemas = c.ingestion_definition.objects.flatMap((o) => ('schema' in o ? [o.schema] : []));
   const tables = c.ingestion_definition.objects.flatMap((o) => ('table' in o ? [o.table] : []));
   const first = schemas[0];
-  const hot = tables.filter((t) => (t.table_configuration?.['flowthrough.method'] ?? 'auto_cdc') === 'auto_cdc');
+  const hot = tables.filter((t) => isHot(t));
   const firstHot = hot[0]?.table_configuration ?? {};
   const include = first?.include_tables;
   return {
@@ -222,7 +233,11 @@ export function configView(c: FlowthroughConfig): ConfigView {
     catalog: first?.destination_catalog ?? c.catalog,
     schema: first?.destination_schema ?? c.schema,
     history: (first?.table_configuration?.scd_type ?? def.scd_type) === 'SCD_TYPE_2',
-    capture: conf['flowthrough.capture'] ?? ((c.ingestion_definition.source_type ?? 'SQLSERVER') === 'SQLSERVER' ? 'ct' : 'cdc'),
+    capture:
+      conf['flowthrough.capture'] ??
+      ((c.ingestion_definition.source_type ?? (conf['flowthrough.source.engine'] ? 'POSTGRESQL' : 'SQLSERVER')) === 'SQLSERVER'
+        ? 'ct'
+        : 'cdc'),
     readFrom: conf['flowthrough.snapshot.read_from'] ?? 'primary',
     snapshot: conf['flowthrough.snapshot.reader'] ?? 'qbc',
     route: conf['flowthrough.transport'] ?? 'gateway',

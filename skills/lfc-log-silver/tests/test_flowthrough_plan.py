@@ -5,6 +5,7 @@ app's arithmetic), and check's statements read-only (a recording session).
 
     python3 -m unittest skills/lfc-log-silver/tests/test_flowthrough_plan.py
 """
+import copy
 import json
 import os
 import re
@@ -133,6 +134,31 @@ class Validate(unittest.TestCase):
         p = fp.plan(pg, sess, check=True, epoch=1)
         self.assertTrue(any(st == "FAIL" and "source_type POSTGRESQL and the connection disagree" in w
                             for st, w in p.checks))
+
+    def test_review_fixes(self):
+        c = cfg()
+        c["ingestion_definition"]["objects"].append(copy.deepcopy(c["ingestion_definition"]["objects"][0]))
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(c)
+        self.assertIn("more than one for t001", str(e.exception))   # a tenant twice
+        c = cfg(tables="*", hot=())
+        for o in c["ingestion_definition"]["objects"]:
+            o["schema"]["include_tables"] = [{"exact_name": "items"}, {"regex": "ord.*"}]
+            o["schema"]["exclude_tables"] = [{"regex": "orders"}]
+        sess = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                    (r"remote_query", Check.ROWS), (r"^SHOW SCHEMAS", [("silver",)])])
+        self.assertEqual(fp.plan(c, sess, check=True, epoch=1).tables, ["items"])   # exact kept, regex exclude
+        c = cfg()
+        c["ingestion_definition"]["objects"][4]["table"]["table_configuration"]["trigger_interval"] = "30s"
+        w = fp.plan(c, epoch=1).warnings
+        self.assertTrue(any("different intervals; 5s kept, not trigger_interval 30s" in x for x in w))
+        c = cfg()
+        del c["ingestion_definition"]["source_type"]
+        sess = Rec([(r"^DESCRIBE CONNECTION", [("Type", "JDBC"), ("Options", "")]), (r"^SHOW SCHEMAS", [("silver",)])])
+        p = fp.plan(c, sess, check=True, epoch=1)
+        self.assertTrue(any(st == "FAIL" and "set ingestion_definition.source_type" in w for st, w in p.checks))
+        self.assertTrue(any("FAIL" == st and "applicationIntent" in w for st, w in p.checks))   # the other checks still run
+        self.assertTrue(any("silver schema silver exists" in w for _, w in p.checks))
 
     def test_unused_table_configuration_warned(self):
         c = cfg()

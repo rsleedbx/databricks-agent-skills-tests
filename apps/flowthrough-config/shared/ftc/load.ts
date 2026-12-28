@@ -12,6 +12,8 @@ export function stateFromConfig(c: FlowthroughConfig, base: WizardState): Wizard
   return {
     ...base,
     name: v.name,
+    sourceTypeFromConnection: v.sourceType === undefined && v.engine === undefined,
+    hotTriggerInterval: v.hotTriggerInterval,
     sourceType: v.engine ?? (v.sourceType ? (v.sourceType.toLowerCase() as WizardState['sourceType']) : base.sourceType),
     connection: v.connection,
     capture: v.capture,

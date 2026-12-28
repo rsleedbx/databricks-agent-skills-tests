@@ -18,6 +18,8 @@ export function sourceTypeOfWizard(w: WizardSource): (typeof SOURCE_TYPES)[numbe
 
 export interface WizardState {
   name?: string; // default flowthrough-<schema>
+  sourceTypeFromConnection?: boolean; // an opened config left source_type out: keep it out
+  hotTriggerInterval?: string; // default HOT_TRIGGER_INTERVAL
   sourceType: WizardSource;
   connection: string;
   database: string;
@@ -48,9 +50,9 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
     'flowthrough.snapshot.read_from': s.readFrom,
     'flowthrough.snapshot.reader': s.snapshot,
     'flowthrough.transport': s.route,
-    ...(s.route === 'gateway' && s.tablesPerGateway ? { 'flowthrough.gateway.tables_per_gateway': String(s.tablesPerGateway) } : {}),
-    'flowthrough.round_minutes': String(s.roundMinutes),
-    ...(s.hotTables.length > 0 ? { 'flowthrough.hot.flows_per_pipeline': String(s.flowsPerPipeline) } : {}),
+    ...(s.route === 'gateway' && s.tablesPerGateway ? { 'flowthrough.gateway.tables_per_gateway': String(Math.round(s.tablesPerGateway)) } : {}),
+    'flowthrough.round_minutes': String(Math.round(s.roundMinutes)),
+    ...(s.hotTables.length > 0 ? { 'flowthrough.hot.flows_per_pipeline': String(Math.round(s.flowsPerPipeline)) } : {}),
     ...(s.maxDbuPerHour ? { 'flowthrough.max_dbu_per_hour': String(s.maxDbuPerHour) } : {}),
   };
   const dest = { destination_catalog: s.catalog, destination_schema: s.schema };
@@ -58,7 +60,7 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
   const objects: Objects = s.schemas.map((sch) => ({ schema: { source_catalog: s.database, source_schema: sch, ...dest, ...include } }));
   const hot = s.targetFreshness
     ? { 'flowthrough.target_freshness': s.targetFreshness, 'flowthrough.method': 'auto_cdc' as const }
-    : { trigger_interval: HOT_TRIGGER_INTERVAL, 'flowthrough.method': 'auto_cdc' as const };
+    : { trigger_interval: s.hotTriggerInterval ?? HOT_TRIGGER_INTERVAL, 'flowthrough.method': 'auto_cdc' as const };
   for (const t of s.hotTables) {
     for (const sch of s.schemas) {
       objects.push({
@@ -75,7 +77,7 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
     ingestion_definition: {
       connection_name: s.connection,
       connector_type: 'FLOWTHROUGH',
-      source_type: sourceTypeOfWizard(s.sourceType),
+      ...(s.sourceTypeFromConnection ? {} : { source_type: sourceTypeOfWizard(s.sourceType) }),
       table_configuration: { scd_type: s.history ? 'SCD_TYPE_2' : 'SCD_TYPE_1', 'flowthrough.method': s.bulkMethod },
       objects,
     },
