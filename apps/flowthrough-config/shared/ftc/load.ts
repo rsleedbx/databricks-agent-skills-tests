@@ -2,32 +2,37 @@
 // come back the same when the wizard rebuilds the config is returned, so the app shows it instead of dropping it.
 import { buildConfig } from './build';
 import type { WizardState } from './build';
+import { configView } from './config';
 import type { FlowthroughConfig } from './config';
 import { toYaml } from './yaml';
 import type { Value } from './yaml';
 
 export function stateFromConfig(c: FlowthroughConfig, base: WizardState): WizardState {
+  const v = configView(c);
   return {
     ...base,
-    sourceType: c.source.type,
-    connection: c.source.connection,
-    capture: c.source.capture,
-    readFrom: c.source.read_from,
-    snapshot: c.source.snapshot,
-    database: c.tenants.database,
-    schemas: [...c.tenants.schemas],
-    tables: c.tenants.tables === '*' ? '*' : [...c.tenants.tables],
-    route: c.transport.route,
-    tablesPerGateway: c.transport.tables_per_gateway,
-    catalog: c.silver.catalog,
-    schema: c.silver.schema,
-    history: c.silver.history,
-    roundMinutes: c.silver.round_minutes,
-    bulkMethod: c.tiers.bulk.method,
-    hotTables: c.tiers.hot ? [...c.tiers.hot.tables] : [],
-    flowsPerPipeline: c.tiers.hot?.flows_per_pipeline ?? base.flowsPerPipeline,
-    targetFreshness: c.tiers.hot?.target_freshness,
-    maxDbuPerHour: c.cost?.max_dbu_per_hour,
+    name: v.name,
+    sourceTypeFromConnection: v.sourceType === undefined && v.engine === undefined,
+    hotTriggerInterval: v.hotTriggerInterval,
+    sourceType: v.engine ?? (v.sourceType ? (v.sourceType.toLowerCase() as WizardState['sourceType']) : base.sourceType),
+    connection: v.connection,
+    capture: v.capture,
+    readFrom: v.readFrom,
+    snapshot: v.snapshot,
+    database: v.database,
+    schemas: v.tenants,
+    tables: v.tables,
+    route: v.route,
+    tablesPerGateway: v.tablesPerGateway,
+    catalog: v.catalog,
+    schema: v.schema,
+    history: v.history,
+    roundMinutes: v.roundMinutes,
+    bulkMethod: v.bulkMethod,
+    hotTables: v.hotTables,
+    flowsPerPipeline: v.flowsPerPipeline,
+    targetFreshness: v.targetFreshness,
+    maxDbuPerHour: v.maxDbuPerHour,
   };
 }
 
@@ -58,6 +63,10 @@ function difference(a: Json, b: Json): Json {
       if (d !== undefined) out[k] = d;
     }
     return Object.keys(out).length ? toValue(out) : undefined;
+  }
+  // Lists (the objects): item by item, so a hand-written item that leaves defaults out still matches.
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+    return a.some((x, i) => difference(x, b[i]) !== undefined) ? a : undefined;
   }
   return JSON.stringify(a) === JSON.stringify(b) ? undefined : a;
 }

@@ -1,97 +1,207 @@
 {
   "$id": "flowthrough.schema.json",
-  "title": "FlowThrough config v0",
+  "title": "FlowThrough config v1 (a Lakeflow pipeline create request, connector_type FLOWTHROUGH)",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
-    "flowthrough": {
-      "type": "number",
-      "const": 1,
-      "description": "Config format version."
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "The FlowThrough setup's name."
     },
-    "source": {
+    "catalog": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Default destination catalog."
+    },
+    "schema": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Default destination schema (the silver schema)."
+    },
+    "continuous": {
+      "type": "boolean"
+    },
+    "serverless": {
+      "type": "boolean"
+    },
+    "development": {
+      "type": "boolean"
+    },
+    "channel": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "budget_policy_id": {
+      "type": "string"
+    },
+    "configuration": {
       "type": "object",
       "properties": {
-        "type": {
-          "type": "string",
-          "enum": [
-            "sqlserver",
-            "postgresql",
-            "mysql",
-            "oracle",
-            "db2",
-            "cockroachdb"
-          ],
-          "description": "Source database engine."
-        },
-        "connection": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255,
-          "description": "Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment."
-        },
-        "capture": {
+        "flowthrough.capture": {
+          "description": "ct: change tracking (SQL Server); cdc: change data capture; auto: CT for keyed tables, CDC for the rest. Default ct on SQLSERVER, cdc otherwise.",
           "type": "string",
           "enum": [
             "ct",
             "cdc",
             "auto"
-          ],
-          "description": "ct: change tracking; cdc: change data capture; auto: CT for tables with a primary key, CDC for the rest."
+          ]
         },
-        "read_from": {
+        "flowthrough.snapshot.read_from": {
+          "description": "Where snapshots read (default primary). secondary needs applicationIntent=ReadOnly on the connection and read-only routing; change capture always reads the primary.",
           "type": "string",
           "enum": [
             "primary",
             "secondary"
-          ],
-          "description": "Where snapshots read: secondary needs ApplicationIntent=ReadOnly on the connection and read-only routing. Change tracking always reads the primary."
+          ]
         },
-        "snapshot": {
+        "flowthrough.snapshot.reader": {
+          "description": "Which reader takes the first copy of each table (default qbc).",
           "type": "string",
           "enum": [
             "qbc",
             "flowthrough",
             "gateway"
-          ],
-          "description": "Which reader takes the first copy of each table."
+          ]
+        },
+        "flowthrough.transport": {
+          "description": "How changes leave the source (default gateway).",
+          "type": "string",
+          "enum": [
+            "gateway",
+            "debezium_zerobus",
+            "crdb_changefeed"
+          ]
+        },
+        "flowthrough.gateway.tables_per_gateway": {
+          "description": "Gateway route: tables a gateway polls (default: the estimate coefficients, else the documented guidance).",
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
+        },
+        "flowthrough.round_minutes": {
+          "description": "Target minutes between bulk rounds (default 10).",
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
+        },
+        "flowthrough.tenant_column": {
+          "description": "n:1: the silver column naming the tenant a row came from (default _source).",
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+        },
+        "flowthrough.hot.flows_per_pipeline": {
+          "description": "Hot tier: AUTO CDC flows in one continuous pipeline (default 10).",
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
+        },
+        "flowthrough.max_dbu_per_hour": {
+          "description": "A ceiling: plan warns and apply refuses above this estimated DBU an hour.",
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?$"
+        },
+        "flowthrough.source.engine": {
+          "description": "The engine behind a POSTGRESQL source when it is not PostgreSQL (cockroachdb).",
+          "type": "string",
+          "enum": [
+            "cockroachdb"
+          ]
+        },
+        "flowthrough.debezium.cluster": {
+          "description": "debezium_zerobus: the classic cluster (name or id) with the source database on its driver and Debezium Server. With the other required flowthrough.debezium.* keys, the source is read there as localhost (no UC connection).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "flowthrough.debezium.slot": {
+          "description": "debezium_zerobus: the lfc-source-classic slot on that cluster.",
+          "type": "string",
+          "enum": [
+            "postgres",
+            "mysql",
+            "sqlserver",
+            "cockroachdb",
+            "oracle",
+            "db2"
+          ]
+        },
+        "flowthrough.debezium.snapshot": {
+          "description": "debezium_zerobus: debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc.",
+          "type": "string",
+          "enum": [
+            "debezium",
+            "jdbc"
+          ]
+        },
+        "flowthrough.debezium.source_catalog": {
+          "description": "debezium_zerobus: the source catalog file in a Volume (plan --check reads the tables from it); default: the catalog read on the cluster.",
+          "type": "string",
+          "pattern": "^\\/Volumes\\/"
+        },
+        "flowthrough.debezium.zerobus.client_id": {
+          "description": "debezium_zerobus: the application id of the service principal Zerobus signs in as.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "flowthrough.debezium.zerobus.secret_scope": {
+          "description": "debezium_zerobus: the secret scope holding that principal's secret (key zb-client-secret) and the source login's password.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
         }
       },
-      "required": [
-        "type",
-        "connection",
-        "capture",
-        "read_from",
-        "snapshot"
-      ],
-      "additionalProperties": false
+      "additionalProperties": {
+        "type": "string"
+      }
     },
-    "tenants": {
+    "ingestion_definition": {
       "type": "object",
       "properties": {
-        "database": {
+        "connection_name": {
           "type": "string",
           "minLength": 1,
           "maxLength": 255,
-          "description": "Source database that holds the tenants."
+          "description": "Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment."
         },
-        "schemas": {
-          "minItems": 1,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          },
-          "description": "One schema per tenant."
+        "connector_type": {
+          "type": "string",
+          "const": "FLOWTHROUGH",
+          "description": "Required: marks a FlowThrough config (the managed connector types are CDC and QUERY_BASED)."
         },
-        "tables": {
-          "anyOf": [
-            {
+        "source_type": {
+          "description": "Default: the connection's type (plan with check reads it; the two must agree).",
+          "type": "string",
+          "enum": [
+            "SQLSERVER",
+            "POSTGRESQL",
+            "MYSQL",
+            "ORACLE",
+            "DB2"
+          ]
+        },
+        "table_configuration": {
+          "description": "Defaults for every object.",
+          "type": "object",
+          "properties": {
+            "scd_type": {
+              "description": "SCD_TYPE_2 keeps every version (history) as well as the latest; SCD_TYPE_1 (default) the latest only.",
               "type": "string",
-              "const": "*"
+              "enum": [
+                "SCD_TYPE_1",
+                "SCD_TYPE_2"
+              ]
             },
-            {
+            "primary_keys": {
+              "description": "The key when the source table has none.",
               "minItems": 1,
               "type": "array",
               "items": {
@@ -99,165 +209,418 @@
                 "minLength": 1,
                 "maxLength": 255
               }
-            }
-          ],
-          "description": "Tables every tenant has, or * for all."
-        }
-      },
-      "required": [
-        "database",
-        "schemas",
-        "tables"
-      ],
-      "additionalProperties": false
-    },
-    "transport": {
-      "type": "object",
-      "properties": {
-        "route": {
-          "type": "string",
-          "enum": [
-            "gateway",
-            "debezium_zerobus",
-            "crdb_changefeed"
-          ],
-          "description": "How changes leave the source."
-        },
-        "tables_per_gateway": {
-          "description": "Gateway route: tables a gateway polls.",
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "route"
-      ],
-      "additionalProperties": false
-    },
-    "silver": {
-      "type": "object",
-      "properties": {
-        "catalog": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        },
-        "schema": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        },
-        "history": {
-          "type": "boolean",
-          "description": "Keep every version of each row as well as the latest."
-        },
-        "round_minutes": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1440,
-          "description": "Target time between bulk rounds."
-        }
-      },
-      "required": [
-        "catalog",
-        "schema",
-        "history",
-        "round_minutes"
-      ],
-      "additionalProperties": false
-    },
-    "tiers": {
-      "type": "object",
-      "properties": {
-        "bulk": {
-          "type": "object",
-          "properties": {
-            "method": {
-              "type": "string",
-              "enum": [
-                "merge_round",
-                "merge_changed",
-                "view"
-              ]
-            }
-          },
-          "required": [
-            "method"
-          ],
-          "additionalProperties": false
-        },
-        "hot": {
-          "type": "object",
-          "properties": {
-            "method": {
-              "type": "string",
-              "const": "auto_cdc"
             },
-            "tables": {
+            "sequence_by": {
+              "description": "Columns that order a key's changes, when the change position is not enough.",
               "minItems": 1,
               "type": "array",
               "items": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 255
-              },
-              "description": "Source table names (every tenant) that need low latency."
+              }
             },
-            "flows_per_pipeline": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000,
-              "description": "AUTO CDC flows in one continuous pipeline."
+            "include_columns": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
             },
-            "target_freshness": {
-              "description": "SDP target freshness (Beta), for example 5s.",
+            "exclude_columns": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "clustering_columns": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "trigger_interval": {
+              "description": "A table object: makes the table hot (AUTO CDC, continuous) with this trigger interval.",
+              "type": "string",
+              "pattern": "^\\d+[smh]$"
+            },
+            "flowthrough.method": {
+              "description": "How silver keeps the table: merge_round (default), merge_changed, view; auto_cdc (the hot tier) on table objects.",
+              "type": "string",
+              "enum": [
+                "merge_round",
+                "merge_changed",
+                "view",
+                "auto_cdc"
+              ]
+            },
+            "flowthrough.target_freshness": {
+              "description": "Hot tier: SDP target freshness (Beta) instead of a trigger interval.",
               "type": "string",
               "pattern": "^\\d+[smh]$"
             }
           },
-          "required": [
-            "method",
-            "tables",
-            "flows_per_pipeline"
-          ],
           "additionalProperties": false
+        },
+        "objects": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "source_catalog": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "The source database."
+                      },
+                      "source_schema": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "One tenant: its schema."
+                      },
+                      "destination_catalog": {
+                        "description": "Default: the pipeline catalog.",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "destination_schema": {
+                        "description": "Default: the pipeline schema. Every tenant shares one (n:1).",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "include_tables": {
+                        "description": "Tables to take (default every table).",
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "exact_name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                }
+                              },
+                              "required": [
+                                "exact_name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "regex": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                }
+                              },
+                              "required": [
+                                "regex"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "exclude_tables": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "exact_name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                }
+                              },
+                              "required": [
+                                "exact_name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "regex": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                }
+                              },
+                              "required": [
+                                "regex"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "table_configuration": {
+                        "type": "object",
+                        "properties": {
+                          "scd_type": {
+                            "description": "SCD_TYPE_2 keeps every version (history) as well as the latest; SCD_TYPE_1 (default) the latest only.",
+                            "type": "string",
+                            "enum": [
+                              "SCD_TYPE_1",
+                              "SCD_TYPE_2"
+                            ]
+                          },
+                          "primary_keys": {
+                            "description": "The key when the source table has none.",
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "sequence_by": {
+                            "description": "Columns that order a key's changes, when the change position is not enough.",
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "include_columns": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "exclude_columns": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "clustering_columns": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "trigger_interval": {
+                            "description": "A table object: makes the table hot (AUTO CDC, continuous) with this trigger interval.",
+                            "type": "string",
+                            "pattern": "^\\d+[smh]$"
+                          },
+                          "flowthrough.method": {
+                            "description": "How silver keeps the table: merge_round (default), merge_changed, view; auto_cdc (the hot tier) on table objects.",
+                            "type": "string",
+                            "enum": [
+                              "merge_round",
+                              "merge_changed",
+                              "view",
+                              "auto_cdc"
+                            ]
+                          },
+                          "flowthrough.target_freshness": {
+                            "description": "Hot tier: SDP target freshness (Beta) instead of a trigger interval.",
+                            "type": "string",
+                            "pattern": "^\\d+[smh]$"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "source_catalog",
+                      "source_schema"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "schema"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "table": {
+                    "type": "object",
+                    "properties": {
+                      "source_catalog": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "source_schema": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "source_table": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "destination_catalog": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "destination_schema": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "destination_table": {
+                        "description": "n:1: the same as source_table (one silver table a source table name).",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "table_configuration": {
+                        "type": "object",
+                        "properties": {
+                          "scd_type": {
+                            "description": "SCD_TYPE_2 keeps every version (history) as well as the latest; SCD_TYPE_1 (default) the latest only.",
+                            "type": "string",
+                            "enum": [
+                              "SCD_TYPE_1",
+                              "SCD_TYPE_2"
+                            ]
+                          },
+                          "primary_keys": {
+                            "description": "The key when the source table has none.",
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "sequence_by": {
+                            "description": "Columns that order a key's changes, when the change position is not enough.",
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "include_columns": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "exclude_columns": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "clustering_columns": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            }
+                          },
+                          "trigger_interval": {
+                            "description": "A table object: makes the table hot (AUTO CDC, continuous) with this trigger interval.",
+                            "type": "string",
+                            "pattern": "^\\d+[smh]$"
+                          },
+                          "flowthrough.method": {
+                            "description": "How silver keeps the table: merge_round (default), merge_changed, view; auto_cdc (the hot tier) on table objects.",
+                            "type": "string",
+                            "enum": [
+                              "merge_round",
+                              "merge_changed",
+                              "view",
+                              "auto_cdc"
+                            ]
+                          },
+                          "flowthrough.target_freshness": {
+                            "description": "Hot tier: SDP target freshness (Beta) instead of a trigger interval.",
+                            "type": "string",
+                            "pattern": "^\\d+[smh]$"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "source_catalog",
+                      "source_schema",
+                      "source_table"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "table"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
         }
       },
       "required": [
-        "bulk"
+        "connection_name",
+        "connector_type",
+        "objects"
       ],
       "additionalProperties": false
-    },
-    "cost": {
-      "type": "object",
-      "properties": {
-        "max_dbu_per_hour": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        }
-      },
-      "additionalProperties": false
-    },
-    "configuration": {
-      "description": "Pipeline-wide settings as string keys and values, like a Lakeflow pipeline configuration, for example flowthrough.debezium.cluster. Secrets are named by scope and key, never given.",
-      "type": "object",
-      "propertyNames": {
-        "type": "string",
-        "pattern": "^flowthrough\\.[a-z0-9_.]+$"
-      },
-      "additionalProperties": {
-        "type": "string"
-      }
     }
   },
   "required": [
-    "flowthrough",
-    "source",
-    "tenants",
-    "transport",
-    "silver",
-    "tiers"
+    "name",
+    "catalog",
+    "schema",
+    "ingestion_definition"
   ],
   "additionalProperties": false
 }

@@ -1,0 +1,25 @@
+# Weekday mornings the app is up before anyone opens it: Mon-Fri 08:00 (start_timezone), a serverless Python task
+# that calls the Apps API start (scripts/start_app.py). It runs as the deployer, who can manage the app.
+resources:
+  jobs:
+    app_start:
+      name: ${var.app_name}-start
+      description: "Start the ${var.app_name} app on weekday mornings (it stops itself after idle_minutes)"
+      schedule:
+        quartz_cron_expression: "0 0 8 ? * MON-FRI"
+        timezone_id: ${var.start_timezone}
+        pause_status: UNPAUSED
+      environments:
+        - environment_key: start
+          spec:
+            client: "2"
+      tasks:
+        - task_key: start
+          environment_key: start
+          spark_python_task:
+            python_file: ../scripts/start_app.py
+            parameters: ["${var.app_name}"]
+      max_concurrent_runs: 1
+      permissions:
+        - group_name: users
+          level: CAN_VIEW

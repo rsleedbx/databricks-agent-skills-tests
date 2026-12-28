@@ -96,7 +96,7 @@ export function OutputStep({
       ) : (
         <Alert>
           <AlertTitle>Valid FlowThrough config</AlertTitle>
-          <AlertDescription>Checked against flowthrough.schema.json (v0).</AlertDescription>
+          <AlertDescription>Checked against flowthrough.schema.json (v1: a Lakeflow pipeline spec, connector_type FLOWTHROUGH).</AlertDescription>
         </Alert>
       )}
       <div className="space-y-2">
@@ -117,8 +117,9 @@ export function OutputStep({
         <CopyButton text={notebook} label="Copy notebook" />
         <p className="text-xs text-muted-foreground">
           Two cells: paste the part above &quot;# ---- new cell ----&quot; into the first cell and the rest into the
-          second. plan() checks the source and prints what it would create; deploy (apply) is internal for now. Or
-          run skills/lfc-log-silver/notebooks/flowthrough_run from GitHub with yaml_path set to the saved file (README: Without the app).
+          second. plan() checks the source and prints what it would create; deploy (apply) is internal for now. Or, after Save,
+          run skills/lfc-log-silver/notebooks/flowthrough_run with this catalog and schema: from a Git folder, or the
+          plan job&apos;s Run now with different settings (README: Run it).
         </p>
       </div>
     </div>
