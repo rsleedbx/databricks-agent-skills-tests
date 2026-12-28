@@ -60,7 +60,7 @@ def ensure_state(spark, catalog: str, schema: str) -> None:
 def load(spark, catalog: str, schema: str, name: str) -> dict:
     """The parts an earlier run of this fan-in recorded ({} the first time)."""
     rows = spark.sql(f"SELECT parts FROM {fq(catalog, schema, '_fanin')} WHERE name = :n", args={"n": name}).collect()
-    return json.loads(rows[0]["parts"]) if rows and rows[0]["parts"] else {}
+    return json.loads(rows[0][0]) if rows and rows[0][0] else {}   # a Row or a tuple (a warehouse session)
 
 
 def save(spark, p: dict) -> None:
@@ -92,8 +92,8 @@ def dbz_schema(w, volume: str) -> dict:
         for e in w.files.list_directory_contents(f"{volume}/_schema/tables"):
             if e.name.endswith(".yaml"):
                 out.update({t["name"]: t["columns"] for t in _read_yaml(w, f"{volume}/_schema/tables/{e.name}")["tables"]})
-    except Exception as e:  # noqa: BLE001  no evolved tables
-        if not not_yet(e):
+    except Exception as e:  # noqa: BLE001  no evolved tables (the SDK's NotFound names no path)
+        if not (not_yet(e) or type(e).__name__ in ("NotFound", "ResourceDoesNotExist")):
             raise
     return out
 
@@ -180,7 +180,7 @@ def _dbz_create(w, spark, p: dict, d: dict) -> None:
     # the log under a plain name in the fan-in's schema: what its dashboard reads (lfc-log-silver dashboard)
     spark.sql(f"CREATE OR REPLACE VIEW {fq(p['catalog'], p['schema'], 'cdc_log')} COMMENT 'the change log Debezium "
               f"writes (fanin_dbz_zbus)' AS SELECT * FROM {log}")
-    p["parts"] = {"destinations": {r["destination"]: int(r["n"]) for r in rows}, "volume": vol, "source_type": st}
+    p["parts"] = {"destinations": {r[0]: int(r[1]) for r in rows}, "volume": vol, "source_type": st}   # a Row or a tuple (a warehouse session)
 
 
 def not_by_group(srcs: list, observe_rounds: int) -> str:
