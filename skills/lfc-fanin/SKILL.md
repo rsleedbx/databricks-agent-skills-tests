@@ -88,7 +88,7 @@ python3 -I skills/lfc-fanin/scripts/fanin_test.py cleanup --source crdb --source
 Round 3 kills every producer and starts it again: CockroachDB's and YugabyteDB's replays come under a new `ts_ns`.
 The skill's silver leaves them out of the history (`replays_ns`); so does the fan-in's, from each source's
 `replays_ns` in `_sources.yaml` (and `before`: whether its events carry the row before), which `zerobus_debezium.vm`
-writes, with `snapshot_method` (how its snapshot was taken, the snapshot registry's name), which the fan-in's
+and the classic-cluster route write (`zerobus_debezium.sources_file`), with `snapshot_method` (how its snapshot was taken, the snapshot registry's name), which the fan-in's
 routing Policy takes as the source's. A `_sources.yaml` without them reads as 0, false and the engine's default.
 
 ## Checks

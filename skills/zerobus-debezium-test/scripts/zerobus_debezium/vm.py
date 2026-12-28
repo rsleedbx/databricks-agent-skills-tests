@@ -1233,22 +1233,22 @@ def sources_yaml(v: Vm) -> str:
     """_sources.yaml, what a reader of the run's log and snapshots needs (lfc_fanin.dbz_sources): each source's
     destination prefix, T, database, snapshot schema, how silver reads its log (replays_ns, before) and how its
     snapshot was taken (snapshot_method, the snapshot registry's name)."""
+    from zerobus_debezium import sources_file
     s, n = v.s, v.n
-    srcs = "".join(f'  - {{prefix: "{v.destp[db.i]}", t_ns: {db.t_ns}, database: "{db.database}", '
-                   f'snapshot_table: "{s.catalog}.'
-                   f'{n.shared_snapshot_schema() if s.shared_snapshot else n.snapshot_schema(db.i)}", '
-                   f'snapshot_shared: {"true" if s.shared_snapshot else "false"}, replays_ns: {v.replay}, '
-                   f'before: {"true" if s.before else "false"}, '
-                   f'snapshot_method: {snaps.SNAP_METHOD.get(s.snap, s.snap)}}}\n' for db in v.dbs)
-    return (f"# the sources feeding this silver (zerobus_debezium.vm run {n.epoch}): destination = <prefix>.<table>\n"
-            f"source_key: {'true' if s.nsrc > 1 else 'false'}\nsources:\n{srcs}")
+    return sources_file.text(
+        [{"prefix": v.destp[db.i], "t_ns": db.t_ns, "database": db.database,
+          "snapshot_table": f"{s.catalog}.{n.shared_snapshot_schema() if s.shared_snapshot else n.snapshot_schema(db.i)}",
+          "snapshot_shared": s.shared_snapshot, "replays_ns": v.replay, "before": s.before,
+          "snapshot_method": snaps.SNAP_METHOD.get(s.snap, s.snap)} for db in v.dbs],
+        s.nsrc > 1, f"zerobus_debezium.vm run {n.epoch}")
 
 
 def contract(v: Vm, rq: bool) -> None:
     """The connection, each source's schema through it (Informix: the model), then the snapshot contract: a Delta
     table a source table in <schema>_snap<i>, from the volume's files, or (rq) read once through the connection's
     remote_query."""
-    v.upload(f"{v.vol}/_sources.yaml", sources_yaml(v).encode())
+    from zerobus_debezium import sources_file
+    v.upload(f"{v.vol}/{sources_file.SOURCES}", sources_yaml(v).encode())
     sources_of(v).schema(v)   # schema-in-volume
     snapshot_contract(v, rq)
 

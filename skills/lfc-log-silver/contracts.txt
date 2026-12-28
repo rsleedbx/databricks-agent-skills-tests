@@ -139,6 +139,9 @@ lfc_log_silver.silver.Steps: a table's statements run in order whose affected ro
 lfc_log_silver.flowthrough.plan: a flowthrough config's setup plan, nothing created (flowthrough_plan.plan) | flowthrough config, session, estimate coefficients -> setup plan
 lfc_log_silver.flowthrough_plan.schema: flowthrough.schema.json read | - -> flowthrough config schema
 lfc_log_silver.flowthrough_plan.load: a flowthrough config from YAML text or a dict, validated, every error with its field path | flowthrough config -> flowthrough config
+lfc_log_silver.flowthrough_plan.setting: one pipeline-wide setting from the config's configuration map, or a default | flowthrough config, key -> value
+lfc_log_silver.flowthrough_plan.transport: the config's transport, the pipeline-wide setting flowthrough.transport over transport.route, checked | flowthrough config -> transport
+lfc_log_silver.flowthrough_plan.debezium: the Debezium transport's pipeline-wide settings (cluster, slot, snapshot, source catalog file, Zerobus client id and secret scope), every missing or wrong key named | flowthrough config -> settings
 lfc_log_silver.flowthrough_plan.base_name: the default names' base from a connection | connection -> name
 lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants a gateway up to tables a gateway | tenant, tables a tenant, tables a gateway -> tenant groups
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients

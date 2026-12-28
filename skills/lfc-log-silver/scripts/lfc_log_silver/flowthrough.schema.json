@@ -238,6 +238,17 @@
         }
       },
       "additionalProperties": false
+    },
+    "configuration": {
+      "description": "Pipeline-wide settings as string keys and values, like a Lakeflow pipeline configuration, for example flowthrough.debezium.cluster. Secrets are named by scope and key, never given.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^flowthrough\\.[a-z0-9_.]+$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
     }
   },
   "required": [

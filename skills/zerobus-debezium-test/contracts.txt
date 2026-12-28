@@ -45,6 +45,10 @@ zerobus_debezium.vm.park: a kept run's producers and SQL Server capture jobs sto
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
 zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
+zerobus_debezium.sources_file.text: _sources.yaml text from each source's prefix, T, database, snapshot schema (optional), replays, before images and snapshot method | sources -> _sources.yaml text
+zerobus_debezium.sources_file.schema_text: _schema/schema.yaml text, a source catalog file's canonical schema | source catalog file -> schema.yaml text
+zerobus_debezium.sources_file.read: the sources already in a Volume's _sources.yaml, none when it has none | Volume [x] -> sources
+zerobus_debezium.sources_file.write: the producer contract into a Volume, schema.yaml then _sources.yaml | Volume, _sources.yaml text, schema.yaml text [x] -> -
 zerobus_debezium.workspace.destinations: each table's destination in the change log, by the destination's last part | warehouse, log, prefix, tables [x] -> {table: destination}
 zerobus_debezium.workspace.columns_of: a snapshot table's columns and their Databricks types, in order | warehouse, table [x] -> {column: type}
 zerobus_debezium.workspace.connection: the UC connection a snapshot method reads through, made or replaced (qbc: the engine's type; jdbc: TYPE JDBC) | engine, snapshot method, name, host, port, login [x] -> connection name
@@ -222,6 +226,7 @@ zerobus_debezium.remote_schema.file_type: a source catalog file column's Databri
 zerobus_debezium.run_in_ws.existing_cluster: a running classic cluster's id from its name or id | name -> cluster id [x]
 zerobus_debezium.run_in_ws.classic_snapshot: the snapshot FlowThrough starts from for a source on a classic cluster, Debezium's own or spark.read.jdbc to localhost | arguments, login -> snapshot callable
 zerobus_debezium.classic_snap.ddl: a table's stored columns as a CREATE TABLE column list | columns -> SQL
+zerobus_debezium.classic_snap.contract: the producer contract for a log-alone snapshot in the route's Volume, _schema/schema.yaml from the source catalog file and _sources.yaml with each destination prefix, another producer's entries kept | route, destinations [x] -> Volume path
 zerobus_debezium.classic_snap.log_snapshot: Debezium's own snapshot as FlowThrough's: an empty snapshot table each, at the log's start, so silver is the log's read events and changes | route -> snapshot callable [x]
 zerobus_debezium.classic_snap.read_code: Python for the cluster's context that reads each table by spark.read.jdbc into its snapshot table, cast to the source's types | JDBC URL, driver, user, password file, tables -> Python
 zerobus_debezium.classic_snap.jdbc_snapshot: each table read by spark.read.jdbc to localhost on the source's own cluster, at its newest event's position | route, cluster id, login, password file, database, schema -> snapshot callable [x]

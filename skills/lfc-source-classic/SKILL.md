@@ -35,6 +35,9 @@ python -m zerobus_debezium.run_in_ws --profile P --catalog C --schema S --engine
 
 - `--classic-snapshot debezium`: Debezium's own snapshot (`snapshot.mode=initial`): its read events are in the log
   before the changes, and FlowThrough's snapshot is an empty table at the log's start (`classic_snap.log_snapshot`).
+  With `--source-catalog` it also writes the producer contract that lfc-fanin's `fanin_dbz_zbus` reads, in the same
+  form as the VM route (`zerobus_debezium.sources_file`): `_sources.yaml` and `_schema/schema.yaml` in
+  `/Volumes/<catalog>/<schema>/<volume>/`, with no snapshot table, so silver comes from the log alone.
   PostgreSQL, MySQL and SQL Server. CockroachDB's connector takes no snapshot of its own.
 - `--classic-snapshot jdbc`: `spark.read.jdbc` to localhost on that cluster (`classic_snap.jdbc_snapshot`), each table
   at its newest event's position. Every engine; MySQL through the runtime's MariaDB driver.

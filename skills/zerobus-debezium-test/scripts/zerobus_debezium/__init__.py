@@ -8,5 +8,5 @@ Its modules are of two kinds, and a route module never imports a test module (te
   against the source. vm also holds the route with Debezium outside the workspace, until that moves out.
 """
 ROUTE = ("destination", "engines", "kafka_connect", "layout", "names", "settings", "silver_pipeline", "snaps", "run_in_ws", "run_in_vm", "run_cdf", "crdb_export", "perf", "control",
-         "remote_schema", "route", "workspace", "workspace_server", "classic_snap")
+         "remote_schema", "route", "workspace", "workspace_server", "classic_snap", "sources_file")
 TEST = ("app", "audit", "calibrate", "compare_routes", "host_reads", "matrix", "model_sql", "modes", "outputs", "run", "run_all", "runs", "slopes", "source", "source_master", "sweep", "synth_source", "vm")

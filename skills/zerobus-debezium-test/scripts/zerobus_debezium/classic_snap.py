@@ -8,7 +8,9 @@ UC connection reaches from a warehouse or serverless. Two of them, as callables 
                                host), each table typed by the source catalog's columns, at its newest event's position
                                read just before (route.positions)
 
-Each returns route.rounds' {"tables": {table: snapshot table}, "rows", "took", "seconds", "at"}.
+Each returns route.rounds' {"tables": {table: snapshot table}, "rows", "took", "seconds", "at"}. log_snapshot also
+writes the producer contract (contract: sources_file's _sources.yaml and _schema/schema.yaml) in the route's Volume, so
+lfc-fanin's fanin_dbz_zbus builds silver from the log alone.
 """
 from __future__ import annotations
 
@@ -30,6 +32,24 @@ def ddl(cols: list) -> str:
     return ", ".join(f"`{c['name']}` {c['type']}" for c in cols)
 
 
+def contract(r, dests: dict) -> str:
+    """The producer contract for a log-alone snapshot in /Volumes/<catalog>/<schema>/<volume>: _schema/schema.yaml
+    from --source-catalog's file, and _sources.yaml with each destination prefix (no snapshot table, T 0, snapshot
+    method transport: Debezium's own read events), another producer's entries in it kept. Returns the Volume path."""
+    from zerobus_debezium import sources_file
+    a, doc = r.a, r.catalog_file()
+    if doc is None:
+        raise ValueError("contract: --source-catalog (the source catalog file), for _schema/schema.yaml")
+    vol = f"/Volumes/{r.catalog}/{a.schema}/{a.volume}"
+    mine = sorted({d.rsplit(".", 1)[0] for d in dests.values()})
+    kept = [s for s in sources_file.read(r.api, vol) if s.get("prefix") not in mine]
+    entries = kept + [{"prefix": p, "t_ns": 0, "database": a.database or a.service or "", "snapshot_shared": False,
+                       "replays_ns": 0, "before": r.before, "snapshot_method": "transport"} for p in mine]
+    sources_file.write(r.api, vol, sources_file.text(entries, len(entries) > 1, f"zerobus_debezium {r.names['name']}"),
+                       sources_file.schema_text(doc))
+    return vol
+
+
 def log_snapshot(r):
     """Debezium's own snapshot through the log: an empty snapshot table a destination, typed by the source's columns,
     at no position (before every event), so silver takes every read event and change from the log."""
@@ -42,6 +62,11 @@ def log_snapshot(r):
             target = destination.q(r.catalog, r.names["snap"], t)
             r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[t]))})")
             tables[t] = target
+        try:
+            vol = contract(r, dests)
+            r.claim("contract", True, f"_sources.yaml and _schema/schema.yaml in {vol}")
+        except Exception as x:  # noqa: BLE001 -- the rounds go on; fanin_dbz_zbus then has no contract
+            r.claim("contract", False, str(x)[:300])
         return {"tables": tables, "rows": {t: 0 for t in dests}, "seconds": round(time.time() - t0, 1),
                 "took": {"debezium": f"{len(tables)} table(s): Debezium's initial snapshot, its read events in the log "
                                      "(an empty snapshot table each, at the log's start)"},

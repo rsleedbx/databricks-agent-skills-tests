@@ -66,6 +66,10 @@ export const flowthroughConfig = z
       .object({ max_dbu_per_hour: z.number().positive().optional() })
       .strict()
       .optional(),
+    configuration: z
+      .record(z.string().regex(/^flowthrough\.[a-z0-9_.]+$/), z.string())
+      .optional()
+      .describe('Pipeline-wide settings as string keys and values, like a Lakeflow pipeline configuration, for example flowthrough.debezium.cluster. Secrets are named by scope and key, never given.'),
   })
   .strict();
 
