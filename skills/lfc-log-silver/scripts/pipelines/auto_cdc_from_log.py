@@ -20,7 +20,8 @@
 #                A table group's entry (n:1, keys _source then the table's) has "destinations", every member's, for
 #                "destination", and its snapshot a "where" (its members' rows of a shared table) and a
 #                "position_sql" (each row's member's position, by _source) for "position"
-#                A "logs" entry {"gateway_root": <staging root>, "gateway": <name>} reads that gateway's change files
+#                A "logs" entry {"gateway_root": <staging root>, "gateway": <name>, "keys": <land.gateway_keys>}
+#                (keys optional: without them each row's key is NULL, as an unkeyed landing) reads that gateway's change files
 #                where it wrote them (Auto Loader, lfc_change_source.autoloader.gateway_stream: the log's columns), not
 #                a landed log: no landing hop between the gateway and this pipeline
 #   cdc.package  the folder holding lfc_change_source, a workspace path
@@ -43,7 +44,8 @@ def _read(x: dict):
     """One "logs" entry as a stream of the log's columns: a landed log table, or a gateway's staging (module doc)."""
     if x.get("gateway_root"):
         from lfc_change_source import autoloader
-        return autoloader.gateway_stream(spark, x["gateway_root"], x.get("gateway", ""))  # noqa: F821
+        return autoloader.gateway_stream(spark, x["gateway_root"], x.get("gateway", ""),  # noqa: F821
+                                         keys=x.get("keys"))   # land.gateway_keys: each row's key, as landing fills it
     return spark.readStream.option("skipChangeCommits", "true").table(x["fq"])  # noqa: F821
 
 
@@ -58,15 +60,20 @@ def changes(t: dict, unreplayed: bool = False):
     dests = ["'" + d.replace("'", "") + "'" for d in t.get("destinations") or [t["destination"]]]   # a group's: every member's
     dest = f"destination = {dests[0]}" if len(dests) == 1 else f"destination IN ({', '.join(dests)})"
     names = {d.strip("'").rsplit(".", 1)[-1] for d in dests}
+    part = ""
     if PART and len(names) == 1:   # a log partitioned by table: the stream reads only its table's files
-        dest = f"{PART} = '{names.pop()}' AND {dest}"
+        part = f"{PART} = '{names.pop()}' AND "
     # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) or a checkpoint's trim is
     # skipped, not a failed stream
     logs = [x if isinstance(x, dict) else {"fq": x} for x in t.get("logs") or LOGS]   # {fq, where}: a part of one
-    parts = [_read(x).where(f"{dest} AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
-             for x in logs]
-    events = reduce(lambda a, b: a.unionByName(b), parts)
     w = int(t.get("replays_s") or 0)
+    if w and any(x.get("gateway_root") for x in logs):   # a gateway resends under its own cursor: nothing to drop
+        raise ValueError(f"{t['target']}: replays_s {w} with a gateway_root log; a gateway's replays keep their "
+                         "position, so its entries take replays_s 0")
+    parts = [_read(x).where(("" if x.get("gateway_root") else part)   # staging has no partition column
+                            + f"{dest} AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
+             for x in logs]
+    events = reduce(lambda a, b: a.unionByName(b, allowMissingColumns=True), parts)   # a log with more columns
     if unreplayed and w:   # a replay has its original's idempotency key and row; its position is new
         events = (events.selectExpr("*", "timestamp_micros(value:ts_ns::BIGINT DIV 1000) AS _t",
                                     "TO_JSON(key) AS _key", "TO_JSON(value:after) AS _after")

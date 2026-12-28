@@ -31,7 +31,7 @@ class Frame:
         self.calls.append(("select", self.table, cols))
         return self
 
-    def unionByName(self, other):
+    def unionByName(self, other, **_):
         return self
 
 
@@ -122,3 +122,20 @@ class GatewayStaging(unittest.TestCase):
         self.assertIn(("where", "staging:/Volumes/c/s/gw1", "destination = 'db.t1.trade' AND operation <> 'resolved'"),
                       reads)
         self.assertFalse([r for r in got if r[1] == "`c`.`s`.`log`"])   # no landed log read
+
+    def test_staging_skips_the_partition_filter_and_refuses_replays(self):
+        from unittest import mock
+
+        from lfc_change_source import autoloader
+        reads = []
+        fake = lambda spark, root, name, **k: Frame(f"staging:{root}", reads)  # noqa: E731
+        gw = {"gateway_root": "/Volumes/c/s/gw1", "gateway": "gw1", "keys": {"u1": ["c1"]}}
+        with mock.patch.object(autoloader, "gateway_stream", fake):
+            _, got = define([{**ENTRY, "destination": "db.t1.trade", "logs": [gw, "`c`.`s`.`log`"]}],
+                            extra={"cdc.log_partition": "tbl"})
+            self.assertIn(("where", "staging:/Volumes/c/s/gw1",
+                           "destination = 'db.t1.trade' AND operation <> 'resolved'"), reads)
+            self.assertIn(("where", "`c`.`s`.`log`",
+                           "tbl = 'trade' AND destination = 'db.t1.trade' AND operation <> 'resolved'"), got)
+            with self.assertRaisesRegex(ValueError, "replays_s 30 with a gateway_root log"):
+                define([{**ENTRY, "destination": "db.t1.trade", "logs": [gw], "replays_s": 30, "history": "h"}])
