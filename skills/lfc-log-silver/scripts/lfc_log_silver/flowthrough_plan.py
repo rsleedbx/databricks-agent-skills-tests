@@ -348,6 +348,9 @@ def _check(p: Plan, session) -> None:
     tables (one remote_query), and the silver catalog. Fills p.checks, and p.tables when the config says "*"."""
     c, st = p.config, p.statements
     src = c["source"]
+    if _classic_check(p, session):
+        _catalog_check(p, session)
+        return
     try:
         info = {r[0]: r[1] for r in _sql(session, f"DESCRIBE CONNECTION {_ident(src['connection'])}", st, None).collect()}
         p.checks.append(("PASS", f"connection {src['connection']} exists"))
@@ -373,6 +376,50 @@ def _check(p: Plan, session) -> None:
             rows = None
         if rows is not None:
             _table_checks(p, [tuple(r) for r in rows])
+    _catalog_check(p, session)
+
+
+def _classic_check(p: Plan, session) -> bool:
+    """debezium_zerobus with its source on a classic cluster's driver: no UC connection reaches it (Debezium reads it as
+    localhost there), so the tables are checked against the source catalog file, read with read_files. True when
+    this check stood in for the connection's."""
+    c, st = p.config, p.statements
+    if transport(c) != "debezium_zerobus":
+        return False
+    try:
+        d = debezium(c)
+    except ConfigError:
+        return False
+    p.checks.append(("NOTE", f"source on classic cluster {d['cluster']} (slot {d['slot']}): no UC connection; "
+                             "Debezium reads it as localhost there"))
+    if not d["source_catalog"]:
+        p.checks.append(("NOTE", "tables not checked: no flowthrough.debezium.source_catalog"))
+        return True
+    try:
+        rows = _sql(session, "SELECT value FROM read_files(:path, format => 'text', wholeText => true)", st,
+                    {"path": d["source_catalog"]}).collect()
+        doc = json.loads(rows[0][0])
+    except Exception as e:  # noqa: BLE001
+        p.checks.append(("FAIL", f"source catalog file {d['source_catalog']}: {str(e).splitlines()[0][:160]}"))
+        return True
+    keyed = {str(k[1]) for k in doc.get("keys") or [] if str(k[0]).upper() == "P"}
+    have = {str(r[0]) for r in doc.get("columns") or []}
+    if not p.tables:
+        p.tables = sorted(have)
+    if doc.get("schema") not in p.tenants or len(p.tenants) > 1:
+        p.checks.append(("FAIL", f"the source catalog file is schema {doc.get('schema')}; the tenants are "
+                                 f"{', '.join(p.tenants)} (one file, one tenant)"))
+    missing = [t for t in p.tables if t not in have]
+    p.checks.append(("PASS" if not missing else "FAIL", f"{len(p.tables) - len(missing)} of {len(p.tables)} tables in "
+                     "the source catalog file" + (f"; missing {', '.join(missing[:5])}" if missing else "")))
+    no_pk = [t for t in p.tables if t in have and t not in keyed]
+    if no_pk:
+        p.checks.append(("NOTE", f"{len(no_pk)} tables without a primary key ({', '.join(no_pk[:5])})"))
+    return True
+
+
+def _catalog_check(p: Plan, session) -> None:
+    c, st = p.config, p.statements
     cat = c["silver"]["catalog"]
     try:
         names = {r[0] for r in _sql(session, f"SHOW SCHEMAS IN {_ident(cat)}", st, None).collect()}
@@ -473,8 +520,10 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
             d = debezium(c)
             where = f"on cluster {d['cluster']} (slot {d['slot']}, snapshot {d['snapshot']})"
         except ConfigError as err:
-            d, where = None, "(cluster not set)"
-            p.warnings += [f"{m}: apply refuses until it is set" for m in str(err).splitlines()]
+            d, where = None, "(yours to run: no flowthrough.debezium.* settings)"
+            if any(k.startswith(DEBEZIUM_PREFIX) for k in c.get("configuration") or {}):
+                where = "(settings incomplete)"
+                p.warnings += [f"{m}: apply refuses until it is set" for m in str(err).splitlines()]
         p.jobs.append({"name": f"{b}_dbz_{e}", "does": f"Debezium Server {where} pushing every tenant through "
                                                        f"Zerobus into {p.change_log}", "schedule": "continuous"})
         if d:

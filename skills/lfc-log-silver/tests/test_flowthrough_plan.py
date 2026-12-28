@@ -221,8 +221,12 @@ class Configuration(unittest.TestCase):
             fp.debezium({"configuration": bad})
         for k in ("cluster: required", "slot: one of", "snapshot: one of", "typo: unknown key"):
             self.assertIn(k, str(e.exception))
-        w = fp.plan(cfg(transport__route="debezium_zerobus"), epoch=1).warnings
+        w = fp.plan(cfg(transport__route="debezium_zerobus",
+                        configuration={"flowthrough.debezium.slot": "postgres"}), epoch=1).warnings
         self.assertTrue(any("cluster: required" in x and "apply refuses" in x for x in w))
+        p = fp.plan(cfg(transport__route="debezium_zerobus"), epoch=1)   # none set: Debezium is yours to run
+        self.assertFalse(any("apply refuses" in x for x in p.warnings))
+        self.assertIn("yours to run", next(j["does"] for j in p.jobs if "_dbz_" in j["name"]))
 
     def test_route_from_configuration_and_stray_keys(self):
         p = fp.plan(cfg(configuration=dict(DBZ, **{"flowthrough.transport": "debezium_zerobus"})), epoch=1)
@@ -233,6 +237,22 @@ class Configuration(unittest.TestCase):
         self.assertTrue(any("is unused" in x for x in w))
         with self.assertRaises(fp.ConfigError):
             fp.plan(cfg(configuration={"flowthrough.transport": "carrier_pigeon"}), epoch=1)
+
+    def test_a_classic_source_is_checked_from_its_catalog_file(self):
+        doc = {"format": 1, "engine": "postgres", "schema": "t001",
+               "columns": [["orders", 1, "id"], ["items", 1, "id"]], "keys": [["P", "orders", "pk", "id"]]}
+        conf = dict(DBZ, **{"flowthrough.debezium.source_catalog": "/Volumes/c/s/v/lfc.t001.json"})
+        rec = Rec([(r"read_files", [(json.dumps(doc),)]), (r"SHOW SCHEMAS", [("silver",)])])
+        p = fp.plan(cfg(transport__route="debezium_zerobus", tenants__schemas=["t001"], configuration=conf),
+                    rec, check=True, epoch=1)
+        self.assertFalse(any("DESCRIBE CONNECTION" in t for t, _ in rec.seen))
+        self.assertEqual(rec.seen[0][1], {"path": "/Volumes/c/s/v/lfc.t001.json"})
+        got = {w: s for s, w in p.checks}
+        self.assertEqual(got["2 of 3 tables in the source catalog file; missing trade"], "FAIL")
+        self.assertTrue(any(s == "NOTE" and "without a primary key (items)" in w for s, w in p.checks))
+        self.assertTrue(any(s == "PASS" and "silver schema silver exists" in w for s, w in p.checks))
+        p = fp.plan(cfg(transport__route="debezium_zerobus", configuration=conf), rec, check=True, epoch=1)
+        self.assertTrue(any(s == "FAIL" and "one file, one tenant" in w for s, w in p.checks))
 
     def test_keys_are_flowthrough_strings(self):
         with self.assertRaises(fp.ConfigError):

@@ -17,7 +17,7 @@ export const flowthroughConfig = z
     source: z
       .object({
         type: z.enum(SOURCE_TYPES).describe('Source database engine.'),
-        connection: name.describe('Unity Catalog connection to the source.'),
+        connection: name.describe('Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment.'),
         capture: z
           .enum(CAPTURES)
           .describe('ct: change tracking; cdc: change data capture; auto: CT for tables with a primary key, CDC for the rest.'),

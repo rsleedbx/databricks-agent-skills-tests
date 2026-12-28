@@ -147,7 +147,9 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   Pipeline-wide settings go in an optional `configuration` map of strings, as in a Lakeflow pipeline's configuration,
   read through `flowthrough_plan.setting`, `transport` and `debezium`. The `debezium_zerobus` transport needs
   `flowthrough.debezium.cluster`, `.slot`, `.zerobus.client_id` and `.zerobus.secret_scope` (secrets named by scope,
-  never given), with `.snapshot` (`debezium` or `jdbc`) and `.source_catalog` optional.
+  never given), with `.snapshot` (`debezium` or `jdbc`) and `.source_catalog` optional; without any, Debezium Server
+  is yours to run. With them the source is on a classic cluster's driver: `check=True` reads no connection, and checks
+  the tables against the source catalog file (`read_files`).
   `check=True` reads the connection (`DESCRIBE CONNECTION`), every tenant's tables (one `remote_query`: found, keyed,
   change tracking or CDC on, read grant) and the catalog; it runs only SELECT, SHOW and DESCRIBE. On the laptop:
   `python -m lfc_log_silver.flowthrough_plan flowthrough.yaml --check --profile P --coefficients TABLE`.

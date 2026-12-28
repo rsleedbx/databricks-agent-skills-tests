@@ -28,7 +28,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 255,
-          "description": "Unity Catalog connection to the source."
+          "description": "Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment."
         },
         "capture": {
           "type": "string",
