@@ -27,7 +27,10 @@ for name, default in (("catalog", ""), ("schema", ""), ("action", "plan"), ("ref
 
 import lfc_packages
 
-lfc_packages.install(["lfc-log-silver"], ref=dbutils.widgets.get("ref"))  # noqa: F821
+ref = dbutils.widgets.get("ref")  # noqa: F821
+lfc_packages.install(["lfc-log-silver"], ref=ref)   # with their dependencies
+# again, forced: pip takes a package of the same version from another ref as installed (a notebook's second Run all)
+lfc_packages.install(["lfc-log-silver"], ref=ref, pip_args=["--force-reinstall", "--no-deps"])
 dbutils.library.restartPython()  # noqa: F821
 
 # COMMAND ----------
