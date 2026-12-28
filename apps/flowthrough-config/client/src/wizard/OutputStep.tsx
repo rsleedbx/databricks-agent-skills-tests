@@ -70,8 +70,8 @@ export function OutputStep({ state }: { state: WizardState }) {
         <Textarea id="nb" readOnly className="font-mono text-xs h-48" value={notebook} />
         <CopyButton text={notebook} label="Copy notebook" />
         <p className="text-xs text-muted-foreground">
-          plan() checks the source and prints what it would create; deploy (apply) is internal for now. The install
-          line points at the main branch of the repo.
+          Two cells: paste the part above &quot;# ---- new cell ----&quot; into the first cell and the rest into the
+          second. plan() checks the source and prints what it would create; deploy (apply) is internal for now.
         </p>
       </div>
     </div>

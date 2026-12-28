@@ -55,14 +55,21 @@ export function configYaml(c: FlowthroughConfig): string {
   return toYaml(c);
 }
 
-export const PACKAGE_ARCHIVE = 'https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip';
+export const PACKAGE_ARCHIVE = 'https://github.com/rsleedbx/databricks-agent-skills-tests/archive/main.zip';
 
-/** The two cells of the starter notebook: install the package, then plan() checks the source (read-only) and prints
- *  what a deploy would create. Deploy (apply) is internal for now. */
+/** Marks where the second notebook cell starts: %pip must open its own cell, and the restart ends it. */
+export const NOTEBOOK_CELL_BREAK = '# ---- new cell ----';
+
+/** The two cells of the starter notebook. Cell 1 installs lfc-log-silver with the sibling packages it uses (they are
+ *  not on PyPI, so lfc_packages installs them from the same archive; docs/packages.md), then restarts Python. Cell 2:
+ *  plan() checks the source (read-only) and prints what a deploy would create. Deploy (apply) is internal for now. */
 export function starterNotebook(yaml: string): string {
   return [
-    `%pip install "${PACKAGE_ARCHIVE}#subdirectory=skills/lfc-log-silver/scripts"`,
+    `%pip install "lfc-packages @ ${PACKAGE_ARCHIVE}#subdirectory=skills/lfc-packages/scripts"`,
+    'import lfc_packages; lfc_packages.install(["lfc-log-silver"], ref="main")',
+    'dbutils.library.restartPython()',
     '',
+    NOTEBOOK_CELL_BREAK,
     'from lfc_log_silver import flowthrough_plan',
     `p = flowthrough_plan.plan("""`,
     yaml.trimEnd(),
