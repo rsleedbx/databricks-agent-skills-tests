@@ -276,11 +276,29 @@ class Hot(unittest.TestCase):
         self.assertAlmostEqual(fp.hot_latency(30, 1.5, 10), 45)
         self.assertIsNone(fp.hot_latency(2, None, 10))
         hot = [f"h{i}" for i in range(30)]
-        p = fp.plan(cfg(tenants=("t001",), tables=hot, hot=hot, hot__flows_per_pipeline=30),
+        p = fp.plan(cfg(tenants=("t001",), tables=hot, hot=hot, hot__flows_per_pipeline=30, hot__max_flows_per_pipeline=30),
                     coefficients=COEF, epoch=3)
         w = [x for x in p.warnings if "30 flows" in x]
         self.assertEqual(len(w), 1)
         self.assertIn("about 45 s p50", w[0])
+
+
+class FlowsCap(unittest.TestCase):
+    HOT = tuple(f"h{i:02}" for i in range(30))
+
+    def test_default_cap_24_a_pipeline_more_hot_tables_more_pipelines(self):
+        p = fp.plan(cfg(tables=("orders", *self.HOT), hot=self.HOT, hot__flows_per_pipeline=30), epoch=1)
+        self.assertEqual([len(h.flows) for h in p.hot], [24, 6])   # the 25th hot table opens a second pipeline
+        self.assertTrue(any("above flowthrough.hot.max_flows_per_pipeline 24" in w for w in p.warnings))
+
+    def test_the_cap_is_a_setting_warned_at_25_and_above(self):
+        p = fp.plan(cfg(tables=("orders", *self.HOT), hot=self.HOT, hot__flows_per_pipeline=30,
+                        hot__max_flows_per_pipeline=30), epoch=1)
+        self.assertEqual([len(h.flows) for h in p.hot], [30])
+        self.assertTrue(any("below 25 live + streaming tables" in w and "ISV Integrations" in w for w in p.warnings))
+        p = fp.plan(cfg(tables=("orders", *self.HOT), hot=self.HOT, hot__flows_per_pipeline=10), epoch=1)
+        self.assertEqual([len(h.flows) for h in p.hot], [10, 10, 10])
+        self.assertFalse(any("max_flows_per_pipeline" in w for w in p.warnings))
 
 
 class Warnings(unittest.TestCase):
@@ -300,6 +318,18 @@ class Warnings(unittest.TestCase):
         w = fp.plan(few, epoch=1).warnings
         self.assertTrue(any("hot table trade: no table object for 2 of 3 tenants" in x for x in w))
         self.assertEqual(fp.plan(few, epoch=1).hot[0].flows, ["trade"])
+
+    def test_a_table_object_repeating_what_it_inherits_is_no_override(self):
+        c = cfg()
+        for o in c["ingestion_definition"]["objects"]:   # scd_type as the ingestion definition's: nothing to warn about
+            if "table" in o:
+                o["table"]["table_configuration"]["scd_type"] = "SCD_TYPE_2"
+        self.assertEqual(fp.plan(c, epoch=1).warnings, [])
+        for o in c["ingestion_definition"]["objects"]:   # one that differs: kept, and the plan says it isn't used yet
+            if "table" in o:
+                o["table"]["table_configuration"]["scd_type"] = "SCD_TYPE_1"
+        w = fp.plan(c, epoch=1).warnings
+        self.assertTrue(any("table_configuration on 3 table objects" in x and "not used yet" in x for x in w))
 
     def test_coefficient_table_name_checked(self):
         with self.assertRaises(ValueError):

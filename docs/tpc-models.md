@@ -7,6 +7,56 @@ dimension, lookup, bridge, log) and its rows (fixed, or per scale factor). The f
 and how the data is generated: [lfc-source-statschema schemas/](../skills/lfc-source-statschema/schemas/).
 Back to the [README](../README.md).
 
+**Not strict TPC.** A model here is statschema's copy of the benchmark's schema (tables, columns, keys, row counts
+by scale factor), filled by lfc-source-datagen's generator, not the TPC kit: no TPC data generator, no TPC
+transaction mix, no audited run. Results name their workload as origin:model (statschema:TPC-E), never bare TPC-E.
+The FlowThrough tests also use the shapes below, built from TPC-E or from nothing.
+
+### The 60-table tenant shape (statschema:TPC-E, 60 tables)
+
+One tenant (one source schema) of the n:1 tests: TPC-E's 33 tables plus 27 copies named `<table>_2` (the same
+columns, keys and foreign keys as the table copied), so a tenant has 60 tables; every tenant has the same 60.
+
+| Part | Tables |
+|---|---|
+| TPC-E (33) | trade_history, holding_history, trade, cash_transaction, settlement, daily_market, watch_item, account_permission, holding, customer_account, customer, address, holding_summary, customer_taxrate, security, financial, watch_list, trade_request, news_item, company, last_trade, broker, company_competitor, news_xref, exchange, sector, industry, status_type, trade_type, taxrate, charge, commission_rate, zip_code |
+| Copies (27) | trade_2, cash_transaction_2, settlement_2, holding_2, trade_history_2, account_permission_2, daily_market_2, watch_item_2, holding_history_2, customer_account_2, customer_2, address_2, financial_2, trade_request_2, security_2, company_2, news_item_2, news_xref_2, broker_2, watch_list_2, last_trade_2, company_competitor_2, holding_summary_2, customer_taxrate_2, taxrate_2, zip_code_2, commission_rate_2 |
+
+- **Rows and row size:** a shape file gives each table its rows and bytes a row (a pad column makes up the bytes
+  past the generated columns). Two sizes were run: a large tenant (about 14 GiB, its biggest tables a few million
+  rows) and a small one (under 100,000 rows a tenant). TPC-E's fixed lookup tables (status_type, trade_type,
+  exchange, sector, industry, charge, ...) keep their own rows.
+- **Changes a round:** most are inserts with rising keys into the trade-like tables (trade_history, trade,
+  cash_transaction, settlement, holding_history and their copies), some are updates of the round before's inserts
+  there, and a smaller share are updates of random old rows of the customer and account tables (customer,
+  customer_account, holding, account_permission, address, holding_summary, watch_item). A table with three or more
+  inserts in a round also gets two updates and two deletes of its new keys and one key created again.
+- **Keys:** TPC-E's primary keys; every table has one.
+
+### The AUTO CDC low-latency shape (synthetic, no TPC model)
+
+The hot-tier flow-count runs used no model: a bronze table `(tbl, key BIGINT, op, seq BIGINT, event_ts TIMESTAMP,
+v STRING)`, partitioned by `tbl`, written by a job at a set rate of change events a second. Each table has 10,000
+keys; 2% of events are deletes (`op = 'D'`), the rest upserts; `seq` rises. Each target is a streaming table fed by
+one AUTO CDC flow (SCD type 1, keys `key`, sequence by `seq`, deletes `op = 'D'`), one flow a table, N flows in one
+continuous pipeline. A target here holds one table's 10,000 keys; an n:1 target holds every tenant's rows of a table.
+
+**Counting tables.** "Tables" means three different counts in the n:1 shape; the tests and FlowThrough's plan name them like this:
+
+| Term | Means | Example: 1,000 tenants of 60 tables |
+|---|---|---|
+| tenants | source schemas, one a schema object | 1,000 |
+| tables a tenant (table names) | the tables each tenant has; the same names in every tenant | 60 |
+| source tables | tenants x tables a tenant: what capture (gateways, Debezium) reads | 60,000 |
+| silver tables | one a table name, holding every tenant's rows (the tenant column, `_source`) | 60 |
+| AUTO CDC flows | one a hot silver table, carrying every tenant's changes to it; the "tables in a pipeline" a pipeline's limits count | up to 60 |
+
+**Flows a pipeline.** Databricks' scalability guideline keeps a continuous pipeline below 25 live + streaming
+tables ([Best Practices - Building ISV Integrations v2.6.1, p. 32](https://docs.databricks.com/en/_extras/documents/best-practices-building-isv-integrations.pdf#page=32)).
+In the n:1 shape that count is a pipeline's hot table names, not tenants times tables: all tenants' changes to one
+table name are one AUTO CDC flow into one target. FlowThrough caps a hot pipeline at
+`flowthrough.hot.max_flows_per_pipeline` flows (default 24), and a hot table past it opens another pipeline.
+
 Regenerate a diagram: `uv run skills/lfc-source-statschema/scripts/describe.py skills/lfc-source-statschema/schemas/<model>.yaml --mermaid`.
 
 ## TPC-H

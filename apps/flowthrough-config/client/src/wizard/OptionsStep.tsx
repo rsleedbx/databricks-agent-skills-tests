@@ -10,7 +10,7 @@ import {
   Switch,
 } from '@databricks/appkit-ui/react';
 import type { WizardState } from '../../../shared/ftc/build';
-import { BULK_METHODS, CAPTURES, READ_FROM, ROUTES, SNAPSHOTS } from '../../../shared/ftc/config';
+import { BULK_METHODS, CAPTURES, MAX_FLOWS_PER_PIPELINE, READ_FROM, ROUTES, SNAPSHOTS } from '../../../shared/ftc/config';
 import type { Patch } from './state';
 
 function Choice<T extends string>({
@@ -130,12 +130,16 @@ export function OptionsStep({ state, patch }: { state: WizardState; patch: Patch
           type="number"
           min={1}
           value={state.flowsPerPipeline}
-          onChange={(e) => patch({ flowsPerPipeline: Math.max(1, Number(e.target.value) || 1) })}
+          onChange={(e) =>
+            patch({ flowsPerPipeline: Math.max(1, Number(e.target.value) || 1) })
+          }
         />
         <p className="text-xs text-muted-foreground max-w-md">
           {state.hotTables.length} hot tables picked. A continuous pipeline works through its flows one micro-batch at a
           time, so latency grows with flows a pipeline; keep it at 10 or fewer for seconds (the Estimate step shows the
-          measured rate).
+          measured rate). Capped at {MAX_FLOWS_PER_PIPELINE} a pipeline by default (flowthrough.hot.max_flows_per_pipeline):
+          below 25 tables a continuous pipeline, per Databricks&apos; scalability guideline (Best Practices - Building
+          ISV Integrations, p. 32); more hot tables make more pipelines.
         </p>
       </div>
       <div className="space-y-1">

@@ -23,6 +23,9 @@ export const DEBEZIUM_SNAPSHOTS = ['debezium', 'jdbc'] as const;
 
 const name = z.string().min(1).max(255);
 const count = z.string().regex(/^[1-9]\d*$/, 'a whole number above 0, as a string');
+// The default cap on flows in one continuous pipeline: below 25, the "live + streaming tables in a continuous
+// pipeline" scalability guideline (Databricks, Best Practices - Building ISV Integrations v2.6.1, p. 32).
+export const MAX_FLOWS_PER_PIPELINE = 24;
 const duration = z.string().regex(/^\d+[smh]$/, 'a duration such as 5s, 10m or 1h');
 const identifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
 const secretName = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/, 'a secret scope or key name (never the secret)');
@@ -43,7 +46,19 @@ export const configurationShape = {
   'flowthrough.gateway.tables_per_gateway': count.optional().describe('Gateway route: tables a gateway polls (default: the estimate coefficients, else the documented guidance).'),
   'flowthrough.round_minutes': count.optional().describe('Target minutes between bulk rounds (default 10).'),
   'flowthrough.tenant_column': identifier.optional().describe('n:1: the silver column naming the tenant a row came from (default _source).'),
-  'flowthrough.hot.flows_per_pipeline': count.optional().describe('Hot tier: AUTO CDC flows in one continuous pipeline (default 10).'),
+  'flowthrough.hot.flows_per_pipeline': count
+    .optional()
+    .describe(
+      'Hot tier: AUTO CDC flows in one continuous pipeline (default 10); more hot tables make more pipelines. ' +
+        'Latency grows with the flows a pipeline (the estimate step shows it). Capped by flowthrough.hot.max_flows_per_pipeline.',
+    ),
+  'flowthrough.hot.max_flows_per_pipeline': count
+    .optional()
+    .describe(
+      `Hot tier: the most AUTO CDC flows one continuous pipeline gets, whatever flows_per_pipeline asks (default ${MAX_FLOWS_PER_PIPELINE}): ` +
+        'a hot table past it opens another pipeline. The default stays below 25, the continuous-pipeline scalability guideline ' +
+        '(Best Practices - Building ISV Integrations v2.6.1, p. 32); above it, plan warns.',
+    ),
   'flowthrough.max_dbu_per_hour': z
     .string()
     .regex(/^\d+(\.\d+)?$/)
@@ -250,7 +265,10 @@ export function configView(c: FlowthroughConfig): ConfigView {
     hotTables: [...new Set(hot.map((t) => t.source_table))],
     hotTriggerInterval: firstHot.trigger_interval,
     targetFreshness: firstHot['flowthrough.target_freshness'],
-    flowsPerPipeline: num(conf['flowthrough.hot.flows_per_pipeline']) ?? 10,
+    flowsPerPipeline: Math.min(
+      num(conf['flowthrough.hot.flows_per_pipeline']) ?? 10,
+      num(conf['flowthrough.hot.max_flows_per_pipeline']) ?? MAX_FLOWS_PER_PIPELINE,
+    ),
     maxDbuPerHour: num(conf['flowthrough.max_dbu_per_hour']),
   };
 }

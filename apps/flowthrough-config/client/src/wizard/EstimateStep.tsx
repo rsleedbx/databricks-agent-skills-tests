@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { MAX_FLOWS_PER_PIPELINE } from '../../../shared/ftc/config';
 import {
   Alert,
   AlertDescription,
@@ -46,7 +47,7 @@ export function EstimateStep({ state }: { state: WizardState }) {
       tablesPerTenant,
       roundMinutes: state.roundMinutes,
       hotTables: state.hotTables.length,
-      flowsPerPipeline: state.flowsPerPipeline,
+      flowsPerPipeline: Math.min(state.flowsPerPipeline, MAX_FLOWS_PER_PIPELINE),   // plan's split: the default cap
       tablesPerGateway: state.tablesPerGateway,
     },
     values,

@@ -54,6 +54,12 @@ CLASSIC_SLOTS = ("postgres", "mysql", "sqlserver", "cockroachdb", "oracle", "db2
 DEBEZIUM_SNAPSHOTS = ("debezium", "jdbc")
 
 
+# The default cap on AUTO CDC flows in one continuous pipeline: below 25, the "live + streaming tables in a continuous
+# pipeline" scalability guideline (Databricks, Best Practices - Building ISV Integrations v2.6.1, p. 32).
+ISV_GUIDELINE = "Best Practices - Building ISV Integrations v2.6.1, p. 32"
+MAX_FLOWS_PER_PIPELINE = 24
+
+
 class ConfigError(ValueError):
     """A flowthrough config that doesn't validate: args[0] every error, one a line, each with its field path."""
 
@@ -93,7 +99,8 @@ class Settings:
     bulk_method: str                 # merge_round | merge_changed | view
     tenant_column: str
     hot: list = field(default_factory=list)          # [HotTable]
-    flows_per_pipeline: int = 10
+    flows_per_pipeline: int = 10                    # asked for (configuration), before the cap
+    max_flows_per_pipeline: int = 24                # the cap; plan splits at min(the two)
     max_dbu_per_hour: float | None = None
     debezium: dict = field(default_factory=dict)     # flowthrough.debezium.* as given, without the prefix (debezium()
                                                      # checks them)
@@ -258,8 +265,11 @@ def settings(config) -> Settings:
     engine = conf.get("flowthrough.source.engine")
     stype = idef.get("source_type") or ("POSTGRESQL" if engine else None)
     hot, overrides = {}, {}
+    above = {sc["source_schema"]: {**(idef.get("table_configuration") or {}), **(sc.get("table_configuration") or {})}
+             for _, sc in _schemas(c)}   # what a tenant's table objects inherit
     for _, t in _tables(c):
-        own = dict(t.get("table_configuration") or {})
+        up = above.get(t["source_schema"], idef.get("table_configuration") or {})
+        own = {k: v for k, v in (t.get("table_configuration") or {}).items() if k not in up or up[k] != v}
         key = f"{t['source_schema']}.{t['source_table']}"
         if _is_hot(c, t):
             h = hot.setdefault(t["source_table"], HotTable(t["source_table"], []))
@@ -298,6 +308,7 @@ def settings(config) -> Settings:
         tenant_column=conf.get("flowthrough.tenant_column", "_source"),
         hot=list(hot.values()),
         flows_per_pipeline=_int(conf.get("flowthrough.hot.flows_per_pipeline"), 10),
+        max_flows_per_pipeline=_int(conf.get("flowthrough.hot.max_flows_per_pipeline"), MAX_FLOWS_PER_PIPELINE),
         max_dbu_per_hour=float(conf["flowthrough.max_dbu_per_hour"]) if conf.get("flowthrough.max_dbu_per_hour") else None,
         debezium={k[len(DEBEZIUM_PREFIX):]: v for k, v in conf.items() if k.startswith(DEBEZIUM_PREFIX)},
         configuration=dict(conf),

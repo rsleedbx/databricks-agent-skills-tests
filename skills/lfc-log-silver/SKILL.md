@@ -172,7 +172,8 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   ```
 
   More `configuration` keys: `flowthrough.gateway.tables_per_gateway`, `flowthrough.tenant_column` (`_source`),
-  `flowthrough.hot.flows_per_pipeline` (10), `flowthrough.max_dbu_per_hour`, `flowthrough.source.engine`
+  `flowthrough.hot.flows_per_pipeline` (10), `flowthrough.hot.max_flows_per_pipeline` (24: below 25 tables a
+  continuous pipeline, [Databricks' guideline](https://docs.databricks.com/en/_extras/documents/best-practices-building-isv-integrations.pdf#page=32); a hot table past it opens another pipeline), `flowthrough.max_dbu_per_hour`, `flowthrough.source.engine`
   (`cockroachdb`, with POSTGRESQL) and `flowthrough.debezium.*` (below). A schema
   object's `include_tables` / `exclude_tables` pick tables (`exact_name` or `regex`), the same for every tenant;
   `table_configuration` also takes `primary_keys`, `sequence_by`, `include_columns`, `exclude_columns`,

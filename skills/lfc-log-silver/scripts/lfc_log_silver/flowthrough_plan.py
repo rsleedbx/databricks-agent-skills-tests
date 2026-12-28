@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass, field
 
 from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transport, debezium, ConfigError: this module's API too
     DEBEZIUM_PREFIX,
+    ISV_GUIDELINE,
     SOURCE_TYPE_OF_CONNECTION,
     ConfigError,
     Settings,
@@ -118,20 +119,22 @@ class Plan:
                    f"capture {s.capture or 'the source type default'}, "
                    f"snapshots from the {s.read_from} ({s.snapshot})")
         n_tables = len(self.tables) if self.tables else "* (read by --check)"
-        out.append(f"Tenants: {len(self.tenants)} in {s.database} x {n_tables} tables = "
-                   f"{self.table_count or 'unknown'} source tables")
+        out.append(f"Tenants: {len(self.tenants)} in {s.database} x {n_tables} tables a tenant = "
+                   f"{self.table_count or 'unknown'} source tables; silver: one table a table name "
+                   f"({len(self.tables) if self.tables else 'read by --check'}), every tenant's rows ({s.tenant_column})")
         out.append("")
         out.append(f"Transport: {s.route}")
         for g in self.gateways:
             span = g.tenants[0] if len(g.tenants) == 1 else f"{g.tenants[0]}..{g.tenants[-1]}"
-            out.append(f"  gateway {g.name}: {len(g.tenants)} tenants ({span}), {g.tables} tables")
+            out.append(f"  gateway {g.name}: {len(g.tenants)} tenants ({span}), {g.tables} source tables")
         out.append(f"Change log: {self.change_log}")
         out.append("Schemas: " + ", ".join(self.schemas))
         for j in self.jobs:
             out.append(f"  job {j['name']}: {j['does']}" + (f" ({j['schedule']})" if j.get("schedule") else ""))
             out += [f"    writes {f}" for f in j.get("files", [])]
         for p in self.hot:
-            out.append(f"  hot pipeline {p.name} (AUTO CDC, continuous): {len(p.flows)} flows: {', '.join(p.flows)}")
+            out.append(f"  hot pipeline {p.name} (AUTO CDC, continuous): {len(p.flows)} flows (a silver table each, "
+                       f"every tenant's changes): {', '.join(p.flows)}")
         out.append("")
         out.append("Grants:")
         out += [f"  {w}: {g}" for w, g in self.grants]
@@ -500,7 +503,7 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
                                                       f"{', history' if s.history else ''})",
                    "schedule": f"every {s.round_minutes} min"})
     if hot_names:
-        n = s.flows_per_pipeline
+        n = min(s.flows_per_pipeline, s.max_flows_per_pipeline)
         chunks = [hot_names[k:k + n] for k in range(0, len(hot_names), n)]
         p.hot = [Pipeline(_named(b, e, "hot", i, len(chunks)), ch) for i, ch in enumerate(chunks)]
 
@@ -509,7 +512,7 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     _warnings(p, per_gw, coef)
     if coef:
         p.estimate = estimate(len(p.tenants), len(p.tables), s.round_minutes, len(hot_names),
-                              s.flows_per_pipeline, coef, s.tables_per_gateway)
+                              min(s.flows_per_pipeline, s.max_flows_per_pipeline), coef, s.tables_per_gateway)
         ceiling = s.max_dbu_per_hour
         dbu = p.estimate["DBU an hour"][0]
         if ceiling and dbu is not None and dbu > ceiling:
@@ -563,6 +566,14 @@ def _prerequisites(p: Plan) -> None:
 
 def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     s = p.settings
+    if p.hot and s.flows_per_pipeline > s.max_flows_per_pipeline:
+        p.warnings.append(f"flowthrough.hot.flows_per_pipeline {s.flows_per_pipeline} is above "
+                          f"flowthrough.hot.max_flows_per_pipeline {s.max_flows_per_pipeline}: "
+                          f"{s.max_flows_per_pipeline} flows a pipeline, {len(p.hot)} pipelines")
+    if p.hot and s.max_flows_per_pipeline >= 25:
+        p.warnings.append(f"flowthrough.hot.max_flows_per_pipeline {s.max_flows_per_pipeline}: Databricks' scalability "
+                          f"guideline keeps a continuous pipeline below 25 live + streaming tables "
+                          f"({ISV_GUIDELINE})")
     if s.capture == "ct" and s.type and s.type != "sqlserver":
         p.warnings.append(f"capture ct is SQL Server's change tracking; {s.type} has none: use cdc")
     if s.type == "sqlserver" and s.capture == "cdc" and p.table_count > per_gw:
