@@ -41,6 +41,18 @@ CONNECTION_TYPE = {"sqlserver": "SQLSERVER", "postgresql": "POSTGRESQL", "mysql"
                    "db2": "JDBC", "cockroachdb": "POSTGRESQL"}
 NAME = re.compile(r"^[A-Za-z0-9_$#@.\- ]{1,128}$")
 TABLE_NAME = re.compile(r"^(`[^`]+`|[A-Za-z0-9_]+)(\.(`[^`]+`|[A-Za-z0-9_]+)){2}$")   # catalog.schema.table
+# Whether the signed-in user can create a schema in a catalog: its owner (the user or an account group they are in),
+# or USE CATALOG plus CREATE SCHEMA (or ALL PRIVILEGES) granted to them or such a group. information_schema spells
+# privileges with underscores. Grants through workspace-local groups and metastore admin aren't seen here.
+CATALOG_ACCESS_SQL = (
+    "SELECT (SELECT count(*) FROM system.information_schema.catalogs WHERE catalog_name = :cat AND "
+    "(catalog_owner = current_user() OR is_account_group_member(catalog_owner))) AS is_owner, "
+    "(SELECT count(*) FROM system.information_schema.catalog_privileges WHERE catalog_name = :cat AND "
+    "replace(privilege_type, '_', ' ') IN ('CREATE SCHEMA', 'ALL PRIVILEGES') AND "
+    "(grantee = current_user() OR is_account_group_member(grantee))) AS can_create, "
+    "(SELECT count(*) FROM system.information_schema.catalog_privileges WHERE catalog_name = :cat AND "
+    "replace(privilege_type, '_', ' ') IN ('USE CATALOG', 'ALL PRIVILEGES') AND "
+    "(grantee = current_user() OR is_account_group_member(grantee))) AS can_use")
 
 
 class ConfigError(ValueError):
@@ -313,11 +325,26 @@ def _check(p: Plan, session) -> None:
     cat = c["silver"]["catalog"]
     try:
         names = {r[0] for r in _sql(session, f"SHOW SCHEMAS IN {_ident(cat)}", st, None).collect()}
-        sv = c["silver"]["schema"]
-        p.checks.append(("PASS", (f"catalog {cat} readable; silver schema {sv} "
-                                  f"{'exists' if sv in names else 'will be created'}")))
     except Exception as e:  # noqa: BLE001
         p.checks.append(("FAIL", f"catalog {cat}: {str(e).splitlines()[0][:160]}"))
+        return
+    sv = c["silver"]["schema"]
+    if sv in names:
+        p.checks.append(("PASS", f"catalog {cat} readable; silver schema {sv} exists"))
+        return
+    p.checks.append(("PASS", f"catalog {cat} readable; silver schema {sv}: to create (the app's Save or apply creates it)"))
+    try:
+        row = _sql(session, CATALOG_ACCESS_SQL, st, {"cat": cat}).collect()
+        owner, create, use = (int(v or 0) for v in (row[0] if row else (0, 0, 0)))
+    except Exception as e:  # noqa: BLE001
+        p.checks.append(("NOTE", f"CREATE SCHEMA on {cat} not checked: {str(e).splitlines()[0][:160]}"))
+        return
+    if owner or (create and use):
+        p.checks.append(("PASS", f"you can create schema {sv} in {cat} ({'owner' if owner else 'CREATE SCHEMA grant'})"))
+    else:
+        p.checks.append(("NOTE", (f"no {'USE CATALOG and ' if not use else ''}CREATE SCHEMA on {cat} found for you "
+                                  "(owner, your grants or an account group's; a metastore admin or a workspace-local "
+                                  f"group may still allow it): ask for GRANT USE CATALOG, CREATE SCHEMA ON CATALOG {cat}")))
 
 
 def _table_checks(p: Plan, rows: list) -> None:

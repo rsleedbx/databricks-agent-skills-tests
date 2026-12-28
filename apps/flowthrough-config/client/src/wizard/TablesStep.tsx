@@ -53,7 +53,18 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
   useEffect(() => {
     if (!type || !state.connection) return;
     run('databases', api.databases(state.connection, type), (r) => setDbs(r.rows.map((x) => x.database_name)));
-    // Browse once a connection; the parent remounts this step when the connection changes.
+    // A config opened from a volume (or coming back to this step) already names the database, tenants and tables:
+    // list them again without resetting the selection.
+    if (state.database) {
+      api
+        .schemas(state.connection, type, state.database)
+        .then((r) => setSchemas(r.rows))
+        .catch((e: Error) => setError(e.message));
+    }
+    if (state.database && state.schemas.length > 0) {
+      run('tables', api.tables(state.connection, type, state.database, state.schemas), (r) => setTables(r.tables));
+    }
+    // Browse once a connection; the parent remounts this step when the connection changes or a config is opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

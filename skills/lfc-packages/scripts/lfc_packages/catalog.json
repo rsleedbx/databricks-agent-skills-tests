@@ -88,11 +88,15 @@
     "lfc-rest",
     "lfc-routing"
    ],
-   "requires": [],
+   "requires": [
+    "jsonschema",
+    "pyyaml"
+   ],
    "description": "Silver tables kept current from a change log, by view, MERGE or AUTO CDC.",
    "package_data": {
     "lfc_log_silver": [
-     "lvdash/*.json"
+     "lvdash/*.json",
+     "flowthrough.schema.json"
     ]
    },
    "extras": {},

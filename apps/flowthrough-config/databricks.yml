@@ -21,8 +21,47 @@ variables:
   idle_minutes:
     description: stop the app after this many minutes with no open tab; 0 keeps it running
     default: "30"
+  run_git_url:
+    description: the public repo the FlowThrough run notebook runs from (no Git credential needed)
+    default: https://github.com/rsleedbx/databricks-agent-skills-tests
+  run_git_branch:
+    description: the branch the run notebook runs from, and lfc-log-silver is installed from
+    default: main
 
 resources:
+  jobs:
+    # Run plan: the repo's FlowThrough run notebook, straight from GitHub (the same notebook an SA runs with
+    # databricks jobs submit; README). The app's service principal starts it (CAN_MANAGE_RUN); it runs as the bundle's
+    # deployer, on serverless.
+    ft_plan:
+      name: ${var.app_name}-plan
+      description: "FlowThrough plan (dry run) on a saved config (yaml_path) or inline YAML (yaml, saved to its volume first)"
+      git_source:
+        git_url: ${var.run_git_url}
+        git_provider: gitHub
+        git_branch: ${var.run_git_branch}
+      parameters:
+        - name: yaml_path
+          default: ""
+        - name: yaml
+          default: ""
+        - name: action
+          default: plan
+        - name: ref
+          default: ${var.run_git_branch}
+      tasks:
+        - task_key: plan
+          notebook_task:
+            notebook_path: skills/lfc-log-silver/notebooks/flowthrough_run
+            source: GIT
+      queue:
+        enabled: true
+      # A deploy replaces this list, so it names the app's service principal too (the app resource grants it the same).
+      permissions:
+        - group_name: users
+          level: CAN_VIEW
+        - service_principal_name: ${resources.apps.app.service_principal_client_id}
+          level: CAN_MANAGE_RUN
   apps:
     app:
       name: ${var.app_name}
@@ -39,15 +78,23 @@ resources:
             value: ${var.estimate_table}
           - name: IDLE_MINUTES
             value: ${var.idle_minutes}
+          - name: FT_PLAN_JOB_ID
+            value_from: plan-job
       resources:
         - name: sql-warehouse
           sql_warehouse:
             id: ${var.warehouse_id}
             permission: CAN_USE
-      # Queries, the connection list and source browsing run as the signed-in user.
+        - name: plan-job
+          job:
+            id: ${resources.jobs.ft_plan.id}
+            permission: CAN_MANAGE_RUN
+      # Queries, the connection list, source browsing and Save/Open (volume files) run as the signed-in user.
+      # There is no apps scope for jobs, so Run plan goes through the app's service principal (plan-job above).
       user_api_scopes:
         - sql
         - catalog.connections:read
+        - files
       permissions:
         - group_name: users
           level: CAN_USE

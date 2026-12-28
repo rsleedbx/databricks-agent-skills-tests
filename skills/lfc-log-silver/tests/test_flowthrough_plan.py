@@ -248,6 +248,22 @@ class Check(unittest.TestCase):
         self.assertTrue(any(s == "FAIL" and "7 of 8" in w and "read grant" in w for s, w in p.checks))
         self.assertTrue(any("silver schema silver exists" in w for s, w in p.checks))
 
+    def test_new_silver_schema_is_to_create(self):
+        for access, want in (([(0, 1, 1)], ("PASS", "you can create schema fresh in main (CREATE SCHEMA grant)")),
+                             ([(1, 0, 0)], ("PASS", "you can create schema fresh in main (owner)")),
+                             ([(0, 0, 1)], ("NOTE", "no CREATE SCHEMA on main found for you"))):
+            s = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                     (r"remote_query", self.ROWS), (r"^SHOW SCHEMAS", [("silver",)]),
+                     (r"information_schema\.catalog_privileges", access)])
+            p = fp.plan(cfg(silver__schema="fresh"), s, check=True, epoch=1)
+            self.assertIn(("PASS", "catalog main readable; silver schema fresh: to create (the app's Save or apply creates it)"), p.checks)
+            self.assertFalse(any(st == "FAIL" and "schema" in w for st, w in p.checks))
+            self.assertTrue(any(st == want[0] and w.startswith(want[1]) for st, w in p.checks), p.checks)
+            acc = next(a for t, a in s.seen if "catalog_privileges" in t)
+            self.assertEqual(acc, {"cat": "main"})
+            for text, _ in s.seen:
+                self.assertRegex(text, r"^\s*(SELECT|SHOW|DESCRIBE)\b")
+
     def test_star_tables_read_from_the_first_tenant(self):
         p = fp.plan(cfg(tenants__tables="*"), self.session(), check=True, epoch=1)
         self.assertEqual(p.tables, ["items", "orders", "trade"])
