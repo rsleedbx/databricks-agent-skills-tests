@@ -49,18 +49,24 @@ export function DestinationStep({ state, patch }: { state: WizardState; patch: P
   }, [state.catalog]);
 
   // An already chosen schema that exists opens in "existing" mode (a saved config, or coming back to this step).
+  // Decided once, when the list first loads, so the user can still switch to "New schema" afterwards.
+  const [decided, setDecided] = useState(false);
   useEffect(() => {
+    if (decided || schemas.length === 0) return;
     if (state.schema && schemas.includes(state.schema)) setMode('existing');
-  }, [schemas, state.schema]);
+    setDecided(true);
+  }, [decided, schemas, state.schema]);
 
   const issue = schemaNameIssue(typed, schemas);
   // A new name counts only once it is valid and unused; Next stays off until then.
+  // An existing schema already chosen is left alone: the effect above switches to "existing" for it. state.schema is a
+  // dependency so a catalog change (which clears it) puts a still-valid typed name back.
   useEffect(() => {
-    if (mode !== 'new') return;
+    if (mode !== 'new' || schemas.includes(state.schema)) return;
     const ok = !issue;
     if ((ok ? typed : '') !== state.schema) patch({ schema: ok ? typed : '' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, typed, issue]);
+  }, [mode, typed, issue, schemas, state.schema]);
 
   if (loading) return <Skeleton className="h-20 w-96" />;
   if (error)
@@ -118,6 +124,11 @@ export function DestinationStep({ state, patch }: { state: WizardState; patch: P
             const m: Mode = v === 'existing' ? 'existing' : 'new';
             setMode(m);
             if (m === 'existing') patch({ schema: schemas.includes(state.schema) ? state.schema : '' });
+            else {
+              const name = schemas.includes(typed) ? suggestSchemaName(state.connection) : typed;
+              setTyped(name);
+              patch({ schema: schemaNameIssue(name, schemas) ? '' : name });
+            }
           }}
           className="flex gap-6"
         >

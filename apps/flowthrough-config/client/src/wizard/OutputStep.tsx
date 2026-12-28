@@ -186,6 +186,7 @@ function SaveAndPlan({
     setBusy('plan');
     setError('');
     setRun(null);
+    setRunId(0);
     api
       .plan(state.catalog, state.schema)
       .then((r) => setRunId(r.runId))
