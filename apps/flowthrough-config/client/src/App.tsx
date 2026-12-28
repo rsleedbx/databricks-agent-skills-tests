@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@databricks/appkit-ui/react';
+import { buildConfig, configYaml } from '../../shared/ftc/build';
 import type { WizardState } from '../../shared/ftc/build';
 import { api } from './wizard/api';
 import type { AppConfig } from './wizard/api';
@@ -10,6 +11,8 @@ import { DestinationStep } from './wizard/DestinationStep';
 import { OptionsStep } from './wizard/OptionsStep';
 import { EstimateStep } from './wizard/EstimateStep';
 import { OutputStep } from './wizard/OutputStep';
+import type { SavedFile } from './wizard/OutputStep';
+import { OpenSaved } from './wizard/OpenSaved';
 
 const STEPS = ['Source', 'Tables', 'Destination', 'FlowThrough options', 'Estimate', 'YAML'] as const;
 
@@ -35,6 +38,9 @@ function App() {
   const [state, setState] = useState<WizardState>(initialState);
   const [cfg, setCfg] = useState<AppConfig | null>(null);
   const patch = (p: Partial<WizardState>) => setState((s) => ({ ...s, ...p }));
+  const [saved, setSaved] = useState<SavedFile | null>(null);
+  const [extra, setExtra] = useState('');
+  const [opened, setOpened] = useState(0);
 
   useEffect(() => {
     api.config().then(setCfg).catch(() => setCfg(null));
@@ -61,7 +67,7 @@ function App() {
       <main className="p-6 max-w-6xl mx-auto space-y-4">
         <nav className="flex flex-wrap gap-2" aria-label="steps">
           {steps.map((s, i) => (
-            <Button key={s} size="sm" variant={i === step ? 'default' : 'ghost'} onClick={() => setStep(i)} disabled={i > step + 1}>
+            <Button key={s} size="sm" variant={i === step ? 'default' : 'ghost'} onClick={() => setStep(i)} disabled={i > step + 1 && !opened}>
               {i + 1}. {s}
             </Button>
           ))}
@@ -71,12 +77,25 @@ function App() {
             <CardTitle>{name}</CardTitle>
           </CardHeader>
           <CardContent>
-            {name === 'Source' && <SourceStep state={state} patch={patch} />}
-            {name === 'Tables' && <TablesStep key={state.connection} state={state} patch={patch} />}
+            {name === 'Source' && (
+              <div className="space-y-4">
+                <OpenSaved
+                  onOpen={(o) => {
+                    setState(o.state);
+                    // the wizard's own YAML of what was opened, so a file written by hand doesn't read as "unsaved changes"
+                    setSaved({ path: o.path, yaml: o.extra ? o.yaml : configYaml(buildConfig(o.state)) });
+                    setExtra(o.extra);
+                    setOpened((n) => n + 1);
+                  }}
+                />
+                <SourceStep state={state} patch={patch} />
+              </div>
+            )}
+            {name === 'Tables' && <TablesStep key={`${state.connection}:${opened}`} state={state} patch={patch} />}
             {name === 'Destination' && <DestinationStep state={state} patch={patch} />}
             {name === 'FlowThrough options' && <OptionsStep state={state} patch={patch} />}
             {name === 'Estimate' && <EstimateStep state={state} />}
-            {name === 'YAML' && <OutputStep state={state} />}
+            {name === 'YAML' && <OutputStep state={state} saved={saved} extra={extra} onSaved={setSaved} />}
           </CardContent>
         </Card>
         <div className="flex gap-2">

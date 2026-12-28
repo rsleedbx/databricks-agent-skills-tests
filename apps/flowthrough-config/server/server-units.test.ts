@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { idleStopper } from './idle';
 import { checkName, sourceQuery } from './introspect';
+import { backupName, checkCatalog, checkSchema, configPath, qualified } from './volume';
 
 describe('introspect', () => {
   it('escapes picked names into the source query and refuses odd ones', () => {
@@ -47,5 +48,18 @@ describe('idle stopper', () => {
     const stopApp = vi.fn(() => Promise.resolve());
     const s = idleStopper({ minutes: 0, now: () => 1e12, stopApp });
     expect(await s.check()).toBe(false);
+  });
+});
+
+describe('volume', () => {
+  it('names the saved file and its backup', () => {
+    expect(configPath('main', 'flowthrough_x')).toBe('/Volumes/main/flowthrough_x/flowthrough/flowthrough.yaml');
+    expect(backupName(new Date('2026-12-27T19:05:09.123Z'))).toBe('flowthrough.20261227T190509Z.yaml');
+    expect(qualified('main', 's', 'flowthrough')).toBe('`main`.`s`.`flowthrough`');
+  });
+  it('refuses names that could leave the volume path or the identifier', () => {
+    expect(checkCatalog('catalog_9zn8gl_skl54b')).toBe('catalog_9zn8gl_skl54b');
+    expect(checkSchema('robertlee_ftdest_new')).toBe('robertlee_ftdest_new');
+    for (const bad of ['', '../x', 'a/b', 'a`b', 'a.b', "o'x", '-x']) expect(() => checkSchema(bad)).toThrow();
   });
 });

@@ -5,6 +5,22 @@ import type { Browsable, Hop } from './introspect';
 import { summarizeTables } from '../shared/ftc/tables';
 import type { TableRow } from '../shared/ftc/tables';
 import { idleStopper } from './idle';
+import {
+  CATALOG_ACCESS_SQL,
+  CONFIG_FILE,
+  CREATE_SCHEMA_SQL,
+  CREATE_VOLUME_SQL,
+  SAVED_CONFIGS_SQL,
+  VOLUME,
+  backupName,
+  checkCatalog,
+  checkSchema,
+  configPath,
+  qualified,
+  volumeDir,
+} from './volume';
+import { catalogAccess } from '../shared/ftc/destination';
+import { parseConfigYaml } from '../shared/ftc/parse';
 
 // The connection types a FlowThrough source can be; others (HTTP, MANAGED_POSTGRESQL, ...) are hidden.
 const DATABASE_TYPES = new Set(['SQLSERVER', 'POSTGRESQL', 'MYSQL', 'ORACLE', 'JDBC']);
@@ -12,6 +28,9 @@ const IDLE_MINUTES = Number(process.env.IDLE_MINUTES ?? '30');
 // 'none' (the bundle's default: an app env value can't be empty) hides the Estimate step.
 const ESTIMATE_TABLE = ['', 'none'].includes(process.env.FT_ESTIMATE_TABLE ?? '') ? '' : (process.env.FT_ESTIMATE_TABLE ?? '');
 const APP_NAME = process.env.DATABRICKS_APP_NAME ?? '';
+// The bundle's plan job (notebooks/flowthrough_plan.py); the app's service principal has CAN_MANAGE_RUN on it.
+const PLAN_JOB_ID = Number(process.env.FT_PLAN_JOB_ID ?? '0');
+const HOST = (process.env.DATABRICKS_HOST ?? '').replace(/\/$/, '');
 
 type Client = ReturnType<typeof getExecutionContext>['client'];
 
@@ -50,12 +69,42 @@ function toTableRow(r: Record<string, unknown>): TableRow {
   };
 }
 
+
+type Legacy = ReturnType<Client['toLegacyWorkspaceClient']>;
+
+// Volume files through the Files API with the client's own credentials (the user's under asUser). Plain fetch: the
+// SDK's files.upload doesn't send the body, and its download hands back a stream type of its own.
+async function filesApi(w: Legacy, path: string, init: { method: 'GET' | 'PUT'; body?: string }) {
+  const headers = new Headers(init.method === 'PUT' ? { 'Content-Type': 'application/octet-stream' } : {});
+  await w.config.authenticate(headers);
+  const host = await w.config.getHost();
+  const url = new URL(`/api/2.0/fs/files${path.split('/').map(encodeURIComponent).join('/')}`, host);
+  if (init.method === 'PUT') url.searchParams.set('overwrite', 'true');
+  return fetch(url, { method: init.method, headers, body: init.body });
+}
+
+async function readFile(w: Legacy, path: string): Promise<string | undefined> {
+  const r = await filesApi(w, path, { method: 'GET' });
+  if (r.status === 404) return undefined;
+  if (!r.ok) throw new Error(`read ${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
+  return r.text();
+}
+
+async function writeFile(w: Legacy, path: string, text: string) {
+  const r = await filesApi(w, path, { method: 'PUT', body: text });
+  if (!r.ok) throw new Error(`write ${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
+}
+
+const runUrl = (runId: number) => (HOST ? `${HOST.startsWith('http') ? HOST : `https://${HOST}`}/jobs/runs/${runId}` : '');
+
 function fail(res: Response, e: unknown) {
   res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
 }
 
 createApp({
   plugins: [analytics(), server()],
+  // No query cache: the one query file lists the user's schemas, and a schema Save just made must show as existing.
+  cache: { enabled: false },
   onPluginsReady(appkit) {
     const idle = idleStopper({
       minutes: process.env.NODE_ENV === 'production' && APP_NAME ? IDLE_MINUTES : 0,
@@ -117,6 +166,139 @@ createApp({
             .asUser(req)
             .run(() => runStatement(getExecutionContext().client, REMOTE_QUERY_SQL, { conn, db: q.database, q: q.query }));
           res.json(hop === 'tables' ? { rows, tables: summarizeTables(rows.map(toTableRow)) } : { rows });
+        } catch (e) {
+          fail(res, e);
+        }
+      });
+
+      // The user's default catalog (the workspace default, as their warehouse session sees it) and, for a catalog,
+      // whether they can create a schema in it.
+      app.get('/api/ftc/destination', async (req: Request, res: Response) => {
+        try {
+          const out = await appkit.asUser(req).run(async () => {
+            const client = getExecutionContext().client;
+            const [d] = await runStatement(client, 'SELECT current_catalog() AS default_catalog', {});
+            const defaultCatalog = String(d?.default_catalog ?? '');
+            const catalog = checkCatalog((typeof req.query.catalog === 'string' ? req.query.catalog : '') || defaultCatalog);
+            const [row] = await runStatement(client, CATALOG_ACCESS_SQL, { cat: catalog });
+            return { defaultCatalog, catalog, ...catalogAccess(row) };
+          });
+          res.json(out);
+        } catch (e) {
+          fail(res, e);
+        }
+      });
+
+      // Save: as the user, the silver schema and its flowthrough volume (both IF NOT EXISTS), the previous config
+      // kept as flowthrough.<UTC time>.yaml, then the new flowthrough.yaml.
+      app.post('/api/ftc/save', async (req: Request, res: Response) => {
+        try {
+          const body = req.body as { yaml?: string };
+          const parsed = parseConfigYaml(String(body.yaml ?? ''));
+          if (!parsed.config) throw new Error(`not a valid config: ${parsed.errors.join('; ')}`);
+          const catalog = checkCatalog(parsed.config.silver.catalog);
+          const schema = checkSchema(parsed.config.silver.schema);
+          const out = await appkit.asUser(req).run(async () => {
+            const client = getExecutionContext().client;
+            await runStatement(client, CREATE_SCHEMA_SQL, { schema: qualified(catalog, schema) });
+            await runStatement(client, CREATE_VOLUME_SQL, { volume: qualified(catalog, schema, VOLUME) });
+            const w = client.toLegacyWorkspaceClient();
+            const path = configPath(catalog, schema);
+            const before = await readFile(w, path);
+            let backup = '';
+            if (before !== undefined) {
+              backup = `${volumeDir(catalog, schema)}/${backupName(new Date())}`;
+              await writeFile(w, backup, before);
+            }
+            await writeFile(w, path, String(body.yaml));
+            return { path, backup };
+          });
+          res.json(out);
+        } catch (e) {
+          fail(res, e);
+        }
+      });
+
+      // The saved configs the user can see: every volume named flowthrough (one information_schema query).
+      app.get('/api/ftc/saved', async (req: Request, res: Response) => {
+        try {
+          const rows = await appkit.asUser(req).run(() => runStatement(getExecutionContext().client, SAVED_CONFIGS_SQL, {}));
+          res.json(
+            rows.map((r) => ({
+              catalog: String(r.volume_catalog),
+              schema: String(r.volume_schema),
+              lastAltered: String(r.last_altered ?? ''),
+              path: configPath(String(r.volume_catalog), String(r.volume_schema)),
+            })),
+          );
+        } catch (e) {
+          fail(res, e);
+        }
+      });
+
+      // Load one saved config as the user: its text, the parsed config, or why it isn't valid.
+      app.post('/api/ftc/load', async (req: Request, res: Response) => {
+        try {
+          const body = req.body as { catalog?: string; schema?: string };
+          const path = configPath(String(body.catalog ?? ''), String(body.schema ?? ''));
+          const text = await appkit.asUser(req).run(() => readFile(getExecutionContext().client.toLegacyWorkspaceClient(), path));
+          if (text === undefined) throw new Error(`no ${CONFIG_FILE} in ${path.replace(`/${CONFIG_FILE}`, '')}`);
+          const parsed = parseConfigYaml(text);
+          res.json({ path, yaml: text, config: parsed.config ?? null, errors: parsed.errors });
+        } catch (e) {
+          fail(res, e);
+        }
+      });
+
+      // Run plan: the user must be able to read the saved file (checked as them), then the app's service principal
+      // starts the bundle's plan job (the repo's run notebook, from GitHub) on it. Apps have no OAuth scope for jobs, so the run can't be the user's own: it
+      // runs as the job's run-as identity (the bundle's deployer).
+      app.post('/api/ftc/plan', async (req: Request, res: Response) => {
+        try {
+          if (!PLAN_JOB_ID) throw new Error('no plan job: deploy the bundle (it sets FT_PLAN_JOB_ID)');
+          const body = req.body as { catalog?: string; schema?: string };
+          const path = configPath(String(body.catalog ?? ''), String(body.schema ?? ''));
+          const text = await appkit.asUser(req).run(() => readFile(getExecutionContext().client.toLegacyWorkspaceClient(), path));
+          if (text === undefined) throw new Error(`Save first: no ${path}`);
+          const w = getExecutionContext().client.toLegacyWorkspaceClient();
+          const started = await w.jobs.runNow({ job_id: PLAN_JOB_ID, job_parameters: { yaml_path: path } });
+          const runId = Number(started.run_id);
+          res.json({ runId, url: runUrl(runId) });
+        } catch (e) {
+          fail(res, e);
+        }
+      });
+
+      // A plan run's state and, once it ends, the notebook's exit value (the plan summary and its checks as JSON).
+      app.get('/api/ftc/plan/:runId', async (req: Request, res: Response) => {
+        try {
+          const w = getExecutionContext().client.toLegacyWorkspaceClient();
+          const run = await w.jobs.getRun({ run_id: Number(req.params.runId) });
+          if (run.job_id !== PLAN_JOB_ID) throw new Error('not a plan run');
+          const life = String(run.state?.life_cycle_state ?? '');
+          const result = String(run.state?.result_state ?? '');
+          let output: unknown = null;
+          let error = '';
+          const task = run.tasks?.[0]?.run_id;
+          if (['TERMINATED', 'INTERNAL_ERROR', 'SKIPPED'].includes(life) && task) {
+            const o = await w.jobs.getRunOutput({ run_id: task });
+            error = o.error ?? '';
+            try {
+              output = o.notebook_output?.result ? JSON.parse(o.notebook_output.result) : null;
+            } catch {
+              output = { summary: o.notebook_output?.result ?? '' };
+            }
+          }
+          const ms = (a?: number, b?: number) => (a && b ? b - a : undefined);
+          res.json({
+            life,
+            result,
+            message: run.state?.state_message ?? '',
+            url: run.run_page_url ?? runUrl(Number(req.params.runId)),
+            seconds: (ms(run.start_time, run.end_time) ?? 0) / 1000,
+            output,
+            error,
+          });
         } catch (e) {
           fail(res, e);
         }
