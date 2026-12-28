@@ -289,9 +289,9 @@ def _check(p: Plan, session) -> None:
             if known is None:
                 p.checks.append(("FAIL", (f"connection type {got or '?'} doesn't say the source: set "
                                           "ingestion_definition.source_type")))
-                return
-            s.with_source_type(known)
-            p.checks.append(("PASS", f"connection type {got}: source_type {known} (from the connection)"))
+            else:
+                s.with_source_type(known)
+                p.checks.append(("PASS", f"connection type {got}: source_type {known} (from the connection)"))
         else:
             want = CONNECTION_TYPE[s.type]
             p.checks.append(("PASS" if got == want else "FAIL",
@@ -304,8 +304,10 @@ def _check(p: Plan, session) -> None:
     except Exception as e:  # noqa: BLE001 - a check reports, it doesn't stop the plan
         p.checks.append(("FAIL", f"connection {s.connection}: {str(e).splitlines()[0][:160]}"))
         return
-    q = tables_query(s.type, p.tenants)
-    if q is None:
+    q = tables_query(s.type, p.tenants) if s.type else None
+    if q is None and not s.type:
+        pass   # the source type isn't known: the tables can't be read (the FAIL above says why)
+    elif q is None:
         p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
     else:
         try:
@@ -347,10 +349,12 @@ def _table_checks(p: Plan, rows: list) -> None:
     for schema_name, table, has_pk, ct, cdc, can in (r[:6] for r in rows):
         by[(schema_name, table)] = (int(has_pk), int(ct), int(cdc), int(can))
     if not p.tables:   # "*" (or include_tables regexes): every tenant's tables, as the first tenant has them
-        rx = [re.compile(r) for r in p.settings.table_regexes]
-        drop = set(p.settings.exclude_tables)
-        p.tables = sorted(t for s, t in by if s == p.tenants[0] and t not in drop and
-                          (not rx or any(r.fullmatch(t) for r in rx)))
+        st = p.settings
+        rx = [re.compile(r) for r in st.table_regexes]
+        out_rx = [re.compile(r) for r in st.exclude_regexes]
+        p.tables = sorted(t for s, t in by if s == p.tenants[0] and t not in st.exclude_names and
+                          not any(r.fullmatch(t) for r in out_rx) and
+                          (not rx or t in st.include_names or any(r.fullmatch(t) for r in rx)))
     missing = [f"{s}.{t}" for s in p.tenants for t in p.tables if (s, t) not in by]
     p.checks.append(("PASS" if not missing else "FAIL",
                      f"{p.table_count - len(missing)} of {p.table_count} tables found" +
@@ -494,6 +498,9 @@ def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     if s.route == "crdb_changefeed" and s.type and s.type != "cockroachdb":
         p.warnings.append("transport crdb_changefeed needs a cockroachdb source (flowthrough.source.engine)")
     for h in s.hot:
+        if h.conflicts:
+            p.warnings.append(f"hot table {h.name}: its table objects ask for different intervals; "
+                              f"{h.trigger_interval or h.target_freshness} kept, not {', '.join(h.conflicts)}")
         missing = [t for t in p.tenants if t not in h.tenants]
         if missing:
             p.warnings.append(f"hot table {h.name}: no table object for {len(missing)} of {len(p.tenants)} tenants; "

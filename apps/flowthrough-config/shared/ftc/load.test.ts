@@ -57,5 +57,13 @@ describe('saved config round trip', () => {
     expect(unmapped(p.config!, st)).toBe('');
     expect(parseConfigYaml(hand.replace('POSTGRESQL', 'NOPE')).errors.some((e) => e.startsWith('ingestion_definition.source_type'))).toBe(true);
     expect(parseConfigYaml(': : :').errors[0]).toMatch(/^YAML/);
+    // source_type left out stays out; a hot table's own interval comes back the same
+    const noType = hand.replace('  source_type: POSTGRESQL\n', '');
+    const nt = stateFromConfig(parseConfigYaml(noType).config!, base);
+    expect(buildConfig(nt).ingestion_definition.source_type).toBeUndefined();
+    const hot = buildConfig({ ...nt, hotTables: ['a'], hotTriggerInterval: '30s' });
+    const back = stateFromConfig(parseConfigYaml(configYaml(hot)).config!, base);
+    expect(back.hotTriggerInterval).toBe('30s');
+    expect(configYaml(buildConfig(back))).toBe(configYaml(hot));
   });
 });
