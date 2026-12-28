@@ -311,10 +311,11 @@ def _dbz_land(w, spark, p: dict) -> dict:
                 print(f"fanin: the dashboards weren't kept in _fanin: {type(x).__name__}: {str(x)[:300]}", file=sys.stderr)
     if many and not group:   # n:1: one table a name, every source's rows with its _source
         kind = "STRING" if seq in TEXT else "BIGINT"
+        hist = p["ingestion_definition"].get("history", True)   # history: false builds no <t>__history to stack
         for t, s0 in srcs[0]["sources"].items():
             if t in waiting:   # observed, keyless: no silver to stack yet
                 continue
-            names = [t] + ([t + history.SUFFIX] if s0.keys and t not in observed else [])   # every source's: pinned
+            names = [t] + ([t + history.SUFFIX] if hist and s0.keys and t not in observed else [])   # every source's: pinned
             for n in names:
                 extra_cols = [("__START_AT", kind), ("__END_AT", kind)] if n != t else []
                 cols = {x["tag"]: list(x["sources"][t].columns.items()) + extra_cols for x in srcs if t in x["sources"]}

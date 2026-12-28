@@ -176,6 +176,27 @@ class Dashboard(unittest.TestCase):
         views = [q.split(" AS ")[0].split()[-1] for q in made if q.startswith("CREATE OR REPLACE VIEW")]
         self.assertEqual(views, ["`c`.`s`.`c`"])   # no history yet, no keyless k
 
+    def test_n_to_1_stacks_history_only_when_history_is_on(self):
+        from unittest import mock
+
+        from lfc_log_silver import fk, flowthrough
+        one = lambda keys: types.SimpleNamespace(keys=keys, columns={"id": "BIGINT"})  # noqa: E731
+        srcs = [{"tag": t, "label": t, "sources": {"c": one(["id"])}, "edges": {}, "extra": {},
+                 "snapshot_method": ""} for t in "ab"]
+        step = lambda *a, **k: {"routes": {"view": 1}, "moves": [], "held": [], "silver": {}, "auto_cdc": []}  # noqa: E731
+        for history, want in ((True, ["`c`.`s`.`c`", "`c`.`s`.`c__history`"]), (False, ["`c`.`s`.`c`"])):
+            made = []
+            spark = types.SimpleNamespace(sql=lambda q, made=made, **k: made.append(q) or types.SimpleNamespace(
+                collect=lambda: [] if q.startswith("SHOW") else [[None]]))
+            p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus",
+                 "log": "`c`.`d`.`cdc_log`", "ingestion_definition": {"history": history, "observe_rounds": "1"},
+                 "parts": {"source_type": "MYSQL"}}
+            with mock.patch.object(fanin, "dbz_sources", lambda w, p: srcs), \
+                    mock.patch.object(flowthrough, "step", step), mock.patch.object(fk, "with_actions", lambda s, e, n: s):
+                fanin.land(None, spark, p)
+            views = [q.split(" AS ")[0].split()[-1] for q in made if q.startswith("CREATE OR REPLACE VIEW")]
+            self.assertEqual(views, want, history)   # history: false builds no __history to stack
+
     def test_a_later_run_keeps_the_dashboards_deployed(self):   # create() makes parts afresh, then saves them
         from unittest import mock
         store = {}
