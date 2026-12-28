@@ -283,6 +283,13 @@ class Hot(unittest.TestCase):
         self.assertIn("about 45 s p50", w[0])
 
 
+class HotLanding(unittest.TestCase):
+    def test_hot_tables_make_the_gateway_landing_continuous(self):
+        land = lambda p: next(j for j in p.jobs if "_land_" in j["name"])["schedule"]  # noqa: E731
+        self.assertTrue(land(fp.plan(cfg(), epoch=1)).startswith("continuous, a landing pass every 5 s"))
+        self.assertEqual(land(fp.plan(cfg(hot=()), epoch=1)), "every 10 min, before silver")
+
+
 class FlowsCap(unittest.TestCase):
     HOT = tuple(f"h{i:02}" for i in range(30))
 
