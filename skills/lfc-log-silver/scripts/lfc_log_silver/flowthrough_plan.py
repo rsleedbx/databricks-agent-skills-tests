@@ -28,13 +28,18 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 
-from .flowthrough_config import (  # noqa: F401 - load, schema, ConfigError: this module's API too
+from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transport, debezium, ConfigError: this module's API too
+    DEBEZIUM_PREFIX,
     SOURCE_TYPE_OF_CONNECTION,
     ConfigError,
     Settings,
+    classic,
+    debezium,
     load,
     schema,
+    setting,
     settings,
+    transport,
 )
 
 # Lakeflow Connect's documented guidance: "Databricks recommends ingesting 250 or fewer tables per pipeline"
@@ -281,6 +286,9 @@ def _check(p: Plan, session) -> None:
     """Read-only checks: the connection and its type (and ApplicationIntent for secondary snapshots), every tenant's
     tables (one remote_query), and the silver catalog. Fills p.checks, and p.tables when the config says "*"."""
     s, st = p.settings, p.statements
+    if _classic_check(p, session):
+        _catalog_check(p, session)
+        return
     try:
         info = {r[0]: r[1] for r in _sql(session, f"DESCRIBE CONNECTION {_ident(s.connection)}", st, None).collect()}
         p.checks.append(("PASS", f"connection {s.connection} exists"))
@@ -319,6 +327,52 @@ def _check(p: Plan, session) -> None:
             rows = None
         if rows is not None:
             _table_checks(p, [tuple(r) for r in rows])
+    _catalog_check(p, session)
+
+
+# A classic slot's source type (cockroachdb: POSTGRESQL with flowthrough.source.engine)
+SOURCE_TYPE_OF_SLOT = {"postgres": "POSTGRESQL", "cockroachdb": "POSTGRESQL", "mysql": "MYSQL",
+                       "sqlserver": "SQLSERVER", "oracle": "ORACLE", "db2": "DB2"}
+
+
+def _classic_check(p: Plan, session) -> bool:
+    """debezium_zerobus with its source on a classic cluster's driver: no UC connection reaches it (Debezium reads it as
+    localhost there), so the tables are checked against the source catalog file, read with read_files. True when
+    this check stood in for the connection's."""
+    s, st = p.settings, p.statements
+    d = classic(s)
+    if d is None:
+        return False
+    p.checks.append(("NOTE", (f"source on classic cluster {d['cluster']} (slot {d['slot']}): no UC connection; "
+                             "Debezium reads it as localhost there")))
+    if not d["source_catalog"]:
+        p.checks.append(("NOTE", f"tables not checked: no {DEBEZIUM_PREFIX}source_catalog"))
+        return True
+    try:
+        rows = _sql(session, "SELECT value FROM read_files(:path, format => 'text', wholeText => true)", st,
+                    {"path": d["source_catalog"]}).collect()
+        doc = json.loads(rows[0][0])
+    except Exception as e:  # noqa: BLE001
+        p.checks.append(("FAIL", f"source catalog file {d['source_catalog']}: {str(e).splitlines()[0][:160]}"))
+        return True
+    keyed = {str(k[1]) for k in doc.get("keys") or [] if str(k[0]).upper() == "P"}
+    have = {str(r[0]) for r in doc.get("columns") or []}
+    if not p.tables:
+        p.tables = sorted(have)
+    if doc.get("schema") not in p.tenants or len(p.tenants) > 1:
+        p.checks.append(("FAIL", (f"the source catalog file is schema {doc.get('schema')}; the tenants are "
+                                 f"{', '.join(p.tenants)} (one file, one tenant)")))
+    missing = [t for t in p.tables if t not in have]
+    p.checks.append(("PASS" if not missing else "FAIL", f"{len(p.tables) - len(missing)} of {len(p.tables)} tables in "
+                     "the source catalog file" + (f"; missing {', '.join(missing[:5])}" if missing else "")))
+    no_pk = [t for t in p.tables if t in have and t not in keyed]
+    if no_pk:
+        p.checks.append(("NOTE", f"{len(no_pk)} tables without a primary key ({', '.join(no_pk[:5])})"))
+    return True
+
+
+def _catalog_check(p: Plan, session) -> None:
+    s, st = p.settings, p.statements
     cat = s.catalog
     try:
         names = {r[0] for r in _sql(session, f"SHOW SCHEMAS IN {_ident(cat)}", st, None).collect()}
@@ -383,6 +437,9 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     if check and session is None:
         raise ValueError("check=True needs a session (a Spark session or an lfc_change_source Warehouse)")
     s = settings(c)
+    d = classic(s)
+    if d and s.source_type is None:   # a classic-cluster source: no connection; its slot says the engine
+        s.with_source_type(SOURCE_TYPE_OF_SLOT[d["slot"]])
     e = int(time.time()) if epoch is None else epoch
     b = base_name(s.connection)
     p = Plan(config=c, settings=s, base=b, epoch=e, tenants=list(s.tenants), tables=list(s.tables))
@@ -422,8 +479,19 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
             p.warnings.append(f"a tenant's {len(p.tables)} tables are more than tables_per_gateway {per_gw}: each "
                               "gateway takes one tenant")
     elif s.route == "debezium_zerobus":
-        p.jobs.append({"name": f"{b}_dbz_{e}", "does": f"Debezium Server pushing every tenant through Zerobus into "
-                                                       f"{p.change_log}", "schedule": "continuous"})
+        try:
+            d = debezium(s)
+            where = f"on cluster {d['cluster']} (slot {d['slot']}, snapshot {d['snapshot']})"
+        except ConfigError as err:
+            d, where = None, f"(yours to run: no {DEBEZIUM_PREFIX}* settings)"
+            if s.debezium:
+                where = "(settings incomplete)"
+                p.warnings += [f"{m}: apply refuses until it is set" for m in str(err).splitlines()]
+        p.jobs.append({"name": f"{b}_dbz_{e}", "does": f"Debezium Server {where} pushing every tenant through "
+                                                       f"Zerobus into {p.change_log}", "schedule": "continuous"})
+        if d:
+            vol = f"/Volumes/{s.catalog}/{b}_{e}/debezium"
+            p.jobs[-1]["files"] = [f"{vol}/_sources.yaml", f"{vol}/_schema/schema.yaml"]
     else:
         p.jobs.append({"name": f"{b}_land_{e}", "does": f"land the changefeed files into {p.change_log}",
                        "schedule": f"every {s.round_minutes} min"})
@@ -454,7 +522,8 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
 
 def _grants(p: Plan) -> None:
     s = p.settings
-    who = "<the connection's user>"
+    on_classic = classic(s) is not None
+    who = "<Debezium's source login>" if on_classic else "<the connection's user>"
     if s.type == "sqlserver":
         verbs = "SELECT, VIEW CHANGE TRACKING" if s.capture in ("ct", "auto") else "SELECT"
         for t in p.tenants[:3]:
@@ -466,7 +535,8 @@ def _grants(p: Plan) -> None:
                                     f"<tenant> TO {who} (each of the {len(p.tenants)} tenant schemas)")))
     else:
         p.grants.append(("source", f"SELECT on every tenant's tables for {who}"))
-    p.grants.append(("Unity Catalog", f"USE CONNECTION on {s.connection}"))
+    if not on_classic:   # a classic-cluster source: Debezium reads it as localhost, no connection
+        p.grants.append(("Unity Catalog", f"USE CONNECTION on {s.connection}"))
     p.grants.append(("Unity Catalog", f"USE CATALOG and CREATE SCHEMA on {s.catalog}"))
     p.grants.append(("workspace", "CAN_VIEW for users on every gateway, pipeline and job it creates"))
 
@@ -478,13 +548,14 @@ def _prerequisites(p: Plan) -> None:
     if s.type == "sqlserver" and s.capture in ("cdc", "auto"):
         p.prerequisites.append("CDC on the database and its tables (capture auto: the tables without a primary key)")
     if s.type == "postgresql":
-        p.prerequisites.append("wal_level = logical; a publication and a replication slot for the gateway")
+        p.prerequisites.append("wal_level = logical; a publication and a replication slot for "
+                               + ("Debezium" if s.route == "debezium_zerobus" else "the gateway"))
     if s.read_from == "secondary":
         p.prerequisites.append("snapshots from the secondary: applicationIntent=ReadOnly on the connection, an AG "
                                "listener with read-only routing (change capture still reads the primary)")
     if s.route == "debezium_zerobus":
         p.prerequisites.append("Debezium's own source setup for the engine (its connector's prerequisites)")
-        scope = setting(p.config, DEBEZIUM_PREFIX + "zerobus.secret_scope")
+        scope = s.debezium.get("zerobus.secret_scope")
         if scope:
             p.prerequisites.append(f"secret scope {scope} holds the Zerobus service principal's secret under "
                                    "zb-client-secret, and the principal can write the change log")
@@ -500,6 +571,8 @@ def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     if s.read_from == "secondary" and s.snapshot == "gateway":
         p.warnings.append("snapshot gateway (the older reader) ignores applicationIntent and reads the primary: use "
                           "qbc or flowthrough for secondary snapshots")
+    if s.route != "debezium_zerobus" and s.debezium:
+        p.warnings.append(f"configuration {DEBEZIUM_PREFIX}* is set but transport is {s.route}: it is unused")
     if s.route == "crdb_changefeed" and s.type and s.type != "cockroachdb":
         p.warnings.append("transport crdb_changefeed needs a cockroachdb source (flowthrough.source.engine)")
     for h in s.hot:

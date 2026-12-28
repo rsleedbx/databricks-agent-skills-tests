@@ -173,8 +173,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
 
   More `configuration` keys: `flowthrough.gateway.tables_per_gateway`, `flowthrough.tenant_column` (`_source`),
   `flowthrough.hot.flows_per_pipeline` (10), `flowthrough.max_dbu_per_hour`, `flowthrough.source.engine`
-  (`cockroachdb`, with POSTGRESQL) and `flowthrough.debezium.*` (`cluster`, `zerobus.secret_scope`,
-  `zerobus.client_id_key`, `zerobus.client_secret_key`, `source_login.secret_scope`, `source_login.key`). A schema
+  (`cockroachdb`, with POSTGRESQL) and `flowthrough.debezium.*` (below). A schema
   object's `include_tables` / `exclude_tables` pick tables (`exact_name` or `regex`), the same for every tenant;
   `table_configuration` also takes `primary_keys`, `sequence_by`, `include_columns`, `exclude_columns`,
   `clustering_columns` and `flowthrough.target_freshness`. An unknown `flowthrough.*` key is an error.
@@ -186,11 +185,11 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   documented 250), the landing and silver jobs, one AUTO CDC flow per hot source table name, schemas, grants, source
   prerequisites, warnings, and an estimate from estimate coefficients (a dict, a JSON file or a UC table).
   Pipeline-wide settings go in an optional `configuration` map of strings, as in a Lakeflow pipeline's configuration,
-  read through `flowthrough_plan.setting`, `transport` and `debezium`. The `debezium_zerobus` transport needs
+  read through `flowthrough_config.setting`, `transport` and `debezium` (`flowthrough_plan` re-exports them). The `debezium_zerobus` transport needs
   `flowthrough.debezium.cluster`, `.slot`, `.zerobus.client_id` and `.zerobus.secret_scope` (secrets named by scope,
   never given), with `.snapshot` (`debezium` or `jdbc`) and `.source_catalog` optional; without any, Debezium Server
   is yours to run. With them the source is on a classic cluster's driver: `check=True` reads no connection, and checks
-  the tables against the source catalog file (`read_files`).
+  the tables against the source catalog file (`read_files`); `source_type` left out comes from the slot.
   `check=True` reads the connection (`DESCRIBE CONNECTION`), every tenant's tables (one `remote_query`: found, keyed,
   change tracking or CDC on, read grant) and the catalog; it runs only SELECT, SHOW and DESCRIBE. On the laptop:
   `python -m lfc_log_silver.flowthrough_plan flowthrough.yaml --check --profile P --coefficients TABLE`.

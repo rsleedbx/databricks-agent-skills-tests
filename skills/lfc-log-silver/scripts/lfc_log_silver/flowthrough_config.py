@@ -39,6 +39,21 @@ CONNECTOR_TYPE_HINT = ("add ingestion_definition.connector_type: FLOWTHROUGH (it
                        "managed connector types are CDC and QUERY_BASED)")
 
 
+# configuration flowthrough.debezium.*: the Debezium route's keys, each required one marked True. Secrets are named by
+# scope, never given.
+DEBEZIUM_PREFIX = "flowthrough.debezium."
+DEBEZIUM_KEYS = {
+    "cluster": True,                  # classic cluster (name or id): the source database on its driver, Debezium Server
+    "slot": True,                     # the lfc-source-classic slot on that cluster (postgres, mysql, sqlserver, ...)
+    "snapshot": False,                # debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc
+    "source_catalog": False,          # source catalog file in a Volume; default: the catalog read on the cluster
+    "zerobus.client_id": True,        # application id of the service principal Zerobus signs in as
+    "zerobus.secret_scope": True,     # scope holding that principal's secret (key zb-client-secret); the source login
+}                                     # password is put there too
+CLASSIC_SLOTS = ("postgres", "mysql", "sqlserver", "cockroachdb", "oracle", "db2")
+DEBEZIUM_SNAPSHOTS = ("debezium", "jdbc")
+
+
 class ConfigError(ValueError):
     """A flowthrough config that doesn't validate: args[0] every error, one a line, each with its field path."""
 
@@ -80,7 +95,9 @@ class Settings:
     hot: list = field(default_factory=list)          # [HotTable]
     flows_per_pipeline: int = 10
     max_dbu_per_hour: float | None = None
-    debezium: dict = field(default_factory=dict)     # flowthrough.debezium.* without the prefix
+    debezium: dict = field(default_factory=dict)     # flowthrough.debezium.* as given, without the prefix (debezium()
+                                                     # checks them)
+    configuration: dict = field(default_factory=dict)   # the configuration map as given (setting())
     table_overrides: dict = field(default_factory=dict)   # "tenant.table" -> table_configuration not used yet
     unused: list = field(default_factory=list)       # ingestion/schema-level table_configuration keys not used yet
     capture_given: bool = False
@@ -274,7 +291,7 @@ def settings(config) -> Settings:
         capture_given="flowthrough.capture" in conf,
         read_from=conf.get("flowthrough.snapshot.read_from", "primary"),
         snapshot=conf.get("flowthrough.snapshot.reader", "qbc"),
-        route=conf.get("flowthrough.transport", "gateway"),
+        route=transport(c),
         tables_per_gateway=_int(conf.get("flowthrough.gateway.tables_per_gateway")),
         round_minutes=_int(conf.get("flowthrough.round_minutes"), 10),
         bulk_method=_tc(c, first, "flowthrough.method", "merge_round"),
@@ -282,7 +299,62 @@ def settings(config) -> Settings:
         hot=list(hot.values()),
         flows_per_pipeline=_int(conf.get("flowthrough.hot.flows_per_pipeline"), 10),
         max_dbu_per_hour=float(conf["flowthrough.max_dbu_per_hour"]) if conf.get("flowthrough.max_dbu_per_hour") else None,
-        debezium={k[len("flowthrough.debezium."):]: v for k, v in conf.items() if k.startswith("flowthrough.debezium.")},
+        debezium={k[len(DEBEZIUM_PREFIX):]: v for k, v in conf.items() if k.startswith(DEBEZIUM_PREFIX)},
+        configuration=dict(conf),
         table_overrides=overrides, unused=unused, continuous=bool(c.get("continuous", False)),
         pipeline={k: c[k] for k in pipeline_keys if k in c})
 
+
+def _configuration(config) -> dict:
+    if isinstance(config, Settings):
+        return config.configuration
+    if isinstance(config, str):
+        import yaml
+        config = yaml.safe_load(config)
+    return (config or {}).get("configuration") or {}
+
+
+def setting(config, key: str, default=None):
+    """One pipeline-wide setting: the configuration map's value for key (`flowthrough.<...>`), or default. config: a
+    config dict or YAML text (not validated: load() does that), or Settings."""
+    return _configuration(config).get(key, default)
+
+
+def transport(config) -> str:
+    """The transport: configuration flowthrough.transport, default gateway; ConfigError for another."""
+    r = setting(config, "flowthrough.transport", "gateway")
+    routes = schema()["properties"]["configuration"]["properties"]["flowthrough.transport"]["enum"]
+    if r not in routes:
+        raise ConfigError(f"configuration.flowthrough.transport: one of {', '.join(routes)}")
+    return r
+
+
+def debezium(config) -> dict:
+    """The Debezium route's settings from configuration flowthrough.debezium.*, {cluster, slot, snapshot,
+    source_catalog, zerobus.client_id, zerobus.secret_scope}; ConfigError names every missing or wrong key."""
+    got = {k[len(DEBEZIUM_PREFIX):]: v for k, v in _configuration(config).items() if k.startswith(DEBEZIUM_PREFIX)}
+    errs = [f"configuration.{DEBEZIUM_PREFIX}{k}: unknown key" for k in sorted(set(got) - set(DEBEZIUM_KEYS))]
+    errs += [f"configuration.{DEBEZIUM_PREFIX}{k}: required for transport debezium_zerobus"
+             for k, req in DEBEZIUM_KEYS.items() if req and not got.get(k)]
+    got.setdefault("snapshot", "debezium")
+    got.setdefault("source_catalog", None)
+    if got.get("slot") and got["slot"] not in CLASSIC_SLOTS:
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}slot: one of {', '.join(CLASSIC_SLOTS)}")
+    if got["snapshot"] not in DEBEZIUM_SNAPSHOTS:
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}snapshot: one of {', '.join(DEBEZIUM_SNAPSHOTS)}")
+    if got["source_catalog"] and not got["source_catalog"].startswith("/Volumes/"):
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}source_catalog: a /Volumes/ path")
+    if errs:
+        raise ConfigError("\n".join(errs))
+    return {k: got[k] for k in DEBEZIUM_KEYS}
+
+
+def classic(config) -> dict | None:
+    """debezium() when the source is on a classic cluster's driver (transport debezium_zerobus, every required
+    flowthrough.debezium.* key given), else None."""
+    if transport(config) != "debezium_zerobus":
+        return None
+    try:
+        return debezium(config)
+    except ConfigError:
+        return None

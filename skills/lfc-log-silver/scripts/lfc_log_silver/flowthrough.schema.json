@@ -117,33 +117,44 @@
           ]
         },
         "flowthrough.debezium.cluster": {
-          "description": "debezium_zerobus: the classic cluster (id or name) Debezium Server runs on.",
+          "description": "debezium_zerobus: the classic cluster (name or id) with the source database on its driver and Debezium Server. With the other required flowthrough.debezium.* keys, the source is read there as localhost (no UC connection).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "flowthrough.debezium.slot": {
+          "description": "debezium_zerobus: the lfc-source-classic slot on that cluster.",
+          "type": "string",
+          "enum": [
+            "postgres",
+            "mysql",
+            "sqlserver",
+            "cockroachdb",
+            "oracle",
+            "db2"
+          ]
+        },
+        "flowthrough.debezium.snapshot": {
+          "description": "debezium_zerobus: debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc.",
+          "type": "string",
+          "enum": [
+            "debezium",
+            "jdbc"
+          ]
+        },
+        "flowthrough.debezium.source_catalog": {
+          "description": "debezium_zerobus: the source catalog file in a Volume (plan --check reads the tables from it); default: the catalog read on the cluster.",
+          "type": "string",
+          "pattern": "^\\/Volumes\\/"
+        },
+        "flowthrough.debezium.zerobus.client_id": {
+          "description": "debezium_zerobus: the application id of the service principal Zerobus signs in as.",
           "type": "string",
           "minLength": 1,
           "maxLength": 255
         },
         "flowthrough.debezium.zerobus.secret_scope": {
-          "description": "debezium_zerobus: the secret scope holding the Zerobus service principal.",
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
-        },
-        "flowthrough.debezium.zerobus.client_id_key": {
-          "description": "debezium_zerobus: the key of the service principal's application id.",
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
-        },
-        "flowthrough.debezium.zerobus.client_secret_key": {
-          "description": "debezium_zerobus: the key of the service principal's secret.",
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
-        },
-        "flowthrough.debezium.source_login.secret_scope": {
-          "description": "debezium_zerobus: the secret scope holding the source database's login.",
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
-        },
-        "flowthrough.debezium.source_login.key": {
-          "description": "debezium_zerobus: the key of the source login's password.",
+          "description": "debezium_zerobus: the secret scope holding that principal's secret (key zb-client-secret) and the source login's password.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_.-]{1,128}$"
         }
@@ -159,7 +170,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 255,
-          "description": "Unity Catalog connection to the source."
+          "description": "Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment."
         },
         "connector_type": {
           "type": "string",

@@ -141,6 +141,10 @@ lfc_log_silver.flowthrough_config.schema: flowthrough.schema.json read | - -> fl
 lfc_log_silver.flowthrough_config.load: a flowthrough config from YAML text or a dict, validated by the schema and rules, every error with its field path | flowthrough config -> flowthrough config
 lfc_log_silver.flowthrough_config.rules: a flowthrough config's n:1 checks the schema can't hold (one destination, one source database, the same tables a tenant, auto_cdc on table objects, known flowthrough settings) | flowthrough config -> errors
 lfc_log_silver.flowthrough_config.settings: a flowthrough config read flat, defaults filled in, hot table objects folded a table name | flowthrough config -> flowthrough settings
+lfc_log_silver.flowthrough_config.setting: one pipeline-wide setting from the config's configuration map, or a default | flowthrough config, key -> value
+lfc_log_silver.flowthrough_config.transport: the config's transport, configuration flowthrough.transport (default gateway), checked | flowthrough config -> transport
+lfc_log_silver.flowthrough_config.debezium: the Debezium transport's pipeline-wide settings (cluster, slot, snapshot, source catalog file, Zerobus client id and secret scope), every missing or wrong key named | flowthrough config -> settings
+lfc_log_silver.flowthrough_config.classic: the Debezium settings when the source is on a classic cluster's driver (every required key given), else none | flowthrough config -> settings
 lfc_log_silver.flowthrough_plan.base_name: the default names' base from a connection | connection -> name
 lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants a gateway up to tables a gateway | tenant, tables a tenant, tables a gateway -> tenant groups
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients

@@ -18,6 +18,8 @@ export const BULK_METHODS = ['merge_round', 'merge_changed', 'view'] as const;
 export const TABLE_METHODS = [...BULK_METHODS, 'auto_cdc'] as const;
 export const SCD_TYPES = ['SCD_TYPE_1', 'SCD_TYPE_2'] as const;
 export const ENGINES = ['cockroachdb'] as const;
+export const CLASSIC_SLOTS = ['postgres', 'mysql', 'sqlserver', 'cockroachdb', 'oracle', 'db2'] as const;
+export const DEBEZIUM_SNAPSHOTS = ['debezium', 'jdbc'] as const;
 
 const name = z.string().min(1).max(255);
 const count = z.string().regex(/^[1-9]\d*$/, 'a whole number above 0, as a string');
@@ -48,12 +50,12 @@ export const configurationShape = {
     .optional()
     .describe('A ceiling: plan warns and apply refuses above this estimated DBU an hour.'),
   'flowthrough.source.engine': z.enum(ENGINES).optional().describe('The engine behind a POSTGRESQL source when it is not PostgreSQL (cockroachdb).'),
-  'flowthrough.debezium.cluster': name.optional().describe('debezium_zerobus: the classic cluster (id or name) Debezium Server runs on.'),
-  'flowthrough.debezium.zerobus.secret_scope': secretName.optional().describe('debezium_zerobus: the secret scope holding the Zerobus service principal.'),
-  'flowthrough.debezium.zerobus.client_id_key': secretName.optional().describe("debezium_zerobus: the key of the service principal's application id."),
-  'flowthrough.debezium.zerobus.client_secret_key': secretName.optional().describe("debezium_zerobus: the key of the service principal's secret."),
-  'flowthrough.debezium.source_login.secret_scope': secretName.optional().describe("debezium_zerobus: the secret scope holding the source database's login."),
-  'flowthrough.debezium.source_login.key': secretName.optional().describe("debezium_zerobus: the key of the source login's password."),
+  'flowthrough.debezium.cluster': name.optional().describe('debezium_zerobus: the classic cluster (name or id) with the source database on its driver and Debezium Server. With the other required flowthrough.debezium.* keys, the source is read there as localhost (no UC connection).'),
+  'flowthrough.debezium.slot': z.enum(CLASSIC_SLOTS).optional().describe("debezium_zerobus: the lfc-source-classic slot on that cluster."),
+  'flowthrough.debezium.snapshot': z.enum(DEBEZIUM_SNAPSHOTS).optional().describe("debezium_zerobus: debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc."),
+  'flowthrough.debezium.source_catalog': z.string().regex(/^\/Volumes\//, 'a /Volumes/ path').optional().describe('debezium_zerobus: the source catalog file in a Volume (plan --check reads the tables from it); default: the catalog read on the cluster.'),
+  'flowthrough.debezium.zerobus.client_id': name.optional().describe('debezium_zerobus: the application id of the service principal Zerobus signs in as.'),
+  'flowthrough.debezium.zerobus.secret_scope': secretName.optional().describe("debezium_zerobus: the secret scope holding that principal's secret (key zb-client-secret) and the source login's password."),
 } as const;
 
 export const CONFIGURATION_KEYS = Object.keys(configurationShape);
@@ -118,7 +120,7 @@ export const flowthroughConfig = z
     configuration: z.object(configurationShape).catchall(z.string()).optional(),
     ingestion_definition: z
       .object({
-        connection_name: name.describe('Unity Catalog connection to the source.'),
+        connection_name: name.describe('Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment.'),
         connector_type: z.literal('FLOWTHROUGH').describe('Required: marks a FlowThrough config (the managed connector types are CDC and QUERY_BASED).'),
         source_type: z.enum(SOURCE_TYPES).optional().describe("Default: the connection's type (plan with check reads it; the two must agree)."),
         table_configuration: tableConfiguration.optional().describe('Defaults for every object.'),
