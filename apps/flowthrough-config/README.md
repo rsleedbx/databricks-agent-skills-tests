@@ -72,10 +72,13 @@ notebook on it, read-only on the source, by clicks or one command:
 
 1. **The app**: the YAML step's **Save**, then **Run plan**.
 2. **A Git folder**: Workspace → Create → Git folder, URL `https://github.com/rsleedbx/databricks-agent-skills-tests`;
-   open `skills/lfc-log-silver/notebooks/flowthrough_run`, fill the `catalog` and `schema` widgets, **Run all**.
+   open `skills/lfc-log-silver/notebooks/flowthrough_run`, **Run all** once (it shows the widgets and says to fill
+   them), fill `catalog` and `schema`, **Run all**. Serverless compute.
 3. **The job**: deploy the [plan job bundle](../../skills/lfc-log-silver/bundle/README.md) once a workspace
    (`flowthrough-plan`; this app's bundle makes the same job as `ft-config-plan`). Jobs & Pipelines → the job →
-   **Run now with different parameters** → `catalog`, `schema` → Run.
+   Run now's arrow → **Run now with different settings** → Parameters: `catalog`, `schema` (the pencil) → Run.
+   There is no URL that opens this dialog with the values filled in (the dialog opens over the job page; the URL
+   doesn't change).
 4. **The CLI**: `databricks bundle run flowthrough_plan -p <profile> --params catalog=<catalog>,schema=<schema>` in
    `skills/lfc-log-silver/bundle` (or in this folder, for the app's copy of the job).
 

@@ -15,13 +15,18 @@
 
 # COMMAND ----------
 
+# The widgets first, so a Git folder's first Run all shows them (fill catalog and schema, then Run all again).
+for name, default in (("catalog", ""), ("schema", ""), ("action", "plan"), ("ref", "main"), ("yaml_path", ""), ("yaml", "")):
+    dbutils.widgets.text(name, default)  # noqa: F821 - a notebook global
+
+# COMMAND ----------
+
 # MAGIC %pip install --quiet "lfc-packages @ https://github.com/rsleedbx/databricks-agent-skills-tests/archive/main.zip#subdirectory=skills/lfc-packages/scripts"
 
 # COMMAND ----------
 
 import lfc_packages
 
-dbutils.widgets.text("ref", "main")  # noqa: F821 - a notebook global
 lfc_packages.install(["lfc-log-silver"], ref=dbutils.widgets.get("ref"))  # noqa: F821
 dbutils.library.restartPython()  # noqa: F821
 
@@ -31,8 +36,6 @@ import json
 
 from lfc_log_silver import flowthrough_run
 
-for name, default in (("catalog", ""), ("schema", ""), ("action", "plan"), ("yaml_path", ""), ("yaml", "")):
-    dbutils.widgets.text(name, default)  # noqa: F821
 w = {n: dbutils.widgets.get(n) for n in ("catalog", "schema", "action", "yaml_path", "yaml")}  # noqa: F821
 try:
     out = flowthrough_run.run(w["action"], yaml_path=w["yaml_path"], yaml=w["yaml"], catalog=w["catalog"],

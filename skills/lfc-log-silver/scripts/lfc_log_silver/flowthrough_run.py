@@ -109,7 +109,8 @@ def run(action: str = "plan", yaml_path: str = "", yaml: str = "", session=None,
         raise ValueError(f"action {action!r}: only plan for now (apply is internal for now)")
     given = [bool(yaml_path), bool(yaml.strip()), bool(catalog or schema)]
     if sum(given) != 1:
-        raise ValueError("give catalog and schema (their saved flowthrough.yaml), or yaml_path, or yaml (the text)")
+        raise ValueError("fill the catalog and schema widgets (or job parameters) with the silver schema that holds "
+                         "flowthrough/flowthrough.yaml, then run again; or give yaml_path or yaml instead")
     files = files or LocalFiles()
     if catalog or schema:
         if not (catalog and schema):
