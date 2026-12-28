@@ -178,6 +178,10 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   object's `include_tables` / `exclude_tables` pick tables (`exact_name` or `regex`), the same for every tenant;
   `table_configuration` also takes `primary_keys`, `sequence_by`, `include_columns`, `exclude_columns`,
   `clustering_columns` and `flowthrough.target_freshness`. An unknown `flowthrough.*` key is an error.
+- Run the plan on a saved config by clicks: the notebook [notebooks/flowthrough_run.py](notebooks/flowthrough_run.py)
+  with widgets `catalog` and `schema` (it reads `/Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml`), from a
+  Git folder or the job in [bundle/](bundle/README.md) (`databricks bundle run flowthrough_plan --params
+  catalog=<c>,schema=<s>`).
 - `flowthrough.plan(config, session=None, check=False, coefficients=None)`: a flowthrough config as its setup plan, a dry run: whole tenants a gateway (`tables_per_gateway`; else the coefficients'; else the
   documented 250), the landing and silver jobs, one AUTO CDC flow per hot source table name, schemas, grants, source
   prerequisites, warnings, and an estimate from estimate coefficients (a dict, a JSON file or a UC table).

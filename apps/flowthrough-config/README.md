@@ -54,74 +54,47 @@ A config lives in its silver schema, at `/Volumes/<catalog>/<schema>/flowthrough
   the previous file kept as `flowthrough.<UTC time>.yaml`, then the new file (Files API).
 - **Open**: lists and reads those files as the user.
 - **Run plan**: one notebook for every run, [skills/lfc-log-silver/notebooks/flowthrough_run.py](../../skills/lfc-log-silver/notebooks/flowthrough_run.py),
-  run straight from GitHub (`git_source`, serverless). The bundle's job `<app_name>-plan` runs it with
-  `yaml_path` set to the saved file; the page polls the run and shows its checks, summary and run link. Deploy (apply)
+  run straight from GitHub (`git_source`, serverless). The bundle's job `<app_name>-plan` (the definition in
+  `skills/lfc-log-silver/bundle/resources/flowthrough_plan.yml`, shared) runs it with `yaml_path` set to the saved file; the page polls the run and shows its checks, summary and run link. Deploy (apply)
   is internal for now.
 
-The run notebook's job parameters: `yaml_path` (a saved file) or `yaml` (the config's text: saved to its volume
-first, so later runs give `yaml_path`), `action` (`plan`; apply is internal for now) and `ref` (the git ref
-lfc-log-silver is installed from, default `main`).
+The run notebook's parameters (widgets in a notebook, job parameters in a job): `catalog` and `schema` (the run reads
+their `flowthrough/flowthrough.yaml`), `action` (`plan`; apply is internal for now) and `ref` (the git ref
+lfc-log-silver is installed from, default `main`). `yaml_path` (another saved file) or `yaml` (the config's text, saved
+to its volume first) override them. When the file is missing the run fails with one line,
+`upload flowthrough.yaml to /Volumes/<catalog>/<schema>/flowthrough/ (Catalog Explorer: <link>)`, after making the
+schema and its volume when you may.
 
-## Without the app
+## Run it
 
-An SA can do the same from SQL and a job. 1. Create the schema and its volume (you need `USE CATALOG` and
-`CREATE SCHEMA` on the catalog):
+The config is one file, `/Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml`; every path below runs the same
+notebook on it, read-only on the source, by clicks or one command:
 
-```sql
-CREATE SCHEMA IF NOT EXISTS <catalog>.<schema>
-  COMMENT 'FlowThrough silver schema: one silver table a source table (all tenants together) and FlowThrough state';
-CREATE VOLUME IF NOT EXISTS <catalog>.<schema>.flowthrough
-  COMMENT 'FlowThrough config: flowthrough.yaml, earlier versions as flowthrough.<UTC time>.yaml';
-```
+1. **The app**: the YAML step's **Save**, then **Run plan**.
+2. **A Git folder**: Workspace → Create → Git folder, URL `https://github.com/rsleedbx/databricks-agent-skills-tests`;
+   open `skills/lfc-log-silver/notebooks/flowthrough_run`, fill the `catalog` and `schema` widgets, **Run all**.
+3. **The job**: deploy the [plan job bundle](../../skills/lfc-log-silver/bundle/README.md) once a workspace
+   (`flowthrough-plan`; this app's bundle makes the same job as `ft-config-plan`). Jobs & Pipelines → the job →
+   **Run now with different parameters** → `catalog`, `schema` → Run.
+4. **The CLI**: `databricks bundle run flowthrough_plan -p <profile> --params catalog=<catalog>,schema=<schema>` in
+   `skills/lfc-log-silver/bundle` (or in this folder, for the app's copy of the job).
 
-2. Put the YAML at `/Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml` (Catalog Explorer → the volume →
-Upload, or `databricks fs cp flowthrough.yaml dbfs:/Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml -p <profile>`).
-Or skip steps 1 and 2 and pass the YAML inline: the run creates the schema, the volume and the file.
-
-3. Start the run notebook from GitHub, as yourself, on serverless:
-
-```bash
-cat > submit.json <<'JSON'
-{
-  "run_name": "flowthrough plan",
-  "git_source": {"git_url": "https://github.com/rsleedbx/databricks-agent-skills-tests", "git_provider": "gitHub", "git_branch": "main"},
-  "tasks": [{"task_key": "plan",
-             "notebook_task": {"notebook_path": "skills/lfc-log-silver/notebooks/flowthrough_run", "source": "GIT",
-                               "base_parameters": {"yaml_path": "/Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml",
-                                                   "action": "plan", "ref": "main"}}}]
-}
-JSON
-databricks jobs submit --json @submit.json -p <profile>
-```
-
-With the YAML inline instead, build the JSON from the file (the text becomes one JSON string):
-
-```bash
-python3 - flowthrough.yaml > submit.json <<'PY'
-import json, sys
-print(json.dumps({"run_name": "flowthrough plan",
-    "git_source": {"git_url": "https://github.com/rsleedbx/databricks-agent-skills-tests", "git_provider": "gitHub", "git_branch": "main"},
-    "tasks": [{"task_key": "plan", "notebook_task": {"notebook_path": "skills/lfc-log-silver/notebooks/flowthrough_run", "source": "GIT",
-               "base_parameters": {"yaml": open(sys.argv[1]).read(), "action": "plan", "ref": "main"}}}]}))
-PY
-databricks jobs submit --json @submit.json -p <profile>
-```
+To put the file there without the app: Catalog Explorer → `<catalog>` → `<schema>` → Volumes → `flowthrough` →
+**Upload to this volume** (`https://<workspace>/explore/data/volumes/<catalog>/<schema>/flowthrough`), or
+`databricks fs cp flowthrough.yaml dbfs:/Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml -p <profile>`. A run
+with the catalog and schema of a missing file makes the schema and volume first (you need `USE CATALOG` and
+`CREATE SCHEMA`), so the upload has a place to go.
 
 The run's output (job run page → Output, or `databricks jobs get-run-output <task run id>`) is the plan summary and
-its checks as JSON. For repeated runs, make it a job once and run it with a parameter: in the UI, **Jobs & Pipelines →
-Create → Job**; task type **Notebook**, Source **Git provider** → Add a git reference: URL
-`https://github.com/rsleedbx/databricks-agent-skills-tests`, provider GitHub, branch `main`; Path
-`skills/lfc-log-silver/notebooks/flowthrough_run`; Compute **Serverless**; job parameters `yaml_path` (the file),
-`yaml` (empty), `action` = `plan`, `ref` = `main`. Then **Run now with different parameters** for another config. The
-same as JSON for `databricks jobs create --json @job.json`: the submit JSON with `name` for `run_name`, and
-`"parameters": [{"name": "yaml_path", "default": ""}, {"name": "yaml", "default": ""}, {"name": "action", "default": "plan"}, {"name": "ref", "default": "main"}]`
-instead of `base_parameters`.
+its checks as JSON.
 
 ## It stops itself when idle
 
 Apps built from code don't scale to zero, and a stopped app costs nothing. While a tab is open and visible, the page
-pings the server every minute; after `idle_minutes` (default 30) with no ping or request, the server calls the Apps
-API to stop the app. Start it again from the Apps page or with:
+pings the server every minute; after `idle_minutes` (default 240) with no ping or request, the server calls the Apps
+API to stop the app. The bundle's job `<app_name>-start` starts it Mon-Fri at 08:00 (`start_timezone`, default
+America/Los_Angeles; a serverless Python task, `scripts/start_app.py`, run as the deployer). Start it by hand from the
+Apps page or with:
 
 ```bash
 databricks apps start ft-config -p <profile>
@@ -161,8 +134,8 @@ databricks apps validate -p <profile> --var warehouse_id=<id>
   names must match a plain-name pattern (`server/introspect.ts`), so a schema name with a quote can't be browsed.
 - Run plan isn't the user's own run: Apps have no OAuth scope for jobs, so the app's service principal starts the
   bundle's job and it runs as the bundle's deployer, with the deployer's grants. The app first reads the saved file
-  as the user, so a run is only started on a file the user can read. A user who wants the run as themselves uses
-  `databricks jobs submit` (Without the app).
+  as the user, so a run is only started on a file the user can read. A user who wants the run as themselves runs the notebook
+  in a Git folder (Run it, 2).
 - The plan comes back as the run's exit value, not a `plan.json` in the volume: the run-as identity then needs no
   write grant on the user's volume, and there is no second file to keep in step.
 - Save uses the `files` user scope; adding a scope makes each user consent again on their next visit.

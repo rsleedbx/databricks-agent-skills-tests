@@ -152,4 +152,7 @@ lfc_log_silver.flowthrough_plan.main: the setup plan from a YAML file, printed a
 lfc_log_silver.flowthrough_run.config_path: a silver schema's saved flowthrough config path, in its volume flowthrough | catalog, schema -> path
 lfc_log_silver.flowthrough_run.backup_name: the name an earlier saved config is kept under, flowthrough.<UTC time>.yaml | time -> name
 lfc_log_silver.flowthrough_run.save: a flowthrough config saved to its silver schema's volume, schema and volume created when missing, the earlier file kept | flowthrough config, session [x] -> path, backup
-lfc_log_silver.flowthrough_run.run: the run notebook's one run: the config from a saved path or saved from its text, then plan; JSON-able | action, path, flowthrough config, session [x] -> setup plan
+lfc_log_silver.flowthrough_run.run: the run notebook's one run: the config from its silver schema's volume (catalog, schema), a saved path or saved from its text, then plan; a missing file is one line saying where to upload it; JSON-able | action, catalog, schema, path, flowthrough config, session [x] -> setup plan
+lfc_log_silver.flowthrough_run.explorer_url: Catalog Explorer's page of a silver schema's volume flowthrough | workspace, catalog, schema -> url
+lfc_log_silver.flowthrough_run.missing_line: the one line a run without its config shows: where to upload flowthrough.yaml, with the Catalog Explorer link | path, workspace -> text
+lfc_log_silver.flowthrough_run.ensure_volume: a silver schema and its volume flowthrough created when missing and the user may | session, catalog, schema [x] -> -

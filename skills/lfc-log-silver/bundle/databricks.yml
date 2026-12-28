@@ -1,0 +1,25 @@
+# The FlowThrough plan job as a bundle: the run notebook (skills/lfc-log-silver/notebooks/flowthrough_run) from GitHub,
+# serverless, one run a saved config. Deploy once a workspace, then run it with the silver schema's catalog and schema:
+#   databricks bundle deploy -p <profile>
+#   databricks bundle run flowthrough_plan -p <profile> --params catalog=<catalog>,schema=<schema>
+# The config is /Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml (README: Run it).
+bundle:
+  name: lfc_flowthrough
+
+include:
+  - resources/*.yml
+
+variables:
+  plan_job_name:
+    description: the job's name
+    default: flowthrough-plan
+  run_git_url:
+    description: the public repo the run notebook runs from
+    default: https://github.com/rsleedbx/databricks-agent-skills-tests
+  run_git_branch:
+    description: the branch the run notebook runs from, and lfc-log-silver is installed from
+    default: main
+
+targets:
+  default:
+    default: true

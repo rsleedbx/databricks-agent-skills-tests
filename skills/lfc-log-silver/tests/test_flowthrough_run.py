@@ -75,5 +75,33 @@ class Run(unittest.TestCase):
             fr.run(yaml=yaml.safe_dump(cfg(schema="a/b")), session=session(), files=f)
 
 
+    def test_catalog_and_schema_read_the_saved_file(self):
+        f, s = Files({PATH: yaml.safe_dump(BASE)}), session()
+        out = fr.run("plan", catalog="main", schema="silver", session=s, files=f)
+        self.assertEqual(out["yaml_path"], PATH)
+        self.assertFalse([t for t, _ in s.seen if t.startswith("CREATE")])    # the file is there: nothing made
+        with self.assertRaises(ValueError):
+            fr.run("plan", catalog="main", schema="silver", yaml_path=PATH, session=s, files=f)
+        with self.assertRaises(ValueError):
+            fr.run("plan", catalog="main", session=s, files=f)
+
+    def test_missing_file_one_line_where_to_upload(self):
+        s = session()
+        with self.assertRaises(fr.MissingConfig) as e:
+            fr.run("plan", catalog="main", schema="fresh", session=s, files=Files(), host="adb-1.2.azuredatabricks.net")
+        self.assertEqual(str(e.exception), "upload flowthrough.yaml to /Volumes/main/fresh/flowthrough/ (Catalog "
+                         "Explorer: https://adb-1.2.azuredatabricks.net/explore/data/volumes/main/fresh/flowthrough)")
+        made = [t for t, _ in s.seen if t.startswith("CREATE")]
+        self.assertEqual(len(made), 2)                                          # schema and volume made first
+
+        class NoGrant(Rec):
+            def sql(self, text, args=None):
+                if text.startswith("CREATE"):
+                    raise PermissionError("no CREATE SCHEMA")
+                return super().sql(text, args)
+        with self.assertRaises(fr.MissingConfig):                               # no grant: still the upload line
+            fr.run("plan", catalog="main", schema="fresh", session=NoGrant([]), files=Files())
+
+
 if __name__ == "__main__":
     unittest.main()
