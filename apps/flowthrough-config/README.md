@@ -2,9 +2,10 @@
 
 A Databricks App that walks through the same steps as the Lakeflow Connect ingestion wizard and writes a
 **FlowThrough config** (`flowthrough.yaml`) plus a starter notebook. It shows what a one-file setup could look like.
-The notebook runs `flowthrough_plan.plan(..., check=True)`: a dry run that checks the source read-only and prints what a
-deploy would create. Deploy (apply) is internal for now. The notebook's `%pip install` line points at this repo's `main`
-branch archive, so it works only once `flowthrough_plan` is merged to `main`.
+The notebook has two cells. The first installs lfc-log-silver with the sibling packages it uses through
+[lfc-packages](../../docs/packages.md) (they are not on PyPI, so a plain `%pip install` of lfc-log-silver alone fails)
+from this repo's `main` archive, then restarts Python. The second runs `flowthrough_plan.plan(..., check=True)`: a dry
+run that checks the source read-only and prints what a deploy would create. Deploy (apply) is internal for now.
 
 | Step | What it does | How |
 |---|---|---|

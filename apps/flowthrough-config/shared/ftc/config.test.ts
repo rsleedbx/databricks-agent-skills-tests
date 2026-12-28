@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { buildConfig, configYaml, starterNotebook } from './build';
+import { NOTEBOOK_CELL_BREAK, buildConfig, configYaml, starterNotebook } from './build';
 import { configErrors, configJsonSchema } from './config';
 import { estimate, hotLatency } from './estimate';
 import { summarizeTables } from './tables';
@@ -49,6 +49,12 @@ describe('config', () => {
     expect(yaml).toContain('connection: my-sqlserver');
     expect(yaml).toContain('schemas: [t001, t002, t003]');
     const nb = starterNotebook(yaml);
+    const [install, plan] = nb.split(NOTEBOOK_CELL_BREAK);
+    expect(install.startsWith('%pip install "lfc-packages @ ')).toBe(true);
+    expect(install).toContain('#subdirectory=skills/lfc-packages/scripts"');
+    expect(install).toContain('lfc_packages.install(["lfc-log-silver"], ref="main")');
+    expect(install).toContain('dbutils.library.restartPython()');
+    expect(plan).toContain('from lfc_log_silver import flowthrough_plan');
     expect(nb).toContain('p = flowthrough_plan.plan("""');
     expect(nb).toContain('""", session=spark, check=True)');
     expect(nb).toContain('print(p.summary())');
