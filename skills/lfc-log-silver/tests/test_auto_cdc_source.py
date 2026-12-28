@@ -105,3 +105,20 @@ class AutoCdcSource(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GatewayStaging(unittest.TestCase):
+    def test_a_gateway_root_log_reads_the_staging_not_a_table(self):
+        from unittest import mock
+
+        from lfc_change_source import autoloader
+        seen = []
+        fake = lambda spark, root, name, **k: seen.append((root, name)) or Frame(f"staging:{root}", reads)  # noqa: E731
+        reads = []
+        with mock.patch.object(autoloader, "gateway_stream", fake):
+            _, got = define([{**ENTRY, "destination": "db.t1.trade",
+                              "logs": [{"gateway_root": "/Volumes/c/s/gw1", "gateway": "gw1"}]}])
+        self.assertEqual(seen, [("/Volumes/c/s/gw1", "gw1")])
+        self.assertIn(("where", "staging:/Volumes/c/s/gw1", "destination = 'db.t1.trade' AND operation <> 'resolved'"),
+                      reads)
+        self.assertFalse([r for r in got if r[1] == "`c`.`s`.`log`"])   # no landed log read
