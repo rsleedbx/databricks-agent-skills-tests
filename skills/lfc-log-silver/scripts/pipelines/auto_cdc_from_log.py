@@ -20,6 +20,9 @@
 #                A table group's entry (n:1, keys _source then the table's) has "destinations", every member's, for
 #                "destination", and its snapshot a "where" (its members' rows of a shared table) and a
 #                "position_sql" (each row's member's position, by _source) for "position"
+#                A "logs" entry {"gateway_root": <staging root>, "gateway": <name>} reads that gateway's change files
+#                where it wrote them (Auto Loader, lfc_change_source.autoloader.gateway_stream: the log's columns), not
+#                a landed log: no landing hop between the gateway and this pipeline
 #   cdc.package  the folder holding lfc_change_source, a workspace path
 import json
 import sys
@@ -34,6 +37,14 @@ LOGS = [x.strip() for x in conf.get("cdc.logs").split(",") if x.strip()]
 PART = conf.get("cdc.log_partition", "")   # the logs' partition column by table's name, if they have one
 with open(conf.get("cdc.tables")) as f:
     TABLES = json.load(f)
+
+
+def _read(x: dict):
+    """One "logs" entry as a stream of the log's columns: a landed log table, or a gateway's staging (module doc)."""
+    if x.get("gateway_root"):
+        from lfc_change_source import autoloader
+        return autoloader.gateway_stream(spark, x["gateway_root"], x.get("gateway", ""))  # noqa: F821
+    return spark.readStream.option("skipChangeCommits", "true").table(x["fq"])  # noqa: F821
 
 
 def changes(t: dict, unreplayed: bool = False):
@@ -52,9 +63,8 @@ def changes(t: dict, unreplayed: bool = False):
     # skipChangeCommits: a rewrite of rows already read (land.backfill_keys' UPDATE) or a checkpoint's trim is
     # skipped, not a failed stream
     logs = [x if isinstance(x, dict) else {"fq": x} for x in t.get("logs") or LOGS]   # {fq, where}: a part of one
-    parts = [spark.readStream.option("skipChangeCommits", "true").table(x["fq"]).where(  # noqa: F821
-        f"{dest} AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
-        for x in logs]
+    parts = [_read(x).where(f"{dest} AND operation <> 'resolved'" + (f" AND {x['where']}" if x.get("where") else ""))
+             for x in logs]
     events = reduce(lambda a, b: a.unionByName(b), parts)
     w = int(t.get("replays_s") or 0)
     if unreplayed and w:   # a replay has its original's idempotency key and row; its position is new
