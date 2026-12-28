@@ -17,7 +17,7 @@ export const flowthroughConfig = z
     source: z
       .object({
         type: z.enum(SOURCE_TYPES).describe('Source database engine.'),
-        connection: name.describe('Unity Catalog connection to the source.'),
+        connection: name.describe('Unity Catalog connection to the source. A debezium_zerobus source on a classic cluster has none: the name only names the deployment.'),
         capture: z
           .enum(CAPTURES)
           .describe('ct: change tracking; cdc: change data capture; auto: CT for tables with a primary key, CDC for the rest.'),
@@ -66,6 +66,10 @@ export const flowthroughConfig = z
       .object({ max_dbu_per_hour: z.number().positive().optional() })
       .strict()
       .optional(),
+    configuration: z
+      .record(z.string().regex(/^flowthrough\.[a-z0-9_.]+$/), z.string())
+      .optional()
+      .describe('Pipeline-wide settings as string keys and values, like a Lakeflow pipeline configuration, for example flowthrough.debezium.cluster. Secrets are named by scope and key, never given.'),
   })
   .strict();
 

@@ -57,6 +57,7 @@ table group: one source table across every source of a run that has it (the rout
 member: one source's copy of a table in a table group: its destination and its _source (the destination's prefix)
 group change source: a change source over a table group's members: _source and the members' columns, each member read from its own position (lfc_change_source.group_log.GroupLog)
 cursor family: a gateway cursor's family, cdc or ct: positions order only against their own family's
+producer contract: the files a producer's Volume holds for lfc-fanin's fanin_dbz_zbus: _sources.yaml (each source's destination prefix, T, database, snapshot schema, snapshot method) and _schema/schema.yaml (zerobus_debezium.sources_file)
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
 snapshot table: a Delta table of one source table's rows at a position, with the source's column names and types
 shared snapshot: one snapshot table a table holding every source's rows at T, each row's source in _source, each source at its own T (not: union snapshot, combined snapshot)
@@ -127,4 +128,5 @@ claim: one PASS, FAIL or OBSERVED line a test run makes about what it checked (z
 flowthrough config: the FlowThrough YAML (flowthrough.schema.json): source, tenants, transport, silver, tiers and cost; the ft-config app writes it, flowthrough.plan reads it
 tenant: one source schema of a flowthrough config's tenants, the same tables in each (one member of every table group)
 setup plan: what a flowthrough config would create, nothing created: gateways and their tenants, jobs, hot pipelines, schemas, the change log, grants, source prerequisites, warnings, checks and an estimate (not: plan, which is routing's per table)
+pipeline-wide setting: a flowthrough config's configuration map entry, a string key flowthrough.<...> and a string value, as a Lakeflow pipeline's configuration (flowthrough.transport, flowthrough.debezium.cluster, ...); a secret is named by scope, never given
 estimate coefficients: measured or fitted numbers a setup plan's estimate multiplies ({key: value}: tables_per_gateway, silver_round_s_per_tenant, ...), from a UC table so the numbers stay out of the code

@@ -613,6 +613,19 @@ def _to_append(session, schema: str, tables: dict, prev: dict, to, threads: int)
     silver.appended(session, tables, schema, to, threads, first=True)
 
 
+def _drop_histories(session, schema: str, names: list) -> None:
+    """Each name's MERGE-built history (<name>__history: a table, or the ENDS form's view over <name>__history_versions
+    and <name>__history_ends) dropped: a table moving to AUTO CDC gets its history from the pipeline, which makes its
+    own streaming table under <name>__history and refuses the name while a table holds it."""
+    from . import history
+    hist = [n + history.SUFFIX for n in names]
+    if not hist:
+        return
+    _drop(session, schema, hist, "VIEW")
+    silver._drop_tables(session, schema, hist + [h + s for h in hist
+                                                for s in (history.VERSIONS_SUFFIX, history.ENDS_SUFFIX)])
+
+
 def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threads: int) -> None:
     """Each moved table into its new method, from the log: the other methods' objects of that name dropped, rows
     leaving a group deleted from it, a group a table joins rebuilt."""
@@ -634,6 +647,7 @@ def _move(session, schema: str, tables: dict, moves: list, prev: dict, to, threa
     for n in autos:   # the pipeline makes its own streaming table: whatever had the name goes
         _drop(session, schema, [n], "VIEW")
     silver._drop_tables(session, schema, autos)
+    _drop_histories(session, schema, autos)
     if views:
         silver.views(session, {n: tables[n] for n in views}, schema, threads, to)
     if merges:

@@ -27,9 +27,36 @@ class Wh:
         self.sqls.append(q)
 
 
-def fake_route():
-    return types.SimpleNamespace(wh=Wh(), catalog="c", names={"snap": "s_snap"}, columns_read=lambda ts: COLS,
-                                 e=types.SimpleNamespace(name="postgres"))
+class Api:
+    """The Files API: files {path: bytes}; a missing one raises the SDK's NotFound by name."""
+
+    def __init__(self, files=None):
+        self.files = dict(files or {})
+
+    def download(self, path):
+        if path not in self.files:
+            raise type("NotFound", (Exception,), {})(path)
+        return self.files[path]
+
+    def upload(self, path, data, overwrite=True):
+        self.files[path] = data
+
+
+def catalog_doc():
+    """A source catalog file's document, as lfc_classic's catalog writes it (lfc_source_catalog's test client)."""
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-source-catalog", "tests"))
+    from lfc_source_catalog import source_file
+    from test_source_file import Client
+    return source_file.loads(source_file.dumps(source_file.read(Client(), "postgres", "db1", "app")))
+
+
+def fake_route(api=None, doc=None):
+    claims = []
+    return types.SimpleNamespace(wh=Wh(), catalog="c", names={"snap": "s_snap", "name": "dbz-postgres-pg"},
+                                 columns_read=lambda ts: COLS, e=types.SimpleNamespace(name="postgres"),
+                                 a=types.SimpleNamespace(schema="ctl", volume="debezium", database="lfc", service=""),
+                                 api=api or Api(), catalog_file=lambda: doc, before=False, claims=claims,
+                                 claim=lambda cid, ok, detail: claims.append((cid, ok, detail)))
 
 
 class LogSnapshot(unittest.TestCase):
@@ -39,6 +66,40 @@ class LogSnapshot(unittest.TestCase):
         self.assertEqual(got["tables"], {"customers": "`c`.`s_snap`.`customers`"})
         self.assertEqual((got["rows"], got["at"]), ({"customers": 0}, {"customers": None}))
         self.assertIn("CREATE OR REPLACE TABLE `c`.`s_snap`.`customers` (`id` INT, `name` STRING)", r.wh.sqls[-1])
+
+
+    def test_writes_the_producer_contract_for_fanin(self):
+        import yaml
+
+        from lfc_fanin import fanin
+        vol = "/Volumes/c/ctl/debezium"
+        other = ('sources:\n  - {prefix: "dbz_mysql_my.lfc", t_ns: 0, database: "lfc", snapshot_shared: false, '
+                 'replays_ns: 0, before: false, snapshot_method: transport}\n')
+        api = Api({f"{vol}/_sources.yaml": other.encode()})
+        r = fake_route(api, catalog_doc())
+        classic_snap.log_snapshot(r)({"customers": "dbz_postgres_pg.lfc.customers"})
+        self.assertEqual(r.claims[0][:2], ("contract", True))
+        got = yaml.safe_load(api.files[f"{vol}/_sources.yaml"])
+        self.assertTrue(got["source_key"])
+        self.assertEqual([s["prefix"] for s in got["sources"]], ["dbz_mysql_my.lfc", "dbz_postgres_pg.lfc"])
+        mine = got["sources"][1]
+        self.assertNotIn("snapshot_table", mine)   # silver from the log alone
+        self.assertEqual((mine["t_ns"], mine["database"], mine["snapshot_method"]), (0, "lfc", "transport"))
+        tables = yaml.safe_load(api.files[f"{vol}/_schema/schema.yaml"])["tables"]
+        self.assertTrue(tables and all(t["name"] and t["columns"] for t in tables))
+
+        class W:   # fanin_dbz_zbus's reader over the same files
+            files = types.SimpleNamespace(download=lambda p: types.SimpleNamespace(
+                contents=types.SimpleNamespace(read=lambda: api.download(p))),
+                list_directory_contents=lambda p: [])
+        self.assertEqual(set(fanin.dbz_schema(W, vol)), {t["name"] for t in tables})
+
+    def test_no_catalog_file_is_a_failed_claim(self):
+        r = fake_route()
+        got = classic_snap.log_snapshot(r)({"customers": "p.lfc.customers"})
+        self.assertEqual(got["tables"], {"customers": "`c`.`s_snap`.`customers`"})
+        self.assertEqual(r.claims[0][:2], ("contract", False))
+        self.assertIn("--source-catalog", r.claims[0][2])
 
 
 class JdbcSnapshot(unittest.TestCase):

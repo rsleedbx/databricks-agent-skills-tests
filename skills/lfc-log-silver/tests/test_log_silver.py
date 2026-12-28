@@ -7,6 +7,7 @@ by method, and the AUTO CDC lists.
 import json
 from dataclasses import replace
 import os
+import re
 import sys
 import types
 import unittest
@@ -1085,6 +1086,31 @@ class OneLogAGroup(unittest.TestCase):
         self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`") for q in made), made)
         self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`m`") for q in made), made)
         self.assertFalse(any(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`a`") for q in made), made)   # its view's
+
+    def test_a_move_to_auto_cdc_drops_its_merge_history(self):   # the pipeline's streaming table takes the name
+        from lfc_log_silver import flowthrough
+        objects = {"t": "MANAGED", "t__history": "MANAGED",                      # a merge_round table with history
+                   "u": "MANAGED", "u__history": "VIEW",                         # the ENDS form: a view over two
+                   "u__history_versions": "MANAGED", "u__history_ends": "MANAGED",
+                   "keep__history": "MANAGED"}                                   # not moving: stays
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            rows = []
+            if "information_schema.tables" in q:
+                want_view = "table_type = 'VIEW'" in q
+                names = re.findall(r"'([a-z_]+)'", q.split("table_name IN", 1)[1])
+                rows = [(n,) for n in names if n in objects and (objects[n] == "VIEW") == want_view]
+            return types.SimpleNamespace(collect=lambda: rows)
+        moves = [(n, {"silver": "merge_round"}, {"silver": "auto_cdc"}) for n in ("t", "u")]
+        flowthrough._move(types.SimpleNamespace(sql=sql), "`c`.`s`", {}, moves, {}, None, 1)
+        dropped = [q for q in seen if q.startswith("DROP")]
+        for q in ("DROP TABLE `c`.`s`.`t`", "DROP TABLE `c`.`s`.`t__history`", "DROP VIEW `c`.`s`.`u__history`",
+                  "DROP TABLE `c`.`s`.`u__history_versions`", "DROP TABLE `c`.`s`.`u__history_ends`"):
+            self.assertIn(q, dropped)
+        self.assertFalse(any("keep__history" in q for q in dropped), dropped)
+        self.assertNotIn("DROP TABLE `c`.`s`.`u__history`", dropped)   # a view: DROP TABLE would refuse it
 
     def test_a_table_groups_rows_leave_by_every_member(self):   # _move's DELETE out of the shared table
         from lfc_log_silver import flowthrough
