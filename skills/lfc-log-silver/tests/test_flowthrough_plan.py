@@ -1,10 +1,10 @@
-"""lfc_log_silver.flowthrough_plan offline: a flowthrough config validated with each error's field path, tenants split
+"""lfc_log_silver.flowthrough_plan and flowthrough_config offline: a flowthrough config (v1) validated with each
+error's field path, read flat (settings), tenants split
 over gateways whole, the hot tier's flows grouped by source table name, the warnings, the estimate (the ft-config
 app's arithmetic), and check's statements read-only (a recording session).
 
     python3 -m unittest skills/lfc-log-silver/tests/test_flowthrough_plan.py
 """
-import copy
 import json
 import os
 import re
@@ -15,20 +15,40 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for s in ("lfc-log-silver", "lfc-change-source", "lfc-rest"):
     sys.path.insert(0, os.path.join(HERE, "..", "..", s, "scripts"))
 from lfc_log_silver import flowthrough
+from lfc_log_silver import flowthrough_config as fc
 from lfc_log_silver import flowthrough_plan as fp
 
 REPO = os.path.join(HERE, "..", "..", "..")
 
-BASE = {
-    "flowthrough": 1,
-    "source": {"type": "sqlserver", "connection": "janedoe-sales", "capture": "ct", "read_from": "secondary",
-               "snapshot": "qbc"},
-    "tenants": {"database": "sales", "schemas": ["t001", "t002", "t003"], "tables": ["orders", "items", "trade"]},
-    "transport": {"route": "gateway"},
-    "silver": {"catalog": "main", "schema": "silver", "history": True, "round_minutes": 10},
-    "tiers": {"bulk": {"method": "merge_round"},
-              "hot": {"method": "auto_cdc", "tables": ["trade"], "flows_per_pipeline": 10}},
-}
+def cfg(tenants=("t001", "t002", "t003"), tables=("orders", "items", "trade"), hot=("trade",), source_type="SQLSERVER",
+        catalog="main", schema="silver", history=True, method="merge_round", trigger="5s", **conf):
+    """A v1 config: a schema object a tenant into main.<schema>, a table object a tenant for each hot table, and
+    configuration from conf (keys with "__" for ".", values made strings; None leaves a key out)."""
+    configuration = {"flowthrough.capture": "ct", "flowthrough.snapshot.read_from": "secondary",
+                     "flowthrough.snapshot.reader": "qbc", "flowthrough.transport": "gateway",
+                     "flowthrough.round_minutes": "10", "flowthrough.hot.flows_per_pipeline": "10"}
+    for k, v in conf.items():
+        key = "flowthrough." + k.replace("__", ".")
+        if v is None:
+            configuration.pop(key, None)
+        else:
+            configuration[key] = str(v)
+    dest = {"destination_catalog": catalog, "destination_schema": schema}
+    sel = {} if tables == "*" else {"include_tables": [{"exact_name": t} for t in tables]}
+    objects = [{"schema": {"source_catalog": "sales", "source_schema": t, **dest, **sel}} for t in tenants]
+    objects += [{"table": {"source_catalog": "sales", "source_schema": t, "source_table": h, **dest,
+                           "destination_table": h,
+                           "table_configuration": {"trigger_interval": trigger, "flowthrough.method": "auto_cdc"}}}
+                for h in hot for t in tenants]
+    return {"name": "flowthrough-sales", "catalog": catalog, "schema": schema, "continuous": False,
+            "configuration": configuration,
+            "ingestion_definition": {
+                "connection_name": "janedoe-sales", "connector_type": "FLOWTHROUGH", "source_type": source_type,
+                "table_configuration": {"scd_type": "SCD_TYPE_2" if history else "SCD_TYPE_1", "flowthrough.method": method},
+                "objects": objects}}
+
+
+BASE = cfg()
 
 # A synthetic coefficient set (round numbers, not measurements): real ones live in a UC table.
 COEF = {"tables_per_gateway": 5000, "tables_per_primary": 10000, "gateways_per_landing_warehouse": 2,
@@ -36,19 +56,6 @@ COEF = {"tables_per_gateway": 5000, "tables_per_primary": 10000, "gateways_per_l
         "gateway_lag_p90_s": 60, "hot_latency_p50_s_per_flow": 1.5, "hot_latency_p50_floor_s": 10,
         "hot_latency_p90_s_per_flow": 2.5, "hot_latency_p90_floor_s": 20, "warehouse_dbu_per_hour": 10,
         "gateway_dbu_per_hour": 10, "hot_pipeline_dbu_per_hour": None}
-
-
-def cfg(**over):
-    c = copy.deepcopy(BASE)
-    for path, v in over.items():
-        d, keys = c, path.split("__")
-        for k in keys[:-1]:
-            d = d.setdefault(k, {})
-        if v is None:
-            d.pop(keys[-1], None)
-        else:
-            d[keys[-1]] = v
-    return c
 
 
 class Rec:
@@ -75,27 +82,112 @@ class R:
 
 class Validate(unittest.TestCase):
     def test_errors_name_the_field(self):
-        bad = cfg(source__capture="logminer", silver__round_minutes=0, tiers__hot__flows_per_pipeline=None)
+        bad = cfg(capture="logminer", round_minutes=0)
+        bad["ingestion_definition"]["connector_type"] = "CDC"
         with self.assertRaises(fp.ConfigError) as e:
             fp.load(bad)
         msg = str(e.exception)
-        self.assertIn("source.capture:", msg)
-        self.assertIn("silver.round_minutes:", msg)
-        self.assertIn("tiers.hot:", msg)
+        self.assertIn("configuration.flowthrough.capture:", msg)
+        self.assertIn("configuration.flowthrough.round_minutes:", msg)
+        self.assertIn("ingestion_definition.connector_type:", msg)
 
     def test_unknown_key_and_yaml_text(self):
         with self.assertRaises(fp.ConfigError) as e:
-            fp.load("flowthrough: 1\nextra: 2\n")
+            fp.load("name: x\nextra: 2\n")
         self.assertIn("(root):", str(e.exception))
         import yaml
-        self.assertEqual(fp.load(yaml.safe_dump(BASE))["source"]["connection"], "janedoe-sales")
+        self.assertEqual(fp.load(yaml.safe_dump(BASE))["ingestion_definition"]["connection_name"], "janedoe-sales")
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(cfg(captur="ct"))
+        self.assertEqual(str(e.exception), "configuration.flowthrough.captur: unknown FlowThrough setting")
+        ok = cfg()
+        ok["configuration"]["spark.sql.shuffle.partitions"] = "8"   # a pipeline's own configuration is kept
+        fp.load(ok)
+
+    def test_connector_type_required_with_the_fix(self):
+        c = cfg()
+        del c["ingestion_definition"]["connector_type"]
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(c)
+        self.assertEqual(str(e.exception), f"ingestion_definition.connector_type: {fc.CONNECTOR_TYPE_HINT}")
+        c["ingestion_definition"]["connector_type"] = "CDC"
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(c)
+        self.assertIn("add ingestion_definition.connector_type: FLOWTHROUGH", str(e.exception))
+
+    def test_source_type_from_the_connection(self):
+        c = cfg()
+        del c["ingestion_definition"]["source_type"]
+        s = fc.settings(c)
+        self.assertEqual((s.source_type, s.type), (None, None))
+        self.assertIn("source_type left out", " ".join(fp.plan(c, epoch=1).warnings))
+        rows = Check.ROWS
+        sess = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                    (r"remote_query", rows), (r"^SHOW SCHEMAS", [("silver",)])])
+        p = fp.plan(c, sess, check=True, epoch=1)
+        self.assertIn(("PASS", "connection type SQLSERVER: source_type SQLSERVER (from the connection)"), p.checks)
+        self.assertEqual((p.settings.type, p.settings.capture), ("sqlserver", "ct"))
+        self.assertTrue(any("GRANT SELECT, VIEW CHANGE TRACKING" in g for _, g in p.grants))
+        pg = cfg(source_type="POSTGRESQL", capture="cdc")
+        sess = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "")])])
+        p = fp.plan(pg, sess, check=True, epoch=1)
+        self.assertTrue(any(st == "FAIL" and "source_type POSTGRESQL and the connection disagree" in w
+                            for st, w in p.checks))
+
+    def test_unused_table_configuration_warned(self):
+        c = cfg()
+        c["ingestion_definition"]["table_configuration"]["primary_keys"] = ["id"]
+        self.assertTrue(any("table_configuration ingestion_definition.table_configuration.primary_keys" in w
+                            for w in fp.plan(c, epoch=1).warnings))
+
+    def test_n1_rules(self):
+        c = cfg()
+        c["ingestion_definition"]["objects"][1]["schema"]["destination_schema"] = "other"
+        c["ingestion_definition"]["objects"][2]["schema"]["include_tables"] = [{"exact_name": "orders"}]
+        c["ingestion_definition"]["objects"][3]["table"]["destination_table"] = "trade2"
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(c)
+        msg = str(e.exception)
+        self.assertIn("one destination schema (n:1)", msg)
+        self.assertIn("same tables", msg)
+        self.assertIn("objects.3.table.destination_table", msg)
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(cfg(method="auto_cdc"))
+        self.assertIn("auto_cdc is for table objects", str(e.exception))
+        with self.assertRaises(fp.ConfigError) as e:
+            fp.load(cfg(source__engine="cockroachdb"))
+        self.assertIn("goes with source_type POSTGRESQL", str(e.exception))
+
+    def test_settings_read_flat(self):
+        s = fc.settings(BASE)
+        self.assertEqual((s.connection, s.type, s.database, s.catalog, s.schema), ("janedoe-sales", "sqlserver", "sales", "main", "silver"))
+        self.assertEqual((s.tenants, s.tables, s.hot_tables), (["t001", "t002", "t003"], ["orders", "items", "trade"], ["trade"]))
+        self.assertEqual((s.capture, s.read_from, s.snapshot, s.route, s.round_minutes, s.bulk_method, s.history),
+                         ("ct", "secondary", "qbc", "gateway", 10, "merge_round", True))
+        self.assertEqual(s.hot[0].tenants, ["t001", "t002", "t003"])
+        self.assertEqual(s.hot[0].trigger_interval, "5s")
+        bare = cfg(capture=None, snapshot__read_from=None, snapshot__reader=None, transport=None, round_minutes=None,
+                   hot__flows_per_pipeline=None, hot=())
+        del bare["ingestion_definition"]["table_configuration"]
+        for o in bare["ingestion_definition"]["objects"]:
+            o["schema"].pop("destination_catalog")
+            o["schema"].pop("destination_schema")
+        d = fc.settings(bare)   # the defaults
+        self.assertEqual((d.capture, d.read_from, d.snapshot, d.route, d.round_minutes, d.bulk_method, d.history,
+                          d.tenant_column, d.flows_per_pipeline, d.catalog, d.schema),
+                         ("ct", "primary", "qbc", "gateway", 10, "merge_round", False, "_source", 10, "main", "silver"))
+        crdb = fc.settings(cfg(source_type="POSTGRESQL", source__engine="cockroachdb", capture="cdc"))
+        self.assertEqual((crdb.type, crdb.source_type), ("cockroachdb", "POSTGRESQL"))
+        dbz = fc.settings(cfg(transport="debezium_zerobus", debezium__cluster="c1",
+                              debezium__zerobus__secret_scope="zb", debezium__source_login__key="pw"))
+        self.assertEqual(dbz.debezium, {"cluster": "c1", "zerobus.secret_scope": "zb", "source_login.key": "pw"})
 
     def test_the_apps_yaml_validates(self):
         """The app's output (from its own test fixture shape) loads: one schema file for both."""
-        self.assertTrue(os.path.isfile(fp.SCHEMA_FILE))
+        self.assertTrue(os.path.isfile(fc.SCHEMA_FILE))
         link = os.path.join(REPO, "apps", "flowthrough-config", "flowthrough.schema.json")
         if os.path.exists(link):
-            self.assertEqual(os.path.realpath(link), os.path.realpath(fp.SCHEMA_FILE))
+            self.assertEqual(os.path.realpath(link), os.path.realpath(fc.SCHEMA_FILE))
 
 
 class Gateways(unittest.TestCase):
@@ -105,7 +197,7 @@ class Gateways(unittest.TestCase):
         self.assertEqual(fp.split_gateways([], 60, 250), [])
 
     def test_default_is_the_documented_guidance(self):
-        p = fp.plan(cfg(tenants__schemas=[f"t{i:03}" for i in range(1, 201)]), epoch=7)
+        p = fp.plan(cfg(tenants=[f"t{i:03}" for i in range(1, 201)]), epoch=7)
         self.assertEqual(len(p.gateways), 3)        # 83 tenants x 3 tables fit 250
         self.assertEqual([len(g.tenants) for g in p.gateways], [83, 83, 34])
         self.assertEqual(p.gateways[0].name, "janedoe_sales_gw1_7")
@@ -121,11 +213,11 @@ class Gateways(unittest.TestCase):
 
     def test_config_then_coefficients(self):
         many = [f"t{i:03}" for i in range(1, 1001)]
-        self.assertEqual(len(fp.plan(cfg(tenants__schemas=many), coefficients=COEF, epoch=1).gateways), 1)
-        p = fp.plan(cfg(tenants__schemas=many, transport__tables_per_gateway=300), coefficients=COEF, epoch=1)
+        self.assertEqual(len(fp.plan(cfg(tenants=many, hot=()), coefficients=COEF, epoch=1).gateways), 1)
+        p = fp.plan(cfg(tenants=many, hot=(), gateway__tables_per_gateway=300), coefficients=COEF, epoch=1)
         self.assertEqual(len(p.gateways), 10)       # 100 tenants a gateway
         self.assertTrue(any("1,000 tables a pipeline" in w for w in
-                            fp.plan(cfg(tenants__schemas=many), coefficients=COEF, epoch=1).warnings))
+                            fp.plan(cfg(tenants=many, hot=()), coefficients=COEF, epoch=1).warnings))
 
     def test_one_gateway_takes_the_plain_name(self):
         p = fp.plan(BASE, epoch=5)
@@ -149,7 +241,7 @@ class Gateways(unittest.TestCase):
 class Hot(unittest.TestCase):
     def test_flows_by_source_table_name(self):
         hot = [f"h{i}" for i in range(23)]
-        p = fp.plan(cfg(tenants__tables=hot, tiers__hot__tables=hot), epoch=3)
+        p = fp.plan(cfg(tables=hot, hot=hot), epoch=3)
         self.assertEqual([len(x.flows) for x in p.hot], [10, 10, 3])
         self.assertEqual(p.hot[0].name, "janedoe_sales_hot1_3")
         self.assertEqual(fp.plan(BASE, epoch=3).hot[0].flows, ["trade"])   # one flow for every tenant's trade
@@ -159,7 +251,7 @@ class Hot(unittest.TestCase):
         self.assertAlmostEqual(fp.hot_latency(30, 1.5, 10), 45)
         self.assertIsNone(fp.hot_latency(2, None, 10))
         hot = [f"h{i}" for i in range(30)]
-        p = fp.plan(cfg(tenants__tables=hot, tiers__hot__tables=hot, tiers__hot__flows_per_pipeline=30),
+        p = fp.plan(cfg(tenants=("t001",), tables=hot, hot=hot, hot__flows_per_pipeline=30),
                     coefficients=COEF, epoch=3)
         w = [x for x in p.warnings if "30 flows" in x]
         self.assertEqual(len(w), 1)
@@ -169,15 +261,20 @@ class Hot(unittest.TestCase):
 class Warnings(unittest.TestCase):
     def test_source_choices(self):
         many = [f"t{i:03}" for i in range(1, 101)]
-        w = fp.plan(cfg(source__capture="cdc", tenants__schemas=many), epoch=1).warnings
+        w = fp.plan(cfg(capture="cdc", tenants=many, hot=()), epoch=1).warnings
         self.assertTrue(any("plan cache" in x for x in w))
-        w = fp.plan(cfg(source__type="postgresql"), epoch=1).warnings
+        w = fp.plan(cfg(source_type="POSTGRESQL"), epoch=1).warnings
         self.assertTrue(any("capture ct" in x for x in w))
-        w = fp.plan(cfg(source__snapshot="gateway"), epoch=1).warnings
+        w = fp.plan(cfg(snapshot__reader="gateway"), epoch=1).warnings
         self.assertTrue(any("ignores applicationIntent" in x for x in w))
         self.assertEqual(fp.plan(BASE, epoch=1).warnings, [])
-        w = fp.plan(cfg(tiers__hot__tables=["trade", "nope"]), epoch=1).warnings
+        w = fp.plan(cfg(hot=["trade", "nope"]), epoch=1).warnings
         self.assertTrue(any("not among the tenants' tables: nope" in x for x in w))
+        few = cfg()
+        few["ingestion_definition"]["objects"] = few["ingestion_definition"]["objects"][:4]   # trade for t001 only
+        w = fp.plan(few, epoch=1).warnings
+        self.assertTrue(any("hot table trade: no table object for 2 of 3 tenants" in x for x in w))
+        self.assertEqual(fp.plan(few, epoch=1).hot[0].flows, ["trade"])
 
     def test_coefficient_table_name_checked(self):
         with self.assertRaises(ValueError):
@@ -186,9 +283,9 @@ class Warnings(unittest.TestCase):
 
     def test_dbu_ceiling(self):
         c = dict(COEF, hot_pipeline_dbu_per_hour=20)
-        p = fp.plan(cfg(cost={"max_dbu_per_hour": 1}), coefficients=c, epoch=1)
-        self.assertTrue(any("above cost.max_dbu_per_hour" in x for x in p.warnings))
-        p = fp.plan(cfg(cost={"max_dbu_per_hour": 1}), coefficients=COEF, epoch=1)   # hot DBU unknown
+        p = fp.plan(cfg(max_dbu_per_hour=1), coefficients=c, epoch=1)
+        self.assertTrue(any("above flowthrough.max_dbu_per_hour" in x for x in p.warnings))
+        p = fp.plan(cfg(max_dbu_per_hour=1), coefficients=COEF, epoch=1)   # hot DBU unknown
         self.assertTrue(any("isn't estimated" in x for x in p.warnings))
 
 
@@ -255,7 +352,7 @@ class Check(unittest.TestCase):
             s = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
                      (r"remote_query", self.ROWS), (r"^SHOW SCHEMAS", [("silver",)]),
                      (r"information_schema\.catalog_privileges", access)])
-            p = fp.plan(cfg(silver__schema="fresh"), s, check=True, epoch=1)
+            p = fp.plan(cfg(schema="fresh"), s, check=True, epoch=1)
             self.assertIn(("PASS", "catalog main readable; silver schema fresh: to create (the app's Save or apply creates it)"), p.checks)
             self.assertFalse(any(st == "FAIL" and "schema" in w for st, w in p.checks))
             self.assertTrue(any(st == want[0] and w.startswith(want[1]) for st, w in p.checks), p.checks)
@@ -265,7 +362,7 @@ class Check(unittest.TestCase):
                 self.assertRegex(text, r"^\s*(SELECT|SHOW|DESCRIBE)\b")
 
     def test_star_tables_read_from_the_first_tenant(self):
-        p = fp.plan(cfg(tenants__tables="*"), self.session(), check=True, epoch=1)
+        p = fp.plan(cfg(tables="*", hot=()), self.session(), check=True, epoch=1)
         self.assertEqual(p.tables, ["items", "orders", "trade"])
         self.assertEqual(len(p.gateways), 1)
 
@@ -298,7 +395,7 @@ class Cli(unittest.TestCase):
             yaml.safe_dump(BASE, fh)
         bad = fh.name + ".bad.yaml"
         with open(bad, "w") as b:
-            b.write("flowthrough: 2\n")
+            b.write("name: x\n")
         try:
             out = io.StringIO()
             with contextlib.redirect_stdout(out):

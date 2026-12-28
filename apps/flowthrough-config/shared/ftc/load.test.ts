@@ -33,24 +33,29 @@ describe('saved config round trip', () => {
   });
   it('hand-written YAML: same fields fill the wizard; a bad file reports field paths', () => {
     const hand = [
-      'flowthrough: 1',
-      'source: {type: postgresql, connection: pg, capture: cdc, read_from: primary, snapshot: flowthrough}',
-      'tenants:',
-      '  database: app',
-      '  schemas: [a, b]',
-      "  tables: '*'",
-      'transport: {route: gateway}',
-      'silver: {catalog: main, schema: s1, history: true, round_minutes: 15}',
-      'tiers: {bulk: {method: view}}',
+      'name: pg-app',
+      'catalog: main',
+      'schema: s1',
+      'configuration: {flowthrough.capture: cdc, flowthrough.snapshot.reader: flowthrough, flowthrough.round_minutes: "15"}',
+      'ingestion_definition:',
+      '  connection_name: pg',
+      '  connector_type: FLOWTHROUGH',
+      '  source_type: POSTGRESQL',
+      '  table_configuration: {scd_type: SCD_TYPE_2, flowthrough.method: view}',
+      '  objects:',
+      '    - schema: {source_catalog: app, source_schema: a}',
+      '    - schema: {source_catalog: app, source_schema: b}',
     ].join('\n');
     const p = parseConfigYaml(hand);
     expect(p.errors).toEqual([]);
     const st = stateFromConfig(p.config!, base);
     expect(st.sourceType).toBe('postgresql');
     expect(st.tables).toBe('*');
+    expect(st.schemas).toEqual(['a', 'b']);
+    expect([st.catalog, st.schema, st.roundMinutes, st.bulkMethod, st.history]).toEqual(['main', 's1', 15, 'view', true]);
     expect(configErrors(buildConfig(st))).toEqual([]);
     expect(unmapped(p.config!, st)).toBe('');
-    expect(parseConfigYaml('flowthrough: 1\nsource: {type: nope}\n').errors.some((e) => e.startsWith('source.type'))).toBe(true);
+    expect(parseConfigYaml(hand.replace('POSTGRESQL', 'NOPE')).errors.some((e) => e.startsWith('ingestion_definition.source_type'))).toBe(true);
     expect(parseConfigYaml(': : :').errors[0]).toMatch(/^YAML/);
   });
 });

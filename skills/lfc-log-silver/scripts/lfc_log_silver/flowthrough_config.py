@@ -1,0 +1,264 @@
+"""flowthrough_config: the FlowThrough config (YAML v1, flowthrough.schema.json) read and checked; the one module that
+knows where each setting sits. Everything else (flowthrough_plan, flowthrough_run, a deploy step)
+reads the flat Settings that settings() returns.
+
+v1 is a Lakeflow pipeline create request (Pipelines API, the ingestion_definition of ingestion.proto) with
+connector_type FLOWTHROUGH:
+
+    name, catalog, schema, continuous, configuration: {flowthrough.*: "string"}
+    ingestion_definition:
+      connection_name, connector_type: FLOWTHROUGH (required: it marks a FlowThrough config),
+      source_type: SQLSERVER | POSTGRESQL | MYSQL | ORACLE | DB2 (optional: else the connection's type, read by
+      plan(check=True); a config whose source_type and connection disagree fails the check)
+      table_configuration: {scd_type, flowthrough.method, ...}          # defaults for every object
+      objects:
+        - schema: {source_catalog, source_schema, destination_catalog, destination_schema, include_tables, ...}
+        - table: {source_catalog, source_schema, source_table, ..., table_configuration: {trigger_interval: 5s,
+                                                                         flowthrough.method: auto_cdc}}
+
+A schema object is a tenant; every tenant goes to one destination schema (n:1, the silver schema). A table object
+with flowthrough.method auto_cdc (or a trigger_interval) puts that table in the hot tier; one a tenant, and plan()
+folds them into one flow a table name.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+
+SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flowthrough.schema.json")
+CONNECTOR_TYPE = "FLOWTHROUGH"
+HOT_METHOD = "auto_cdc"
+USED_TABLE_CONFIGURATION = ("scd_type", "flowthrough.method")   # at ingestion and schema level; the rest kept, warned
+# A UC connection's type -> its IngestionSourceType (a JDBC connection says nothing: set source_type)
+SOURCE_TYPE_OF_CONNECTION = {"SQLSERVER": "SQLSERVER", "POSTGRESQL": "POSTGRESQL", "MYSQL": "MYSQL", "ORACLE": "ORACLE"}
+CONNECTOR_TYPE_HINT = ("add ingestion_definition.connector_type: FLOWTHROUGH (it marks a FlowThrough config; the "
+                       "managed connector types are CDC and QUERY_BASED)")
+
+
+class ConfigError(ValueError):
+    """A flowthrough config that doesn't validate: args[0] every error, one a line, each with its field path."""
+
+
+@dataclass
+class HotTable:
+    name: str                        # the source (and silver) table name
+    tenants: list                    # the tenants with a table object for it
+    trigger_interval: str | None = None
+    target_freshness: str | None = None
+
+
+@dataclass
+class Settings:
+    """A flowthrough config read flat, defaults filled in."""
+    name: str
+    connection: str
+    source_type: str | None          # IngestionSourceType: SQLSERVER, POSTGRESQL, ...; None: from the connection
+    type: str | None                 # the source engine, lowercase: sqlserver, postgresql, cockroachdb, mysql, ...
+    database: str                    # the tenants' one source_catalog
+    tenants: list                    # source_schema of each schema object, in order
+    tables: list                     # the tenants' include_tables exact names; [] = every table ("*")
+    table_regexes: list              # include_tables regex selectors (plan reads them as "*" plus a note)
+    exclude_tables: list
+    catalog: str                     # the silver (destination) schema's catalog
+    schema: str                      # the silver schema
+    history: bool                    # scd_type SCD_TYPE_2
+    capture: str | None              # ct | cdc | auto; None until the source type is known (its default)
+    read_from: str                   # primary | secondary
+    snapshot: str                    # qbc | flowthrough | gateway
+    route: str                       # gateway | debezium_zerobus | crdb_changefeed
+    tables_per_gateway: int | None
+    round_minutes: int
+    bulk_method: str                 # merge_round | merge_changed | view
+    tenant_column: str
+    hot: list = field(default_factory=list)          # [HotTable]
+    flows_per_pipeline: int = 10
+    max_dbu_per_hour: float | None = None
+    debezium: dict = field(default_factory=dict)     # flowthrough.debezium.* without the prefix
+    table_overrides: dict = field(default_factory=dict)   # "tenant.table" -> table_configuration not used yet
+    unused: list = field(default_factory=list)       # ingestion/schema-level table_configuration keys not used yet
+    capture_given: bool = False
+    continuous: bool = False
+    pipeline: dict = field(default_factory=dict)     # the other top-level pipeline fields, passed through
+
+    def with_source_type(self, source_type: str) -> None:
+        """The source type known (given, or the connection's): type and the capture default filled in."""
+        self.source_type = self.source_type or source_type
+        self.type = self.type or self.source_type.lower()
+        if self.capture is None:
+            self.capture = "ct" if self.source_type == "SQLSERVER" else "cdc"
+
+    @property
+    def hot_tables(self) -> list:
+        return [h.name for h in self.hot]
+
+    @property
+    def target_freshness(self) -> str | None:
+        return next((h.target_freshness for h in self.hot if h.target_freshness), None)
+
+
+def schema() -> dict:
+    with open(SCHEMA_FILE) as fh:
+        return json.load(fh)
+
+
+def _known_configuration() -> set:
+    return set(schema()["properties"]["configuration"]["properties"])
+
+
+def load(config) -> dict:
+    """A flowthrough config from YAML text or a dict, validated against flowthrough.schema.json and the rules a JSON
+    Schema can't hold (rules()): ConfigError lists every error with its field path."""
+    if isinstance(config, str):
+        import yaml
+        config = yaml.safe_load(config)
+    if not isinstance(config, dict):
+        raise ConfigError("(root): a flowthrough config is a mapping")
+    import jsonschema
+    v = jsonschema.Draft202012Validator(schema())
+    errs = sorted(v.iter_errors(config), key=lambda e: list(e.absolute_path))
+    idef = config.get("ingestion_definition")
+    marked = isinstance(idef, dict) and idef.get("connector_type") == CONNECTOR_TYPE
+    lines = [] if marked or not isinstance(idef, dict) else [f"ingestion_definition.connector_type: {CONNECTOR_TYPE_HINT}"]
+    for e in errs:
+        path = ".".join(map(str, e.absolute_path)) or "(root)"
+        if not marked and (path == "ingestion_definition.connector_type" or "'connector_type'" in e.message):
+            continue   # said once, with the fix
+        lines.append(f"{path}: {e.message}")
+    if lines:
+        raise ConfigError("\n".join(lines))
+    more = rules(config)
+    if more:
+        raise ConfigError("\n".join(more))
+    return config
+
+
+def _schemas(c: dict) -> list:
+    return [(i, o["schema"]) for i, o in enumerate(c["ingestion_definition"]["objects"]) if "schema" in o]
+
+
+def _tables(c: dict) -> list:
+    return [(i, o["table"]) for i, o in enumerate(c["ingestion_definition"]["objects"]) if "table" in o]
+
+
+def _tc(c: dict, spec: dict | None, key: str, default=None):
+    """A table_configuration key: the object's, else the ingestion definition's, else default."""
+    own = (spec or {}).get("table_configuration") or {}
+    if key in own:
+        return own[key]
+    return (c["ingestion_definition"].get("table_configuration") or {}).get(key, default)
+
+
+def _dest(c: dict, spec: dict) -> tuple:
+    return spec.get("destination_catalog") or c["catalog"], spec.get("destination_schema") or c["schema"]
+
+
+def _is_hot(c: dict, t: dict) -> bool:
+    own = t.get("table_configuration") or {}
+    return own.get("flowthrough.method") == HOT_METHOD or (
+        "trigger_interval" in own or "flowthrough.target_freshness" in own) and "flowthrough.method" not in own
+
+
+def rules(c: dict) -> list:
+    """The checks flowthrough.schema.json can't hold, each `path: message` (the ft-config app's configRules)."""
+    out = []
+    known = _known_configuration()
+    for k in (c.get("configuration") or {}):
+        if k.startswith("flowthrough.") and k not in known:
+            out.append(f"configuration.{k}: unknown FlowThrough setting")
+    idef = c["ingestion_definition"]
+    schemas, tables = _schemas(c), _tables(c)
+    if not schemas:
+        out.append("ingestion_definition.objects: at least one schema object (a tenant)")
+    dests = sorted({".".join(_dest(c, s)) for _, s in schemas})
+    if len(dests) > 1:
+        out.append(f"ingestion_definition.objects: every tenant goes to one destination schema (n:1); got {', '.join(dests)}")
+    dbs = sorted({s["source_catalog"] for _, s in schemas})
+    if len(dbs) > 1:
+        out.append(f"ingestion_definition.objects: one source_catalog a config; got {', '.join(dbs)}")
+    if len({json.dumps([s.get("include_tables"), s.get("exclude_tables")]) for _, s in schemas}) > 1:
+        out.append("ingestion_definition.objects: every tenant takes the same tables (include_tables and exclude_tables)")
+    if len({_tc(c, s, "scd_type", "SCD_TYPE_1") for _, s in schemas}) > 1:
+        out.append("ingestion_definition.objects: every tenant has the same scd_type (they share silver tables)")
+    for i, s in schemas:
+        if _tc(c, s, "flowthrough.method") == HOT_METHOD:
+            out.append(f"ingestion_definition.objects.{i}.schema.table_configuration.flowthrough.method: auto_cdc is "
+                       "for table objects (the hot tier)")
+    if len({_tc(c, s, "flowthrough.method", "merge_round") for _, s in schemas}) > 1:
+        out.append("ingestion_definition.objects: every tenant has the same flowthrough.method")
+    if (idef.get("table_configuration") or {}).get("flowthrough.method") == HOT_METHOD:
+        out.append("ingestion_definition.table_configuration.flowthrough.method: auto_cdc is for table objects (the hot tier)")
+    tenants = {(s["source_catalog"], s["source_schema"]) for _, s in schemas}
+    for i, t in tables:
+        if t.get("destination_table") not in (None, t["source_table"]):
+            out.append(f"ingestion_definition.objects.{i}.table.destination_table: n:1 keeps the source table's name")
+        if len(dests) == 1 and ".".join(_dest(c, t)) != dests[0]:
+            out.append(f"ingestion_definition.objects.{i}.table: its destination is not the tenants' {dests[0]}")
+        if (t["source_catalog"], t["source_schema"]) not in tenants:
+            out.append(f"ingestion_definition.objects.{i}.table: {t['source_catalog']}.{t['source_schema']} is not a "
+                       "tenant (no schema object)")
+    if (c.get("configuration") or {}).get("flowthrough.source.engine") and idef.get("source_type", "POSTGRESQL") != "POSTGRESQL":
+        out.append("configuration.flowthrough.source.engine: cockroachdb goes with source_type POSTGRESQL")
+    return out
+
+
+def _int(v, default=None):
+    return default if v is None else int(v)
+
+
+def settings(config) -> Settings:
+    """A config (YAML text or a dict) validated (load) and read flat. A hot table's tenants and the table overrides
+    nothing uses yet are kept in Settings (HotTable.tenants, table_overrides) for plan to warn about."""
+    c = load(config)
+    conf = c.get("configuration") or {}
+    idef = c["ingestion_definition"]
+    schemas = [s for _, s in _schemas(c)]
+    first = schemas[0]
+    tenants = list(dict.fromkeys(s["source_schema"] for s in schemas))
+    include = first.get("include_tables") or []
+    exact = list(dict.fromkeys(t["exact_name"] for t in include if "exact_name" in t))
+    regexes = [t["regex"] for t in include if "regex" in t]
+    excl = [t.get("exact_name") or t.get("regex") for t in first.get("exclude_tables") or []]
+    engine = conf.get("flowthrough.source.engine")
+    stype = idef.get("source_type") or ("POSTGRESQL" if engine else None)
+    hot, overrides = {}, {}
+    for _, t in _tables(c):
+        own = dict(t.get("table_configuration") or {})
+        key = f"{t['source_schema']}.{t['source_table']}"
+        if _is_hot(c, t):
+            h = hot.setdefault(t["source_table"], HotTable(t["source_table"], []))
+            h.tenants.append(t["source_schema"])
+            h.trigger_interval = h.trigger_interval or own.pop("trigger_interval", None)
+            h.target_freshness = h.target_freshness or own.pop("flowthrough.target_freshness", None)
+            own.pop("trigger_interval", None)
+            own.pop("flowthrough.target_freshness", None)
+            own.pop("flowthrough.method", None)
+        if own:
+            overrides[key] = own
+    unused = [f"ingestion_definition.table_configuration.{k}" for k in idef.get("table_configuration") or {}
+              if k not in USED_TABLE_CONFIGURATION]
+    unused += [f"ingestion_definition.objects.{i}.schema.table_configuration.{k}" for i, sc in _schemas(c)
+               for k in sc.get("table_configuration") or {} if k not in USED_TABLE_CONFIGURATION]
+    catalog, sv = _dest(c, first)
+    pipeline_keys = ("serverless", "development", "channel", "tags", "budget_policy_id")
+    return Settings(
+        name=c["name"], connection=idef["connection_name"], source_type=stype,
+        type=engine or (stype.lower() if stype else None), database=first["source_catalog"], tenants=tenants,
+        tables=[] if regexes else exact, table_regexes=regexes, exclude_tables=excl,
+        catalog=catalog, schema=sv, history=_tc(c, first, "scd_type", "SCD_TYPE_1") == "SCD_TYPE_2",
+        capture=conf.get("flowthrough.capture") or (None if stype is None else "ct" if stype == "SQLSERVER" else "cdc"),
+        capture_given="flowthrough.capture" in conf,
+        read_from=conf.get("flowthrough.snapshot.read_from", "primary"),
+        snapshot=conf.get("flowthrough.snapshot.reader", "qbc"),
+        route=conf.get("flowthrough.transport", "gateway"),
+        tables_per_gateway=_int(conf.get("flowthrough.gateway.tables_per_gateway")),
+        round_minutes=_int(conf.get("flowthrough.round_minutes"), 10),
+        bulk_method=_tc(c, first, "flowthrough.method", "merge_round"),
+        tenant_column=conf.get("flowthrough.tenant_column", "_source"),
+        hot=list(hot.values()),
+        flows_per_pipeline=_int(conf.get("flowthrough.hot.flows_per_pipeline"), 10),
+        max_dbu_per_hour=float(conf["flowthrough.max_dbu_per_hour"]) if conf.get("flowthrough.max_dbu_per_hour") else None,
+        debezium={k[len("flowthrough.debezium."):]: v for k, v in conf.items() if k.startswith("flowthrough.debezium.")},
+        table_overrides=overrides, unused=unused, continuous=bool(c.get("continuous", False)),
+        pipeline={k: c[k] for k in pipeline_keys if k in c})
+

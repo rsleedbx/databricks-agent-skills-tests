@@ -21,6 +21,7 @@ import {
 } from './volume';
 import { catalogAccess } from '../shared/ftc/destination';
 import { parseConfigYaml } from '../shared/ftc/parse';
+import { configView } from '../shared/ftc/config';
 
 // The connection types a FlowThrough source can be; others (HTTP, MANAGED_POSTGRESQL, ...) are hidden.
 const DATABASE_TYPES = new Set(['SQLSERVER', 'POSTGRESQL', 'MYSQL', 'ORACLE', 'JDBC']);
@@ -196,8 +197,8 @@ createApp({
           const body = req.body as { yaml?: string };
           const parsed = parseConfigYaml(String(body.yaml ?? ''));
           if (!parsed.config) throw new Error(`not a valid config: ${parsed.errors.join('; ')}`);
-          const catalog = checkCatalog(parsed.config.silver.catalog);
-          const schema = checkSchema(parsed.config.silver.schema);
+          const catalog = checkCatalog(configView(parsed.config).catalog);
+          const schema = checkSchema(configView(parsed.config).schema);
           const out = await appkit.asUser(req).run(async () => {
             const client = getExecutionContext().client;
             await runStatement(client, CREATE_SCHEMA_SQL, { schema: qualified(catalog, schema) });

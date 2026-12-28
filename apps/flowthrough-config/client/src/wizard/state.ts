@@ -1,7 +1,6 @@
 import type { WizardState } from '../../../shared/ftc/build';
-import type { FlowthroughConfig } from '../../../shared/ftc/config';
 
-export type SourceType = FlowthroughConfig['source']['type'];
+export type SourceType = WizardState['sourceType'];
 
 /** UC connection type -> FlowThrough source type; JDBC connections are picked by the user. */
 export function sourceTypeOf(connectionType: string): SourceType | undefined {

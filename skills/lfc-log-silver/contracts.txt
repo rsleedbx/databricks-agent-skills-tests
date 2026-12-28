@@ -137,8 +137,10 @@ lfc_log_silver.silver.late_target: a late table's staged round changes, next to 
 lfc_log_silver.silver.late_merge_sql: a late table's round: the lookback's changes staged once, the MERGE of those newer than each key's seen position, then the side table moved | change source, silver table, position -> sql text
 lfc_log_silver.silver.Steps: a table's statements run in order whose affected rows are one chosen statement's | sql texts -> statement list
 lfc_log_silver.flowthrough.plan: a flowthrough config's setup plan, nothing created (flowthrough_plan.plan) | flowthrough config, session, estimate coefficients -> setup plan
-lfc_log_silver.flowthrough_plan.schema: flowthrough.schema.json read | - -> flowthrough config schema
-lfc_log_silver.flowthrough_plan.load: a flowthrough config from YAML text or a dict, validated, every error with its field path | flowthrough config -> flowthrough config
+lfc_log_silver.flowthrough_config.schema: flowthrough.schema.json read | - -> flowthrough config schema
+lfc_log_silver.flowthrough_config.load: a flowthrough config from YAML text or a dict, validated by the schema and rules, every error with its field path | flowthrough config -> flowthrough config
+lfc_log_silver.flowthrough_config.rules: a flowthrough config's n:1 checks the schema can't hold (one destination, one source database, the same tables a tenant, auto_cdc on table objects, known flowthrough settings) | flowthrough config -> errors
+lfc_log_silver.flowthrough_config.settings: a flowthrough config read flat, defaults filled in, hot table objects folded a table name | flowthrough config -> flowthrough settings
 lfc_log_silver.flowthrough_plan.base_name: the default names' base from a connection | connection -> name
 lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants a gateway up to tables a gateway | tenant, tables a tenant, tables a gateway -> tenant groups
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients

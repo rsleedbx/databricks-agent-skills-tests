@@ -2,6 +2,11 @@
 
 A Databricks App that walks through the same steps as the Lakeflow Connect ingestion wizard and writes a
 **FlowThrough config** (`flowthrough.yaml`) plus a starter notebook. It shows what a one-file setup could look like.
+The config has the shape of a Lakeflow pipeline create request (`name`, `catalog`, `schema`, `configuration`,
+`ingestion_definition` with `connector_type: FLOWTHROUGH`): a schema object a tenant, all into one destination schema
+(n:1), a table object a tenant for each hot table, and FlowThrough's own settings as `flowthrough.*` keys
+(`configuration` for the pipeline, `table_configuration` for a table). Fields: the lfc-log-silver
+[SKILL.md](../../skills/lfc-log-silver/SKILL.md) (FlowThrough config).
 The notebook has two cells. The first installs lfc-log-silver with the sibling packages it uses through
 [lfc-packages](../../docs/packages.md) (they are not on PyPI, so a plain `%pip install` of lfc-log-silver alone fails)
 from this repo's `main` archive, then restarts Python. The second runs `flowthrough_plan.plan(..., check=True)`: a dry
