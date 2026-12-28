@@ -212,6 +212,7 @@ class Configuration(unittest.TestCase):
                                         "/Volumes/main/janedoe_sales_1/debezium/_schema/schema.yaml"])
         self.assertTrue(any("my_scope" in x and "zb-client-secret" in x for x in p.prerequisites))
         self.assertIn("writes /Volumes/main/janedoe_sales_1/debezium/_sources.yaml", p.summary())
+        self.assertFalse(any("USE CONNECTION" in g for _, g in p.grants))       # localhost on the cluster: none
 
     def test_missing_and_wrong_keys_named(self):
         bad = dict(DBZ, **{"flowthrough.debezium.slot": "nope", "flowthrough.debezium.snapshot": "x",

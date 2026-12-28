@@ -379,16 +379,24 @@ def _check(p: Plan, session) -> None:
     _catalog_check(p, session)
 
 
+def _classic(config: dict) -> dict | None:
+    """The Debezium settings when the source is on a classic cluster's driver (every flowthrough.debezium.* key
+    given), else None."""
+    if transport(config) != "debezium_zerobus":
+        return None
+    try:
+        return debezium(config)
+    except ConfigError:
+        return None
+
+
 def _classic_check(p: Plan, session) -> bool:
     """debezium_zerobus with its source on a classic cluster's driver: no UC connection reaches it (Debezium reads it as
     localhost there), so the tables are checked against the source catalog file, read with read_files. True when
     this check stood in for the connection's."""
     c, st = p.config, p.statements
-    if transport(c) != "debezium_zerobus":
-        return False
-    try:
-        d = debezium(c)
-    except ConfigError:
+    d = _classic(c)
+    if d is None:
         return False
     p.checks.append(("NOTE", f"source on classic cluster {d['cluster']} (slot {d['slot']}): no UC connection; "
                              "Debezium reads it as localhost there"))
@@ -560,7 +568,8 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
 
 def _grants(p: Plan) -> None:
     src, c = p.config["source"], p.config
-    who = "<the connection's user>"
+    classic = _classic(c)
+    who = "<Debezium's source login>" if classic else "<the connection's user>"
     if src["type"] == "sqlserver":
         verbs = "SELECT, VIEW CHANGE TRACKING" if src["capture"] in ("ct", "auto") else "SELECT"
         for s in p.tenants[:3]:
@@ -572,7 +581,8 @@ def _grants(p: Plan) -> None:
                                     f"<tenant> TO {who} (each of the {len(p.tenants)} tenant schemas)")))
     else:
         p.grants.append(("source", f"SELECT on every tenant's tables for {who}"))
-    p.grants.append(("Unity Catalog", f"USE CONNECTION on {src['connection']}"))
+    if not classic:   # a classic-cluster source: Debezium reads it as localhost, no connection
+        p.grants.append(("Unity Catalog", f"USE CONNECTION on {src['connection']}"))
     p.grants.append(("Unity Catalog", f"USE CATALOG and CREATE SCHEMA on {c['silver']['catalog']}"))
     p.grants.append(("workspace", "CAN_VIEW for users on every gateway, pipeline and job it creates"))
 
@@ -584,7 +594,8 @@ def _prerequisites(p: Plan) -> None:
     if src["type"] == "sqlserver" and src["capture"] in ("cdc", "auto"):
         p.prerequisites.append("CDC on the database and its tables (capture auto: the tables without a primary key)")
     if src["type"] == "postgresql":
-        p.prerequisites.append("wal_level = logical; a publication and a replication slot for the gateway")
+        p.prerequisites.append("wal_level = logical; a publication and a replication slot for "
+                               + ("Debezium" if transport(p.config) == "debezium_zerobus" else "the gateway"))
     if src["read_from"] == "secondary":
         p.prerequisites.append("snapshots from the secondary: applicationIntent=ReadOnly on the connection, an AG "
                                "listener with read-only routing (change capture still reads the primary)")
