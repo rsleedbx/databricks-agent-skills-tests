@@ -301,6 +301,18 @@ class Warnings(unittest.TestCase):
         self.assertTrue(any("hot table trade: no table object for 2 of 3 tenants" in x for x in w))
         self.assertEqual(fp.plan(few, epoch=1).hot[0].flows, ["trade"])
 
+    def test_a_table_object_repeating_what_it_inherits_is_no_override(self):
+        c = cfg()
+        for o in c["ingestion_definition"]["objects"]:   # scd_type as the ingestion definition's: nothing to warn about
+            if "table" in o:
+                o["table"]["table_configuration"]["scd_type"] = "SCD_TYPE_2"
+        self.assertEqual(fp.plan(c, epoch=1).warnings, [])
+        for o in c["ingestion_definition"]["objects"]:   # one that differs: kept, and the plan says it isn't used yet
+            if "table" in o:
+                o["table"]["table_configuration"]["scd_type"] = "SCD_TYPE_1"
+        w = fp.plan(c, epoch=1).warnings
+        self.assertTrue(any("table_configuration on 3 table objects" in x and "not used yet" in x for x in w))
+
     def test_coefficient_table_name_checked(self):
         with self.assertRaises(ValueError):
             fp.coefficients_of("x; DROP TABLE y", Rec([]))

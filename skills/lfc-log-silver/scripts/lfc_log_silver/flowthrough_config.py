@@ -258,8 +258,11 @@ def settings(config) -> Settings:
     engine = conf.get("flowthrough.source.engine")
     stype = idef.get("source_type") or ("POSTGRESQL" if engine else None)
     hot, overrides = {}, {}
+    above = {sc["source_schema"]: {**(idef.get("table_configuration") or {}), **(sc.get("table_configuration") or {})}
+             for _, sc in _schemas(c)}   # what a tenant's table objects inherit
     for _, t in _tables(c):
-        own = dict(t.get("table_configuration") or {})
+        up = above.get(t["source_schema"], idef.get("table_configuration") or {})
+        own = {k: v for k, v in (t.get("table_configuration") or {}).items() if k not in up or up[k] != v}
         key = f"{t['source_schema']}.{t['source_table']}"
         if _is_hot(c, t):
             h = hot.setdefault(t["source_table"], HotTable(t["source_table"], []))
