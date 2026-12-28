@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass, field
 
 from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transport, debezium, ConfigError: this module's API too
     DEBEZIUM_PREFIX,
+    ISV_GUIDELINE,
     SOURCE_TYPE_OF_CONNECTION,
     ConfigError,
     Settings,
@@ -500,7 +501,7 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
                                                       f"{', history' if s.history else ''})",
                    "schedule": f"every {s.round_minutes} min"})
     if hot_names:
-        n = s.flows_per_pipeline
+        n = min(s.flows_per_pipeline, s.max_flows_per_pipeline)
         chunks = [hot_names[k:k + n] for k in range(0, len(hot_names), n)]
         p.hot = [Pipeline(_named(b, e, "hot", i, len(chunks)), ch) for i, ch in enumerate(chunks)]
 
@@ -509,7 +510,7 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     _warnings(p, per_gw, coef)
     if coef:
         p.estimate = estimate(len(p.tenants), len(p.tables), s.round_minutes, len(hot_names),
-                              s.flows_per_pipeline, coef, s.tables_per_gateway)
+                              min(s.flows_per_pipeline, s.max_flows_per_pipeline), coef, s.tables_per_gateway)
         ceiling = s.max_dbu_per_hour
         dbu = p.estimate["DBU an hour"][0]
         if ceiling and dbu is not None and dbu > ceiling:
@@ -563,6 +564,14 @@ def _prerequisites(p: Plan) -> None:
 
 def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     s = p.settings
+    if p.hot and s.flows_per_pipeline > s.max_flows_per_pipeline:
+        p.warnings.append(f"flowthrough.hot.flows_per_pipeline {s.flows_per_pipeline} is above "
+                          f"flowthrough.hot.max_flows_per_pipeline {s.max_flows_per_pipeline}: "
+                          f"{s.max_flows_per_pipeline} flows a pipeline, {len(p.hot)} pipelines")
+    if p.hot and s.max_flows_per_pipeline >= 25:
+        p.warnings.append(f"flowthrough.hot.max_flows_per_pipeline {s.max_flows_per_pipeline}: Databricks' scalability "
+                          f"guideline keeps a continuous pipeline below 25 live + streaming tables "
+                          f"({ISV_GUIDELINE})")
     if s.capture == "ct" and s.type and s.type != "sqlserver":
         p.warnings.append(f"capture ct is SQL Server's change tracking; {s.type} has none: use cdc")
     if s.type == "sqlserver" and s.capture == "cdc" and p.table_count > per_gw:

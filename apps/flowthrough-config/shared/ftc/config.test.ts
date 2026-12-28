@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { NOTEBOOK_CELL_BREAK, buildConfig, configYaml, starterNotebook } from './build';
-import { CONNECTOR_TYPE_HINT, configErrors, configJsonSchema } from './config';
+import { CONNECTOR_TYPE_HINT, configErrors, configJsonSchema, configView } from './config';
 import { estimate, hotLatency } from './estimate';
 import { summarizeTables } from './tables';
 import { toYaml } from './yaml';
@@ -38,6 +38,19 @@ describe('config', () => {
     expect(errs.some((e) => e.includes('extra'))).toBe(true);
     const typo = { ...c, configuration: { ...c.configuration, 'flowthrough.captur': 'ct', 'spark.x': 'kept' } };
     expect(configErrors(typo)).toEqual(['configuration.flowthrough.captur: unknown FlowThrough setting']);
+  });
+
+  it('flows a hot pipeline: capped by max_flows_per_pipeline, default 24 (below the 25-table guideline)', () => {
+    const c = buildConfig(state);
+    const withConf = (more: Record<string, string>) => ({ ...c, configuration: { ...c.configuration, ...more } });
+    expect(configErrors(withConf({ 'flowthrough.hot.flows_per_pipeline': '30' }))).toEqual([]);
+    expect(configView(withConf({ 'flowthrough.hot.flows_per_pipeline': '30' })).flowsPerPipeline).toBe(24);
+    expect(
+      configView(withConf({ 'flowthrough.hot.flows_per_pipeline': '30', 'flowthrough.hot.max_flows_per_pipeline': '40' }))
+        .flowsPerPipeline,
+    ).toBe(30);
+    const lines = estimate({ tenants: 10, tablesPerTenant: 60, roundMinutes: 10, hotTables: 30, flowsPerPipeline: 24 }, {});
+    expect(lines.find((l) => l.key === 'hot_pipelines')?.value).toBe(2);   // the 25th hot table opens a second pipeline
   });
 
   it('connector_type FLOWTHROUGH is required, with the fix in the message; source_type is optional', () => {
