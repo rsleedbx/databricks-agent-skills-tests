@@ -51,9 +51,14 @@ the route the plan would give it is recorded as `proposed` (the FlowThrough dash
 has no silver yet (`left_out`). The next `land` pins the plan and moves each view to its route. The count is kept in
 silver's `_flowthrough`, so it holds across job runs.
 
+With `silver_method` (`view`, `merge_round` or `merge_changed`) in `ingestion_definition`, every table's silver takes
+that cell instead of the one routing gives its class. A value outside these, or a `history` that isn't true or false,
+is refused by `create`.
+
 Its `fanin_dbz_zbus` silver is FlowThrough's ([docs/design.md](../../docs/design.md)): each run routes each table by
 its size and measured rate (lfc-routing) and keeps its silver by that cell (lfc-log-silver: a shared group, a view, a
-MERGE), with every keyed table's history (SCD type 2), a keyless table appended, a value that doesn't fit recorded in
+MERGE), with every keyed table's history (SCD type 2; `history: false` in `ingestion_definition` keeps the latest
+rows only), a keyless table appended, a value that doesn't fit recorded in
 `schema_drift`, and, for MySQL, the foreign keys' ON DELETE actions the binlog lacks. Several sources: one silver
 table and one history a table (a table group, keyed by `_source`) in the fan-in's schema, each source from its own
 position; with MySQL's derived foreign key actions, `observe_rounds` or a table that makes no group (keyless, or

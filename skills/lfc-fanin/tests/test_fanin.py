@@ -117,6 +117,25 @@ class Dashboard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "observe_rounds 'two'"):
             fanin.create(None, SPARK, "f", "c", "s", {"connector_type": "fanin_dbz_zbus", "observe_rounds": "two"})
 
+    def test_create_refuses_a_history_or_silver_method_it_cannot_take(self):
+        dbz = {"connector_type": "fanin_dbz_zbus"}
+        with self.assertRaisesRegex(TypeError, "history 'yes'"):
+            fanin.create(None, SPARK, "f", "c", "s", {**dbz, "history": "yes"})
+        with self.assertRaisesRegex(ValueError, "silver_method 'auto_cdc'"):   # a job round runs no AUTO CDC pipeline
+            fanin.create(None, SPARK, "f", "c", "s", {**dbz, "silver_method": "auto_cdc"})
+
+    def test_a_round_takes_the_history_and_silver_method_given(self):
+        from lfc_routing import routing
+        p = {"log": "`c`.`s`.`cdc_log`", "parts": {"source_type": "POSTGRESQL"}, "ingestion_definition": {}}
+        pol = fanin._dbz_policy(p, ["a", "b"])   # neither given: history kept, routing's cells
+        self.assertEqual((pol.history, pol.silver_chosen), ("all", {}))
+        p["ingestion_definition"] = {"history": False, "silver_method": "merge_changed"}
+        pol = fanin._dbz_policy(p, {"a": 1, "b": 2}, snapshot_method="volume")
+        self.assertEqual((pol.history, pol.silver_chosen, pol.snapshot_method),
+                         ((), {"a": "merge_changed", "b": "merge_changed"}, "volume"))
+        r = routing.log_for("a", 0, 0.0, pol)   # what the round's routing makes of it
+        self.assertEqual((r.silver, r.history), ("merge_changed", False))
+
     def test_land_observes_its_first_runs(self):
         from unittest import mock
 

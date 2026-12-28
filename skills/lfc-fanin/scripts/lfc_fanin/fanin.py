@@ -8,7 +8,9 @@ ingestion_definition with a connector_type and objects), with these connector ty
                    flowthrough: routing, then each table's silver), no pipeline; with dashboard_warehouse (a SQL
                    warehouse id), the first land() deploys the FlowThrough dashboard on each silver schema; with
                    observe_rounds (n), the first n land()s observe (flowthrough.step's observe_rounds) and the next
-                   pins the plan
+                   pins the plan; history (default true: every version kept, <table>__history; false: latest rows
+                   only) and silver_method (view, merge_round or merge_changed: every table's silver cell; default:
+                   routing's by each table's class)
   fanin_crdb_cdf   CockroachDB changefeed files (format='json') in a Volume: changefeed_path holds a folder a table
                    (changefeed_folder, default the table's name); table objects with primary_keys, in key order;
                    land() copies the new files into <catalog>.<schema>.cdc_log (lfc-change-source land.changefeed)
@@ -229,18 +231,28 @@ def silver_by(spark, p: dict, srcs: list) -> bool:
     return p["parts"]["silver_by"] == "group"
 
 
+SILVER_METHODS = ("view", "merge_round", "merge_changed")   # silver_method: a job round's cells (no AUTO CDC pipeline)
+
+
+def _dbz_policy(p: dict, tables, **kw):
+    """The routing Policy of a fanin_dbz_zbus round: its ingestion_definition's history and silver_method."""
+    from lfc_routing import routing
+    d, m = p["ingestion_definition"], p["ingestion_definition"].get("silver_method")
+    return routing.Policy(shared_log=p["log"], history="all" if d.get("history", True) else (),
+                          engine=DBZ_ENGINE[p["parts"]["source_type"]],
+                          silver_chosen={t: m for t in tables} if m else {}, **kw)
+
+
 def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
     """One FlowThrough step for every source (by_group): each table a table group (lfc-change-source GroupLog), every
     source a member under its prefix (_source), its one silver table and history in the fan-in's schema."""
     from lfc_change_source.group_log import GroupLog
     from lfc_log_silver import flowthrough
-    from lfc_routing import routing
     tables = list(dict.fromkeys(t for s in srcs for t in s["sources"]))
     groups = {t: GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]}) for t in tables}
     extra = {t: {k: {s["label"]: s["extra"][t][k] for s in srcs if t in s["extra"]}
                  for k in ("snapshot_table", "position")} for t in tables if any(t in s["extra"] for s in srcs)}
-    policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
-                            snapshot_method=srcs[0]["snapshot_method"])
+    policy = _dbz_policy(p, tables, snapshot_method=srcs[0]["snapshot_method"])
     got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(p['schema'])}", groups,
                            {s["label"]: to for s in srcs}, policy, extra=extra)
     if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
@@ -258,7 +270,6 @@ def _dbz_land(w, spark, p: dict) -> dict:
     from lfc_change_source.contract import Position
     from lfc_log_silver import fk, flowthrough, history
     from lfc_medallion.stack import stack_sql
-    from lfc_routing import routing
     seq = DBZ_SEQ[p["parts"]["source_type"]]
     newest = spark.sql(f"SELECT max({SEQUENCES[seq]}) FROM {p['log']} WHERE operation <> 'resolved'").collect()[0][0]
     to = Position(seq, str(newest) if newest is not None else position_of(seq, 0))
@@ -274,9 +285,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
         snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
                  if e["snapshot_table"]}
         sources = fk.with_actions(src["sources"], src["edges"], snaps)
-        policy = routing.Policy(shared_log=p["log"], history="all", engine=DBZ_ENGINE[p["parts"]["source_type"]],
-                                snapshot_method=src["snapshot_method"],
-                                own_table={t: "foreign key actions" for t in src["edges"]})
+        policy = _dbz_policy(p, src["sources"], snapshot_method=src["snapshot_method"],
+                             own_table={t: "foreign key actions" for t in src["edges"]})
         got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"],
                                observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
@@ -361,6 +371,10 @@ def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition:
         raise ValueError(f"connector_type {ct!r}: one of {', '.join(CONNECTORS)}")
     if not re.fullmatch(r"[0-9]+", str(d.get("observe_rounds") or 0).strip()):   # as land()'s int() reads it
         raise ValueError(f"observe_rounds {d['observe_rounds']!r}: a whole number of runs (0: none observed)")
+    if not isinstance(d.get("history", True), bool):
+        raise TypeError(f"history {d['history']!r}: true (every version kept) or false (latest rows only)")
+    if d.get("silver_method") not in (None, *SILVER_METHODS):
+        raise ValueError(f"silver_method {d['silver_method']!r}: one of {', '.join(SILVER_METHODS)}")
     ensure_state(spark, catalog, schema)
     p = {"name": name, "catalog": catalog, "schema": schema, "connector_type": ct, "ingestion_definition": d,
          "log": fq(catalog, schema, d.get("change_log_table", "cdc_log")), "parts": {}}
