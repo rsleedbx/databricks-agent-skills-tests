@@ -96,7 +96,7 @@ export function OutputStep({
       ) : (
         <Alert>
           <AlertTitle>Valid FlowThrough config</AlertTitle>
-          <AlertDescription>Checked against flowthrough.schema.json (v0).</AlertDescription>
+          <AlertDescription>Checked against flowthrough.schema.json (v1: a Lakeflow pipeline spec, connector_type FLOWTHROUGH).</AlertDescription>
         </Alert>
       )}
       <div className="space-y-2">

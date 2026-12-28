@@ -72,7 +72,7 @@ class Run(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             fr.run(yaml_path="/Volumes/main/none/flowthrough/flowthrough.yaml", session=session(), files=f)
         with self.assertRaises(ValueError):
-            fr.run(yaml=yaml.safe_dump(cfg(silver__schema="a/b")), session=session(), files=f)
+            fr.run(yaml=yaml.safe_dump(cfg(schema="a/b")), session=session(), files=f)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ import os
 import re
 import time
 
-from . import flowthrough_plan
+from . import flowthrough_config, flowthrough_plan
 
 VOLUME = "flowthrough"
 CONFIG_FILE = "flowthrough.yaml"
@@ -52,8 +52,8 @@ def backup_name(at: float) -> str:
 def save(text: str, session, files=None, now: float | None = None) -> dict:
     """Create the config's silver schema and its volume flowthrough when missing, keep the file there as
     flowthrough.<UTC time>.yaml, and write the config as flowthrough.yaml. -> {path, backup}"""
-    c = flowthrough_plan.load(text)
-    cat, sv = c["silver"]["catalog"], c["silver"]["schema"]
+    st = flowthrough_config.settings(text)
+    cat, sv = st.catalog, st.schema
     path = config_path(cat, sv)
     q = flowthrough_plan._ident
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {q(cat)}.{q(sv)} COMMENT '{SCHEMA_COMMENT}'")

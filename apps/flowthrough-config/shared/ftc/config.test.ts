@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { NOTEBOOK_CELL_BREAK, buildConfig, configYaml, starterNotebook } from './build';
-import { configErrors, configJsonSchema } from './config';
+import { CONNECTOR_TYPE_HINT, configErrors, configJsonSchema } from './config';
 import { estimate, hotLatency } from './estimate';
 import { summarizeTables } from './tables';
 import { toYaml } from './yaml';
@@ -30,11 +30,50 @@ describe('config', () => {
     expect(configErrors(buildConfig(state))).toEqual([]);
   });
 
-  it('rejects an empty tenant list and an unknown field', () => {
-    const c = { ...buildConfig(state), tenants: { database: 'appdb', schemas: [], tables: '*' }, extra: 1 };
-    const errs = configErrors(c);
-    expect(errs.some((e) => e.startsWith('tenants.schemas'))).toBe(true);
+  it('rejects no tenant, an unknown field and an unknown flowthrough setting', () => {
+    const c = buildConfig(state);
+    const noTenant = { ...c, ingestion_definition: { ...c.ingestion_definition, objects: [] }, extra: 1 };
+    const errs = configErrors(noTenant);
+    expect(errs.some((e) => e.startsWith('ingestion_definition.objects'))).toBe(true);
     expect(errs.some((e) => e.includes('extra'))).toBe(true);
+    const typo = { ...c, configuration: { ...c.configuration, 'flowthrough.captur': 'ct', 'spark.x': 'kept' } };
+    expect(configErrors(typo)).toEqual(['configuration.flowthrough.captur: unknown FlowThrough setting']);
+  });
+
+  it('connector_type FLOWTHROUGH is required, with the fix in the message; source_type is optional', () => {
+    const c = buildConfig(state);
+    const { connector_type: _drop, ...rest } = c.ingestion_definition;
+    const errs = configErrors({ ...c, ingestion_definition: rest });
+    expect(errs).toEqual([`ingestion_definition.connector_type: ${CONNECTOR_TYPE_HINT}`]);
+    const { source_type: _st, ...noType } = c.ingestion_definition;
+    expect(configErrors({ ...c, ingestion_definition: noType })).toEqual([]);
+  });
+
+  it('n:1 rules: one destination, the same tables, auto_cdc only on table objects', () => {
+    const c = buildConfig(state);
+    const objs = c.ingestion_definition.objects.map((o) =>
+      'schema' in o && o.schema.source_schema === 't002' ? { schema: { ...o.schema, destination_schema: 'other', include_tables: [{ exact_name: 'x' }] } } : o
+    );
+    const errs = configErrors({ ...c, ingestion_definition: { ...c.ingestion_definition, objects: objs } });
+    expect(errs.some((e) => e.includes('one destination schema'))).toBe(true);
+    expect(errs.some((e) => e.includes('same tables'))).toBe(true);
+    const bad = { ...c, ingestion_definition: { ...c.ingestion_definition, table_configuration: { 'flowthrough.method': 'auto_cdc' as const } } };
+    expect(configErrors(bad).some((e) => e.includes('auto_cdc is for table objects'))).toBe(true);
+  });
+
+  it('the v1 shape: connector_type FLOWTHROUGH, a schema object a tenant, a table object a hot tenant table', () => {
+    const c = buildConfig(state);
+    expect(c.ingestion_definition.connector_type).toBe('FLOWTHROUGH');
+    expect(c.ingestion_definition.source_type).toBe('SQLSERVER');
+    expect(c.ingestion_definition.table_configuration?.scd_type).toBe('SCD_TYPE_2');
+    const schemas = c.ingestion_definition.objects.filter((o) => 'schema' in o);
+    const tables = c.ingestion_definition.objects.filter((o) => 'table' in o);
+    expect(schemas).toHaveLength(3);
+    expect(tables).toHaveLength(3);
+    expect(c.configuration?.['flowthrough.snapshot.read_from']).toBe('secondary');
+    const crdb = buildConfig({ ...state, sourceType: 'cockroachdb' as const });
+    expect(crdb.ingestion_definition.source_type).toBe('POSTGRESQL');
+    expect(crdb.configuration?.['flowthrough.source.engine']).toBe('cockroachdb');
   });
 
   it('the committed JSON Schema matches the zod schema', () => {
@@ -46,8 +85,9 @@ describe('config', () => {
 
   it('the starter notebook carries the YAML', () => {
     const yaml = configYaml(buildConfig(state));
-    expect(yaml).toContain('connection: my-sqlserver');
-    expect(yaml).toContain('schemas: [t001, t002, t003]');
+    expect(yaml).toContain('connection_name: my-sqlserver');
+    expect(yaml).toContain('connector_type: FLOWTHROUGH');
+    expect(yaml).toContain('- schema:');
     const nb = starterNotebook(yaml);
     const [install, plan] = nb.split(NOTEBOOK_CELL_BREAK);
     expect(install.startsWith('%pip install "lfc-packages @ ')).toBe(true);
@@ -58,7 +98,7 @@ describe('config', () => {
     expect(nb).toContain('p = flowthrough_plan.plan("""');
     expect(nb).toContain('""", session=spark, check=True)');
     expect(nb).toContain('print(p.summary())');
-    expect(nb).toContain('schemas: [t001, t002, t003]');
+    expect(nb).toContain('source_schema: t003');
   });
 });
 
@@ -71,6 +111,12 @@ describe('yaml', () => {
   it('nests maps and long lists', () => {
     const long = Array.from({ length: 9 }, (_, i) => `t${i}`);
     expect(toYaml({ x: { tables: long } })).toBe(`x:\n  tables:\n${long.map((t) => `    - ${t}`).join('\n')}\n`);
+  });
+  it('list items that are maps start on the dash; small maps in them go on one line', () => {
+    expect(toYaml({ objects: [{ schema: { source_catalog: 'fis', source_schema: 't001' } }] })).toBe(
+      'objects:\n  - schema: {source_catalog: fis, source_schema: t001}\n'
+    );
+    expect(toYaml({ l: [{ a: 1, b: { c: 2, d: [{ e: 3 }] } }] })).toBe('l:\n  - a: 1\n    b:\n      c: 2\n      d:\n        - e: 3\n');
   });
 });
 
