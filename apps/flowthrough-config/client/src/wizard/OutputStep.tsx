@@ -118,7 +118,7 @@ export function OutputStep({
         <p className="text-xs text-muted-foreground">
           Two cells: paste the part above &quot;# ---- new cell ----&quot; into the first cell and the rest into the
           second. plan() checks the source and prints what it would create; deploy (apply) is internal for now. Or
-          run the bundle&apos;s plan notebook with yaml_path set to the saved file.
+          run skills/lfc-log-silver/notebooks/flowthrough_run from GitHub with yaml_path set to the saved file (README: Without the app).
         </p>
       </div>
     </div>

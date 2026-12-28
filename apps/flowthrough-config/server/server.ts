@@ -103,6 +103,8 @@ function fail(res: Response, e: unknown) {
 
 createApp({
   plugins: [analytics(), server()],
+  // No query cache: the one query file lists the user's schemas, and a schema Save just made must show as existing.
+  cache: { enabled: false },
   onPluginsReady(appkit) {
     const idle = idleStopper({
       minutes: process.env.NODE_ENV === 'production' && APP_NAME ? IDLE_MINUTES : 0,
