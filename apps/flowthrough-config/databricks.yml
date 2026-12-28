@@ -20,48 +20,26 @@ variables:
     default: none
   idle_minutes:
     description: stop the app after this many minutes with no open tab; 0 keeps it running
-    default: "30"
+    default: "240"
   run_git_url:
     description: the public repo the FlowThrough run notebook runs from (no Git credential needed)
     default: https://github.com/rsleedbx/databricks-agent-skills-tests
   run_git_branch:
     description: the branch the run notebook runs from, and lfc-log-silver is installed from
     default: main
+  plan_job_name:
+    description: the plan job's name
+    default: ft-config-plan
+  start_timezone:
+    description: the weekday-morning start job's time zone (it starts the app Mon-Fri at 08:00)
+    default: America/Los_Angeles
+
+include:
+  # The plan job: the same definition as the lfc-log-silver bundle's (one file, two bundles).
+  - ../../skills/lfc-log-silver/bundle/resources/flowthrough_plan.yml
+  - resources/*.yml
 
 resources:
-  jobs:
-    # Run plan: the repo's FlowThrough run notebook, straight from GitHub (the same notebook an SA runs with
-    # databricks jobs submit; README). The app's service principal starts it (CAN_MANAGE_RUN); it runs as the bundle's
-    # deployer, on serverless.
-    ft_plan:
-      name: ${var.app_name}-plan
-      description: "FlowThrough plan (dry run) on a saved config (yaml_path) or inline YAML (yaml, saved to its volume first)"
-      git_source:
-        git_url: ${var.run_git_url}
-        git_provider: gitHub
-        git_branch: ${var.run_git_branch}
-      parameters:
-        - name: yaml_path
-          default: ""
-        - name: yaml
-          default: ""
-        - name: action
-          default: plan
-        - name: ref
-          default: ${var.run_git_branch}
-      tasks:
-        - task_key: plan
-          notebook_task:
-            notebook_path: skills/lfc-log-silver/notebooks/flowthrough_run
-            source: GIT
-      queue:
-        enabled: true
-      # A deploy replaces this list, so it names the app's service principal too (the app resource grants it the same).
-      permissions:
-        - group_name: users
-          level: CAN_VIEW
-        - service_principal_name: ${resources.apps.app.service_principal_client_id}
-          level: CAN_MANAGE_RUN
   apps:
     app:
       name: ${var.app_name}
@@ -87,7 +65,7 @@ resources:
             permission: CAN_USE
         - name: plan-job
           job:
-            id: ${resources.jobs.ft_plan.id}
+            id: ${resources.jobs.flowthrough_plan.id}
             permission: CAN_MANAGE_RUN
       # Queries, the connection list, source browsing and Save/Open (volume files) run as the signed-in user.
       # There is no apps scope for jobs, so Run plan goes through the app's service principal (plan-job above).
@@ -105,3 +83,11 @@ resources:
 targets:
   default:
     default: true
+    resources:
+      jobs:
+        # The shared plan job's permissions plus the app's service principal (a deploy replaces the list; the app
+        # resource grants it the same).
+        flowthrough_plan:
+          permissions:
+            - service_principal_name: ${resources.apps.app.service_principal_client_id}
+              level: CAN_MANAGE_RUN

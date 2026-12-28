@@ -1,0 +1,38 @@
+# The FlowThrough run notebook as a job, straight from GitHub (no Git credential: a public repo). One definition for
+# this bundle and the ft-config app's (apps/flowthrough-config/databricks.yml includes this file). Each bundle sets
+# plan_job_name, run_git_url and run_git_branch. Runs as the deployer, on serverless.
+resources:
+  jobs:
+    flowthrough_plan:
+      name: ${var.plan_job_name}
+      description: "FlowThrough plan (dry run): catalog and schema read /Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml; yaml_path or yaml override it"
+      git_source:
+        git_url: ${var.run_git_url}
+        git_provider: gitHub
+        git_branch: ${var.run_git_branch}
+      parameters:
+        - name: catalog
+          default: ""
+        - name: schema
+          default: ""
+        - name: action
+          default: plan
+        - name: ref
+          default: ${var.run_git_branch}
+        - name: yaml_path
+          default: ""
+        - name: yaml
+          default: ""
+      tasks:
+        - task_key: plan
+          notebook_task:
+            notebook_path: skills/lfc-log-silver/notebooks/flowthrough_run
+            source: GIT
+      queue:
+        enabled: true
+      # A demo workspace: every user may start it (Run now with different parameters), and it runs as the deployer,
+      # with the deployer's grants. On a shared workspace give CAN_MANAGE_RUN to a group instead (README).
+      # Service principals are in users, so the ft-config app's own one can start it too.
+      permissions:
+        - group_name: users
+          level: CAN_MANAGE_RUN
