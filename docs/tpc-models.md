@@ -41,6 +41,16 @@ keys; 2% of events are deletes (`op = 'D'`), the rest upserts; `seq` rises. Each
 one AUTO CDC flow (SCD type 1, keys `key`, sequence by `seq`, deletes `op = 'D'`), one flow a table, N flows in one
 continuous pipeline. A target here holds one table's 10,000 keys; an n:1 target holds every tenant's rows of a table.
 
+**Counting tables.** "Tables" means three different counts in the n:1 shape; the tests and FlowThrough's plan name them like this:
+
+| Term | Means | Example: 1,000 tenants of 60 tables |
+|---|---|---|
+| tenants | source schemas, one a schema object | 1,000 |
+| tables a tenant (table names) | the tables each tenant has; the same names in every tenant | 60 |
+| source tables | tenants x tables a tenant: what capture (gateways, Debezium) reads | 60,000 |
+| silver tables | one a table name, holding every tenant's rows (the tenant column, `_source`) | 60 |
+| AUTO CDC flows | one a hot silver table, carrying every tenant's changes to it; the "tables in a pipeline" a pipeline's limits count | up to 60 |
+
 **Flows a pipeline.** Databricks' scalability guideline keeps a continuous pipeline below 25 live + streaming
 tables ([Best Practices - Building ISV Integrations v2.6.1, p. 32](https://docs.databricks.com/en/_extras/documents/best-practices-building-isv-integrations.pdf#page=32)).
 In the n:1 shape that count is a pipeline's hot table names, not tenants times tables: all tenants' changes to one

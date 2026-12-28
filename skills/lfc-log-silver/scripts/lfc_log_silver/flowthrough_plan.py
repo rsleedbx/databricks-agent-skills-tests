@@ -119,20 +119,22 @@ class Plan:
                    f"capture {s.capture or 'the source type default'}, "
                    f"snapshots from the {s.read_from} ({s.snapshot})")
         n_tables = len(self.tables) if self.tables else "* (read by --check)"
-        out.append(f"Tenants: {len(self.tenants)} in {s.database} x {n_tables} tables = "
-                   f"{self.table_count or 'unknown'} source tables")
+        out.append(f"Tenants: {len(self.tenants)} in {s.database} x {n_tables} tables a tenant = "
+                   f"{self.table_count or 'unknown'} source tables; silver: one table a table name "
+                   f"({len(self.tables) if self.tables else 'read by --check'}), every tenant's rows ({s.tenant_column})")
         out.append("")
         out.append(f"Transport: {s.route}")
         for g in self.gateways:
             span = g.tenants[0] if len(g.tenants) == 1 else f"{g.tenants[0]}..{g.tenants[-1]}"
-            out.append(f"  gateway {g.name}: {len(g.tenants)} tenants ({span}), {g.tables} tables")
+            out.append(f"  gateway {g.name}: {len(g.tenants)} tenants ({span}), {g.tables} source tables")
         out.append(f"Change log: {self.change_log}")
         out.append("Schemas: " + ", ".join(self.schemas))
         for j in self.jobs:
             out.append(f"  job {j['name']}: {j['does']}" + (f" ({j['schedule']})" if j.get("schedule") else ""))
             out += [f"    writes {f}" for f in j.get("files", [])]
         for p in self.hot:
-            out.append(f"  hot pipeline {p.name} (AUTO CDC, continuous): {len(p.flows)} flows: {', '.join(p.flows)}")
+            out.append(f"  hot pipeline {p.name} (AUTO CDC, continuous): {len(p.flows)} flows (a silver table each, "
+                       f"every tenant's changes): {', '.join(p.flows)}")
         out.append("")
         out.append("Grants:")
         out += [f"  {w}: {g}" for w, g in self.grants]
