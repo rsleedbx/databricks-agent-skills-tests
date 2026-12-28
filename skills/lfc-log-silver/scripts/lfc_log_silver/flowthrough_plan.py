@@ -167,6 +167,9 @@ def _named(base: str, epoch: int, role: str, i: int, n: int) -> str:
     return f"{base}_{role}_{epoch}" if n == 1 else f"{base}_{role}{i + 1}_{epoch}"
 
 
+HOT_LAND_S = 5   # with hot tables, the gateway route's landing pass: every this many seconds
+
+
 def split_gateways(tenants: list, tables_per_tenant: int, per_gateway: int) -> list:
     """Tenants in order, as many whole tenants a gateway as per_gateway holds (one at least: a tenant's tables stay on
     one gateway, so its changes are captured once) -> [[tenant, ...], ...]."""
@@ -472,7 +475,9 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         if not p.tables:
             p.warnings.append('tables "*": gateways are split once --check has read the tables')
         p.jobs.append({"name": f"{b}_land_{e}", "does": f"land each gateway's change files into {p.change_log}",
-                       "schedule": f"every {s.round_minutes} min, before silver"})
+                       # the hot pipelines read the log: a round-scheduled landing would hold them to the round
+                       "schedule": f"continuous, a landing pass every {HOT_LAND_S} s (the hot tier reads the log)"
+                       if hot_names else f"every {s.round_minutes} min, before silver"})
         biggest = max((g.tables for g in p.gateways), default=0)
         if biggest > PIPELINE_TABLES_HARD:
             p.warnings.append(f"a gateway holds {biggest:,} tables (tables_per_gateway {per_gw:,}, from {per_why}): "
