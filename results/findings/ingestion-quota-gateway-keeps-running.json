@@ -31,5 +31,5 @@
   "where": [
     "skills/lfc-source-sizing/SKILL.md"
   ],
-  "notes": "One run. The code reading predicted the gateway would stop at the quota; the events showed it didn't."
+  "notes": "One run. The events showed the gateway kept running past the quota."
 }

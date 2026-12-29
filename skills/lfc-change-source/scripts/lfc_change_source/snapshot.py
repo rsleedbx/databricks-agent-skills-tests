@@ -160,8 +160,9 @@ METHODS = {m.name: m for m in (
            "lfc_change_source.intake.gateway", {
                **{e: Cell("tested", "a Lakeflow Connect gateway's snapshot, after its cursor",
                           "a gateway n:1 run (internal notes)") for e in ("postgres", "mysql", "oracle")},
-               "sqlserver": Cell("tested", "a Lakeflow Connect gateway's snapshot, after its cursor; its reads run "
-                                 "at READ COMMITTED, no snapshot isolation (from its code, internal notes)",
+               "sqlserver": Cell("tested", "a Lakeflow Connect gateway's snapshot, after its cursor; observed at READ "
+                                 "COMMITTED (transaction_isolation_level 2 in sys.dm_exec_requests during a "
+                                 "snapshot on the primary)",
                                  "a gateway n:1 run (internal notes)")},
            "no gateway for this engine; Debezium's own snapshot is off (snapshot.mode=no_data)"),
 )}
