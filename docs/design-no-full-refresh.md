@@ -120,7 +120,7 @@ reason before anything is made; unset, an engine takes qbc, else jdbc, else volu
   - postgres: a Lakeflow Connect gateway's snapshot, after its cursor
   - mysql: a Lakeflow Connect gateway's snapshot, after its cursor
   - oracle: a Lakeflow Connect gateway's snapshot, after its cursor
-  - sqlserver: a Lakeflow Connect gateway's snapshot, after its cursor; its reads run at READ COMMITTED, no snapshot isolation (from its code, internal notes)
+  - sqlserver: a Lakeflow Connect gateway's snapshot, after its cursor; observed at READ COMMITTED (transaction_isolation_level 2 in sys.dm_exec_requests during a snapshot on the primary)
   - cockroachdb, yugabytedb, db2, informix: no gateway for this engine; Debezium's own snapshot is off (snapshot.mode=no_data)
 <!-- /snapshot:design -->
 

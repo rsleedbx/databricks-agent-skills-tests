@@ -28,5 +28,5 @@
   "where": [
     "skills/lfc-schema-change-test/references/ddl-matrix-results.md"
   ],
-  "notes": "Only the cases in the table were run. The cause needs the connector's code path before it is stated as a fact."
+  "notes": "Only the cases in the table were run. The cause is not established."
 }

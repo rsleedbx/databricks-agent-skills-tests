@@ -19,7 +19,7 @@ CDC is enabled on the primary; the capture and cleanup jobs run there. The avail
 | Full refresh: the gateway disables and re-creates the capture instance, then snapshots | The reset fails the same way |
 | Periodic committed-cursor update in the tracking table | Fails with 3906 and is retried every cycle, which slows the extractor: CDC lag on the secondary is higher than on the primary |
 
-Not reachable this way: the readable replica of an Azure SQL Managed Instance Business Critical (or any listener that routes by read intent). The gateway connects with host, port and database only and doesn't send `ApplicationIntent=ReadOnly`, even when the UC connection sets `applicationIntent` (from the gateway code; not tested on a Managed Instance). A node or listener that accepts plain connections works (an AG secondary with `ALLOW_CONNECTIONS = ALL`, a failover group's read-only listener).
+Not reachable this way: the readable replica of an Azure SQL Managed Instance Business Critical (or any listener that routes by read intent). Observed on an Always On availability group with read-only routing (Extended Events on both replicas): with `applicationIntent=ReadOnly` on the UC connection, the gateway's change-tracking reads ran on the primary, and so did its snapshot unless it was the query-based (QBC) snapshot, which ran on the readable secondary. Not tested on a Managed Instance. A node or listener that accepts plain connections works (an AG secondary with `ALLOW_CONNECTIONS = ALL`, a failover group's read-only listener).
 
 ## The fix: a short stay on the primary
 
