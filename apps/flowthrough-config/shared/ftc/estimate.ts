@@ -35,6 +35,7 @@ export interface ComponentLine {
   dbuEach: number | null;
   share: number | null; // 1: up all hour; the silver warehouse: its busy share of the round interval
   dbu: number | null;
+  usd: number | null; // dbu x the component's own price (gateway_usd_per_dbu, warehouse_usd_per_dbu, hot_pipeline_usd_per_dbu)
 }
 
 export interface EstimateLine {
@@ -102,11 +103,16 @@ export function components(input: EstimateInput, c: Coefficients): ComponentLine
   const hotDbu = k(c, 'hot_pipeline_dbu_per_hour');
   const times = (n: number | null, each: number | null, share: number | null) =>
     n !== null && each !== null && share !== null ? n * each * share : n === 0 ? 0 : null;
+  const priced = (line: Omit<ComponentLine, 'usd'>, price: number | null): ComponentLine => ({
+    ...line,
+    usd: line.dbu === 0 ? 0 : line.dbu !== null && price !== null ? line.dbu * price : null,
+  });
+  const whUsd = k(c, 'warehouse_usd_per_dbu');
   return [
-    { key: 'gateways', label: 'Gateways', count: gateways, size: '', dbuEach: gwDbu, share: 1, dbu: times(gateways, gwDbu, 1) },
-    { key: 'landing', label: 'Landing warehouses', count: landingWarehouses, size: sizeLabel(size), dbuEach: whDbu, share: 1, dbu: times(landingWarehouses, whDbu, 1) },
-    { key: 'silver', label: 'Silver warehouse', count: 1, size: sizeLabel(size), dbuEach: whDbu, share: silverShare, dbu: times(1, whDbu, silverShare) },
-    { key: 'hot', label: 'Hot-tier AUTO CDC pipelines', count: pipelines, size: '', dbuEach: hotDbu, share: 1, dbu: times(pipelines, hotDbu, 1) },
+    priced({ key: 'gateways', label: 'Gateways', count: gateways, size: '', dbuEach: gwDbu, share: 1, dbu: times(gateways, gwDbu, 1) }, k(c, 'gateway_usd_per_dbu')),
+    priced({ key: 'landing', label: 'Landing warehouses', count: landingWarehouses, size: sizeLabel(size), dbuEach: whDbu, share: 1, dbu: times(landingWarehouses, whDbu, 1) }, whUsd),
+    priced({ key: 'silver', label: 'Silver warehouse', count: 1, size: sizeLabel(size), dbuEach: whDbu, share: silverShare, dbu: times(1, whDbu, silverShare) }, whUsd),
+    priced({ key: 'hot', label: 'Hot-tier AUTO CDC pipelines', count: pipelines, size: '', dbuEach: hotDbu, share: 1, dbu: times(pipelines, hotDbu, 1) }, k(c, 'hot_pipeline_usd_per_dbu')),
   ];
 }
 

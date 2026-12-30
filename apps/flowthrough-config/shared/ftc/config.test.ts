@@ -193,6 +193,13 @@ describe('estimate', () => {
     expect(landing?.dbu).toBe(4);
     expect(parts.find((p) => p.key === 'silver')?.dbu).toBeCloseTo((21 / 600) * 4);
     expect(parts.find((p) => p.key === 'hot')?.dbu).toBe(0);
+    const priced = components(
+      { tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 },
+      { ...sized, gateway_usd_per_dbu: 0.5, warehouse_usd_per_dbu: 1 },
+    );
+    expect(priced.find((p) => p.key === 'gateways')?.usd).toBeCloseTo(2.5);
+    expect(priced.find((p) => p.key === 'landing')?.usd).toBe(4);
+    expect(priced.find((p) => p.key === 'hot')?.usd).toBe(0);
     const l = estimate({ tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 }, sized);
     expect(at(l, 'dbu_per_hour')).toBeCloseTo(5 + 4 + (21 / 600) * 4);
   });

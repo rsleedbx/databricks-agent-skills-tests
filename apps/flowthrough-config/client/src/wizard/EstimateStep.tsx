@@ -59,7 +59,6 @@ export function EstimateStep({ state }: { state: WizardState }) {
   };
   const recommended = recommendWarehouseSize(values, tenants, state.roundMinutes);
   const parts = components(input, values);
-  const usd = coef.warehouse_usd_per_dbu?.value ?? null;
   const lines = estimate(input, values);
   const total = lines.find((l) => l.key === 'dbu_per_hour')?.value ?? null;
 
@@ -117,7 +116,7 @@ export function EstimateStep({ state }: { state: WizardState }) {
           ))}
         </TableBody>
       </Table>
-      <DbuByComponent parts={parts} total={total} usd={usd} />
+      <DbuByComponent parts={parts} total={total} />
     </div>
   );
 }
@@ -125,7 +124,8 @@ export function EstimateStep({ state }: { state: WizardState }) {
 const num = (v: number | null, digits = 1) => (v === null ? 'not measured' : v.toFixed(digits));
 
 /** The DBU an hour line by line, so each part's size and rate is visible: count x DBU/h each x share of the hour. */
-function DbuByComponent({ parts, total, usd }: { parts: ComponentLine[]; total: number | null; usd: number | null }) {
+function DbuByComponent({ parts, total }: { parts: ComponentLine[]; total: number | null }) {
+  const usd = parts.every((p) => p.usd !== null) ? parts.reduce((a, p) => a + (p.usd ?? 0), 0) : null;
   return (
     <div className="space-y-1">
       <Label>DBU an hour by component</Label>
@@ -138,6 +138,7 @@ function DbuByComponent({ parts, total, usd }: { parts: ComponentLine[]; total: 
             <TableHead className="text-right">DBU/h each</TableHead>
             <TableHead className="text-right">Share of the hour</TableHead>
             <TableHead className="text-right">DBU/h</TableHead>
+            <TableHead className="text-right">USD/h</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -151,6 +152,7 @@ function DbuByComponent({ parts, total, usd }: { parts: ComponentLine[]; total: 
                 {p.count === 0 ? '' : p.share === null ? 'not measured' : `${Math.round(p.share * 100)}%`}
               </TableCell>
               <TableCell className="text-right font-mono">{num(p.dbu)}</TableCell>
+              <TableCell className="text-right font-mono">{num(p.usd, 2)}</TableCell>
             </TableRow>
           ))}
           <TableRow>
@@ -159,16 +161,15 @@ function DbuByComponent({ parts, total, usd }: { parts: ComponentLine[]; total: 
             <TableCell />
             <TableCell />
             <TableCell />
-            <TableCell className="text-right font-mono font-medium">
-              {num(total)}
-              {total !== null && usd !== null ? ` (${(total * usd).toFixed(2)} USD/h)` : ''}
-            </TableCell>
+            <TableCell className="text-right font-mono font-medium">{num(total)}</TableCell>
+            <TableCell className="text-right font-mono font-medium">{num(usd, 2)}</TableCell>
           </TableRow>
         </TableBody>
       </Table>
       <p className="text-xs text-muted-foreground">
         Gateways and landing warehouses are up all hour; the silver warehouse for its round&apos;s share of the round
-        interval. DBU/h for each size comes from the coefficient table (its basis column says measured or assumed).
+        interval. DBU/h for each size and each component&apos;s price (USD a DBU) come from the coefficient table; its basis
+        column says measured or assumed.
       </p>
     </div>
   );
