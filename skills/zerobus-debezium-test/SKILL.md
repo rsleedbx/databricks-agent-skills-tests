@@ -78,31 +78,7 @@ Foreign key actions that MySQL through 9.5 and MariaDB don't log, how silver app
 
 ## PostgreSQL, SQL Server, Oracle, Db2, Informix and MySQL with the TPC models (`--engine postgres`, `sqlserver`, `oracle`, `db2`, `informix`, `mysql`)
 
-Each engine's change capture, T and sequence, snapshot, rounds, and what the tests found in its clients and types: [references/engines.md](references/engines.md).
-
-PostgreSQL also runs through `python -m zerobus_debezium.vm --engine postgres --silver merge --snap remote_query`, with before images (every table `REPLICA IDENTITY FULL`) on by default, so a keyless table is kept by its whole row. `--snap files` is COPY ... CSV of every table right after the slot, before the producers start; `--snap qbc` is a query-based pipeline through the run's UC connection, after round 1, with before images on, as for remote_query. MySQL, SQL Server and Oracle take `--snap qbc` the same way (Oracle's pipeline reads the PDB, in the dictionary's upper-case names).
-Oracle does too, with `--engine oracle` and the same flags, for 3 rounds (LogMiner's online catalog doesn't follow a schema change). Every column is logged, so the events carry before images. The schema and the rows are read through an ORACLE connection on the PDB. Each unbounded string becomes `VARCHAR2(4000)`, because LogMiner sends no CLOB value.
-
-Informix also runs through `python -m zerobus_debezium.vm --engine informix --silver merge --model tpch` (`--snap files`, 3 rounds): its schema is the model in Informix's names, and its snapshot is export.py's CSV files, read once Debezium streams. The `shop` model's strings have no length, which Informix makes `LVARCHAR(32739)`: two in one table pass its row size (error -499).
-
-Db2 also runs through `python -m zerobus_debezium.vm --engine db2 --silver merge --model tpcb` (`--snap files`, 3 rounds): one database, LFCDB, a schema a source; its schema is the model in Db2's upper-case names, and its snapshot is export.py's CSV files through ibm-db, still at T (nothing writes before round 1). The `shop` model's strings have no length, which Db2 makes `CLOB(1M)`: ASN capture can't write a LOB to its change table (SQLCODE -804), stops, and no event comes. `tpch`'s fill fails on Db2 (SQL0138N in fill.py's CUSTOMER and SUPPLIER).
-
-MySQL runs through it as PostgreSQL does (`--engine mysql --snap remote_query`), with the binlog's full row images as its before images, the schema and the read through a `MYSQL` connection, and T the binlog position once each producer streams. Its `ON DELETE` actions aren't in the binlog through 9.5 (or on 9.6 and later with `innodb_native_foreign_keys=ON`), so silver derives them (lfc_log_silver's `fk`; the models' foreign keys have no actions, Mautic's do); `--fk-actions apply|logged` overrides the version's rule. `--app mautic` installs Mautic into each database (mautic-source's `setup.py`), collects the model from the first, and runs `--app-rounds` rounds of its own traffic, each followed by silver and a digest of every table per the plan (`--plan auto`, cdc-table-plan's `classify.py` with `truth/mautic.yaml`); after round 1 the plan is edited and applied (`plan.py diff`) (`zerobus_debezium.app`).
-
-SQL Server also runs through `python -m zerobus_debezium.vm --engine sqlserver --silver merge --snap remote_query` (ROUNDS=3): the schema and the snapshot through a SQLSERVER connection, the events ordered by `source.change_lsn`, and CDC's update and delete rows as the before images.
-
-YugabyteDB runs through it too: `--engine yugabytedb --silver merge --snap remote_query --sink zerobus`. That is Debezium Server's PostgreSQL connector on the YugabyteDB slot, in place of the Kafka Connect route: [references/yugabytedb.md](references/yugabytedb.md#debezium-server-through-zerobus_debeziumvm).
-
-Hosts and principals in `zerobus_debezium.vm`:
-- `--lima <instance>` runs on Podman in a local Lima VM. No UC connection reaches it, so it needs `--snap files` and `--schema-via volume`. If packages come only through a mirror, set `PIP_INDEX_URL`: the datagen container gets it.
-- `--schema-via volume` on CockroachDB reads each source's information_schema on the host. Its schema.yaml goes in the volume's `_schema/`.
-- `--sp-client-id` with `--sp-secret-file` uses an existing service principal, which is kept at the end.
-
-A caller can read the run's log and Volume between rounds: `zerobus_debezium.vm.main(argv, round_hook=f)` calls `f(round, catalog, run schema)` after rounds 1 to 3, while the source and Debezium still run, and records what it returns as `round-hook-<n>` (lfc-fanin's `fanin_test.py` runs its bundle there). From the command line, `--round-hook module:function` names such a function, and `--round-hook '<command>'` runs a shell command with `ROUND`, `CATALOG` and `SCHEMA` set.
-
-`--rounds 0` (every table at T, a round with nothing new, the producers streaming), `--phase 1` (bronze only), `--phase 2` (silver, rounds 1 and 2, no gold) and `--mix N` (mix-models.py's N tables) run on every engine. `--plan` runs with `--silver merge` only so far.
-
-Its silver is `--silver merge` (MERGE on the SQL warehouse) or `--silver pipeline` (the default: lfc_log_silver's AUTO CDC route in a serverless pipeline a silver schema), on every engine, each sequenced by the engine's own position. With a replay read (`--snap remote_query` or `qbc`) and before images, the pipeline streams each snapshot as of T, so its history is claimed as MERGE's is. `--placement <file>` (composite, 5 rounds) runs on CockroachDB and MySQL, whose sources take a Debezium Server for each group (a MySQL server id each); PostgreSQL and YugabyteDB would need a slot each, and the 3-round engines (SQL Server, Oracle, Db2, Informix) aren't taken by a placement yet.
+Each engine's change capture, T and sequence, snapshot, rounds, and what the tests found in its clients and types: [references/engines.md](references/engines.md). How each engine runs through `zerobus_debezium.vm` (snapshot, connection, rounds, hosts, round hooks, silver): [references/engines.md](references/engines.md#running-each-engine-through-zerobus_debeziumvm).
 
 ### Many sources and models at once: `zerobus_debezium.matrix`
 
