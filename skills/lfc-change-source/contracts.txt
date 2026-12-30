@@ -107,3 +107,5 @@ lfc_change_source.patch.where: the source's predicate naming a part's keys | eng
 lfc_change_source.patch.fetch: some keys' rows read again from the source through a UC connection, in parts at once under the source cap, into one patch | session, engine, connection, keys, columns [x] -> patch, rows, parts
 lfc_change_source.synth_diff.shape: every field path of a decoded event with its JSON types, a row's columns as one field | event -> {path: types}
 lfc_change_source.synth_diff.diff: the field paths a synthetic event lacks, adds or types apart from a real one | real event, synthetic event -> {missing, extra, types}
+lfc_change_source.engine.Warehouse.find: the warehouse of a name in the workspace, or none | workspace, name [x] -> warehouse
+lfc_change_source.engine.Warehouse.make: a serverless SQL warehouse of a size, one cluster, tagged RemoveAfter and purpose, CAN_VIEW for users | workspace, name, size, date, purpose [x] -> warehouse

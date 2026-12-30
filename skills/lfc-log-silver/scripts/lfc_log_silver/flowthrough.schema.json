@@ -104,7 +104,12 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 255,
-              "description": "The synth shape: a file under the shape folder, or a /Volumes/ path (tables and changes a tenant a round)."
+              "description": "The synth shape: a TSV file (table, like, rows, row_bytes, pad, creates, snapshot_updates, recent_updates), a local path or a /Volumes/ path."
+            },
+            "model": {
+              "description": "The model whose tables the shape's like column names (default tpce).",
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
             },
             "master": {
               "type": "string",
@@ -238,7 +243,7 @@
           "type": "boolean"
         },
         "results": {
-          "description": "Folder for the per-round results (default: the silver schema's flowthrough volume, results/).",
+          "description": "A /Volumes/ folder the per-round results are uploaded to (results-<time>.jsonl); they are always written locally too.",
           "type": "string",
           "pattern": "^\\/Volumes\\/"
         }

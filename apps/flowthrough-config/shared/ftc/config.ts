@@ -123,7 +123,8 @@ export const testSpec = z
     source: z.enum(TEST_SOURCES).optional().describe('synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.'),
     synth: z
       .object({
-        shape: name.describe('The synth shape: a file under the shape folder, or a /Volumes/ path (tables and changes a tenant a round).'),
+        shape: name.describe('The synth shape: a TSV file (table, like, rows, row_bytes, pad, creates, snapshot_updates, recent_updates), a local path or a /Volumes/ path.'),
+        model: identifier.optional().describe('The model whose tables the shape\'s like column names (default tpce).'),
         master: name.describe('The synth master schema (catalog.schema) the tenants are copied from.'),
         tenants: whole.describe('Synthetic tenants.'),
         capture: z.enum(TEST_CAPTURES).optional().describe('ct (default) or cdc change files.'),
@@ -134,7 +135,7 @@ export const testSpec = z
     warehouse: z.union([warehouseChoice, z.array(warehouseChoice).min(1)]).optional().describe('One warehouse, or a list: a sweep, one after another on the same data.'),
     rounds: z.number().int().min(2).optional().describe('Rounds a warehouse: the first warms, the rest are measured (default 4).'),
     keep: z.boolean().optional().describe('Keep what the test made (default false: removed after the run, results kept).'),
-    results: z.string().regex(/^\/Volumes\//, 'a /Volumes/ path').optional().describe('Folder for the per-round results (default: the silver schema\'s flowthrough volume, results/).'),
+    results: z.string().regex(/^\/Volumes\//, 'a /Volumes/ path').optional().describe('A /Volumes/ folder the per-round results are uploaded to (results-<time>.jsonl); they are always written locally too.'),
   })
   .strict();
 

@@ -1,0 +1,278 @@
+"""harness: a flowthrough config's flowthrough_test section run on the zerobus_debezium.vm harness, one run a
+warehouse (a sweep: one after another), each round's landing and silver seconds and its checks written to results.
+
+    python3 skills/lfc-flowthrough/scripts/flowthrough_test.py plan flowthrough.yaml --profile P
+    python3 skills/lfc-flowthrough/scripts/flowthrough_test.py run  flowthrough.yaml --profile P [--yes]
+
+The config's own settings give the run's catalog (the silver schema's), its name prefix (the silver schema) and
+tables a gateway; flowthrough_test gives the rest:
+
+- source synth (the only one mapped so far): tenants written from the shape as gateway change files (--synth
+  --synth-producer gateway), CT or CDC, split over synth.gateways gateways (default: tenants x the shape's tables
+  over tables a gateway). No source database or VM: --vm-ip is a documentation address nothing answers on.
+- warehouse: {id} is used as it is. {size} is found by name (<user>-ft-test-<size>) and made only when missing,
+  serverless, one cluster, auto stop 5 minutes, a RemoveAfter tag, CAN_VIEW for users; plan names each it would
+  make, run makes it only with --yes, and removes it at the end unless keep. No warehouse: the harness picks one.
+- rounds: --synth-rounds, the rounds in all (round 1 builds silver, the rest are measured).
+- keep: --keep (the run's schema, volumes and tables stay; `--cleanup <epoch>` removes them).
+- results: a /Volumes/ folder: results-<time>.jsonl (a line a warehouse) uploaded there; always written
+  locally too (--out-dir/results.jsonl).
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+from lfc_change_source.engine import Warehouse
+
+SIZES = Warehouse.SIZES
+
+NO_VM = "192.0.2.1"   # TEST-NET-1: synth runs read no source, the harness only wants an address
+# the route the sizing runs measured: one SQL Server database, file snapshots shared, silver by MERGE on log slices
+ROUTE = ["--engine", "sqlserver", "--snap", "files", "--one-database", "--silver", "merge", "--shared-snapshot",
+         "--silver-log-slice", "files", "--silver-history-ends", "--silver-key-filter", "5000", "--phase", "2"]
+REMOVE_AFTER_DAYS = 7
+_STAMP = re.compile(r"\[\+(\d+)s\]\s*$")
+
+
+@dataclass
+class Point:
+    """One run of the sweep: its label, warehouse choice ({id} or {size}) and the harness argv (warehouse filled in
+    at run time)."""
+    label: str
+    warehouse: dict | None
+    argv: list = field(default_factory=list)
+
+
+def warehouses_of(test: dict) -> list:
+    """flowthrough_test.warehouse as a list ([None]: the harness picks one)."""
+    w = test.get("warehouse")
+    return [None] if w is None else list(w) if isinstance(w, list) else [w]
+
+
+def shape_tables(path: str) -> int:
+    """A shape file's table count (its lines after the header)."""
+    with open(os.path.expanduser(path)) as f:
+        return max(0, sum(1 for x in f if x.strip()) - 1)
+
+
+def gateways_for(s, test: dict, tables: int, per_gw: int) -> int:
+    """synth.gateways, else the tenants' tables over tables a gateway; 1 to the tenant count."""
+    syn = test["synth"]
+    n = syn.get("gateways") or math.ceil(syn["tenants"] * tables / max(1, s.tables_per_gateway or per_gw))
+    return max(1, min(int(n), syn["tenants"]))
+
+
+def points(s, test: dict, profile: str, shape: str, out_dir: str, per_gw: int = 250) -> list:
+    """The sweep's runs: a Point a warehouse, each argv the harness's (zerobus_debezium.vm) for this config."""
+    syn = test["synth"]
+    common = ["--profile", profile, "--catalog", s.catalog, "--vm-ip", NO_VM, *ROUTE,
+              "--model", syn.get("model", "tpce"), "--nsrc", str(syn["tenants"]), "--synth", "--synth-shape", shape,
+              "--synth-master", syn["master"], "--synth-producer", "gateway",
+              "--synth-gateways", str(gateways_for(s, test, shape_tables(shape), per_gw)),
+              "--synth-capture", syn.get("capture", "ct"), "--synth-rounds", str(test.get("rounds", 4)),
+              "--prefix", s.schema]
+    if test.get("keep"):
+        common.append("--keep")
+    out = []
+    for w in warehouses_of(test):
+        label = "auto" if w is None else w.get("size") or w["id"]
+        out.append(Point(label, w, [*common, "--out", os.path.join(out_dir, f"{label}.md")]))
+    return out
+
+
+def warehouse_name(user_name: str, size: str) -> str:
+    """The sweep's warehouse of a size for a user: <user>-ft-test-<size>."""
+    return re.sub(r"[.-]", "", user_name.split("@")[0]).lower() + f"-ft-test-{size}"
+
+
+def make_warehouse(api, name: str, size: str, today: datetime.date | None = None) -> str:
+    """The sweep's warehouse of a size made (engine.Warehouse.make), RemoveAfter a week out: its id. [x]"""
+    after = (today or datetime.date.today()) + datetime.timedelta(days=REMOVE_AFTER_DAYS)
+    return Warehouse.make(api, name, size, after.isoformat(), "flowthrough-test")
+
+
+def rounds_of(text: str) -> dict:
+    """A harness run's output read: its epoch, round 1's build seconds, each later round's write-and-land and silver
+    seconds (from the [+Ns] stamps), and its PASS and FAIL counts."""
+    lines = text.splitlines()
+    stamped = [(i, int(_STAMP.search(x).group(1)), x) for i, x in enumerate(lines) if _STAMP.search(x)]
+
+    def at(prefix):
+        return next(((i, t) for i, t, x in stamped if re.match(prefix, x)), None)
+
+    m = re.search(r"^run (\d{10}):", text, re.M)
+    out: dict = {"epoch": m.group(1) if m else ""}
+    c1, w1 = at(r"PASS changes-1\b"), at(r"OBSERVED silver-work-round-1\b")
+    if c1 and w1:
+        out["build_s"] = w1[1] - c1[1]
+    rounds = []
+    for n in range(2, 100):
+        c, w = at(rf"PASS changes-{n}\b"), at(rf"OBSERVED silver-work-round-{n}\b")
+        if not (c and w):
+            break
+        prev = max((t for i, t, _ in stamped if i < c[0]), default=c[1])
+        rounds.append({"round": n, "land_s": c[1] - prev, "silver_s": w[1] - c[1]})
+    out["rounds"] = rounds
+    out["pass"] = sum(x.startswith("PASS") for x in lines)
+    out["fail"] = sum(x.startswith("FAIL") for x in lines)
+    out["failed"] = [x[5:].strip() for x in lines if x.startswith("FAIL")][:20]
+    return out
+
+
+def run_harness(argv: list, log: str, vm_main=None) -> tuple[int, str]:
+    """zerobus_debezium.vm's main(argv) in this process, its output (and its children's) into log: (exit, text)."""
+    if vm_main is None:
+        from zerobus_debezium import vm
+        vm_main = vm.main
+    sys.stdout.flush()
+    sys.stderr.flush()
+    with open(log, "w") as f:
+        saved = os.dup(1), os.dup(2)
+        os.dup2(f.fileno(), 1)
+        os.dup2(f.fileno(), 2)
+        try:
+            with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
+                try:
+                    rc = vm_main(list(argv)) or 0
+                except SystemExit as x:
+                    rc = x.code if isinstance(x.code, int) else 1
+        finally:
+            f.flush()
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            os.close(saved[0])
+            os.close(saved[1])
+    with open(log) as f:
+        return rc, f.read()
+
+
+def local_shape(api, shape: str, work: str) -> str:
+    """The shape as a local file: a /Volumes/ path downloaded into work, else the path itself. [x]"""
+    if not shape.startswith("/Volumes/"):
+        return os.path.expanduser(shape)
+    p = os.path.join(work, os.path.basename(shape))
+    with open(p, "wb") as f:
+        f.write(api.download(shape))
+    return p
+
+
+def plan_text(s, test: dict, pts: list, user_name: str, have: dict) -> str:
+    """What run would do, nothing made: each run's warehouse (used, found or to be made) and harness argv."""
+    syn = test["synth"]
+    lines = [f"flowthrough test: {syn['tenants']} synth tenants ({syn.get('capture', 'ct')}) into {s.catalog}, "
+             f"{test.get('rounds', 4)} rounds a warehouse, {len(pts)} warehouse(s) one after another, "
+             f"{'kept' if test.get('keep') else 'removed after each run'}"]
+    for p in pts:
+        if p.warehouse is None:
+            w = "the harness picks a running warehouse"
+        elif "id" in p.warehouse:
+            w = f"warehouse {p.warehouse['id']} (given)"
+        else:
+            name = warehouse_name(user_name, p.warehouse["size"])
+            w = (f"warehouse {name} ({have[name]}, found)" if have.get(name)
+                 else f"warehouse {name} ({SIZES[p.warehouse['size']]}) TO MAKE"
+                      + ("" if test.get("keep") else ", removed after the sweep"))
+        lines += [f"- {p.label}: {w}", "  harness: zerobus_debezium.vm " + " ".join(p.argv)]
+    lines.append("each run makes its own schema <prefix>_mssql_<model>_dbz_<epoch> (gateway staging volumes, change "
+                 "log, silver tables) and removes it unless keep")
+    if test.get("results"):
+        lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
+    return "\n".join(lines)
+
+
+def main(argv: list | None = None, vm_main=None, connect=None) -> int:
+    ap = argparse.ArgumentParser(prog="flowthrough_test.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("cmd", choices=("plan", "run"))
+    ap.add_argument("config", help="a flowthrough config (YAML) with a flowthrough_test section")
+    ap.add_argument("--profile", help="the workspace's CLI profile (laptop; leave out in a workspace)")
+    ap.add_argument("--out-dir", help="local folder for each run's output and results.jsonl (default: a new temp one)")
+    ap.add_argument("--yes", action="store_true", help="make the warehouses plan says it would make")
+    a = ap.parse_args(argv)
+    from lfc_log_silver import flowthrough_config as fc
+    try:
+        with open(a.config) as f:
+            s = fc.settings(fc.load(f.read()))
+    except fc.ConfigError as x:
+        print(f"{a.config}: {x}", file=sys.stderr)
+        return 2
+    test = s.test
+    if not test:
+        print(f"{a.config}: no flowthrough_test section", file=sys.stderr)
+        return 2
+    if test.get("source", "synth") != "synth":
+        print("flowthrough_test source connection: not mapped onto the harness yet; deploy the config with "
+              "flowthrough_deploy.py apply and run its rounds", file=sys.stderr)
+        return 2
+    if connect is None:
+        from lfc_rest import Rest
+        connect = Rest.connect
+    api = connect(a.profile)
+    me = api.me()["userName"]
+    out_dir = a.out_dir or tempfile.mkdtemp(prefix="ft-test-")
+    os.makedirs(out_dir, exist_ok=True)
+    shape = local_shape(api, test["synth"]["shape"], out_dir)
+    pts = points(s, test, a.profile or "", shape, out_dir)
+    if not a.profile:   # in a workspace: the harness signs in as the workspace's identity
+        for p in pts:
+            k = p.argv.index("--profile")
+            del p.argv[k:k + 2]
+    sized = {warehouse_name(me, p.warehouse["size"]) for p in pts if p.warehouse and "size" in p.warehouse}
+    have = {n: Warehouse.find(api, n) for n in sorted(sized)}
+    print(plan_text(s, test, pts, me, have))
+    if a.cmd == "plan":
+        return 0
+    missing = [n for n, i in have.items() if not i]
+    if missing and not a.yes:
+        print(f"run: would make warehouse(s) {', '.join(missing)}; again with --yes to make them", file=sys.stderr)
+        return 2
+    made = []
+    for n in missing:
+        size = next(p.warehouse["size"] for p in pts if p.warehouse and warehouse_name(me, p.warehouse.get("size", "")) == n)
+        have[n] = make_warehouse(api, n, size)
+        made.append(n)
+        print(f"made warehouse {n} ({have[n]})")
+    results, rc = [], 0
+    try:
+        for p in pts:
+            wid = None if p.warehouse is None else p.warehouse.get("id") or have[warehouse_name(me, p.warehouse["size"])]
+            argv_p = [*p.argv, *(["--warehouse", wid] if wid else [])]
+            log = os.path.join(out_dir, f"{p.label}.out")
+            print(f"{p.label}: running (output: {log})")
+            t = time.time()
+            code, text = run_harness(argv_p, log, vm_main)
+            r = {"warehouse": p.label, "warehouse_id": wid or "", "exit": code, "wall_s": round(time.time() - t),
+                 **rounds_of(text)}
+            results.append(r)
+            rc = rc or code
+            rs = ", ".join(f"r{x['round']} land {x['land_s']}s silver {x['silver_s']}s" for x in r["rounds"])
+            print(f"{p.label}: exit {code}, PASS {r['pass']} FAIL {r['fail']}; {rs or 'no measured round'}"
+                  + (f"; kept: --cleanup {r['epoch']}" if test.get("keep") and r["epoch"] else ""))
+    finally:
+        body = "".join(json.dumps(r) + "\n" for r in results)
+        local = os.path.join(out_dir, "results.jsonl")
+        with open(local, "w") as f:
+            f.write(body)
+        print(f"results: {local}")
+        if test.get("results") and results:
+            dest = f"{test['results'].rstrip('/')}/results-{int(time.time())}.jsonl"
+            api.upload(dest, body.encode())
+            print(f"results: {dest}")
+        if made and not test.get("keep"):
+            for n in made:
+                api.delete(f"/api/2.0/sql/warehouses/{have[n]}")
+                print(f"removed warehouse {n}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
