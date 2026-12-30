@@ -8,7 +8,7 @@ what has been tested, and where it falls short. When a gap closes, its row goes 
 | What | How |
 |---|---|
 | Every transport into the log, rebuilt equal to the source | each adapter landed live; the conformance scenario (`cdc_log`, `changefeed_log`, `gateway_log`, `gateway_staging`) on a warehouse after the snapshot/CDC split |
-| One gateway, 100 to 5,000 tables | lfc_applier `scale` (internal) |
+| One gateway, 100 to 5,000 tables | lfc-gateway-control [`scale`](../skills/lfc-gateway-control/scripts/lfc_gateway_control/scale.py) |
 | Every silver cell | shaped rounds on 500 tables, each class's tables equal to the source |
 | n:1 merges | lfc-medallion's tests and scale runs |
 | PostgreSQL through Debezium and Zerobus, QBC snapshot after CDC | zerobus-debezium-test `--snap qbc`: the marker in the log shortly after Debezium streamed, the QBC snapshot after it, every table equal to the source in both rounds (timings: internal notes) |
