@@ -25,6 +25,9 @@ since it last passed (bin/test_gate.py: its command, its repo paths widened to t
 repo for a bin tool); one that names no repo path always runs, and so does a function check (its commands aren't
 visible to the gate). The checks that pass files through the temp dir run or skip as one group. TEST_SKIP_AGAIN=1 runs
 every check. Exit 1 when any check failed.
+Needs: uv, and a python3 on PATH with pyyaml (a venv: `python3 -m venv .venv && .venv/bin/pip install pyyaml`, then put
+.venv/bin first on PATH); a check needing more (pytest, sqlglot) gets it through `uv run --with`. Exit 2, with that
+line, when python3 lacks pyyaml.
 """
 from __future__ import annotations
 
@@ -46,6 +49,8 @@ R = SELF.parent.parent
 SK = R / "skills"
 SS = SK / "lfc-source-statschema" / "scripts"
 DG = SK / "lfc-source-datagen" / "scripts"
+# tpc-schema.py runs statschema's scripts with its own Python, which needs pyyaml and sqlglot (its header).
+TPC_SCHEMA = ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", str(DG / "tpc/tpc-schema.py")]
 WC = SK / "lfc-workload-contract" / "scripts"
 DM = SK / "lfc-schema-change-test" / "scripts"
 GATE = R / "bin" / "test_gate.py"
@@ -193,7 +198,7 @@ class Suite:
     def tpc_sql(self, w: str, sf: str) -> Path:
         """The workload's DDL for the dialect checks: tpc-schema.py, read back as a schema (mysql syntax)."""
         y = self.T / f"{w}.live.yaml"
-        sh_out = subprocess.run(["python3", str(DG / "tpc/tpc-schema.py"), w, sf], stdout=subprocess.PIPE,
+        sh_out = subprocess.run([*TPC_SCHEMA, w, sf], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True).stdout
         conv = subprocess.run(["uv", "run", "-q", str(SS / "ddl-to-schema.py"), "--dialect", "mysql"], input=sh_out,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
@@ -345,7 +350,7 @@ def _awk_sum(lines: list[str], sep: str) -> str:
 def tpc_dialects(s: Suite, w: str) -> bool:
     """tpc-schema.py's DDL for one workload, read back, then written for seven dialects, then validated."""
     t = s.T
-    sh_out = subprocess.run(["python3", str(DG / "tpc/tpc-schema.py"), w, "1"], stdout=subprocess.PIPE,
+    sh_out = subprocess.run([*TPC_SCHEMA, w, "1"], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True)
     conv = subprocess.run(["uv", "run", "-q", str(SS / "ddl-to-schema.py"), "--dialect", "mysql"], input=sh_out.stdout,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -370,7 +375,7 @@ def wl_offline(s: Suite) -> bool:
     t = s.T
 
     def workload(args: list[str]) -> int:
-        return subprocess.run(["uv", "run", "-q", "--with", "pyyaml", "--with", "sqlglot", str(DG / "workload.py"), *args],
+        return subprocess.run(["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", str(DG / "workload.py"), *args],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
     def env_of(json_path: Path) -> dict:
@@ -421,7 +426,23 @@ open(d + '/env.yaml', 'w').write('environment:\\n  engine: sqlserver\\n  product
     return ("mkdir -p '@T@/cm' && python3 - '@T@/cm' <<'PY'\n" + py + "PY\n" + tail)
 
 
+def preflight() -> str:
+    """'' when python3 on PATH has what the checks import, else what to do (most checks run python3 by name)."""
+    try:
+        ok = subprocess.run(["python3", "-c", "import yaml"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        ok = False
+    if ok:
+        return ""
+    return ("python3 on PATH lacks pyyaml, which most checks import: make a venv (python3 -m venv .venv && "
+            ".venv/bin/pip install pyyaml) and put .venv/bin first on PATH, then run this again")
+
+
 def main(argv: list[str]) -> int:
+    need = preflight()
+    if need:
+        print(need, file=sys.stderr)
+        return 2
     s = Suite()
     print("== offline")
     for f in sorted(SK.rglob("*.sh")):
@@ -462,7 +483,7 @@ def main(argv: list[str]) -> int:
     s.check("test_skip: fingerprints, passes, failures, TEST_SKIP_AGAIN",
             ["python3", "-m", "unittest", "-q", R / "bin/test_skip/tests/test_test_skip.py"])
     s.check("repo_reuse_hook: the repo's reuse hook on fixtures",
-            ["python3", "-m", "unittest", "-q", R / "bin/repo_reuse_hook/tests/test_repo_reuse_hook.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", R / "bin/repo_reuse_hook/tests/test_repo_reuse_hook.py"])
     s.check("shape.py order between columns: offset spread, GREATEST fallback, a rejected offset rule (fixture, every row)",
             ["python3", "-m", "unittest", "-q", R / "bin/test_shape_order.py"])
     for w in ["tpcb", "tpcc", "tpch", "tpcdi", "tpcds", "tpce"]:
@@ -484,7 +505,7 @@ def main(argv: list[str]) -> int:
     s.check("ddl-to-schema.py round trip (TPC-H spec)", s.sh(
         "python3 '@DG@/tpc/tpc-schema.py' tpch 0.1 | uv run -q '@SS@/ddl-to-schema.py' --dialect mysql > '@T@/spec.yaml' "
         "&& uv run -q '@SS@/ddl.py' '@T@/spec.yaml' --dialect mysql | uv run -q '@SS@/ddl-to-schema.py' --dialect mysql > "
-        "'@T@/spec2.yaml' && python3 -c \"import sys, yaml; f = lambda p: [{k: ([{c: v for c, v in x.items() if c != "
+        "'@T@/spec2.yaml' && uv run -q --no-project --with pyyaml python -c \"import sys, yaml; f = lambda p: [{k: ([{c: v for c, v in x.items() if c != "
         "'native_type'} for x in v] if k == 'columns' else v) for k, v in t.items()} for t in yaml.safe_load(open(p))"
         "['tables']]; sys.exit(f('@T@/spec.yaml') != f('@T@/spec2.yaml'))\""))
     s.check("python fill planner compiles", ["python3", "-m", "py_compile", DG / "python/fill.py", DG / "python/planner.py",
@@ -501,7 +522,7 @@ def main(argv: list[str]) -> int:
     s.check("secret-handling: secret_run, secret_find, secret_perms and the hook on a fake secret",
             ["python3", "-m", "unittest", "-q", SK / "secret-handling/tests/test_secret_scripts.py"])
     s.check("keep_catalogs.py: connection + its foreign catalogs, never earlier, month out, failures go on (fake REST)",
-            ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_keep_catalogs.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_keep_catalogs.py"])
     s.check("postgres-tpch-cdc.sh verify(): rule counts, a failed or empty verify query is an error (stub client)",
             s.sh(f"'{SK}/lfc-schema-change-test/scripts/test-tpch-verify.sh' > /dev/null"))
     s.check("lfc_schema_change: pre-flight, pipeline specs, the update chain (retry, refused start, deadline, early stop), errors per table, the kept record, deletion; SQL Server set-up retries (fake workspace and source)",
@@ -579,13 +600,13 @@ def main(argv: list[str]) -> int:
     s.check("flex.py: delete only what lfc-source-azure-flexserver tagged; not found 3, failed lookup 1 (fake az)",
             ["python3", "-I", SK / "lfc-source-azure-flexserver/scripts/test_delete.py"])
     s.check("lfc_rest: paging, Files API path, poll_until, the API's own error after retries (fake REST)",
-            ["python3", "-m", "pytest", "-q", SK / "lfc-rest/tests/test_rest.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", SK / "lfc-rest/tests/test_rest.py"])
     s.check("lfc_watch: flow names, ready/waiting/failed, fail fast, stall, staging (fake REST)",
-            ["python3", "-m", "pytest", "-q", SK / "lfc-pipeline-watch/tests/test_watch.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", SK / "lfc-pipeline-watch/tests/test_watch.py"])
     s.check("check.py: principal not found, missing grants with their GRANT, a group-owned catalog (fake REST)",
-            ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_check.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_check.py"])
     s.check("ready.py: saved profile and catalog; previews turned on only as admin (fake REST)",
-            ["python3", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_ready.py"])
+            ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_ready.py"])
     s.check("lfc_classic: a classic cluster found, made or started; bash and spawn through a context; refused engines; the slot record (fake REST)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-classic/tests/test_classic.py"])
     s.check("lfc_classic catalog: the source catalog file read with the engine's client on the driver, NULL either way, a refused size view's fallback, put in the Volume (stub shell)",
