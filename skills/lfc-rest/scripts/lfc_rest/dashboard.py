@@ -114,7 +114,7 @@ def deploy(api, warehouse: str, catalog: str, schema: str, files, title: str, ho
         raise RuntimeError("no workspace id in the metastore assignment (this workspace has no metastore?)")
     name = f"{title} {catalog}.{schema}"
     folder = folder or f"/Workspace/Users/{api.me()['userName']}/{subfolder}"
-    api.post("/api/2.0/workspace/mkdirs", {"path": folder})   # the repo's bin/workspace_files.py isn't packaged
+    api.post("/api/2.0/workspace/mkdirs", {"path": folder})   # the repo's workspace-files helper (in bin/, not a package) isn't importable here
     docs = []
     for f in [files] if isinstance(files, (str, os.PathLike)) else files:
         with open(f) as fh:
