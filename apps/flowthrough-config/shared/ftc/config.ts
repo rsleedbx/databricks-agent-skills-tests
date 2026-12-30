@@ -13,7 +13,7 @@ export const SOURCE_TYPES = ['SQLSERVER', 'POSTGRESQL', 'MYSQL', 'ORACLE', 'DB2'
 export const CAPTURES = ['ct', 'cdc', 'auto'] as const;
 export const READ_FROM = ['primary', 'secondary'] as const;
 export const SNAPSHOTS = ['qbc', 'flowthrough', 'gateway'] as const;
-export const ROUTES = ['gateway', 'debezium_zerobus', 'crdb_changefeed'] as const;
+export const ROUTES = ['gateway', 'integrated_cdc', 'debezium_zerobus', 'crdb_changefeed'] as const;
 export const BULK_METHODS = ['merge_round', 'merge_changed', 'view'] as const;
 export const TABLE_METHODS = [...BULK_METHODS, 'auto_cdc'] as const;
 export const SCD_TYPES = ['SCD_TYPE_1', 'SCD_TYPE_2'] as const;
@@ -42,8 +42,8 @@ export const configurationShape = {
     .optional()
     .describe('Where snapshots read (default primary). secondary needs applicationIntent=ReadOnly on the connection and read-only routing; change capture always reads the primary.'),
   'flowthrough.snapshot.reader': z.enum(SNAPSHOTS).optional().describe('Which reader takes the first copy of each table (default qbc).'),
-  'flowthrough.transport': z.enum(ROUTES).optional().describe('How changes leave the source (default gateway).'),
-  'flowthrough.gateway.tables_per_gateway': count.optional().describe('Gateway route: tables a gateway polls (default: the estimate coefficients, else the documented guidance).'),
+  'flowthrough.transport': z.enum(ROUTES).optional().describe("How changes leave the source (default gateway): gateway, a separate gateway with FlowThrough's own task; integrated_cdc, an integrated CDC pipeline whose validate-only updates run only its gateway; debezium_zerobus; crdb_changefeed."),
+  'flowthrough.gateway.tables_per_gateway': count.optional().describe('Gateway and integrated_cdc routes: tables a gateway polls (default: the estimate coefficients, else the documented guidance).'),
   'flowthrough.round_minutes': count.optional().describe('Target minutes between bulk rounds (default 10).'),
   'flowthrough.tenant_column': identifier.optional().describe('n:1: the silver column naming the tenant a row came from (default _source).'),
   'flowthrough.hot.flows_per_pipeline': count

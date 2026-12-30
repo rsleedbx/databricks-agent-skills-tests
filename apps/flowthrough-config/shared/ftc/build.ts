@@ -50,7 +50,7 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
     'flowthrough.snapshot.read_from': s.readFrom,
     'flowthrough.snapshot.reader': s.snapshot,
     'flowthrough.transport': s.route,
-    ...(s.route === 'gateway' && s.tablesPerGateway ? { 'flowthrough.gateway.tables_per_gateway': String(Math.round(s.tablesPerGateway)) } : {}),
+    ...((s.route === 'gateway' || s.route === 'integrated_cdc') && s.tablesPerGateway ? { 'flowthrough.gateway.tables_per_gateway': String(Math.round(s.tablesPerGateway)) } : {}),
     'flowthrough.round_minutes': String(Math.round(s.roundMinutes)),
     ...(s.hotTables.length > 0 ? { 'flowthrough.hot.flows_per_pipeline': String(Math.round(s.flowsPerPipeline)) } : {}),
     ...(s.maxDbuPerHour ? { 'flowthrough.max_dbu_per_hour': String(s.maxDbuPerHour) } : {}),

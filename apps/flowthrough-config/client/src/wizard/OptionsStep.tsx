@@ -83,9 +83,9 @@ export function OptionsStep({ state, patch }: { state: WizardState; patch: Patch
         value={state.route}
         options={ROUTES}
         onChange={(route) => patch({ route })}
-        help="gateway: Lakeflow Connect gateways. debezium_zerobus: Debezium Server pushing through Zerobus. crdb_changefeed: CockroachDB changefeed files."
+        help="gateway: a separate Lakeflow Connect gateway with FlowThrough's own task. integrated_cdc: an integrated CDC pipeline whose validate-only updates run only its gateway. debezium_zerobus: Debezium Server pushing through Zerobus. crdb_changefeed: CockroachDB changefeed files."
       />
-      {state.route === 'gateway' && (
+      {(state.route === 'gateway' || state.route === 'integrated_cdc') && (
         <div className="space-y-1">
           <Label htmlFor="tpg">Tables a gateway (blank: the measured default)</Label>
           <Input
