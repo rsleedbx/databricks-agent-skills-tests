@@ -181,7 +181,8 @@ def debezium_settings(p) -> dict:
 
 def record_of(p) -> dict:
     """The deployment's record (rounds' input); gateway ids are filled in as they're made. Each gateway carries its
-    own connection (a flowthrough_gateways entry's, else the config's)."""
+    own connection (a flowthrough_gateways entry's, else the config's). Its read_from is recorded for status only: the
+    connection's applicationIntent is what sends snapshot reads to the secondary, and plan checks it a connection."""
     s, n = p.settings, names(p)
     return {"catalog": n["catalog"], "control": n["control"], "staging": n["staging"], "silver": n["silver"],
             "log": n["log"], "database": s.database, "source_type": s.type,

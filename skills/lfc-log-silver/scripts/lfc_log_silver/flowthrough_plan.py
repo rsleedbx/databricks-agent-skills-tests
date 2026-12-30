@@ -597,6 +597,11 @@ def _grants(p: Plan) -> None:
     p.grants.append(("workspace", "CAN_VIEW for users on every gateway, pipeline and job it creates"))
 
 
+def _secondary_connections(s) -> list:
+    """The connections whose snapshots are read from the secondary (the config's, a named gateway's)."""
+    return [c for c, rf, _ in connection_groups(s) if rf == "secondary"]
+
+
 def _prerequisites(p: Plan) -> None:
     s = p.settings
     if s.type == "sqlserver" and s.capture in ("ct", "auto"):
@@ -606,8 +611,10 @@ def _prerequisites(p: Plan) -> None:
     if s.type == "postgresql":
         p.prerequisites.append("wal_level = logical; a publication and a replication slot for "
                                + ("Debezium" if s.route == "debezium_zerobus" else "the gateway"))
-    if s.read_from == "secondary":
-        p.prerequisites.append("snapshots from the secondary: applicationIntent=ReadOnly on the connection, an AG "
+    secondary = _secondary_connections(s)
+    if secondary:
+        on = f" ({', '.join(secondary)})" if s.gateways else ""
+        p.prerequisites.append(f"snapshots from the secondary: applicationIntent=ReadOnly on the connection{on}, an AG "
                                "listener with read-only routing (change capture still reads the primary)")
     if s.route == "debezium_zerobus":
         p.prerequisites.append("Debezium's own source setup for the engine (its connector's prerequisites)")
@@ -632,7 +639,7 @@ def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     if s.type == "sqlserver" and s.capture == "cdc" and p.table_count > per_gw:
         p.warnings.append("SQL Server CDC with many busy tables: the capture job builds a plan for every changed "
                           "table, and many can fill the plan cache and hold the log; change tracking avoids it")
-    if s.read_from == "secondary" and s.snapshot == "gateway":
+    if _secondary_connections(s) and s.snapshot == "gateway":
         p.warnings.append("snapshot gateway (the older reader) ignores applicationIntent and reads the primary: use "
                           "qbc or flowthrough for secondary snapshots")
     if s.route != "debezium_zerobus" and s.debezium:

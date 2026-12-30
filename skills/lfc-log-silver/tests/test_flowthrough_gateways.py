@@ -95,6 +95,20 @@ class Plan(unittest.TestCase):
         uc = [g for w, g in p.grants if w == "Unity Catalog" and g.startswith("USE CONNECTION")]
         self.assertEqual(uc, ["USE CONNECTION on janedoe-sales (2 tenants)", "USE CONNECTION on janedoe-sales-sec1 (1 tenants)"])
 
+    def test_secondary_prerequisite_names_each_connection(self):
+        g = {"name": "p2", "connection_name": "janedoe-sales-p2", "snapshot_read_from": "primary"}
+        c = with_gateways({"t003": "p2"}, gateways=(g, SECONDARY))
+        c["configuration"]["flowthrough.snapshot.read_from"] = "primary"
+        p = fp.plan(c, epoch=1)
+        pre = [x for x in p.prerequisites if "secondary" in x]
+        self.assertEqual(len(pre), 1)
+        self.assertIn("on the connection (janedoe-sales-sec1)", pre[0])
+        c["configuration"]["flowthrough.snapshot.reader"] = "gateway"
+        self.assertTrue(any("ignores applicationIntent" in w for w in fp.plan(c, epoch=1).warnings))
+        c = with_gateways({"t003": "p2"}, gateways=(g,))
+        c["configuration"]["flowthrough.snapshot.read_from"] = "primary"
+        self.assertFalse([x for x in fp.plan(c, epoch=1).prerequisites if "secondary" in x])
+
     def test_check_reads_each_connection(self):
         rows = {"janedoe-sales": [("t001", t, 1, 1, 0, 1) for t in ("orders", "items", "trade")] +
                                  [("t002", t, 1, 1, 0, 1) for t in ("orders", "items", "trade")],
