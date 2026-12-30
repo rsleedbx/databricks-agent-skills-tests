@@ -30,6 +30,9 @@ variables:
   plan_job_name:
     description: the plan job's name
     default: ft-config-plan
+  app_space:
+    description: the App Space the app goes in (target space only); the space sets the app's user scopes
+    default: ""
   start_timezone:
     description: the weekday-morning start job's time zone (it starts the app Mon-Fri at 08:00)
     default: America/Los_Angeles
@@ -47,32 +50,6 @@ resources:
       source_code_path: ./
       lifecycle:
         started: true
-      config:
-        command: ["pnpm", "run", "start"]
-        env:
-          - name: DATABRICKS_WAREHOUSE_ID
-            value_from: sql-warehouse
-          - name: FT_ESTIMATE_TABLE
-            value: ${var.estimate_table}
-          - name: IDLE_MINUTES
-            value: ${var.idle_minutes}
-          - name: FT_PLAN_JOB_ID
-            value_from: plan-job
-      resources:
-        - name: sql-warehouse
-          sql_warehouse:
-            id: ${var.warehouse_id}
-            permission: CAN_USE
-        - name: plan-job
-          job:
-            id: ${resources.jobs.flowthrough_plan.id}
-            permission: CAN_MANAGE_RUN
-      # Queries, the connection list, source browsing and Save/Open (volume files) run as the signed-in user.
-      # There is no apps scope for jobs, so Run plan goes through the app's service principal (plan-job above).
-      user_api_scopes:
-        - sql
-        - catalog.connections:read
-        - files
       permissions:
         - group_name: users
           level: CAN_USE
@@ -84,9 +61,67 @@ targets:
   default:
     default: true
     resources:
+      apps:
+        # A standalone app takes its command, env and user scopes here; an app in an App Space can't (the space
+        # target writes app.yaml instead: scripts/deploy_space.py).
+        app:
+          resources:
+            - name: sql-warehouse
+              sql_warehouse:
+                id: ${var.warehouse_id}
+                permission: CAN_USE
+            - name: plan-job
+              job:
+                id: ${resources.jobs.flowthrough_plan.id}
+                permission: CAN_MANAGE_RUN
+          config:
+            command: ["pnpm", "run", "start"]
+            env:
+              - name: DATABRICKS_WAREHOUSE_ID
+                value_from: sql-warehouse
+              - name: FT_ESTIMATE_TABLE
+                value: ${var.estimate_table}
+              - name: IDLE_MINUTES
+                value: ${var.idle_minutes}
+              - name: FT_PLAN_JOB_ID
+                value_from: plan-job
+          # Queries, the connection list, source browsing and Save/Open (volume files) run as the signed-in user.
+          # There is no apps scope for jobs, so Run plan goes through the app's service principal (plan-job above).
+          user_api_scopes:
+            - sql
+            - catalog.connections:read
+            - files
       jobs:
         # The shared plan job's permissions plus the app's service principal (a deploy replaces the list; the app
         # resource grants it the same).
+        flowthrough_plan:
+          permissions:
+            - service_principal_name: ${resources.apps.app.service_principal_client_id}
+              level: CAN_MANAGE_RUN
+
+  # The app in an App Space (compute LIQUID: it scales to zero and starts on the first request). The space, not the
+  # app, holds the user scopes; where it lacks one, the app shows the manual step (type the connection, upload the file,
+  # run the job). No idle stop, and the start job is paused.
+  #   databricks bundle deploy -t space -p <profile> --var app_space=<space> --var warehouse_id=<id>
+  space:
+    variables:
+      idle_minutes: "0"
+    resources:
+      apps:
+        app:
+          space: ${var.app_space}
+          # A space app may not declare a SQL warehouse (the space would): deploy_space.py puts its id in app.yaml.
+          resources:
+            - name: plan-job
+              job:
+                id: ${resources.jobs.flowthrough_plan.id}
+                permission: CAN_MANAGE_RUN
+      jobs:
+        app_start:
+          schedule:
+            quartz_cron_expression: "0 0 8 ? * MON-FRI"
+            timezone_id: ${var.start_timezone}
+            pause_status: PAUSED
         flowthrough_plan:
           permissions:
             - service_principal_name: ${resources.apps.app.service_principal_client_id}

@@ -88,26 +88,7 @@ export function configYaml(c: FlowthroughConfig): string {
   return toYaml(c);
 }
 
-export const PACKAGE_ARCHIVE = 'https://github.com/rsleedbx/databricks-agent-skills-tests/archive/main.zip';
-
-/** Marks where the second notebook cell starts: %pip must open its own cell, and the restart ends it. */
-export const NOTEBOOK_CELL_BREAK = '# ---- new cell ----';
-
-/** The two cells of the starter notebook. Cell 1 installs lfc-log-silver with the sibling packages it uses (they are
- *  not on PyPI, so lfc_packages installs them from the same archive; docs/packages.md), then restarts Python. Cell 2:
- *  plan() checks the source (read-only) and prints what a deploy would create. Deploy (apply) is internal for now. */
-export function starterNotebook(yaml: string): string {
-  return [
-    `%pip install "lfc-packages @ ${PACKAGE_ARCHIVE}#subdirectory=skills/lfc-packages/scripts"`,
-    'import lfc_packages; lfc_packages.install(["lfc-log-silver"], ref="main")',
-    'dbutils.library.restartPython()',
-    '',
-    NOTEBOOK_CELL_BREAK,
-    'from lfc_log_silver import flowthrough_plan',
-    `p = flowthrough_plan.plan("""`,
-    yaml.trimEnd(),
-    `""", session=spark, check=True)`,
-    'print(p.summary())',
-    '',
-  ].join('\n');
-}
+/** The one notebook every FlowThrough run uses: it reads /Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml, so
+ *  only its catalog and schema parameters change from run to run. */
+export const RUN_NOTEBOOK_URL =
+  'https://github.com/rsleedbx/databricks-agent-skills-tests/blob/main/skills/lfc-log-silver/notebooks/flowthrough_run.py';

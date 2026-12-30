@@ -13,6 +13,8 @@ export interface AppConfig {
   idleMinutes: number;
   appName: string;
   browsable: string[];
+  host: string;
+  planJobId: number;
 }
 
 export interface Coefficient {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { NOTEBOOK_CELL_BREAK, buildConfig, configYaml, starterNotebook } from './build';
+import { buildConfig, configYaml } from './build';
 import { CONNECTOR_TYPE_HINT, configErrors, configJsonSchema, configView } from './config';
 import { estimate, hotLatency } from './estimate';
 import { summarizeTables } from './tables';
@@ -96,22 +96,12 @@ describe('config', () => {
     expect(committed).toEqual(configJsonSchema());
   });
 
-  it('the starter notebook carries the YAML', () => {
+  it('the YAML carries the connection, connector type and tenants', () => {
     const yaml = configYaml(buildConfig(state));
     expect(yaml).toContain('connection_name: my-sqlserver');
     expect(yaml).toContain('connector_type: FLOWTHROUGH');
     expect(yaml).toContain('- schema:');
-    const nb = starterNotebook(yaml);
-    const [install, plan] = nb.split(NOTEBOOK_CELL_BREAK);
-    expect(install.startsWith('%pip install "lfc-packages @ ')).toBe(true);
-    expect(install).toContain('#subdirectory=skills/lfc-packages/scripts"');
-    expect(install).toContain('lfc_packages.install(["lfc-log-silver"], ref="main")');
-    expect(install).toContain('dbutils.library.restartPython()');
-    expect(plan).toContain('from lfc_log_silver import flowthrough_plan');
-    expect(nb).toContain('p = flowthrough_plan.plan("""');
-    expect(nb).toContain('""", session=spark, check=True)');
-    expect(nb).toContain('print(p.summary())');
-    expect(nb).toContain('source_schema: t003');
+    expect(yaml).toContain('source_schema: t003');
   });
 });
 

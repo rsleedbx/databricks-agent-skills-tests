@@ -126,7 +126,15 @@ createApp({
       });
 
       app.get('/api/ftc/config', (_req, res) => {
-        res.json({ estimateTable: ESTIMATE_TABLE, idleMinutes: IDLE_MINUTES, appName: APP_NAME, browsable: BROWSABLE });
+        res.json({
+          estimateTable: ESTIMATE_TABLE,
+          idleMinutes: IDLE_MINUTES,
+          appName: APP_NAME,
+          browsable: BROWSABLE,
+          // For the manual steps when Save or Run plan can't run from the app (links to the volume and the job).
+          host: HOST ? (HOST.startsWith('http') ? HOST : `https://${HOST}`) : '',
+          planJobId: PLAN_JOB_ID,
+        });
       });
 
       // The signed-in user's database connections (catalog.connections:read scope).
