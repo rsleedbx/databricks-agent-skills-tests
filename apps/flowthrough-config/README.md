@@ -132,8 +132,14 @@ One row a coefficient, read by the app as the user. Keys the estimate uses: `tab
 `tables_per_primary`, `gateways_per_landing_warehouse`, `landing_s_per_tenant`, `silver_round_fixed_s`,
 `silver_round_s_per_tenant`, `gateway_lag_p90_s`, `hot_latency_p50_s_per_flow`, `hot_latency_p90_s_per_flow`,
 `hot_latency_p50_floor_s`, `hot_latency_p90_floor_s` (the per-micro-batch floor; hot latency = max(floor, per flow x flows)),
-`warehouse_dbu_per_hour`, `gateway_dbu_per_hour`, `hot_pipeline_dbu_per_hour`. A missing key or NULL value shows as
+`warehouse_dbu_per_hour`, `gateway_dbu_per_hour`, `hot_pipeline_dbu_per_hour`, `warehouse_usd_per_dbu`. A missing key or NULL value shows as
 "not measured", never a guess (`shared/ftc/estimate.ts`).
+
+Warehouse sizes (`<size>` is `2xs`, `xs`, `s`, `m` or `l`): `warehouse_<size>_dbu_per_hour` and the round times
+`warehouse_<size>_landing_s_fixed`, `warehouse_<size>_landing_s_per_tenant`, `warehouse_<size>_silver_s_fixed`,
+`warehouse_<size>_silver_s_per_tenant`. Small falls back to the unsized keys above. The Estimate step recommends the
+smallest size with all five keys whose landing plus silver fits in the round interval, lets the user pick another,
+and lists the DBU an hour by component (gateways, landing warehouses, the silver warehouse, hot-tier pipelines).
 
 ```sql
 CREATE TABLE <catalog>.<schema>.estimate_coefficients (
