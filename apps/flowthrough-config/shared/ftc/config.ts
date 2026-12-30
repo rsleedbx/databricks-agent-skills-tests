@@ -300,6 +300,9 @@ export interface ConfigView {
   targetFreshness?: string;
   flowsPerPipeline: number;
   maxDbuPerHour?: number;
+  gateways: GatewaySpec[]; // flowthrough_gateways ([]: none)
+  tenantGateway: Record<string, string>; // tenant -> its schema object's flowthrough.gateway
+  test?: TestSpec; // flowthrough_test
 }
 
 /** A table object in the hot tier: flowthrough.method auto_cdc, or a trigger interval / target freshness and no
@@ -352,6 +355,11 @@ export function configView(c: FlowthroughConfig): ConfigView {
       num(conf['flowthrough.hot.max_flows_per_pipeline']) ?? MAX_FLOWS_PER_PIPELINE,
     ),
     maxDbuPerHour: num(conf['flowthrough.max_dbu_per_hour']),
+    gateways: c.flowthrough_gateways ?? [],
+    tenantGateway: Object.fromEntries(
+      schemas.flatMap((s) => (s.table_configuration?.['flowthrough.gateway'] ? [[s.source_schema, s.table_configuration['flowthrough.gateway']]] : [])),
+    ),
+    test: c.flowthrough_test,
   };
 }
 

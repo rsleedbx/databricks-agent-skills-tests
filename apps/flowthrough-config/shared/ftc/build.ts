@@ -1,7 +1,7 @@
 // Wizard state -> FlowThrough config (v1: a Lakeflow pipeline create request, connector_type FLOWTHROUGH), and the
 // starter notebook that runs it. Tenants are schema objects into one destination schema (n:1); a hot table is one
 // table object a tenant with trigger_interval (or flowthrough.target_freshness) and flowthrough.method auto_cdc.
-import type { BULK_METHODS, CAPTURES, FlowthroughConfig, READ_FROM, ROUTES, SNAPSHOTS, SOURCE_TYPES } from './config';
+import type { BULK_METHODS, CAPTURES, FlowthroughConfig, GatewaySpec, READ_FROM, ROUTES, SNAPSHOTS, SOURCE_TYPES, TestSpec } from './config';
 import { toYaml } from './yaml';
 
 /** The hot tier's trigger interval when the wizard sets no target freshness. */
@@ -39,6 +39,14 @@ export interface WizardState {
   flowsPerPipeline: number;
   targetFreshness?: string;
   maxDbuPerHour?: number;
+  gateways?: GatewaySpec[]; // flowthrough_gateways: gateways of their own, each on its connection
+  tenantGateway?: Record<string, string>; // tenant -> a gateway's name (unset: the config's connection)
+  test?: TestSpec; // flowthrough_test: how to test this config (production ignores it)
+}
+
+/** Gateways of their own only on a staged route (the rules refuse them elsewhere). */
+export function stagedGateways(s: WizardState): GatewaySpec[] {
+  return s.route === 'gateway' || s.route === 'integrated_cdc' ? (s.gateways ?? []) : [];
 }
 
 type Objects = FlowthroughConfig['ingestion_definition']['objects'];
@@ -57,7 +65,15 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
   };
   const dest = { destination_catalog: s.catalog, destination_schema: s.schema };
   const include = s.tables === '*' ? {} : { include_tables: s.tables.map((t) => ({ exact_name: t })) };
-  const objects: Objects = s.schemas.map((sch) => ({ schema: { source_catalog: s.database, source_schema: sch, ...dest, ...include } }));
+  const gateways = stagedGateways(s);
+  const known = new Set(gateways.map((g) => g.name));
+  const gatewayOf = (sch: string) => {
+    const g = s.tenantGateway?.[sch];
+    return g && known.has(g) ? { table_configuration: { 'flowthrough.gateway': g } } : {};
+  };
+  const objects: Objects = s.schemas.map((sch) => ({
+    schema: { source_catalog: s.database, source_schema: sch, ...dest, ...include, ...gatewayOf(sch) },
+  }));
   const hot = s.targetFreshness
     ? { 'flowthrough.target_freshness': s.targetFreshness, 'flowthrough.method': 'auto_cdc' as const }
     : { trigger_interval: s.hotTriggerInterval ?? HOT_TRIGGER_INTERVAL, 'flowthrough.method': 'auto_cdc' as const };
@@ -73,6 +89,8 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
     catalog: s.catalog,
     schema: s.schema,
     continuous: false,
+    ...(gateways.length ? { flowthrough_gateways: gateways } : {}),
+    ...(s.test ? { flowthrough_test: s.test } : {}),
     configuration,
     ingestion_definition: {
       connection_name: s.connection,
