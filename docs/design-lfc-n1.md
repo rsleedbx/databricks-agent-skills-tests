@@ -55,9 +55,9 @@ One setting, `flowthrough.mode` in `configuration`, picks each table's method; t
 
 | Mode | A table present in every tenant | A table only some tenants have | Who picks it |
 |---|---|---|---|
-| `hot` | AUTO CDC, one flow over every tenant | AUTO CDC, one flow over the tenants that have it | latency first |
+| `auto_cdc` | AUTO CDC, one flow over every tenant | AUTO CDC, one flow over the tenants that have it | latency first |
 | `merge` | MERGE rounds | MERGE rounds | cost first |
-| `hybrid` | AUTO CDC | MERGE rounds; plain 1:1 ingestion when one tenant has it | standard tables plus each tenant's own (for example ad accounts with custom tables) |
+| `hybrid` | AUTO CDC | MERGE rounds, including a table only one tenant has | standard tables plus each tenant's own (for example ad accounts with custom tables) |
 
 How a table's method is decided, the first rule that applies decides:
 
@@ -67,7 +67,8 @@ How a table's method is decided, the first rule that applies decides:
    tenant schemas as the config lists.
 3. Without `flowthrough.mode`, today's behavior: merge rounds, and hot only for tables marked hot.
 
-A table on plain 1:1 ingestion is listed in the plan as a standard Lakeflow Connect ingestion object, not an n:1 one.
+A table only one tenant has stays on MERGE rounds in `hybrid`, not plain 1:1 ingestion, so every table goes through
+one FlowThrough route.
 
 ## The change Lakeflow Connect would need
 
@@ -120,7 +121,7 @@ exceptions.
 
 **Effort:** Medium.
 
-**Change:** `flowthrough.mode` (`hot`, `merge`, `hybrid`) in the JSON Schema, `flowthrough_config.settings()` and the
+**Change:** `flowthrough.mode` (`auto_cdc`, `merge`, `hybrid`) in the JSON Schema, `flowthrough_config.settings()` and the
 app's zod copy; `flowthrough_plan` derives each table's method by the rules above and lists it; the app's Options step
 asks for the mode first, and the Tables step shows each table's derived method with its override.
 
