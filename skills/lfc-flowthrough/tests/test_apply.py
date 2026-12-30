@@ -1,0 +1,619 @@
+"""Offline checks of lfc_flowthrough.apply and rounds: what apply refuses, that nothing is
+made without a yes, the order things are made in, what remove deletes (and that its dry run deletes nothing), the
+jobs' settings, and a silver round waiting for its snapshots. Every package comes from this checkout.
+
+    python3 -m unittest discover -s skills/lfc-flowthrough/tests
+"""
+import json
+import os
+import re
+import sys
+import unittest
+from typing import ClassVar
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+from lfc_flowthrough import _skills as skills
+
+skills.add()
+from lfc_flowthrough import apply as fa
+from lfc_flowthrough import rounds as fr
+try:
+    from lfc_log_silver import flowthrough_plan as fp
+except ImportError:   # the tests repo checkout predates plan(): the checks that need it are skipped
+    fp = None
+
+def v1(hot=(), flows=10, route="gateway", method="merge_round", tenants=("t1", "t2", "t3"), database="db",
+       source_type="SQLSERVER", capture="ct", extra=None) -> dict:
+    """A FlowThrough config (YAML v1): tenants (default t1..t3) of database, tables a and b, into cat.silver; each hot
+    table a table object a tenant; extra: more configuration keys."""
+    dest = {"destination_catalog": "cat", "destination_schema": "silver"}
+    objects = [{"schema": {"source_catalog": database, "source_schema": t, **dest,
+                           "include_tables": [{"exact_name": "a"}, {"exact_name": "b"}]}} for t in tenants]
+    objects += [{"table": {"source_catalog": database, "source_schema": t, "source_table": h, **dest, "destination_table": h,
+                           "table_configuration": {"trigger_interval": "5s", "flowthrough.method": "auto_cdc"}}}
+                for h in hot for t in tenants]
+    return {"name": "flowthrough-test", "catalog": "cat", "schema": "silver",
+            "configuration": {"flowthrough.capture": capture, "flowthrough.snapshot.read_from": "primary",
+                              "flowthrough.snapshot.reader": "qbc", "flowthrough.transport": route,
+                              "flowthrough.gateway.tables_per_gateway": "4", "flowthrough.round_minutes": "10",
+                              "flowthrough.hot.flows_per_pipeline": str(flows), **(extra or {})},
+            "ingestion_definition": {"connection_name": "src-conn", "connector_type": "FLOWTHROUGH",
+                                     "source_type": source_type,
+                                     "table_configuration": {"scd_type": "SCD_TYPE_2", "flowthrough.method": method},
+                                     "objects": objects}}
+
+
+CONFIG = v1()
+
+
+class Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def collect(self):
+        return self.rows
+
+
+class Recorder:
+    """A session that records every statement; answers: [(regex, rows)], the first match's rows (else none)."""
+
+    def __init__(self, answers=()):
+        self.statements, self.answers = [], list(answers)
+
+    def sql(self, text, args=None):
+        self.statements.append(text)
+        for rx, rows in self.answers:
+            if re.search(rx, text, re.DOTALL):
+                return Rows(rows)
+        return Rows([])
+
+
+def a_plan(**over):
+    return fp.plan(v1(**over), epoch=1000)
+
+
+@unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
+class Refusals(unittest.TestCase):
+    def test_clean_plan_goes_ahead(self):
+        self.assertEqual(fa.refusals(a_plan()), [])
+
+    def test_failed_check_hot_tier_and_route(self):
+        p = a_plan(hot=["a"])
+        p.checks.append(("FAIL", "connection src-conn: not found"))
+        why = fa.refusals(p)
+        self.assertTrue(any("check failed" in w for w in why))
+        self.assertFalse(any("hot tables" in w for w in why))                     # the hot tier is made now
+        self.assertTrue(any("hot tables not among" in w for w in fa.refusals(a_plan(hot=["zz"], method="view"))))
+        self.assertEqual(fa.refusals(a_plan(route="debezium_zerobus")), [])
+        q = a_plan(route="crdb_changefeed")
+        self.assertTrue(any("transport crdb_changefeed" in w for w in fa.refusals(q)))
+        q = a_plan(route="debezium_zerobus", method="view", hot=["a"], flows=1)
+        self.assertTrue(any("no AUTO CDC pipeline" in w for w in fa.refusals(q)))
+
+    def test_cost_ceiling(self):
+        """The plan's own ceiling warning (not a copy of its words) is refused."""
+        c = v1()
+        c["configuration"]["flowthrough.max_dbu_per_hour"] = "1"
+        coef = {"tables_per_gateway": 4, "landing_s_per_tenant": 1, "silver_round_fixed_s": 1,
+                "silver_round_s_per_tenant": 1, "gateways_per_landing_warehouse": 1, "warehouse_dbu_per_hour": 10,
+                "gateway_dbu_per_hour": 10}
+        p = fp.plan(c, coefficients=coef, epoch=1000)
+        self.assertEqual(len(fa.refusals(p)), 1, p.warnings)
+
+
+@unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
+class Jobs(unittest.TestCase):
+    def test_serverless_python_task_schedule_only_when_scheduled(self):
+        p = a_plan()
+        s = fa.job_settings(p, "land", "/Workspace/x", scheduled=False)
+        self.assertNotIn("schedule", s)
+        self.assertEqual(s["environments"][0]["spec"], {"client": "2"})
+        t = s["tasks"][0]
+        self.assertEqual(t["spark_python_task"]["python_file"], "/Workspace/x/flowthrough_job.py")
+        self.assertEqual(t["spark_python_task"]["parameters"][:2], ["--what", "land"])
+        self.assertIn("`cat`.`silver`.`_flowthrough_deploy`", t["spark_python_task"]["parameters"])
+        self.assertTrue(s["name"].startswith("src_conn_land_"))
+        sch = fa.job_settings(p, "silver", "/Workspace/x", scheduled=True)["schedule"]
+        self.assertEqual(sch["quartz_cron_expression"], "0 2/10 * * * ?")
+
+    def test_record_keeps_gateway_tenants(self):
+        d = fa.record_of(a_plan())
+        self.assertEqual([g["tenants"] for g in d["gateways"]], [["t1", "t2"], ["t3"]])   # 4 tables a gateway
+        self.assertEqual(d["log"], "`cat`.`src_conn_1000`.cdc_log")
+        self.assertEqual(d["method"], "merge_round")
+        self.assertEqual(d["hot"], [])
+        h = fa.record_of(a_plan(method="view", hot=["a", "b"], flows=1))["hot"]
+        self.assertEqual([x["flows"] for x in h], [["a"], ["b"]])                  # flows_per_pipeline each
+
+    def test_hot_spec_triggered_until_its_list(self):
+        h = {"name": "hp", "flows": ["a"], "tables_json": "/Workspace/x/hot/hp.json"}
+        s = fa.hot_spec(a_plan(), h, "/Workspace/x")
+        self.assertFalse(s["continuous"])
+        self.assertTrue(s["serverless"])
+        self.assertEqual(s["schema"], "silver")
+        self.assertEqual(s["libraries"][0]["file"]["path"], "/x/skills/lfc-log-silver/pipelines/auto_cdc_from_log.py")
+        self.assertEqual(s["configuration"]["cdc.tables"], "/Workspace/x/hot/hp.json")
+        self.assertEqual(s["configuration"]["cdc.package"], "/Workspace/x/skills/lfc-change-source")
+        self.assertEqual(s["configuration"]["cdc.logs"], "cat.src_conn_1000.cdc_log")
+
+
+@unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
+class Apply(unittest.TestCase):
+    def _patches(self, plan):
+        return [mock.patch.object(fa._plan_mod(), "plan", return_value=plan),
+                mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock(me=lambda: {"userName": "u@x"}))]
+
+    def test_no_yes_makes_nothing(self):
+        s = Recorder()
+        with self._patches(a_plan())[0], self._patches(a_plan())[1], self.assertRaises(fa.Refused):
+            said = []
+            fa.apply(CONFIG, mock.MagicMock(), s, ask=lambda _: "no", out=said.append)
+        self.assertIn("the code folder, 2 jobs (", said[-1])   # land and silver
+        made = [x for x in s.statements if not re.match(r"\s*(SELECT|SHOW|DESCRIBE)\b", x, re.IGNORECASE)]
+        self.assertEqual(made, [])
+
+    def test_hot_pipeline_made_before_the_deploy_row(self):
+        s = Recorder()
+        prod = mock.MagicMock()
+        prod.return_value.start.return_value = {}
+        prod.return_value.gateway_id = "gw-id"
+        cfg = v1(method="view", hot=["a"])
+        hot = fp.plan(cfg, epoch=1000)
+        with self._patches(hot)[0], self._patches(hot)[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)), \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_gateway_control.task.grant_view"), \
+             mock.patch("lfc_change_source.land.ensure_log"), \
+             mock.patch("lfc_change_source.pipeline.find", return_value=[]), \
+             mock.patch("lfc_change_source.pipeline.create", return_value="hot-id") as mk:
+            fa.apply(cfg, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        self.assertFalse(mk.call_args.args[1]["continuous"])                       # create grants CAN_VIEW itself
+        kinds = [re.search(r"SELECT '(\w+)' AS kind", x).group(1) for x in s.statements if x.startswith("MERGE INTO")]
+        self.assertEqual(kinds[-5:], ["pipeline", "pipeline", "deploy", "job", "job"])
+        last = [x for x in s.statements if "'deploy' AS kind" in x][-1]
+        self.assertIn("hot-id", last)                                              # the jobs read the pipeline's id
+
+    def test_another_deployment_in_the_silver_schema_refused(self):
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]),
+                      (r"SELECT kind, name", [("deploy", "other_conn_5", "other_conn_5", True, '{"epoch": 5}')])])
+        with self._patches(a_plan())[0], self._patches(a_plan())[1], self.assertRaises(fa.Refused) as e:
+            fa.apply(CONFIG, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        self.assertIn("other_conn_5", str(e.exception))
+        self.assertFalse([x for x in s.statements if x.startswith(("CREATE", "MERGE"))])
+
+    def test_debezium_route_makes_no_gateway_and_one_job(self):
+        s = Recorder()
+        cfg = v1(route="debezium_zerobus")
+        plan = fp.plan(cfg, epoch=1000)
+        prod = mock.MagicMock()
+        with self._patches(plan)[0], self._patches(plan)[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)) as up, \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_change_source.land.ensure_log"):
+            fa.apply(cfg, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        prod.assert_not_called()
+        self.assertEqual([x for x in s.statements if x.startswith("CREATE SCHEMA")],
+                         ["CREATE SCHEMA IF NOT EXISTS `cat`.`silver`", "CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000`"])
+        self.assertIn("CREATE VOLUME IF NOT EXISTS `cat`.`src_conn_1000`.`debezium`", s.statements)
+        self.assertEqual([c.args[1]["name"] for c in up.call_args_list], ["src_conn_silver_1000"])
+        d = fa.record_of(plan)
+        self.assertEqual((d["route"], d["volume"], d["gateways"]), ("debezium_zerobus", "/Volumes/cat/src_conn_1000/debezium", []))
+        self.assertEqual(fa.debezium_settings(plan)["zerobus_table"], "cat.src_conn_1000.cdc_log")
+
+    def test_integrated_route_makes_integrated_pipelines_and_no_task(self):
+        s = Recorder()
+        cfg = v1(route="integrated_cdc")
+        plan = fp.plan(cfg, epoch=1000)
+        prod = mock.MagicMock()
+        with self._patches(plan)[0], self._patches(plan)[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)) as up, \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_change_source.land.ensure_log"), \
+             mock.patch("lfc_change_source.pipeline.find", return_value=[]), \
+             mock.patch("lfc_change_source.pipeline.create", side_effect=["ic-1", "ic-2"]) as mk, \
+             mock.patch("lfc_change_source.pipeline.get", return_value={"state": "IDLE"}), \
+             mock.patch("lfc_change_source.pipeline.start_update", return_value="u1") as st:
+            fa.apply(cfg, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        prod.assert_not_called()                                                   # no task of ours
+        spec = mk.call_args_list[0].args[1]
+        idef = spec["ingestion_definition"]
+        self.assertEqual((idef["connection_name"], idef["connector_type"], spec["schema"]),
+                         ("src-conn", "CDC", "src_conn_1000_staging"))
+        self.assertEqual([o["table"]["destination_table"] for o in idef["objects"]], ["t1__a", "t1__b", "t2__a", "t2__b"])
+        self.assertEqual([c.kwargs for c in st.call_args_list], [{"validate_only": True}] * 2)
+        self.assertEqual([c.args[1]["name"] for c in up.call_args_list], ["src_conn_land_1000", "src_conn_silver_1000"])
+        self.assertIn("CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000_staging`", s.statements)
+        last = [x for x in s.statements if "'deploy' AS kind" in x][-1]
+        self.assertIn("ic-1", last)
+
+    def test_hot_pipeline_unchanged_is_not_put_again(self):
+        cfg = v1(method="view", hot=["a"])
+        hot = fp.plan(cfg, epoch=1000)
+        base = "/Workspace/Users/u@x/.flowthrough/src_conn_1000"
+        h = {**fa.record_of(hot)["hot"][0], "tables_json": f"{base}/hot/src_conn_hot_1000.json"}
+        same = {**fa.hot_spec(hot, h, base), "continuous": True, "id": "hid"}
+        prod = mock.MagicMock()
+        prod.return_value.start.return_value = {}
+        prod.return_value.gateway_id = "gw-id"
+        with self._patches(hot)[0], self._patches(hot)[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, False)), \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_gateway_control.task.grant_view"), \
+             mock.patch("lfc_change_source.land.ensure_log"), \
+             mock.patch("lfc_change_source.pipeline.find", return_value=["hid"]), \
+             mock.patch("lfc_change_source.pipeline.spec", return_value=same), \
+             mock.patch("lfc_change_source.pipeline.edit") as ed:
+            fa.apply(cfg, mock.MagicMock(), Recorder(), yes=True, out=lambda *_: None)
+        ed.assert_not_called()
+
+    def test_order_and_rerun_keeps_epoch(self):
+        s = Recorder()
+        prod = mock.MagicMock()
+        prod.return_value.start.return_value = {"written": "v1"}
+        prod.return_value.gateway_id = "gw-id"
+        with self._patches(a_plan())[0], self._patches(a_plan())[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)) as up, \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_gateway_control.task.grant_view"), \
+             mock.patch("lfc_change_source.land.ensure_log") as log:
+            fa.apply(CONFIG, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        creates = [x for x in s.statements if x.startswith("CREATE SCHEMA")]
+        self.assertEqual(creates, ["CREATE SCHEMA IF NOT EXISTS `cat`.`silver`",
+                                   "CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000`",
+                                   "CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000_staging`",
+                                   "CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000_snap`"])
+        log.assert_called_once()
+        self.assertEqual(prod.call_count, 2)                                      # two gateways
+        self.assertEqual(prod.call_args.kwargs["staging_schema"], "src_conn_1000_staging")
+        self.assertEqual(up.call_count, 2)                                        # land and silver
+        kinds = [re.search(r"SELECT '(\w+)' AS kind", x).group(1) for x in s.statements if x.startswith("MERGE INTO")]
+        self.assertEqual(kinds[:2], ["schema", "deploy"])                          # the epoch next to its table
+        self.assertEqual(kinds[2:6], ["schema", "schema", "schema", "table"])     # each recorded before it's made
+        self.assertEqual(kinds[6:10], ["gateway"] * 4)                            # each before it's started, then its id
+        self.assertEqual(kinds[10:13], ["folder", "folder", "deploy"])            # before and after the upload, then
+        self.assertEqual(kinds[13:], ["job", "job"])                              # the ids filled in, before the jobs
+        self.assertLess(s.statements.index(next(x for x in s.statements if "'src_conn_1000_staging' AS id" in x)),
+                        s.statements.index("CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000_staging`"))
+        deploy = Recorder([(r"SHOW SCHEMAS", [("silver",)]),
+                           (r"SELECT kind, name", [("deploy", "x", "x", True, '{"epoch": 555}')])])
+        self.assertEqual(fa.previous_epoch(deploy, CONFIG), 555)
+
+
+    def test_folder_there_before_is_not_ours(self):
+        api = mock.MagicMock()
+        api.get.side_effect = Exception("RESOURCE_DOES_NOT_EXIST: no such path")
+        self.assertFalse(fa._path_exists(api, "/Workspace/x"))
+        api.get.side_effect = None
+        self.assertTrue(fa._path_exists(api, "/Workspace/x"))
+        self.assertEqual(fa.others([{"kind": "deploy", "name": "src_conn_x_5"}], "src_conn"), ["src_conn_x_5"])
+        self.assertEqual(fa.others([{"kind": "deploy", "name": "src_conn_5"}], "src_conn"), [])
+
+    def test_rerun_keeps_what_was_there_before(self):
+        rows = [("deploy", "src_conn_1000", "src_conn_1000", True, '{"epoch": 1000}'),
+                ("schema", "`cat`.`src_conn_1000_staging`", "src_conn_1000_staging", "false", "{}"),
+                ("gateway", "src_conn_gw_1000_1", "pid", "false", "{}")]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",), ("src_conn_1000_staging",)]), (r"SELECT kind, name", rows)])
+        self.assertFalse(fa.manifest(s, CONFIG)[1]["created"])                     # "false" from the statement API
+        prod = mock.MagicMock()
+        prod.return_value.start.return_value = {}
+        prod.return_value.gateway_id = "pid"
+        with self._patches(a_plan())[0], self._patches(a_plan())[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch("lfc_gateway_control.fanin_cdc.named", return_value=["pid"]), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, False)), \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_gateway_control.task.grant_view"), \
+             mock.patch("lfc_change_source.land.ensure_log"):
+            fa.apply(CONFIG, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        merges = [x for x in s.statements if x.startswith("MERGE INTO")]
+        for name in ("'src_conn_1000_staging' AS id", "'pid' AS id"):              # there before: stays not ours
+            hits = [x for x in merges if name in x]
+            self.assertTrue(hits and all(" false AS created" in x for x in hits), name)
+        self.assertEqual(sum("'job' AS kind" in x and " false AS created" in x for x in merges), 2)
+
+
+@unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
+class Remove(unittest.TestCase):
+    ROWS = (("schema", "`cat`.`silver`", "silver", True, "{}"), ("schema", "`cat`.`pre`", "pre", False, "{}"),
+            ("schema", "`cat`.`ctl`", "ctl", True, "{}"), ("gateway", "g1", "pid1", True, "{}"),
+            ("folder", "/Workspace/f", "/Workspace/f", True, "{}"), ("job", "j1", "11", True, "{}"),
+            ("job", "other", "12", False, "{}"))
+
+    def test_dry_run_deletes_nothing_and_keeps_others_schemas(self):
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
+        api = mock.MagicMock()
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch("lfc_change_source.jobs.delete_job") as dj, \
+             mock.patch("lfc_change_source.jobs.delete_folder") as df:
+            steps = fa.remove(CONFIG, mock.MagicMock(), s, out=lambda *_: None)
+            dj.assert_not_called()
+            df.assert_not_called()
+        api.delete.assert_not_called()
+        self.assertFalse(any(x.startswith("DROP") for x in s.statements))
+        self.assertEqual([k for k, _ in steps], ["job", "folder", "gateway", "schema", "schema"])
+        self.assertTrue(steps[-1][1].startswith("`cat`.`silver`"))            # its table is in it: dropped last
+        self.assertFalse(any("`pre`" in n for _, n in steps))                 # there before: kept
+        self.assertFalse(any(n == "other" for _, n in steps))
+
+    def test_delete_runs_each_step(self):
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
+        api = mock.MagicMock()
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch("lfc_change_source.jobs.delete_job") as dj, \
+             mock.patch("lfc_change_source.jobs.delete_folder") as df:
+            fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=lambda *_: None)
+        dj.assert_called_once_with(api, 11)
+        df.assert_called_once_with(api, "/Workspace/f")
+        api.delete.assert_called_once_with("/api/2.0/pipelines/pid1")
+        self.assertEqual([x for x in s.statements if x.startswith("DROP")],
+                         ["DROP SCHEMA IF EXISTS `cat`.`ctl` CASCADE", "DROP SCHEMA IF EXISTS `cat`.`silver` CASCADE"])
+
+
+    def test_gateway_without_id_found_by_name(self):
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", [("gateway", "g2", None, True, "{}")])])
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_gateway_control.fanin_cdc.named", return_value=["pid2"]):
+            steps = fa.remove(CONFIG, mock.MagicMock(), s, out=lambda *_: None)
+        self.assertIn(("gateway", "g2 pid2"), steps)
+        s = Recorder()
+        fa._record(s, CONFIG, "gateway", "g2", None, True)
+        self.assertIn("CAST(NULL AS STRING) AS id", s.statements[0])
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", [("gateway", "g2", "None", True, "{}")])])
+        self.assertIsNone(fa.manifest(s, CONFIG)[0]["id"])
+
+    def test_pipeline_deleted_before_gateways(self):
+        rows = [("gateway", "g1", "pid1", True, "{}"), ("pipeline", "hp", "hid", True, "{}"),
+                ("pipeline", "other", "oid", False, "{}")]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.pipeline.delete") as de:
+            steps = fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=lambda *_: None)
+        self.assertEqual([k for k, _ in steps][:2], ["pipeline", "gateway"])
+        self.assertEqual([c.args[1] for c in de.call_args_list], ["hid", "pid1"])  # not oid: there before
+
+    def test_stop_and_status_go_through_the_owners(self):
+        rows = [("gateway", "g1", "pid1", True, "{}"), ("pipeline", "hp", "hid", True, "{}"), ("job", "j", "7", True, "{}")]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        order = mock.MagicMock()
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.pipeline.stop", order.stop), \
+             mock.patch("lfc_change_source.jobs.pause", order.pause), \
+             mock.patch("lfc_change_source.jobs.runs", return_value=[{"run_id": 9}]), \
+             mock.patch("lfc_change_source.jobs.cancel", order.cancel):
+            fa.stop(CONFIG, mock.MagicMock(), s, out=lambda *_: None)
+        self.assertEqual([c[0] for c in order.mock_calls][:2], ["pause", "cancel"])   # jobs before the pipelines
+        self.assertEqual(order.cancel.call_args.args[1], 9)
+        self.assertEqual(sorted(c.args[1] for c in order.stop.call_args_list), ["hid", "pid1"])
+        dep = {"deploy": {"gateways": [], "hot": [], "tables": [], "log": "`c`.`s`.cdc_log"}}
+        rows = [("deploy", "src_conn_5", "src_conn_5", True, json.dumps({**dep, "epoch": 5})), ("gateway", "g1", "pid1", True, '{"tables": 10}'),
+                ("job", "j", "7", True, "{}")]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.pipeline.get", return_value={"state": "IDLE"}), \
+             mock.patch("lfc_change_source.jobs.runs", return_value=[{"state": {"result_state": "SUCCESS"}}]):
+            got = fa.status(CONFIG, mock.MagicMock(), s)
+        self.assertEqual(got["gateways"]["g1"]["state"], "IDLE")
+        self.assertEqual(got["jobs"]["j"]["last"], "SUCCESS")
+
+    def test_another_configs_deployment_refused(self):
+        rows = [("deploy", "other_conn_5", "other_conn_5", True, "{}"), ("job", "j", "1", True, "{}")]
+        for fn in (fa.remove, fa.stop):
+            s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+            with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), self.assertRaises(fa.Refused):
+                fn(CONFIG, mock.MagicMock(), s, out=lambda *_: None)
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        with self.assertRaises(fa.Refused):
+            fa.run_work(CONFIG, None, s, "land")
+
+    def test_kept_silver_schema_drops_the_record(self):
+        rows = [r for r in self.ROWS if r[1] != "`cat`.`silver`"]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.jobs.delete_job"), mock.patch("lfc_change_source.jobs.delete_folder"):
+            steps = fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=lambda *_: None)
+        self.assertEqual(steps[-1], ("table", "`cat`.`silver`.`_flowthrough_deploy`"))
+        self.assertIn("DROP TABLE IF EXISTS `cat`.`silver`.`_flowthrough_deploy`", s.statements)
+
+
+class Round(unittest.TestCase):
+    D: ClassVar[dict] = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "`cat`.`ctl`.cdc_log", "database": "db",
+         "tables": ["a", "b"], "gateways": [{"name": "g", "id": "p", "connection": "c", "tenants": ["t1"]}]}
+
+    def test_silver_waits_for_every_snapshot(self):
+        with mock.patch.object(fr, "snapshots", return_value={"copied": 0}), \
+             mock.patch.object(fr, "done", return_value={("t1", "a"): ("x", "1")}), \
+             mock.patch.object(fr, "_entries", return_value={("t1", "a"): ({}, "/r", {}), ("t1", "b"): ({}, "/r", {})}):
+            got = fr.silver(None, Recorder(), self.D)
+        self.assertIsNone(got["silver"])
+        self.assertEqual(got["first_missing"], [("t1", "b")])
+
+    def test_gateway_without_id_refused(self):
+        with self.assertRaises(RuntimeError):
+            fr.producer(None, None, self.D, {"name": "g", "id": None, "connection": "c", "tenants": ["t1"]})
+
+    def test_integrated_land_starts_the_next_update_first(self):
+        prod = mock.MagicMock()
+        prod.return_value.land.return_value = 5
+        with mock.patch.object(fr, "producer", prod), mock.patch("lfc_rest.Rest.of"), \
+             mock.patch("lfc_change_source.pipeline.get", side_effect=[{"state": "IDLE"}, {"state": "RUNNING"}]), \
+             mock.patch("lfc_change_source.pipeline.start_update", return_value="u9") as st:
+            d = {**self.D, "route": "integrated_cdc"}
+            self.assertEqual(fr.land(None, None, d)["g"]["update"], "u9")
+            self.assertIsNone(fr.land(None, None, d)["g"]["update"])              # one running: left to finish
+        st.assert_called_once_with(mock.ANY, "p", validate_only=True)
+        with mock.patch.object(fr, "producer", prod), \
+             mock.patch("lfc_change_source.pipeline.start_update") as st:
+            self.assertNotIn("update", fr.land(None, None, self.D)["g"])         # gateway route: no update
+        st.assert_not_called()
+
+    def test_cursor_sequences_order_as_numbers(self):
+        self.assertLess(fr.seq_key("9"), fr.seq_key("10"))
+        self.assertLess(fr.seq_key("000003E4000000700017"), fr.seq_key("000003E500001E18003D"))
+
+    def test_bulk_method_and_hot_chosen(self):
+        d = {**self.D, "method": "merge_round", "hot": [{"name": "hp", "id": "h", "flows": ["b"], "tables_json": "/j"}]}
+        self.assertEqual(fr.chosen(d), {"a": "merge_round", "b": "auto_cdc"})
+        self.assertEqual(fr.chosen({**self.D, "method": None}), {})                # none: routing's own
+
+    def test_hot_sync_restarts_only_on_a_new_list(self):
+        d = {**self.D, "hot": [{"name": "hp", "id": "h", "flows": ["b"], "tables_json": "/j"}]}
+        entry = {"target": "b", "keys": ["_source", "id"], "logs": ["l"]}
+        api = mock.MagicMock()
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch("lfc_change_source.jobs.upload_file") as up, \
+             mock.patch("lfc_change_source.pipeline.spec", return_value={"name": "hp", "continuous": False}), \
+             mock.patch("lfc_change_source.pipeline.edit") as ed, \
+             mock.patch("lfc_change_source.pipeline.newest_update", return_value=None), \
+             mock.patch("lfc_change_source.pipeline.start_update") as st:
+            s = Recorder([(r"SELECT name, max_by", [("hp", '[{"target": "b"}]')])])
+            got = fr.hot_sync(None, s, d, [entry, {"target": "a"}])
+            self.assertTrue(got["hp"]["started"])
+            self.assertEqual(got["hp"]["refresh"], ["b"])                           # its entry changed: rebuilt
+            self.assertTrue(ed.call_args.args[2]["continuous"])
+            self.assertIn(b'"target": "b"', up.call_args.args[2])
+            st.assert_called_once()
+            s = Recorder([(r"SELECT name, max_by", [("hp", '[{"target": "b", "keys": ["_source", "id"], "logs": ["l"]}]')])])
+            got = fr.hot_sync(None, s, d, [entry])
+            self.assertFalse(got["hp"]["started"])                                  # the same list: left as it is
+            st.assert_called_once()
+
+    def test_debezium_round_is_the_fanin(self):
+        d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/Volumes/cat/ctl/debezium",
+             "gateways": []}
+        with mock.patch("lfc_fanin.fanin.create", return_value={"p": 1}) as mk, \
+             mock.patch("lfc_fanin.fanin.land", return_value={"routes": 1}) as ld:
+            got = fr.run("w", "s", d, "silver")
+        self.assertEqual(mk.call_args.args[2:5], ("ctl", "cat", "silver"))
+        self.assertEqual(mk.call_args.args[5], {"connector_type": "fanin_dbz_zbus", "source_type": "POSTGRESQL",
+                                                "change_log": "cat.ctl.cdc_log", "snapshot_volume": "/Volumes/cat/ctl/debezium",
+                                                "history": True})   # an older record without history: kept, as before
+        ld.assert_called_once_with("w", "s", {"p": 1})
+        self.assertEqual(got["landed"], {"routes": 1})
+        with self.assertRaises(ValueError):
+            fr.run("w", "s", d, "land")
+
+    def test_debezium_round_takes_the_deployments_history_and_method(self):   # as the gateway route's chosen()
+        d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": [],
+             "history": False, "method": "merge_changed"}
+        with mock.patch("lfc_fanin.fanin.create", return_value={}) as mk, mock.patch("lfc_fanin.fanin.land"):
+            fr.run("w", "s", d, "silver")
+        self.assertEqual((mk.call_args.args[5]["history"], mk.call_args.args[5]["silver_method"]), (False, "merge_changed"))
+
+    def test_names(self):
+        self.assertEqual(fr.snap_schema(self.D), "`cat`.`ctl_snap`")
+        self.assertEqual(fr.member(self.D, "t1"), "db.t1")
+        with self.assertRaises(ValueError):
+            fr.run(None, None, self.D, "other")
+
+
+DBZ_CONF = {"flowthrough.debezium.cluster": "my-classic", "flowthrough.debezium.slot": "postgres",
+            "flowthrough.debezium.source_catalog": "/Volumes/cat/io/lfc.t1.json",
+            "flowthrough.debezium.zerobus.client_id": "00000000-0000-0000-0000-000000000000",
+            "flowthrough.debezium.zerobus.secret_scope": "my_scope"}
+def dbz(tenants=("t1",), conf=None) -> dict:
+    """The Debezium route's config: a PostgreSQL source on a classic cluster, its tenants of database lfc."""
+    return v1(route="debezium_zerobus", tenants=tenants, database="lfc", source_type="POSTGRESQL", capture="cdc",
+              extra=DBZ_CONF if conf is None else conf)
+
+
+DBZ_CONFIG = dbz()
+
+
+@unittest.skipIf(fp is None or not hasattr(fp, "debezium"), "the tests repo checkout has no configuration reader")
+class Debezium(unittest.TestCase):
+    def test_run_in_ws_arguments(self):
+        p = fp.plan(DBZ_CONFIG, epoch=1000)
+        args = fa.debezium_args(p, "/Users/u/nb", "https://github.com/o/r/archive/abc.zip", "prof")
+        got = {a: args[i + 1] for i, a in enumerate(args[:-1]) if a.startswith("--")}
+        self.assertEqual((got["--schema"], got["--volume"], got["--engine"], got["--slot-name"]),
+                         ("src_conn_1000", "debezium", "postgres", "ft-1000"))
+        self.assertEqual((got["--classic-cluster"], got["--debezium-cluster"], got["--classic-slot"]),
+                         ("my-classic", "my-classic", "postgres"))
+        self.assertEqual((got["--source-schema"], got["--tables"], got["--classic-snapshot"]), ("t1", "a,b", "debezium"))
+        self.assertEqual(got["--source-catalog"], "/Volumes/cat/io/lfc.t1.json")
+        for flag in ("--capture", "--keep-running", "--no-dashboard"):
+            self.assertIn(flag, args)
+        self.assertEqual(args[args.index("--rounds") + 1], "0")                   # the silver job runs the rounds
+        self.assertEqual(args[-2:], ["--profile", "prof"])
+        self.assertEqual(fa.producer_folder(p), "/Volumes/cat/src_conn_1000/debezium/dbz-postgres-ft-1000")
+
+    def test_refusals(self):
+        self.assertEqual(fa.refusals(fp.plan(DBZ_CONFIG, epoch=1000)), [])
+        two = dbz(tenants=("t1", "t2"))
+        self.assertTrue(any("one tenant" in w for w in fa.refusals(fp.plan(two, epoch=1000))))
+        part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
+        self.assertTrue(any("cluster: required" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
+
+    def test_package_url_is_a_pushed_commit(self):
+        def run(cmd, **_):
+            out = {"rev-parse": "abc123", "branch": "  origin/x", "remote": "https://github.com/o/r.git"}[cmd[3]]
+            return mock.MagicMock(stdout=out + "\n")
+        with mock.patch("subprocess.run", side_effect=run):
+            self.assertEqual(fa.package_url("/repo"), "https://github.com/o/r/archive/abc123.zip")
+
+        def unpushed(cmd, **_):
+            return mock.MagicMock(stdout={"rev-parse": "abc123", "branch": ""}.get(cmd[3], "") + "\n")
+        with mock.patch("subprocess.run", side_effect=unpushed), self.assertRaises(fa.Refused):
+            fa.package_url("/repo")
+
+    def test_apply_makes_the_zerobus_log_and_starts_debezium(self):
+        s = Recorder()
+        p = fp.plan(DBZ_CONFIG, epoch=1000)
+        api = mock.MagicMock(me=lambda: {"userName": "u@x"})
+        api.get.return_value = {"runs": []}
+        with mock.patch.object(fa._plan_mod(), "plan", return_value=p), mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)), \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_change_source.land.ensure_log") as gw_log, \
+             mock.patch("lfc_change_source.jobs.upload_notebook", return_value="/Users/u@x/nb") as nb, \
+             mock.patch.dict(sys.modules, {"zerobus_debezium.run_in_ws": mock.MagicMock()}):
+            rw = sys.modules["zerobus_debezium.run_in_ws"].main
+            rw.return_value = 0
+            said = []
+            fa.apply(DBZ_CONFIG, mock.MagicMock(), s, yes=True, out=said.append, profile="prof",
+                     package="https://github.com/o/r/archive/abc.zip")
+        self.assertIn("the code folder, 1 job and Debezium Server (", next(x for x in said if "Will make" in x))
+        gw_log.assert_not_called()                                                  # the Zerobus sink's columns
+        self.assertTrue(any(x.startswith("CREATE TABLE IF NOT EXISTS `cat`.`src_conn_1000`.cdc_log")
+                            and "target_table" in x for x in s.statements))
+        self.assertIn("GRANT SELECT, MODIFY ON TABLE `cat`.`src_conn_1000`.cdc_log TO "
+                      "`00000000-0000-0000-0000-000000000000`", s.statements)
+        self.assertTrue(nb.call_args.args[1].endswith("/.flowthrough/src_conn_1000/debezium-server-zerobus"))
+        args = rw.call_args.args[0]
+        self.assertEqual(args[args.index("--notebook") + 1], "/Users/u@x/nb")
+        kinds = [re.search(r"SELECT '(\w+)' AS kind", x).group(1) for x in s.statements if x.startswith("MERGE INTO")]
+        self.assertEqual(kinds[-4:], ["job", "producer", "schema", "schema"])                # recorded before it starts
+
+    def test_a_running_debezium_is_left_alone_and_stop_writes_its_stop_file(self):
+        p = fp.plan(DBZ_CONFIG, epoch=1000)
+        api = mock.MagicMock()
+        api.pages.side_effect = lambda *a, **k: iter([{"run_name": "debezium-dbz-postgres-ft-1000-17", "run_id": 5}])
+        with mock.patch.dict(sys.modules, {"zerobus_debezium.run_in_ws": mock.MagicMock()}):
+            rw = sys.modules["zerobus_debezium.run_in_ws"].main
+            got = fa.start_debezium(api, Recorder(), DBZ_CONFIG, p, "/Workspace/f", "pkg", None, {}, lambda *_: None)
+        self.assertEqual(got, {"debezium": "running"})
+        rw.assert_not_called()
+        row = {"name": "dbz-postgres-ft-1000", "id": fa.producer_folder(p)}
+        with mock.patch("lfc_change_source.jobs.state", return_value={"life_cycle": "TERMINATED", "result": "SUCCESS"}):
+            self.assertEqual(fa.stop_debezium(api, row, out=lambda *_: None), "SUCCESS")
+        api.upload.assert_called_once_with(f"{fa.producer_folder(p)}/STOP", b"stop")
+
+
+class Skills(unittest.TestCase):
+    def test_folder_from_env(self):
+        with mock.patch.dict(os.environ, {"LFC_LFC_LOG_SILVER": "/x/y"}):
+            self.assertEqual(skills.folder("lfc-log-silver"), "/x/y")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LFC_LFC_CHANGE_SOURCE", None)
+            self.assertEqual(skills.folder("lfc-change-source"),
+                             os.path.join(skills.tests_repo(), "skills", "lfc-change-source", "scripts"))
+
+
+if __name__ == "__main__":
+    unittest.main()

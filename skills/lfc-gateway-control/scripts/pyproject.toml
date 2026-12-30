@@ -1,0 +1,21 @@
+[project]
+name = "lfc-gateway-control"
+version = "0.1.0"
+description = "Drives a Lakeflow Connect gateway for an applier of your own: a separate gateway with your own task, or an integrated CDC pipeline's gateway through validate-only updates."
+requires-python = ">=3.10"
+dependencies = [
+  "lfc-change-source",
+  "lfc-fanin",
+  "lfc-log-silver",
+  "lfc-pipeline-watch",
+  "lfc-rest",
+  "lfc-routing",
+  "lfc-source-contract",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_gateway_control"]

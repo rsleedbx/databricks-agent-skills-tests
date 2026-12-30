@@ -82,6 +82,22 @@ def upsert_job(api, settings: dict) -> tuple:
     return api.post("/api/2.1/jobs/create", settings)["job_id"], True
 
 
+def pause(api, job_id: int) -> bool:
+    """The job's schedule paused (a reset of its settings with a schedule unpauses it): True when it had one."""
+    sched = (get_job(api, job_id).get("settings") or {}).get("schedule")
+    if not sched:
+        return False
+    api.post("/api/2.1/jobs/update", {"job_id": int(job_id),
+                                      "new_settings": {"schedule": {**sched, "pause_status": "PAUSED"}}})
+    return True
+
+
+def runs(api, limit: int | None = None, **filters) -> list:
+    """Job runs, newest first, every page up to limit (None: all; filters: the runs list's, e.g. job_id,
+    active_only="true", run_type="SUBMIT_RUN")."""
+    return list(api.pages("/api/2.2/jobs/runs/list", "runs", limit, **filters))
+
+
 def delete_job(api, job_id: int) -> None:
     api.post("/api/2.1/jobs/delete", {"job_id": int(job_id)})
 
@@ -129,6 +145,18 @@ def upload_file(api, path: str, data: bytes) -> str:
                                            "content": base64.b64encode(data).decode()})
     return path
 
+
+
+def path_exists(api, path: str) -> bool:
+    """Whether a workspace path (a file, notebook or folder) is there."""
+    from lfc_rest import not_found
+    try:
+        api.get("/api/2.0/workspace/get-status", path=path)
+        return True
+    except Exception as e:
+        if not_found(e):
+            return False
+        raise
 
 
 def folder_entries(api, path: str) -> list:

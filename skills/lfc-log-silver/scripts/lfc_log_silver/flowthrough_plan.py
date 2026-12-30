@@ -32,6 +32,7 @@ from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transpo
     DEBEZIUM_PREFIX,
     ISV_GUIDELINE,
     SOURCE_TYPE_OF_CONNECTION,
+    STAGED,
     ConfigError,
     Settings,
     classic,
@@ -465,19 +466,22 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     p.schemas = [control, f"{catalog}.{_ident(s.schema)}"]
     hot_names = s.hot_tables   # one flow a table name: its table objects (one a tenant) fold into it
 
-    if s.route == "gateway":
+    if s.route in STAGED:
         p.schemas.insert(1, f"{catalog}.{_ident(f'{b}_{e}_staging')}")
         groups = split_gateways(p.tenants, len(p.tables), per_gw) if p.tables else []
         p.gateways = [Gateway(_named(b, e, "gw", i, len(groups)), g, len(g) * len(p.tables)) for i, g in enumerate(groups)]
         if not p.tables:
             p.warnings.append('tables "*": gateways are split once --check has read the tables')
-        p.jobs.append({"name": f"{b}_land_{e}", "does": f"land each gateway's change files into {p.change_log}",
+        p.jobs.append({"name": f"{b}_land_{e}", "does": f"land each gateway's change files into {p.change_log}"
+                       + (" (first starting each integrated pipeline's next validate-only update)"
+                          if s.route == "integrated_cdc" else ""),
                        "schedule": f"every {s.round_minutes} min, before silver"})
         biggest = max((g.tables for g in p.gateways), default=0)
         if biggest > PIPELINE_TABLES_HARD:
             p.warnings.append(f"a gateway holds {biggest:,} tables (tables_per_gateway {per_gw:,}, from {per_why}): "
                               "above the 1,000 tables a pipeline documented for ingestion pipelines, so it holds "
-                              "only where the gateway runs without one")
+                              + ("for none: an integrated pipeline is an ingestion pipeline"
+                                 if s.route == "integrated_cdc" else "only where the gateway runs without one"))
         if len(p.tables) > per_gw:
             p.warnings.append(f"a tenant's {len(p.tables)} tables are more than tables_per_gateway {per_gw}: each "
                               "gateway takes one tenant")

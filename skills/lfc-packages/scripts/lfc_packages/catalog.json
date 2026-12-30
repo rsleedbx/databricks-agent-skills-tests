@@ -42,6 +42,49 @@
    "extras": {},
    "extra_requires": {}
   },
+  "lfc-flowthrough": {
+   "skill": "lfc-flowthrough",
+   "layer": "builders",
+   "folder": "skills/lfc-flowthrough/scripts",
+   "imports": [
+    "lfc_flowthrough"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-fanin",
+    "lfc-gateway-control",
+    "lfc-log-silver",
+    "lfc-rest",
+    "zerobus-debezium"
+   ],
+   "requires": [],
+   "description": "Deploys and runs FlowThrough from a flowthrough config: gateways or Debezium into one change log, then snapshot copies, silver rounds and hot AUTO CDC pipelines as serverless jobs.",
+   "package_data": {},
+   "extras": {},
+   "extra_requires": {}
+  },
+  "lfc-gateway-control": {
+   "skill": "lfc-gateway-control",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-gateway-control/scripts",
+   "imports": [
+    "lfc_gateway_control"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-fanin",
+    "lfc-log-silver",
+    "lfc-pipeline-watch",
+    "lfc-rest",
+    "lfc-routing",
+    "lfc-source-contract"
+   ],
+   "requires": [],
+   "description": "Drives a Lakeflow Connect gateway for an applier of your own: a separate gateway with your own task, or an integrated CDC pipeline's gateway through validate-only updates.",
+   "package_data": {},
+   "extras": {},
+   "extra_requires": {}
+  },
   "lfc-lakehouse-builder": {
    "skill": "lfc-lakehouse-builder",
    "layer": "builders",

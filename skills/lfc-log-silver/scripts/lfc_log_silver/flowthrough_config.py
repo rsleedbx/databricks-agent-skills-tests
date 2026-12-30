@@ -42,6 +42,7 @@ CONNECTOR_TYPE_HINT = ("add ingestion_definition.connector_type: FLOWTHROUGH (it
 # configuration flowthrough.debezium.*: the Debezium route's keys, each required one marked True. Secrets are named by
 # scope, never given.
 DEBEZIUM_PREFIX = "flowthrough.debezium."
+STAGED = ("gateway", "integrated_cdc")   # the routes whose changes a gateway stages, and a land job copies into the log
 DEBEZIUM_KEYS = {
     "cluster": True,                  # classic cluster (name or id): the source database on its driver, Debezium Server
     "slot": True,                     # the lfc-source-classic slot on that cluster (postgres, mysql, sqlserver, ...)
@@ -93,7 +94,7 @@ class Settings:
     capture: str | None              # ct | cdc | auto; None until the source type is known (its default)
     read_from: str                   # primary | secondary
     snapshot: str                    # qbc | flowthrough | gateway
-    route: str                       # gateway | debezium_zerobus | crdb_changefeed
+    route: str                       # gateway | integrated_cdc | debezium_zerobus | crdb_changefeed
     tables_per_gateway: int | None
     round_minutes: int
     bulk_method: str                 # merge_round | merge_changed | view

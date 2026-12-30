@@ -151,7 +151,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
     flowthrough.capture: ct         # ct | cdc | auto (default ct on SQLSERVER, else cdc)
     flowthrough.snapshot.read_from: primary   # primary | secondary
     flowthrough.snapshot.reader: qbc          # qbc | flowthrough | gateway
-    flowthrough.transport: gateway  # gateway | debezium_zerobus | crdb_changefeed
+    flowthrough.transport: gateway  # gateway | integrated_cdc | debezium_zerobus | crdb_changefeed
     flowthrough.round_minutes: "10"
   ingestion_definition:
     connection_name: janedoe-sales
@@ -194,6 +194,9 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   `check=True` reads the connection (`DESCRIBE CONNECTION`), every tenant's tables (one `remote_query`: found, keyed,
   change tracking or CDC on, read grant) and the catalog; it runs only SELECT, SHOW and DESCRIBE. On the laptop:
   `python -m lfc_log_silver.flowthrough_plan flowthrough.yaml --check --profile P --coefficients TABLE`.
+- Carry the plan out (schemas, change log, gateways or Debezium, hot pipelines, landing and silver jobs), and
+  stop or remove it: **lfc-flowthrough**. How each transport's gateway is driven:
+  [lfc-gateway-control](../lfc-gateway-control/SKILL.md).
 
 ## Checks
 

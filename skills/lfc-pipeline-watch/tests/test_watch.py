@@ -118,3 +118,15 @@ def test_a_flow_error_is_not_the_pipelines_and_a_recovered_table_is_not_failed()
     s = W.Status("RUNNING", state, errs, wanted=("a",))
     assert s.own_error() is None and s.ready() and "a" not in s.failed()   # a recovered; zz isn't one of ours
     assert "c.s.zz_cdc_flow" not in s.failed()
+
+
+def test_root_of_gateway_integrated_and_others():
+    gw = {"gateway_definition": {"gateway_storage_catalog": "c", "gateway_storage_schema": "s"}}
+    assert W.root_of(gw, "p1") == "/Volumes/c/s/__databricks_ingestion_gateway_staging_data-p1/p1"
+    icdc = {"catalog": "c", "schema": "d", "ingestion_definition": {"connection_name": "x", "connector_type": "CDC"}}
+    assert W.root_of(icdc, "p2") == "/Volumes/c/d/__databricks_ingestion_gateway_staging_data-p2/p2"
+    icdc["ingestion_definition"]["data_staging_options"] = {"catalog_name": "k", "schema_name": "m", "volume_name": "v"}
+    assert W.root_of(icdc, "p2") == "/Volumes/k/m/v/p2"
+    saas = {"catalog": "c", "schema": "d", "ingestion_definition": {"connection_name": "sf"}}
+    applier = {"catalog": "c", "schema": "d", "ingestion_definition": {"ingestion_gateway_id": "g"}}
+    assert W.root_of(saas, "p3") is None and W.root_of(applier, "p4") is None and W.root_of({}, "p5") is None

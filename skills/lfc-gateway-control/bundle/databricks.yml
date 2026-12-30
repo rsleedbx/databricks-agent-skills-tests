@@ -1,0 +1,45 @@
+# A fan-in ingestion as a bundle: a job that runs notebooks/fanin.py (lfc_gateway_control.fanin_cdc: fanin_cdc, gateways
+# we control), set up like an integrated CDC pipeline (docs: ingestion/lakeflow-connect/sql-server-integrated-pipeline).
+# Deploy and run:
+#   databricks bundle deploy -p <profile> --var connection_name=<conn> --var dest_catalog=<catalog> \
+#     --var tests_repo_archive=<the tests repo's main.zip URL> ...
+#   databricks bundle run fanin_job -p <profile>
+# Target `scheduled` adds the schedule (each run lands new changes); `dev` runs on demand.
+bundle:
+  name: lfc_fanin_cdc   # not lfc_fanin: the lfc-fanin bundle has that name (same deploy path)
+
+include:
+  - resources/*.yml
+
+variables:
+  pipeline_name:
+    description: the fan-in's name (its gateways are <name>-gw-<connection>)
+    default: lfc-fanin-cdc
+  connector_type:
+    description: fanin_cdc (gateways we control, one per connection)
+    default: fanin_cdc
+  connection_name:
+    description: a Unity Catalog connection, or a comma list (one gateway each)
+    default: "-"
+  dest_catalog:
+    description: catalog of this ingestion's own tables (change log, state, dashboard)
+  dest_schema:
+    description: schema of this ingestion's own tables
+  tables:
+    description: source tables, comma separated - database.schema.table, or database.schema.* for a whole schema
+    default: ""
+  tests_repo_archive:
+    description: where pip installs lfc-packages and the packages from (the tests repo's archive URL, main.zip); required
+    default: ""
+
+targets:
+  dev:
+    mode: development
+    default: true
+  scheduled:
+    resources:
+      jobs:
+        fanin_job:
+          schedule:
+            quartz_cron_expression: "0 */15 * * * ?"
+            timezone_id: UTC

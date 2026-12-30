@@ -1,0 +1,768 @@
+"""lfc_flowthrough.apply: a flowthrough config (the FlowThrough YAML v1, read only through the tests repo's
+lfc_log_silver.flowthrough_config: settings() is the one place that knows its shape) carried out. The tests repo's
+lfc_log_silver.flowthrough_plan.plan() says what the config needs (a dry run); apply() checks it again (check=True),
+asks, then creates what is missing, in order:
+
+  schemas      the control schema (change log and state), the gateways' staging schema, the snapshot copies'
+               schema, the silver schema
+  change log   <catalog>.<control>.cdc_log (lfc-change-source land.ensure_log)
+  gateways     gateway: one GatewayProducer each (the gateway pipeline, our task with its tenants' tables, its update
+               up; the gateway snapshots each new table on its own). integrated_cdc: one integrated CDC pipeline each
+               (lfc_gateway_control.integrated: its tenants' tables, one destination name a table, never written),
+               its first validate-only update started; the land job starts the next one each round
+  code         this repo's packages the jobs import (lfc_flowthrough and lfc_log_silver among them), uploaded to the deployment's workspace folder
+  hot          the hot tier (table objects with flowthrough.method auto_cdc): one AUTO CDC pipeline a flows_per_pipeline tables (serverless, over the change log into the
+               silver schema, one flow a table name across tenants), made triggered; its first round with a table list
+               makes it continuous (rounds.hot_sync)
+  jobs         <base>_land_<epoch> and <base>_silver_<epoch> (serverless; on the round schedule only with scheduled=True)
+
+Every pipeline and job gets CAN_VIEW for workspace users. What it made is kept in <catalog>.<silver>._flowthrough_deploy,
+one row a resource (the deploy row holds the deployment's record, rounds' input); a rerun reads its epoch
+from there, so the names stay and only what's missing is made. remove() deletes what that table lists (a dry run unless
+delete=True); only what this deployment made is deleted. One deployment a silver schema. table_configuration
+flowthrough.method pins every table's silver cell. Routes: gateway; integrated_cdc; debezium_zerobus (schemas, the change log Debezium's
+Zerobus sink writes into, a Volume for its _sources.yaml and _schema/, the silver job over lfc-fanin fanin_dbz_zbus; no
+hot tier). crdb_changefeed is refused. With the configuration's flowthrough.debezium.* settings (a source on a classic
+cluster's driver, lfc-source-classic), apply also starts Debezium Server on that cluster (the tests repo's
+zerobus_debezium.run_in_ws: capture on, its own initial snapshot, kept running) and stop() stops it; without them
+Debezium Server is yours to run, and apply prints where it writes.
+
+    python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py apply flowthrough.yaml --profile P [--yes] [--scheduled] [--warehouse ID] [--package URL]
+    python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py status flowthrough.yaml --profile P
+    python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py run land|silver flowthrough.yaml --profile P      # a job's work from the laptop
+    python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py stop flowthrough.yaml --profile P                 # gateways and hot pipelines stopped (kept)
+    python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py remove flowthrough.yaml --profile P [--delete]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+
+from . import _skills as skills
+
+STATE = "_flowthrough_deploy"
+STATE_COMMENT = ("lfc_flowthrough apply: every resource one FlowThrough deployment made (one row each, "
+                 "rewritten when made again); the deploy row's detail is the deployment's record. remove() deletes "
+                 "what is listed here.")
+STATE_COLUMNS = {
+    "kind": "deploy, schema, table, gateway, folder or job.",
+    "name": "The resource's name (a schema or table quoted catalog.schema[.table]; a folder its workspace path).",
+    "id": "Its id: a pipeline or job id, or the name again for a schema, table or folder.",
+    "created": "true when this deployment made it (false: it was there already, so remove() leaves it).",
+    "detail": "JSON: what else is known (a gateway's tenants and tables; the deploy row: the record and the config).",
+    "at": "When the row was written.",
+}
+JOB_FILE = "flowthrough_job.py"
+JOB_SOURCE = ("import os, sys\nsrc = sys.argv[sys.argv.index('--src') + 1]\n"
+              "for s in sorted(os.listdir(os.path.join(src, 'skills'))):   # each uploaded skill's packages\n"
+              "    sys.path.insert(0, os.path.join(src, 'skills', s))\n"
+              "from lfc_flowthrough import rounds\nrc = rounds.job_main(sys.argv[1:])\n"
+              "if rc:   # sys.exit(0) in a job's Python task fails the run (SystemExit: 0)\n    sys.exit(rc)\n")
+
+
+class Refused(RuntimeError):
+    """apply() won't go ahead: a check failed, the cost ceiling is exceeded, or the config asks for what it can't
+    make yet."""
+
+
+def _q(n: str) -> str:
+    return "`" + n.replace("`", "``") + "`"
+
+
+def _lit(v) -> str:
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _plan_mod():
+    skills.add()
+    from lfc_log_silver import flowthrough_plan
+    return flowthrough_plan
+
+
+def settings(config):
+    """The config read flat (lfc_log_silver.flowthrough_config.Settings): YAML text, a dict, or Settings already."""
+    skills.add()
+    from lfc_log_silver import flowthrough_config
+    return config if isinstance(config, flowthrough_config.Settings) else flowthrough_config.settings(config)
+
+
+def names(p) -> dict:
+    """The deployment's unquoted names, from the plan (its schemas are quoted)."""
+    s = p.settings
+    cat, control = s.catalog, f"{p.base}_{p.epoch}"
+    return {"catalog": cat, "control": control, "staging": f"{control}_staging", "snap": f"{control}_snap",
+            "silver": s.schema, "log": f"{_q(cat)}.{_q(control)}.cdc_log",
+            "volume": f"/Volumes/{cat}/{control}/{DBZ_VOLUME}"}
+
+
+JOBS = {True: ("land", "silver"), False: ("silver",)}   # the jobs apply makes, by gateway_route(): Debezium lands its own
+ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus")   # crdb_changefeed: refused (lfc_fanin fanin_crdb_cdf, not wired here yet)
+DBZ_VOLUME = "debezium"   # debezium_zerobus: the Volume Debezium's side writes _sources.yaml and _schema/ into
+
+
+def gateway_route(p) -> bool:
+    """A route whose changes a gateway stages (gateway, integrated_cdc): a staging schema and a land job."""
+    from lfc_log_silver.flowthrough_config import STAGED
+    return p.settings.route in STAGED
+
+
+ENGINE = {"postgresql": "postgres", "mysql": "mysql", "sqlserver": "sqlserver", "cockroachdb": "cockroachdb",
+          "oracle": "oracle", "db2": "db2"}   # Settings.type as zerobus_debezium's engine
+NOTEBOOK = "skills/zerobus-debezium-test/notebooks/debezium-server-zerobus.py"   # in the tests repo
+
+
+def debezium_of(config) -> dict | None:
+    """The flowthrough.debezium.* settings (flowthrough_config.debezium), or None when the configuration has none:
+    Debezium is yours. ConfigError (a ValueError) names every missing or wrong key when some are given."""
+    s = settings(config)
+    from lfc_log_silver import flowthrough_config as fc
+    if not any(k.startswith("flowthrough.debezium.") for k in s.configuration):
+        return None
+    return fc.debezium(s)
+
+
+def producer_name(p) -> str:
+    """Debezium Server's slot name for run_in_ws: one a deployment (its secret key and offsets folder follow it)."""
+    return f"ft-{p.epoch}"
+
+
+def debezium_args(p, notebook: str, package: str, profile: str | None = None) -> list:
+    """run_in_ws's arguments for this deployment's Debezium Server: the source on the classic cluster's driver,
+    Debezium on the same cluster, its log the deployment's change log and its contract in the deployment's Volume,
+    capture on, its own snapshot, no silver rounds of its own (the silver job runs them), left running."""
+    s, n, d = p.settings, names(p), debezium_of(p.settings)
+    out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", DBZ_VOLUME,
+           "--engine", ENGINE[s.type], "--slot-name", producer_name(p),
+           "--database", s.database, "--source-schema", p.tenants[0], "--tables", ",".join(p.tables),
+           "--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
+           "--classic-snapshot", d["snapshot"], "--notebook", notebook, "--package", package,
+           "--zb-client-id", d["zerobus.client_id"], "--scope", d["zerobus.secret_scope"],
+           "--capture", "--rounds", "0", "--keep-running", "--no-dashboard"]
+    if d["source_catalog"]:
+        out += ["--source-catalog", d["source_catalog"]]
+    return out + (["--profile", profile] if profile else [])
+
+
+def package_url(repo: str | None = None) -> str:
+    """The tests repo's archive at its checkout's commit (a commit, not a branch: an all-purpose cluster's job
+    environment can keep an earlier install of a branch URL); Refused when that commit isn't pushed."""
+    import subprocess
+    repo = repo or skills.tests_repo()
+
+    def git(*a):
+        return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, check=True).stdout.strip()
+    sha = git("rev-parse", "HEAD")
+    if not git("branch", "-r", "--contains", sha):
+        raise Refused(f"the tests repo's commit {sha[:12]} ({repo}) is on no remote branch: push it, or give --package")
+    url = git("remote", "get-url", "origin")
+    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(\.git)?$", url)
+    if not m:
+        raise Refused(f"the tests repo's origin {url} is not on github.com: give --package")
+    return f"https://github.com/{m.group(1)}/{m.group(2)}/archive/{sha}.zip"
+
+
+def schemas_of(p) -> list:
+    """The schemas apply makes, unquoted, the silver one first: the gateway route's staging and snapshot copies too."""
+    n = names(p)
+    return [n["silver"], n["control"]] + ([n["staging"], n["snap"]] if gateway_route(p) else [])
+
+
+def debezium_settings(p) -> dict:
+    """debezium_zerobus: what Debezium Server (deployed by you, not by apply) writes to, for the silver job to read
+    (lfc-fanin fanin_dbz_zbus): its Zerobus target table and the Volume for _sources.yaml and _schema/."""
+    n = names(p)
+    return {"zerobus_table": n["log"].replace("`", ""), "snapshot_volume": n["volume"],
+            "destination_prefix": f"{p.settings.database}.<tenant>"}
+
+
+def record_of(p) -> dict:
+    """The deployment's record (rounds' input); gateway ids are filled in as they're made."""
+    s, n = p.settings, names(p)
+    return {"catalog": n["catalog"], "control": n["control"], "staging": n["staging"], "silver": n["silver"],
+            "log": n["log"], "database": s.database, "source_type": s.type,
+            "history": s.history, "tables": list(p.tables),
+            "round_minutes": s.round_minutes, "route": s.route,
+            "volume": n["volume"], "method": s.bulk_method,
+            "hot": [{"name": h.name, "id": None, "flows": list(h.flows), "tables_json": None} for h in p.hot],
+            "gateways": [{"name": g.name, "id": None, "connection": s.connection,
+                          "tenants": list(g.tenants)} for g in p.gateways]}
+
+
+def state_table(config) -> str:
+    s = settings(config)
+    return f"{_q(s.catalog)}.{_q(s.schema)}.{_q(STATE)}"
+
+
+def _exists_schema(session, catalog: str, schema: str) -> bool:
+    rows = session.sql(f"SHOW SCHEMAS IN {_q(catalog)} LIKE {_lit(schema)}").collect()
+    return any(str(r[0]).lower() == schema.lower() for r in rows)
+
+
+def manifest(session, config) -> list:
+    """Every row of the deployment's table ([] when there's none yet): [{kind, name, id, created, detail}]."""
+    s = settings(config)
+    if not _exists_schema(session, s.catalog, s.schema):
+        return []
+    try:
+        rows = session.sql(f"SELECT kind, name, id, created, detail FROM {state_table(config)} ORDER BY at").collect()
+    except Exception as e:
+        if "TABLE_OR_VIEW_NOT_FOUND" in str(e) or "not found" in str(e).lower():
+            return []
+        raise
+    return [{"kind": r[0], "name": r[1], "id": r[2] if r[2] not in (None, "", "None") else None, "created": _true(r[3]), "detail": json.loads(r[4] or "{}")}
+            for r in rows]
+
+
+def _true(v) -> bool:
+    """A BOOLEAN cell as Spark (True) or the statement API ("true") returns it."""
+    return v is True or str(v).lower() == "true"
+
+
+def others(rows: list, base: str, epoch=None) -> list:
+    """The deployments other than this config's in a silver schema's table (deploy rows of another base, or of
+    another epoch when one is given): the table's rows carry no deployment column, so one deployment a schema."""
+    return sorted(r["name"] for r in rows if r["kind"] == "deploy" and not (
+        r["name"] == f"{base}_{epoch}" if epoch is not None else re.fullmatch(re.escape(base) + r"_\d+", r["name"])))
+
+
+def mine(session, config) -> list:
+    """manifest(), refused when the table holds another config's deployment (others())."""
+    s = settings(config)
+    rows = manifest(session, s)
+    other = others(rows, _plan_mod().base_name(s.connection))
+    if other:
+        raise Refused(f"silver schema {s.schema} holds another deployment ({', '.join(other)}), "
+                      "not this config's")
+    return rows
+
+
+def _ensure_state(session, config) -> None:
+    cols = ", ".join(f"{c} {'BOOLEAN' if c == 'created' else 'TIMESTAMP' if c == 'at' else 'STRING'} "
+                     f"COMMENT {_lit(t)}" for c, t in STATE_COLUMNS.items())
+    session.sql(f"CREATE TABLE IF NOT EXISTS {state_table(config)} ({cols}) COMMENT {_lit(STATE_COMMENT)}").collect()
+
+
+def _record(session, config, kind: str, name: str, id_, created: bool, detail: dict | None = None) -> None:
+    """One row a (kind, name): written again when made again, created kept true once true."""
+    t = state_table(config)
+    session.sql(f"MERGE INTO {t} AS t USING (SELECT {_lit(kind)} AS kind, {_lit(name)} AS name, "
+                f"{'CAST(NULL AS STRING)' if id_ is None else _lit(id_)} AS id, "
+                f"{'true' if created else 'false'} AS created, {_lit(json.dumps(detail or {}, default=str))} AS detail, "
+                "current_timestamp() AS at) AS s ON t.kind = s.kind AND t.name = s.name "
+                "WHEN MATCHED THEN UPDATE SET t.id = s.id, t.created = t.created OR s.created, t.detail = s.detail, "
+                "t.at = s.at WHEN NOT MATCHED THEN INSERT *").collect()
+
+
+def previous_epoch(session, config) -> int | None:
+    """The epoch of an earlier apply of this config (its deploy row), so a rerun keeps the names."""
+    for r in manifest(session, config):
+        if r["kind"] == "deploy":
+            return int(r["detail"]["epoch"])
+    return None
+
+
+def refusals(p) -> list:
+    """Why apply won't carry out this plan (empty: it will)."""
+    out = [f"check failed: {what}" for s, what in p.checks if s == "FAIL"]
+    out += [w for w in p.warnings if "above flowthrough.max_dbu_per_hour" in w]
+    route = p.settings.route
+    if route == "debezium_zerobus":
+        out += [w for w in p.warnings if "apply refuses" in w]
+        try:
+            dbz = debezium_of(p.settings)
+        except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
+            dbz = None
+            out.append(str(e).replace("\n", "; "))
+        if dbz and len(p.tenants) != 1:
+            out.append(f"flowthrough.debezium.* (a source on a classic cluster): one tenant, not {len(p.tenants)}")
+    if route not in ROUTES:
+        out.append(f"transport {route}: apply makes the {' and '.join(ROUTES)} routes")
+    if route == "debezium_zerobus" and p.hot:
+        out.append("hot tables (flowthrough.method auto_cdc) with debezium_zerobus: its silver (lfc-fanin fanin_dbz_zbus) runs no AUTO CDC pipeline")
+    stray = sorted({x for h in p.hot for x in h.flows} - set(p.tables))
+    if stray:
+        out.append(f"hot tables not among the tenants' tables: {', '.join(stray)}")
+    if not p.tables:
+        out.append("no tables: list them in include_tables (or let --check read them)")
+    return out
+
+
+def folder(api, p) -> str:
+    """The deployment's workspace folder for its code: under the signed-in user's home."""
+    return f"/Workspace/Users/{api.me()['userName']}/.flowthrough/{names(p)['control']}"
+
+
+def _read(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def code_files() -> dict:
+    """{relative path: bytes}: this repo's packages the jobs import (lfc_flowthrough with them; their .py, .json,
+    .yaml and .sql files, tests and caches left out), plus the job's entry file."""
+    out = {JOB_FILE: JOB_SOURCE.encode()}
+    for s in skills.FLOWTHROUGH:
+        root = skills.folder(s)
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs if x not in ("__pycache__", "tests") and not x.startswith(".")]
+            for f in files:
+                if f.endswith((".py", ".json", ".yaml", ".sql")):
+                    rel = os.path.relpath(os.path.join(d, f), root)
+                    out[f"skills/{s}/{rel}"] = _read(os.path.join(d, f))
+    return out
+
+
+def _path_exists(api, path: str) -> bool:
+    from lfc_change_source import jobs
+    return jobs.path_exists(api, path)
+
+
+def upload(api, base: str, files: dict) -> int:
+    skills.add("lfc-change-source")
+    from lfc_change_source import jobs
+    for rel, data in files.items():
+        jobs.upload_file(api, f"{base}/{rel}", data)
+    return len(files)
+
+
+def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
+    """A deployment job's settings: serverless, one spark_python_task running rounds.job_main."""
+    n, m = names(p), p.settings.round_minutes
+    name = next(j["name"] for j in p.jobs if j["name"].startswith(f"{p.base}_{'land' if what == 'land' else 'silver'}_"))
+    s = {"name": name, "max_concurrent_runs": 1,
+         "environments": [{"environment_key": "ft", "spec": {"client": "2"}}],
+         "tasks": [{"task_key": what, "environment_key": "ft", "spark_python_task": {
+             "python_file": f"{base}/{JOB_FILE}",
+             "parameters": ["--what", what, "--deploy", f"{_q(n['catalog'])}.{_q(n['silver'])}.{_q(STATE)}",
+                            "--src", base]}}],
+         "tags": {"flowthrough": n["control"]}}
+    if scheduled:   # landing at the round's start, silver two minutes later
+        first = 0 if what == "land" else 2 % m
+        s["schedule"] = {"quartz_cron_expression": f"0 {first}/{m} * * * ?", "timezone_id": "UTC"}
+    return s
+
+
+def hot_spec(p, h: dict, base: str) -> dict:
+    """A hot pipeline: serverless AUTO CDC (lfc-log-silver pipelines/auto_cdc_from_log.py) over the change log into
+    the silver schema, its table list (h["tables_json"]) written by each round. Made triggered, so it doesn't start
+    on an empty list; the first round with its list makes it continuous (rounds.hot_sync)."""
+    n = names(p)
+    ws = base[len("/Workspace"):] if base.startswith("/Workspace/") else base
+    return {"name": h["name"], "catalog": n["catalog"], "schema": n["silver"], "serverless": True,
+            "continuous": False, "development": False, "channel": "CURRENT",
+            "libraries": [{"file": {"path": f"{ws}/skills/lfc-log-silver/pipelines/auto_cdc_from_log.py"}}],
+            "configuration": {"cdc.logs": n["log"].replace("`", ""), "cdc.tables": h["tables_json"],
+                              "cdc.package": f"{base}/skills/lfc-change-source"},
+            "tags": {"flowthrough": n["control"]}}
+
+
+def grant_job_view(api, job_id) -> None:
+    from lfc_rest.compute import grant
+    grant(api, "jobs", job_id, "CAN_VIEW", "users")
+
+
+def apply(config, w, session, yes: bool = False, scheduled: bool = False, coefficients=None, out=print,
+          ask=input, profile: str | None = None, package: str | None = None) -> list:
+    """The config's plan checked, shown, confirmed (yes=True: no question), then made: the deployment's rows.
+    profile: the laptop's CLI profile, for Debezium's start (run_in_ws signs in itself); package: its archive URL
+    (default: the tests repo's commit, package_url)."""
+    fp = _plan_mod()
+    from lfc_rest import Rest
+    c = fp.load(config)   # the config as given: kept in the deploy row
+    api = Rest.of(w)
+    t0 = time.time()
+    p = fp.plan(c, session, check=True, coefficients=coefficients, epoch=previous_epoch(session, c))
+    out(p.summary())
+    why = refusals(p)
+    if why:
+        raise Refused("; ".join(why))
+    cs = p.settings   # read once; the deployment table's calls below take it
+    dbz = debezium_of(cs) if cs.route == "debezium_zerobus" else None
+    if dbz and not package:
+        package = package_url()
+    rows = manifest(session, cs)
+    other = others(rows, p.base, p.epoch)
+    if other:   # one deployment a silver schema: its table's rows have no deployment column
+        raise Refused(f"silver schema {p.settings.schema} holds another deployment ({', '.join(other)}): "
+                      "give this config its own silver schema, or remove that one first")
+    have = {(r["kind"], r["name"]): r for r in rows}
+    jobs = len(JOBS[gateway_route(p)])   # the plan's Debezium Server entry is no job apply makes
+    out(f"\nWill make what is missing of: {len(p.schemas)} schemas, the change log, {len(p.gateways)} gateways, "
+        f"the code folder, {jobs} job{'s' if jobs != 1 else ''}{' and Debezium Server' if dbz else ''} "
+        f"({len(have)} rows recorded from an earlier apply)")
+    if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
+        raise Refused("not confirmed")
+    n, d = names(p), record_of(p)
+    timings = {"plan_check_s": round(time.time() - t0, 1)}
+
+    t = time.time()   # 1. schemas (the silver one first: the deployment's table lives there)
+    made = {}
+
+    def schema(sch):   # recorded before it's made, so remove() finds it; made by us = as first recorded
+        key = f"{_q(n['catalog'])}.{_q(sch)}"
+        r = have.get(("schema", key))
+        made[sch] = r["created"] if r else not _exists_schema(session, n["catalog"], sch)
+        if sch != n["silver"]:
+            _record(session, cs, "schema", key, sch, made[sch])
+        session.sql(f"CREATE SCHEMA IF NOT EXISTS {key}").collect()
+
+    schema(n["silver"])
+    _ensure_state(session, cs)
+    _record(session, cs, "schema", f"{_q(n['catalog'])}.{_q(n['silver'])}", n["silver"], made[n["silver"]])
+    if ("deploy", n["control"]) not in have:   # the epoch first: a rerun after a failure further on keeps the names
+        _record(session, cs, "deploy", n["control"], n["control"], True,
+                {"epoch": p.epoch, "deploy": d, "config": c, "src": None, "complete": False})
+    for sch in schemas_of(p)[1:]:   # snap: the gateway rounds' snapshot copies (rounds)
+        schema(sch)
+    timings["schemas_s"] = round(time.time() - t, 1)
+
+    t = time.time()   # 2. the change log
+    from lfc_change_source import land
+    if dbz:   # Debezium's Zerobus sink writes its envelope's columns, its principal granted on the table
+        from lfc_change_source.producer import zerobus_log_sql
+        for st in zerobus_log_sql(n["log"], dbz["zerobus.client_id"]):
+            session.sql(st).collect()
+    else:
+        land.ensure_log(session, n["log"])
+    _record(session, cs, "table", n["log"], n["log"], made[n["control"]])
+    if not gateway_route(p):   # debezium_zerobus: the Volume its side fills (_sources.yaml, _schema/)
+        session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(DBZ_VOLUME)}").collect()
+        if not dbz:
+            out("Debezium Server (deployed by you) writes into: " + json.dumps(debezium_settings(p)))
+    timings["change_log_s"] = round(time.time() - t, 1)
+
+    t = time.time()   # 3. gateways: made or reused by name, our task, up
+    from lfc_change_source.producer import Spec
+
+    from lfc_gateway_control import fanin_cdc as fanin
+    from lfc_gateway_control import task as g
+    from lfc_gateway_control.producer import GatewayProducer
+    for gw in d["gateways"] if cs.route == "integrated_cdc" else ():
+        integrated_up(api, session, cs, d, n, gw, have, out)
+    for gw in d["gateways"] if cs.route == "gateway" else ():
+        tables = tuple(f"{tn}.{x}" for tn in gw["tenants"] for x in d["tables"])
+        pr = GatewayProducer(Spec(gw["name"], n["log"], tables), w, session, gw["connection"], n["catalog"],
+                             n["control"], d["database"], staging_schema=n["staging"], up_s=1800)
+        r = have.get(("gateway", gw["name"]))
+        new = r["created"] if r else not fanin.named(api, gw["name"])   # reused by name: not ours to delete
+        if not r:   # recorded before it's made, so a start that fails part way still leaves it to remove()
+            _record(session, cs, "gateway", gw["name"], None, new, {"tenants": gw["tenants"]})
+        task = pr.start()
+        gw["id"] = pr.gateway_id
+        if new:   # one there before is someone else's: its permissions left as they are
+            g.grant_view(api, pr.gateway_id)
+        _record(session, cs, "gateway", gw["name"], pr.gateway_id, new,
+                {"tenants": gw["tenants"], "tables": len(tables), "task_written": task.get("written")})
+        out(f"gateway {gw['name']} {pr.gateway_id}: up, {len(tables)} tables")
+    timings["gateways_up_s"] = round(time.time() - t, 1)
+
+    t = time.time()   # 4. the code, then the deploy row (the jobs read it)
+    base = folder(api, p)
+    r = have.get(("folder", base))
+    new = r["created"] if r else not _path_exists(api, base)
+    if not r:   # recorded before it's filled, as ours only when it wasn't there
+        _record(session, cs, "folder", base, base, new, {"files": 0})
+    nfiles = upload(api, base, code_files())
+    _record(session, cs, "folder", base, base, new, {"files": nfiles})
+    timings["code_s"] = round(time.time() - t, 1)
+
+    t = time.time()   # 4b. hot pipelines (AUTO CDC), each recorded before it's made
+    from lfc_change_source import pipeline
+    for h in d["hot"]:
+        h["tables_json"] = f"{base}/hot/{h['name']}.json"
+        r = have.get(("pipeline", h["name"]))
+        ids = pipeline.find(api, h["name"])
+        new = r["created"] if r else not ids
+        if not r:
+            _record(session, cs, "pipeline", h["name"], None, new, {"flows": h["flows"]})
+        spec = hot_spec(p, h, base)
+        if ids:   # kept as it runs: continuous once a round gave it a list
+            cur = pipeline.spec(api, ids[0])
+            spec["continuous"] = bool(cur.get("continuous"))
+            if any(cur.get(k) != v for k, v in spec.items()):   # a PUT of a continuous spec starts it: only a change
+                pipeline.edit(api, ids[0], spec)
+            h["id"] = ids[0]
+        else:
+            h["id"] = pipeline.create(api, spec)   # CAN_VIEW for users with it
+        _record(session, cs, "pipeline", h["name"], h["id"], new, {"flows": h["flows"]})
+        out(f"hot pipeline {h['name']} {h['id']}: {len(h['flows'])} flows ({', '.join(h['flows'])})")
+    if d["hot"]:
+        timings["hot_s"] = round(time.time() - t, 1)
+    _record(session, cs, "deploy", n["control"], n["control"], True,
+            {"epoch": p.epoch, "deploy": d, "config": c, "src": base, "complete": True})
+
+    t = time.time()   # 5. jobs
+    from lfc_change_source import jobs
+    for what in JOBS[gateway_route(p)]:
+        s = job_settings(p, what, base, scheduled)
+        jid, made = jobs.upsert_job(api, s)
+        new = have[("job", s["name"])]["created"] if ("job", s["name"]) in have else made
+        if new:
+            grant_job_view(api, jid)
+        _record(session, cs, "job", s["name"], str(jid), new, {"what": what, "scheduled": scheduled})
+        out(f"job {s['name']} {jid}{' (scheduled)' if scheduled else ''}")
+    timings["jobs_s"] = round(time.time() - t, 1)
+    if dbz:
+        t = time.time()   # 6. Debezium Server on the classic cluster, its initial snapshot into the log
+        timings.update(start_debezium(api, session, cs, p, base, package, profile, have, out))
+        timings["debezium_s"] = round(time.time() - t, 1)
+    out(json.dumps({"timings": timings}))
+    return manifest(session, cs)
+
+
+def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out) -> None:
+    """integrated_cdc: the group's integrated pipeline (its staging volume in the staging schema, one destination name
+    a source table, never written) made or brought to the group's tables, recorded before it's made, its first
+    validate-only update started; gw["id"] set."""
+    from lfc_change_source import pipeline
+
+    from lfc_gateway_control import integrated
+    objs = integrated.objects(d["database"], gw["tenants"], d["tables"], n["catalog"], n["staging"])
+    r = have.get(("gateway", gw["name"]))
+    new = r["created"] if r else not pipeline.find(api, gw["name"])
+    if not r:
+        _record(session, cs, "gateway", gw["name"], None, new, {"tenants": gw["tenants"], "integrated": True})
+    gw["id"], _ = integrated.ensure(api, gw["name"], gw["connection"], n["catalog"], n["staging"], objs)
+    upd = integrated.capture(api, gw["id"])
+    _record(session, cs, "gateway", gw["name"], gw["id"], new,
+            {"tenants": gw["tenants"], "tables": len(objs), "integrated": True})
+    out(f"integrated pipeline {gw['name']} {gw['id']}: {len(objs)} tables, "
+        + (f"validate-only update {upd} started" if upd else "an update already running"))
+
+
+def producer_folder(p) -> str:
+    """Debezium Server's folder in the deployment's Volume (offsets, schema history, STOP file): run_in_ws's."""
+    return f"{names(p)['volume']}/dbz-{ENGINE[p.settings.type]}-{producer_name(p)}"
+
+
+def active_runs(api, prefix: str) -> list:
+    """The one-time runs still active whose name starts with prefix (Debezium's: debezium-<name>-<time>)."""
+    from lfc_change_source import jobs
+    runs = jobs.runs(api, active_only="true", run_type="SUBMIT_RUN")
+    return [r for r in runs if (r.get("run_name") or "").startswith(prefix)]
+
+
+def start_debezium(api, session, c, p, base: str, package: str, profile, have: dict, out) -> dict:
+    """Debezium Server started through run_in_ws (left running), unless a run of it is active already; recorded
+    as a producer row before it starts, with the snapshot schema it makes. {"debezium": "started" or "running"}."""
+    from lfc_change_source import jobs
+    n, folder_ = names(p), producer_folder(p)
+    name = folder_.rsplit("/", 1)[1]
+    running = active_runs(api, f"debezium-{name}-")
+    if running:
+        out(f"Debezium Server {name}: running already ({running[0].get('run_page_url')})")
+        return {"debezium": "running"}
+    ws = base[len("/Workspace"):] if base.startswith("/Workspace/") else base
+    with open(os.path.join(skills.tests_repo(), NOTEBOOK)) as fh:
+        nb = jobs.upload_notebook(api, f"{ws}/debezium-server-zerobus", fh.read())
+    tag = f"dbz_{producer_name(p).replace('-', '_')}"
+    _record(session, c, "producer", name, folder_, True,
+            {"folder": folder_, "package": package, "notebook": nb, "secret": f"{producer_name(p)}-dbz-password"})
+    for part in ("snap", "silver"):   # run_in_ws's: empty snapshot tables (Debezium's own snapshot), its own silver
+        _record(session, c, "schema", f"{_q(n['catalog'])}.{_q(n['control'] + '_' + part + '_' + tag)}",
+                f"{n['control']}_{part}_{tag}", True)
+    skills.add("zerobus-debezium-test")
+    from zerobus_debezium import run_in_ws
+    rc = run_in_ws.main(debezium_args(p, nb, package, profile))
+    if rc:
+        raise RuntimeError(f"Debezium Server {name}: run_in_ws failed (rc {rc}); its claims are above")
+    out(f"Debezium Server {name}: streaming into {n['log']}, its contract in {n['volume']}")
+    return {"debezium": "started"}
+
+
+def stop_debezium(api, row: dict, wait_s: int = 300, out=print) -> str:
+    """Its STOP file (Debezium flushes its offsets and ends), then its run's end awaited: the run's result."""
+    from lfc_change_source import jobs
+    folder_, name = row["id"], row["name"]
+    runs = active_runs(api, f"debezium-{name}-")
+    if not runs:
+        return "not running"
+    api.upload(f"{folder_}/STOP", b"stop")
+    end = time.time() + wait_s
+    while time.time() < end:
+        st = jobs.state(api, runs[0]["run_id"])
+        if st.get("life_cycle") in ("TERMINATED", "SKIPPED", "INTERNAL_ERROR"):
+            out(f"stopped Debezium Server {name}: {st.get('result')}")
+            return st.get("result") or "TERMINATED"
+        time.sleep(10)
+    raise TimeoutError(f"Debezium Server {name}: still running {wait_s} s after its STOP file")
+
+
+def status(config, w, session) -> dict:
+    """Each gateway's state and tables, the change log's newest cursor a tenant, the last rounds, each job's last run."""
+    from lfc_change_source import jobs, pipeline
+    from lfc_rest import Rest
+    api, c = Rest.of(w), settings(config)
+    rows = mine(session, c)
+    dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
+    if not dep:
+        return {"deployed": False}
+    d, out = dep["deploy"], {"deployed": True, "gateways": {}, "jobs": {}}
+    for r in rows:
+        if r["kind"] == "gateway":
+            pl = pipeline.get(api, r["id"]) if r["id"] else {"state": "not started"}
+            out["gateways"][r["name"]] = {"id": r["id"], "state": pl.get("state"), "tables": r["detail"].get("tables")}
+        elif r["kind"] == "pipeline":
+            pl = pipeline.get(api, r["id"]) if r["id"] else {"state": "not made"}
+            out.setdefault("hot", {})[r["name"]] = {"id": r["id"], "state": pl.get("state"),
+                                                    "flows": r["detail"].get("flows")}
+        elif r["kind"] == "producer":
+            run = active_runs(api, f"debezium-{r['name']}-")
+            out.setdefault("debezium", {})[r["name"]] = {"running": bool(run), "folder": r["id"],
+                                                         "run": run[0].get("run_page_url") if run else None}
+        elif r["kind"] == "job":
+            runs = jobs.runs(api, limit=1, job_id=int(r["id"]))
+            st = (runs[0].get("state") or {}) if runs else {}
+            out["jobs"][r["name"]] = {"id": r["id"], "last": st.get("result_state") or st.get("life_cycle_state"),
+                                     "at": runs[0].get("start_time") if runs else None}
+    try:
+        lg = session.sql(f"SELECT concat(split_part(destination, '.', 1), '.', split_part(destination, '.', 2)), "
+                         f"count(*), max(value:cursor.sequence::STRING) FROM {d['log']} GROUP BY 1 ORDER BY 1").collect()
+        out["log"] = {x[0]: {"rows": int(x[1]), "newest": x[2]} for x in lg}
+    except Exception as e:  # noqa: BLE001  nothing landed yet
+        out["log"] = str(e)[:160]
+    try:
+        rr = session.sql(f"SELECT round, kind, started_at, seconds, events FROM {_q(d['catalog'])}.{_q(d['silver'])}."
+                         "`_rounds` ORDER BY round DESC LIMIT 5").collect()
+        out["rounds"] = [list(map(str, x)) for x in rr]
+    except Exception as e:  # noqa: BLE001  no round yet
+        out["rounds"] = str(e)[:160]
+    return out
+
+
+def remove(config, w, session, delete: bool = False, out=print) -> list:
+    """What the deployment's table lists, deleted in reverse order (jobs, folder, gateways, then the schemas this
+    deployment made, the silver one last since the table is in it): the steps, run only with delete=True."""
+    from lfc_rest import Rest
+    api, c = Rest.of(w), settings(config)
+    from lfc_change_source import jobs
+    rows = mine(session, c)
+    steps, ours = [], [r for r in rows if r["created"]]
+    for r in ours:   # Debezium first: it writes the log and the Volume the schemas below hold
+        if r["kind"] == "producer":
+            steps.append(("debezium", r["name"], lambda r=r: stop_debezium(api, r, out=out)))
+            scope = (debezium_of(c) or {}).get("zerobus.secret_scope")
+            if scope and r["detail"].get("secret"):
+                steps.append(("secret", f"{scope}/{r['detail']['secret']}", lambda s=scope, k=r["detail"]["secret"]:
+                              api.post("/api/2.0/secrets/delete", {"scope": s, "key": k})))
+    for r in ours:
+        if r["kind"] == "job":
+            steps.append(("job", r["name"], lambda r=r: jobs.delete_job(api, int(r["id"]))))
+    for r in ours:
+        if r["kind"] == "folder":
+            steps.append(("folder", r["name"], lambda r=r: jobs.delete_folder(api, r["name"])))
+    from lfc_change_source import pipeline
+
+    from lfc_gateway_control import fanin_cdc as fanin
+    for r in ours:
+        if r["kind"] == "pipeline":
+            for pid in [r["id"]] if r["id"] else pipeline.find(api, r["name"]):
+                steps.append(("pipeline", f"{r['name']} {pid}", lambda pid=pid: pipeline.delete(api, pid)))
+    for r in ours:
+        if r["kind"] == "gateway":   # no id: an apply stopped while it came up, so found by its name
+            for pid in [r["id"]] if r["id"] else fanin.named(api, r["name"]):
+                steps.append(("gateway", f"{r['name']} {pid}", lambda pid=pid: pipeline.delete(api, pid)))
+    silver = state_table(c).rsplit(".", 1)[0]
+    schemas = [r for r in ours if r["kind"] == "schema"]
+    for r in sorted(schemas, key=lambda r: r["name"] == silver):
+        steps.append(("schema", f"{r['name']} (CASCADE)",
+                      lambda r=r: session.sql(f"DROP SCHEMA IF EXISTS {r['name']} CASCADE").collect()))
+    if rows and not any(r["name"] == silver for r in schemas):   # the silver schema stays: its record goes
+        steps.append(("table", state_table(c),
+                      lambda: session.sql(f"DROP TABLE IF EXISTS {state_table(c)}").collect()))
+    for kind, name, _ in steps:
+        out(f"{'delete' if delete else 'would delete'} {kind} {name}")
+    kept = [f"{r['kind']} {r['name']}" for r in rows if not r["created"] and r["kind"] != "deploy"]
+    if kept:
+        out(f"kept (there before this deployment): {', '.join(kept)}")
+    if delete:
+        for _, _, fn in steps:
+            fn()
+    return [(k, nm) for k, nm, _ in steps]
+
+
+def stop(config, w, session, out=print) -> list:
+    """Every job's schedule paused and its active runs cancelled first (a scheduled land would start an integrated
+    pipeline again), then every gateway, hot pipeline and Debezium Server of the deployment stopped (kept: a gateway's
+    cursor stays in its staging, a hot pipeline's in its checkpoints, Debezium's offsets in its folder; apply
+    --scheduled again resumes the schedules); the ids stopped."""
+    from lfc_change_source import jobs, pipeline
+    from lfc_rest import Rest
+    api, c = Rest.of(w), settings(config)
+    every = mine(session, c)
+    done = []
+    for r in every:
+        if r["kind"] == "job" and r["id"]:
+            paused = jobs.pause(api, int(r["id"]))
+            for run in jobs.runs(api, job_id=int(r["id"]), active_only="true"):
+                jobs.cancel(api, run["run_id"])
+            out(f"job {r['name']} {r['id']}: {'schedule paused, ' if paused else ''}active runs cancelled")
+            done.append(r["id"])
+    for r in every:
+        if r["kind"] == "producer" and stop_debezium(api, r, out=out) != "not running":
+            done.append(r["name"])
+    rows = [r for r in every if r["kind"] in ("gateway", "pipeline") and r["id"]]
+    for r in rows:
+        pipeline.stop(api, r["id"])
+        out(f"stopped {'gateway' if r['kind'] == 'gateway' else 'hot pipeline'} {r['id']}")
+    return done + [r["id"] for r in rows]
+
+
+def run_work(config, w, session, what: str) -> dict:
+    """A job's work run here (the laptop): the deployment's record read, rounds.run."""
+    from . import rounds as fr
+    c = settings(config)
+    dep = next((r["detail"] for r in mine(session, c) if r["kind"] == "deploy"), None)
+    if not dep or dep.get("complete") is False:
+        raise Refused("not deployed (or an apply stopped part way): run apply first")
+    return fr.run(w, session, dep["deploy"], what)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="flowthrough_deploy.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("command", choices=("apply", "status", "run", "stop", "remove"))
+    ap.add_argument("args", nargs="+", help="apply|status|remove: the YAML; run: land|silver|snapshots, then the YAML")
+    ap.add_argument("--profile", help="the workspace's CLI profile (laptop); none in a workspace")
+    ap.add_argument("--warehouse", help="the SQL warehouse statements run on (default: one it picks)")
+    ap.add_argument("--coefficients", help="estimate coefficients: a UC table or a JSON file (plan's)")
+    ap.add_argument("--yes", action="store_true", help="apply without asking")
+    ap.add_argument("--scheduled", action="store_true", help="put the jobs on the round schedule")
+    ap.add_argument("--delete", action="store_true", help="remove: delete (default: a dry run that lists)")
+    ap.add_argument("--package", help="apply, debezium_zerobus: the tests repo's archive Debezium's notebook installs "
+                                      "(default: its checkout's commit on GitHub)")
+    a = ap.parse_args(argv)
+    skills.add()
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.core import Config
+    from lfc_change_source.engine import Warehouse
+    from lfc_rest import Rest
+    w = WorkspaceClient(config=Config(**({"profile": a.profile} if a.profile else {})))
+    api = Rest.of(w)
+    session = Warehouse(a.warehouse, api) if a.warehouse else Warehouse.pick(api)
+    what, path = (a.args[0], a.args[1]) if a.command == "run" else (None, a.args[0])
+    with open(path) as fh:
+        text = fh.read()
+    try:
+        if a.command == "apply":
+            apply(text, w, session, yes=a.yes, scheduled=a.scheduled, coefficients=a.coefficients, profile=a.profile,
+                  package=a.package)
+        elif a.command == "status":
+            print(json.dumps(status(text, w, session), indent=2, default=str))
+        elif a.command == "stop":
+            stop(text, w, session)
+        elif a.command == "run":
+            print(json.dumps(run_work(text, w, session, what), default=str))
+        else:
+            remove(text, w, session, delete=a.delete)
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
