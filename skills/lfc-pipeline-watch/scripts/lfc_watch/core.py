@@ -100,13 +100,26 @@ def staging(api, root: str, cap: int = 5000) -> dict:
     return {"files": files, "bytes": size, **({"capped": True} if seen >= cap else {})}
 
 
-def staging_root(api, pipeline_id: str):
-    """A gateway's staging folder under /Volumes, or None for a pipeline that isn't a gateway."""
-    gd = (Rest.of(api).get(f"/api/2.0/pipelines/{pipeline_id}").get("spec") or {}).get("gateway_definition")
-    if not gd:
+def root_of(spec: dict, pipeline_id: str) -> str | None:
+    """A pipeline's own staging folder under /Volumes from its spec: a gateway's from its gateway definition; an
+    integrated CDC pipeline's (connector_type CDC) from ingestion_definition.data_staging_options when set, else its
+    catalog and schema (target on an older spec) with the default volume name; None for any other pipeline."""
+    default = f"__databricks_ingestion_gateway_staging_data-{pipeline_id}"
+    gd = spec.get("gateway_definition")
+    if gd:
+        return f"/Volumes/{gd['gateway_storage_catalog']}/{gd['gateway_storage_schema']}/{default}/{pipeline_id}"
+    idef = spec.get("ingestion_definition") or {}
+    if idef.get("connector_type") != "CDC" or not idef.get("connection_name"):
         return None
-    return (f"/Volumes/{gd['gateway_storage_catalog']}/{gd['gateway_storage_schema']}/"
-            f"__databricks_ingestion_gateway_staging_data-{pipeline_id}/{pipeline_id}")
+    ds = idef.get("data_staging_options") or {}
+    cat = ds.get("catalog_name") or spec.get("catalog")
+    sch = ds.get("schema_name") or spec.get("schema") or spec.get("target")
+    return f"/Volumes/{cat}/{sch}/{ds.get('volume_name') or default}/{pipeline_id}" if cat and sch else None
+
+
+def staging_root(api, pipeline_id: str):
+    """A pipeline's staging folder under /Volumes (root_of its spec), or None for one that stages nothing."""
+    return root_of(Rest.of(api).get(f"/api/2.0/pipelines/{pipeline_id}").get("spec") or {}, pipeline_id)
 
 
 @dataclass

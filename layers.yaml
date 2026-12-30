@@ -65,6 +65,7 @@ layers:
     may_use: [lakeflow, sources, shape, contract, common]
     skills:
       - lfc-lakehouse-builder
+      - lfc-flowthrough
 
   lakeflow:
     may_use: [shape, contract, common]
@@ -78,6 +79,7 @@ layers:
       - lfc-routing
       - lfc-log-silver
       - lfc-fanin
+      - lfc-gateway-control
       - lfc-connection-sync
       - lfc-workspace-setup
       - lfc-meta-ads

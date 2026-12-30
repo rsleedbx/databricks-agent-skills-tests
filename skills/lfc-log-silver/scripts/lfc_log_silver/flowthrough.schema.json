@@ -76,16 +76,17 @@
           ]
         },
         "flowthrough.transport": {
-          "description": "How changes leave the source (default gateway).",
+          "description": "How changes leave the source (default gateway): gateway, a separate gateway with FlowThrough's own task; integrated_cdc, an integrated CDC pipeline whose validate-only updates run only its gateway; debezium_zerobus; crdb_changefeed.",
           "type": "string",
           "enum": [
             "gateway",
+            "integrated_cdc",
             "debezium_zerobus",
             "crdb_changefeed"
           ]
         },
         "flowthrough.gateway.tables_per_gateway": {
-          "description": "Gateway route: tables a gateway polls (default: the estimate coefficients, else the documented guidance).",
+          "description": "Gateway and integrated_cdc routes: tables a gateway polls (default: the estimate coefficients, else the documented guidance).",
           "type": "string",
           "pattern": "^[1-9]\\d*$"
         },

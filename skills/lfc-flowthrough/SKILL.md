@@ -1,0 +1,64 @@
+---
+name: lfc-flowthrough
+description: "Deploy, run, stop and remove a FlowThrough deployment from a flowthrough config with this checkout alone: the change log, gateways (separate or integrated CDC) or Debezium Server, hot AUTO CDC pipelines, and the landing and silver jobs. Use when a FlowThrough config should become running pipelines and jobs, or to check, stop or clean one up."
+---
+
+# FlowThrough deployment
+
+A flowthrough config (YAML v1, [lfc-log-silver](../lfc-log-silver/SKILL.md)'s `flowthrough_config`) says which tenants
+and tables go into which silver schema and how changes leave the source. `flowthrough_plan` turns it into a plan (a
+dry run); this skill carries the plan out, records what it made, and runs the deployment's rounds.
+
+```bash
+PY=${PYTHON:-$HOME/.venvs/<project>/bin/python3}
+D=skills/lfc-flowthrough/scripts/flowthrough_deploy.py
+$PY -m lfc_log_silver.flowthrough_plan flowthrough.yaml --check --profile <PROFILE>   # the plan, read-only checks
+$PY $D apply flowthrough.yaml --profile <PROFILE>            # shows what it will make, then asks; --yes to skip
+$PY $D status flowthrough.yaml --profile <PROFILE>
+$PY $D run land|snapshots|silver flowthrough.yaml --profile <PROFILE>   # a job's work, from the laptop
+$PY $D stop flowthrough.yaml --profile <PROFILE>             # gateways, hot pipelines, Debezium stopped (kept)
+$PY $D remove flowthrough.yaml --profile <PROFILE>           # dry run; --delete deletes what this deployment made
+```
+
+`flowthrough_deploy.py` puts this checkout's skills on the path itself: nothing else is installed or cloned. `apply
+--scheduled` gives the jobs the round schedule (`flowthrough.round_minutes`); without it they run on demand.
+
+## Transports
+
+`configuration.flowthrough.transport` picks how changes reach the change log:
+
+| Transport | apply makes | Each round |
+|---|---|---|
+| `gateway` (default) | a separate gateway a tenant group (`tables_per_gateway`), with FlowThrough's own task | land copies each gateway's new change files into the log |
+| `integrated_cdc` | an integrated CDC pipeline a tenant group, run by validate-only updates (no destination table written) | land starts each pipeline's next validate-only update, then copies what the last one staged |
+| `debezium_zerobus` | the change log Debezium Server's Zerobus sink writes, its Volume; with `flowthrough.debezium.*`, Debezium Server on the classic cluster ([zerobus-debezium-test](../zerobus-debezium-test/SKILL.md)) | silver only: Debezium lands its own changes and snapshot |
+
+`crdb_changefeed` is planned but not deployed (lfc-fanin `fanin_crdb_cdf` runs it). How the two gateway transports
+differ, and what each one's gateway was seen to do: [lfc-gateway-control](../lfc-gateway-control/SKILL.md).
+
+## What apply makes, in order
+
+1. Schemas: the control schema (change log and state), the staging schema (gateway transports), the snapshot copies'
+   schema, the silver schema.
+2. The change log `<catalog>.<control>.cdc_log`.
+3. Gateways (separate or integrated), each recorded before it's made.
+4. The code: this checkout's packages, uploaded to `/Workspace/Users/<you>/.flowthrough/<control>`.
+5. Hot pipelines: one serverless AUTO CDC pipeline per `flowthrough.hot.flows_per_pipeline` hot tables (table objects
+   with `flowthrough.method: auto_cdc`), triggered until its first round gives it a table list.
+6. Jobs: `<base>_land_<epoch>` (gateway transports) and `<base>_silver_<epoch>`, serverless Python tasks.
+
+Every pipeline and job gets CAN_VIEW for workspace users. Each resource is a row of `<catalog>.<silver>._flowthrough_deploy`;
+a rerun keeps the epoch and the names and makes only what's missing. `remove` deletes only rows this deployment made
+(something there before, reused by name, is left). One deployment a silver schema.
+
+A round: land, copy each (tenant, table) snapshot the gateway staged once (`snapshots`), then one silver round over
+every tenant (`silver`: lfc-log-silver's `flowthrough.step` with the bulk method pinned, and each hot pipeline's table
+list).
+
+## Checks
+
+`python3 -m unittest discover -s skills/lfc-flowthrough/tests` (offline: fake sessions and APIs; what apply refuses,
+nothing made without a yes, the order, rerun, remove's dry run, each transport's resources and jobs).
+
+Related: [lfc-log-silver](../lfc-log-silver/SKILL.md) (the config, the plan, silver), [lfc-gateway-control](../lfc-gateway-control/SKILL.md),
+[lfc-change-source](../lfc-change-source/SKILL.md) (landing), [zerobus-debezium-test](../zerobus-debezium-test/SKILL.md).
