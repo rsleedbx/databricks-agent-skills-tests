@@ -185,3 +185,5 @@ So the cases add up instead of multiplying: a new CDC source is one row in layer
 layer 3, a new kind of table one cell in silver.
 
 Where the code doesn't meet this design yet, and what has been tested: [design-audit.md](design-audit.md).
+The three modes (hot, merge, hybrid) and the least change Lakeflow Connect's AUTO CDC ingestion needs for n:1:
+[design-lfc-n1.md](design-lfc-n1.md).
