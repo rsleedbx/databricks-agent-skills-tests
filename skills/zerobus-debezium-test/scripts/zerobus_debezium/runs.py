@@ -82,12 +82,11 @@ def host_argv(a) -> list[str]:
 
 def need_python() -> str:
     """Why this interpreter can't run vm.py's steps, or ""."""
-    try:
-        import sqlglot  # noqa: F401
-        import yaml  # noqa: F401
-    except ImportError as x:
-        return (f"python {sys.executable} can't import {x.name}: make the venv (python3 -m venv ~/.venvs/lfc && "
-                f"~/.venvs/lfc/bin/pip install pyyaml sqlglot) and run with it")
+    import importlib.util
+    for name in ("sqlglot", "yaml"):   # only whether they're installed: the parsing is statschema's
+        if importlib.util.find_spec(name) is None:
+            return (f"python {sys.executable} can't import {name}: make the venv (python3 -m venv ~/.venvs/lfc && "
+                    f"~/.venvs/lfc/bin/pip install pyyaml sqlglot) and run with it")
     return ""
 
 
