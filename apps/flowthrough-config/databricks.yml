@@ -104,6 +104,10 @@ targets:
   # run the job). No idle stop, and the start job is paused.
   #   databricks bundle deploy -t space -p <profile> --var app_space=<space> --var warehouse_id=<id>
   space:
+    # app.yaml is gitignored (deploy_space.py writes it for this deploy only), and sync skips ignored files.
+    sync:
+      include:
+        - app.yaml
     variables:
       idle_minutes: "0"
     resources:
