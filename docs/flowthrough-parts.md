@@ -2,14 +2,15 @@
 
 The module split of [design-lfc-n1.md T3](design-lfc-n1.md#t3-the-module-split): which part each FlowThrough module and
 function is in. [skills/lfc-flowthrough/parts.yaml](../skills/lfc-flowthrough/parts.yaml) lists the modules, and
-`bin/check_parts.py` checks the rule on every import: a module imports only its own part and the parts above it.
+`bin/check_parts.py` checks the rule on every import: a module imports only its own part and the parts above it. The same
+file lists the applier and the routes (below), and `bin/check_parts.py --changed origin/main` checks a branch's diff.
 
 | Part | What it does | Modules |
 |---|---|---|
 | (a) spec | YAML -> the plan: gateways, tenants, tables, the hot tier's pipelines, jobs, checks, the deployment's names | `lfc_log_silver.flowthrough_config`, `lfc_log_silver.flowthrough_plan` |
 | (b) hot | the n:1 AUTO CDC apply: each hot pipeline's spec, made or updated, and its table list kept current | `lfc_flowthrough.hot`, `pipelines/auto_cdc_from_log.py` |
-| (c) merge | the merge tier: land job, snapshots, change log rounds, MERGE silver | `lfc_log_silver.flowthrough`, `lfc_log_silver.flowthrough_run`, `lfc_flowthrough.rounds` |
-| (d) test | gateway control, synthetic sources, the test harness and ladder | `lfc_gateway_control`, `lfc_flowthrough.harness`, `lfc_flowthrough.hot_check`, `lfc_flowthrough.ladder` |
+| (c) merge | the merge tier: land job, snapshots, change log rounds, MERGE silver; the applier (`lfc_log_silver.flowthrough`) is here too | `lfc_log_silver.flowthrough`, `lfc_log_silver.flowthrough_run`, `lfc_flowthrough.rounds` |
+| (d) test | synthetic sources, the test harness and ladder | `lfc_flowthrough.harness`, `lfc_flowthrough.hot_check`, `lfc_flowthrough.conn_check`, `lfc_flowthrough.ladder` |
 | compose | a deployment: makes what the plan lists, from every part, and keeps its record | `lfc_flowthrough.apply` |
 
 Not in a part: the libraries every part may use (`lfc_rest`, `lfc_change_source`, `lfc_log_silver.silver`, the
@@ -24,8 +25,21 @@ the MERGE cells (c).
 | | `job_settings` (the land and silver jobs) | (c) merge |
 | | `integrated_up`, `producer_folder`, `active_runs`, `start_debezium`, `stop_debezium` | (d) test: gateway control, Debezium Server on a cluster |
 | | `apply`, `status`, `stop`, `remove`, `run_work`, the shared code folder (`code_hash`, `code_folder`, `upload_code`, `upload`), the deployment record (`manifest`, `mine`, `_record`, ...) | compose |
-| `lfc_flowthrough.rounds` | `producer`, `land` (through `lfc_gateway_control`'s producer and task files) | (c) merge, using (d): listed in `parts-baseline.txt` |
+| `lfc_flowthrough.rounds` | `producer`, `land` (through `lfc_gateway_control`'s producer and task files) | (c) merge: the driver that dispatches to each route's landing |
 | `lfc_log_silver.flowthrough_plan` | `estimate` and the warehouse sizing | (c) merge content in an (a) module |
+
+## One applier, a landing adapter per route
+
+Each route gets its changes into the change log through its own landing adapter, and one applier (`lfc_log_silver.flowthrough`,
+its entry `step`) makes the silver from the log: the applier reaches no route's module, and a route's module reaches no other
+route's. parts.yaml's `routes:` lists them: `gateway` and `integrated_cdc` share `lfc_gateway_control` (its producer, its task
+files, the staging reads and the integrated pipeline's capture); it's a route's landing, not a test part, because the merge
+tier's gateway rounds call it in production. `debezium_zerobus` is `lfc_fanin.fanin` and the `zerobus_debezium` package. The check
+fails on a route reaching another route, the applier reaching a route, a call of `step` outside the applier, and (with
+`--changed`) a diff that changes a route's adapter and the applier together unless a commit in the range has the trailer
+`Applier-change: <why it applies to every route>`. Today's findings are in `parts-baseline.txt`: one gateway module reaching
+`lfc_fanin`, and six call sites of `step` (two in `lfc_fanin.fanin`, one in `rounds.silver`, three in `zerobus_debezium`). Each
+line is removed when its call goes through the one applier (the refactor that moves the callers into `lfc_flowthrough`).
 
 ## What a hot-only deployment needs
 
