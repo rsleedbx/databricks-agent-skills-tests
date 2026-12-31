@@ -24,7 +24,9 @@ parts:
   merge:
     - lfc_log_silver.flowthrough
     - lfc_log_silver.flowthrough_run
+    - lfc_flowthrough.applier
     - lfc_flowthrough.rounds
+    - lfc_flowthrough.dbz_landing
   test:
     - lfc_flowthrough.harness
     - lfc_flowthrough.hot_check
@@ -35,6 +37,7 @@ parts:
     - skills/lfc-flowthrough/scripts/stage_check.py
   compose:
     - lfc_flowthrough.apply
+    - lfc_flowthrough.job
     - skills/lfc-flowthrough/scripts/flowthrough_deploy.py
 
 applier:

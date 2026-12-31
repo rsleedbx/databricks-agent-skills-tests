@@ -19,6 +19,7 @@ from lfc_flowthrough import _skills as skills
 skills.add()
 from lfc_flowthrough import apply as fa
 from lfc_flowthrough import hot as fh
+from lfc_flowthrough import job
 from lfc_flowthrough import rounds as fr
 try:
     from lfc_log_silver import flowthrough_plan as fp
@@ -735,33 +736,40 @@ class Round(unittest.TestCase):
             self.assertFalse(got["hp"]["started"])                                  # the same list: left as it is
             st.assert_called_once()
 
-    def test_debezium_round_is_the_fanin(self):
+    def test_debezium_round_is_the_shared_applier(self):
+        from lfc_change_source.cdc_log import CdcLog
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/Volumes/cat/ctl/debezium",
              "gateways": []}
-        with mock.patch("lfc_fanin.fanin.create", return_value={"p": 1}) as mk, \
-             mock.patch("lfc_fanin.fanin.land", return_value={"routes": 1}) as ld:
-            got = fr.run("w", "s", d, "silver")
-        self.assertEqual(mk.call_args.args[2:5], ("ctl", "cat", "silver"))
-        self.assertEqual(mk.call_args.args[5], {"connector_type": "fanin_dbz_zbus", "source_type": "POSTGRESQL",
-                                                "change_log": "cat.ctl.cdc_log", "snapshot_volume": "/Volumes/cat/ctl/debezium",
-                                                "history": True})   # an older record without history: kept, as before
-        ld.assert_called_once_with("w", "s", {"p": 1})
-        self.assertEqual(got["landed"], {"routes": 1})
-        with self.assertRaises(ValueError):
-            fr.run("w", "s", d, "land")
+        members = {"a": {"dbz_pg.t1": CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", ["id"], {"id": "INT"})}}
+        with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=(members, {}, {})) as inp, \
+             mock.patch("lfc_log_silver.flowthrough.step", return_value={"routes": 1, "moves": []}) as step, \
+             mock.patch("lfc_fanin.fanin.create") as no_fanin:
+            got = job.run("w", mock.MagicMock(), d, "silver")
+        no_fanin.assert_not_called()   # one applier: the fan-in's silver isn't built
+        inp.assert_called_once()
+        self.assertEqual(sorted(step.call_args.args[2]), ["a"])
+        self.assertEqual((got["routes"], got["moves"]), (1, 0))
 
     def test_debezium_round_takes_the_deployments_history_and_method(self):   # as the gateway route's chosen()
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": [],
              "history": False, "method": "merge_changed"}
-        with mock.patch("lfc_fanin.fanin.create", return_value={}) as mk, mock.patch("lfc_fanin.fanin.land"):
-            fr.run("w", "s", d, "silver")
-        self.assertEqual((mk.call_args.args[5]["history"], mk.call_args.args[5]["silver_method"]), (False, "merge_changed"))
+        with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=({}, {}, {})), \
+             mock.patch("lfc_log_silver.flowthrough.step", return_value={}), \
+             mock.patch("zerobus_debezium.snaps.policy", return_value=None) as pol:
+            job.run("w", mock.MagicMock(), d, "silver")
+        self.assertEqual(pol.call_args.kwargs["history"], ())
+        self.assertEqual(pol.call_args.kwargs["silver_chosen"], {"a": "merge_changed", "b": "merge_changed"})
+
+    def test_debezium_land_is_not_a_round_of_its_own(self):
+        d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": []}
+        with self.assertRaises(ValueError):
+            job.run("w", "s", d, "land")
 
     def test_names(self):
         self.assertEqual(fr.snap_schema(self.D), "`cat`.`ctl_snap`")
         self.assertEqual(fr.member(self.D, "t1"), "db.t1")
         with self.assertRaises(ValueError):
-            fr.run(None, None, self.D, "other")
+            job.run(None, None, self.D, "other")
 
 
 DBZ_CONF = {"flowthrough.debezium.cluster": "my-classic", "flowthrough.debezium.slot": "postgres",
@@ -1133,6 +1141,79 @@ class Debezium(unittest.TestCase):
         with mock.patch("lfc_change_source.jobs.state", return_value={"life_cycle": "TERMINATED", "result": "SUCCESS"}):
             self.assertEqual(fa.stop_debezium(api, row, out=lambda *_: None), "SUCCESS")
         api.upload.assert_called_once_with(f"{fa.producer_folder(p)}/STOP", b"stop")
+
+
+class OneApplier(unittest.TestCase):
+    """Both landings feed applier.apply_round the same shape: N=3 tenants of one table, the same changes, and the same
+    members, keys and columns reach flowthrough.step from the gateway's landing and from Debezium's."""
+    D: ClassVar[dict] = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "`cat`.`ctl`.cdc_log",
+                         "database": "db", "tables": ["a"], "source_type": "postgresql", "history": True,
+                         "gateways": [], "hot": []}
+    TENANTS = ["t001", "t002", "t003"]
+
+    def _step(self, members, extra, to):
+        from unittest import mock
+
+        from lfc_flowthrough import applier
+        seen = {}
+
+        def step(session, schema, srcs, to_, pol, extra=None):
+            seen.update(srcs=srcs, to=to_, extra=extra)
+            return {"routes": {}, "moves": []}
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            applier.apply_round(mock.MagicMock(), self.D, members, extra, to)
+        return seen
+
+    def test_debezium_landing_gives_each_tenant_its_source_and_position(self):
+        from unittest import mock
+
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import dbz_landing
+        srcs = [{"label": f"dbz_pg.{t}", "sources": {"a": CdcLog(f"dbz_pg.{t}", "cat.ctl.cdc_log", "a", f"dbz_pg.{t}.a",
+                                                                 ["id"], {"id": "INT"}, seq="lsn")},
+                 "extra": {"a": {"snapshot_table": f"`cat`.`ctl_snap`.`{t}__a`", "position": Position("lsn", "100")}}}
+                for t in self.TENANTS]
+        rows = [(f"dbz_pg.{t}", "250") for t in self.TENANTS]
+
+        class Session:
+            def sql(self, q):
+                return types.SimpleNamespace(collect=lambda: rows)
+        d = {**self.D, "volume": "/Volumes/cat/ctl/debezium", "source_type": "postgresql"}
+        with mock.patch("lfc_fanin.fanin.dbz_sources", return_value=srcs):
+            members, extra, to = dbz_landing.inputs("w", Session(), d)
+        self.assertEqual(sorted(members["a"]), [f"dbz_pg.{t}" for t in self.TENANTS])
+        self.assertEqual(sorted(extra["a"]["snapshot_table"]), sorted(members["a"]))
+        self.assertEqual(to["dbz_pg.t002"].value, "250")
+
+    def test_gateway_and_debezium_feed_the_same_applier(self):
+        from lfc_change_source import gateway_log
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import rounds
+        entry = {"columns": [("id", "INT", "c1"), ("v", "STRING", "c2")], "keys": ["id"]}
+        gw_mem = {rounds.member(self.D, t): gateway_log.from_gateway(rounds.member(self.D, t), "cat.ctl.cdc_log", entry,
+                                                                    f"db.{t}.a") for t in self.TENANTS}
+        gw_ex = {"snapshot_table": {rounds.member(self.D, t): f"cat.ctl_snap.{t}__a" for t in self.TENANTS},
+                 "position": {rounds.member(self.D, t): Position("gateway_cursor", "100") for t in self.TENANTS}}
+        gw = self._step({"a": gw_mem}, {"a": gw_ex}, {m: Position("gateway_cursor", "200") for m in gw_mem})
+
+        dbz_mem = {f"dbz_pg.{t}": CdcLog(f"dbz_pg.{t}", "cat.ctl.cdc_log", "a", f"dbz_pg.{t}.a", ["id"],
+                                         {"id": "INT", "v": "STRING"}, seq="ts_ns") for t in self.TENANTS}
+        dbz_ex = {"snapshot_table": {f"dbz_pg.{t}": f"cat.ctl_snap.{t}__a" for t in self.TENANTS},
+                  "position": {f"dbz_pg.{t}": Position("ts_ns", "100") for t in self.TENANTS}}
+        dbz = self._step({"a": dbz_mem}, {"a": dbz_ex}, {f"dbz_pg.{t}": Position("ts_ns", "200") for t in self.TENANTS})
+
+        for got in (gw, dbz):
+            self.assertEqual(sorted(got["srcs"]), ["a"])
+            self.assertEqual(len(got["srcs"]["a"].members), 3)
+            self.assertEqual(sorted(got["extra"]["a"]["snapshot_table"]), sorted(got["srcs"]["a"].members))
+            self.assertEqual(len(got["to"]), 3)
+        tenant = lambda label: label.split(".")[-1]   # noqa: E731
+        self.assertEqual(sorted(map(tenant, gw["srcs"]["a"].members)), self.TENANTS)
+        self.assertEqual(sorted(map(tenant, dbz["srcs"]["a"].members)), self.TENANTS)
+        self.assertEqual(list(gw["srcs"]["a"].keys), list(dbz["srcs"]["a"].keys))   # _source, id
+        self.assertEqual(list(gw["srcs"]["a"].columns), list(dbz["srcs"]["a"].columns))
 
 
 class Skills(unittest.TestCase):

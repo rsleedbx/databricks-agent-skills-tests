@@ -69,7 +69,7 @@ JOB_FILE = "flowthrough_job.py"
 JOB_SOURCE = ("import os, sys\nsrc = sys.argv[sys.argv.index('--src') + 1]\n"
               "for s in sorted(os.listdir(os.path.join(src, 'skills'))):   # each uploaded skill's packages\n"
               "    sys.path.insert(0, os.path.join(src, 'skills', s))\n"
-              "from lfc_flowthrough import rounds\nrc = rounds.job_main(sys.argv[1:])\n"
+              "from lfc_flowthrough import job\nrc = job.job_main(sys.argv[1:])\n"
               "if rc:   # sys.exit(0) in a job's Python task fails the run (SystemExit: 0)\n    sys.exit(rc)\n")
 
 
@@ -405,7 +405,7 @@ def upload_code(api, files: dict, workers: int = UPLOAD_WORKERS, sleep=time.slee
 
 
 def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
-    """A deployment job's settings: serverless, one spark_python_task running rounds.job_main."""
+    """A deployment job's settings: serverless, one spark_python_task running job.job_main."""
     n, m = _plan_mod().names(p), p.settings.round_minutes
     name = next(j["name"] for j in p.jobs if j["name"].startswith(f"{p.base}_{'land' if what == 'land' else 'silver'}_"))
     s = {"name": name, "max_concurrent_runs": 1,
@@ -845,13 +845,13 @@ def stop(config, w, session, out=print) -> list:
 
 
 def run_work(config, w, session, what: str) -> dict:
-    """A job's work run here (the laptop): the deployment's record read, rounds.run."""
-    from . import rounds as fr
+    """A job's work run here (the laptop): the deployment's record read, job.run."""
+    from . import job
     c = settings(config)
     dep = next((r["detail"] for r in mine(session, c) if r["kind"] == "deploy"), None)
     if not dep or dep.get("complete") is False:
         raise Refused("not deployed (or an apply stopped part way): run apply first")
-    return fr.run(w, session, dep["deploy"], what)
+    return job.run(w, session, dep["deploy"], what)
 
 
 def main(argv=None) -> int:
