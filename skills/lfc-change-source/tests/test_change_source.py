@@ -359,6 +359,41 @@ class GatewayStaging(unittest.TestCase):
         cs = [_cursor(0x9FD60E90, 0x4c8), _cursor(0x8F63FB10, 1), _cursor(0x9FD60E90, 0x4c7), _cursor(0xA0847CE0)]
         self.assertEqual(sorted(cs), [cs[1], cs[2], cs[0], cs[3]])
 
+    def test_checkpoint_files_are_never_snapshot_data(self):   # integrated CDC: qbc_checkpoint/ holds no __sequence
+        from lfc_change_source import gateway_staging as gs
+        entry = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}
+        st = gs.Staging("gw_1", "/V/g", entry)
+        seen = []
+        s = types.SimpleNamespace(sql=lambda q: seen.append(q) or types.SimpleNamespace(collect=lambda: [("100",)]))
+        self.assertEqual(st.snapshot_position(s).value, "100")
+        self.assertIn("qbc_checkpoint", seen[0])                  # no folder known: every folder but the checkpoint
+        self.assertIn("NOT LIKE '%/qbc_checkpoint/%'", seen[0])
+        self.assertIn("NOT LIKE '%/qbc_checkpoint/%'", st.snapshot_sql())
+        self.assertIn("LIKE concat('%/', (SELECT max(", st.snapshot_sql())   # the newest folder, checkpoint excluded
+        seen.clear()
+        gs.Staging("gw_1", "/V/g", entry, folder="100").snapshot_position(s)
+        self.assertNotIn("qbc_checkpoint", seen[0])               # a folder known: read that folder only
+
+    def test_finished_snapshot_is_the_gateways_token_rule(self):
+        from lfc_change_source import gateway_staging as gs
+        self.assertEqual(gs.token_path("/V/g", "T1"), "/V/g/metadata/snapshot/table_tokens/T1.json")
+        done = {"state": "FINISHED", "jobRequestTimestamp": 1000, "startCursor": {"sequence": "00000042"}}
+        self.assertEqual(gs.finished_snapshot(done, "/V/g", "T1"), ("/V/g/snapshot/T1/1000", "00000042"))
+        self.assertEqual(gs.finished_snapshot(dict(done, startCursor=None), "/V/g", "T1"), ("/V/g/snapshot/T1/1000", ""))
+        self.assertIsNone(gs.finished_snapshot(dict(done, state="RUNNING"), "/V/g", "T1"))   # still being written
+        self.assertIsNone(gs.finished_snapshot({"state": "FINISHED"}, "/V/g", "T1"))         # no folder: not read
+
+    def test_delete_orders_before_insert_in_both_readers(self):   # the one _seq idiom (contract.order_sql)
+        from lfc_change_source import gateway_staging as gs
+        from lfc_change_source.contract import order_sql
+        self.assertEqual(order_sql("v", "op", "'DELETE'"),
+                         "named_struct('v', v, 'o', CASE op WHEN 'DELETE' THEN 0 ELSE 1 END) AS _seq")
+        entry = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}
+        q = gs.Staging("gw_1", "/V/g", entry).changes_sql(None, None)
+        self.assertIn("CASE operation WHEN 'DELETE' THEN 0 ELSE 1 END) AS _seq", q)
+        self.assertEqual(order_sql("v", "operation", "'delete'"),
+                         "named_struct('v', v, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS _seq")   # cdc_log's
+
 
 class Land(unittest.TestCase):
     def test_copy_into_the_shared_log_and_read_by_cursor(self):   # a gateway's files in the Debezium log's shape

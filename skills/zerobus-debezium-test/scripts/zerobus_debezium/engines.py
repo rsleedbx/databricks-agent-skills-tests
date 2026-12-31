@@ -156,15 +156,14 @@ def _mssql_capture(conn, schema, tables, restart):
     SQL Server Agent runs the capture jobs; no restart. The checks and enables run under the database's application
     lock (sp_getapplock, the session's: sqlcmd runs the batches on one connection, and a failed one drops it and the
     lock), so another setup on the database at the same time waits instead of racing past the check (error 22926)."""
+    from lfc_source_contract import sqlserver   # the CDC enable statements: one owner (lfc_source_contract)
     db = conn.get("database", "dbz")
     return [("sql", f"USE [{db}];\nGO\n"
                     f"DECLARE @r int; EXEC @r = sp_getapplock @Resource = N'{CAPTURE_LOCK}', @LockMode = N'Exclusive', "
                     "@LockOwner = N'Session', @LockTimeout = 600000;\n"
                     f"IF @r < 0 THROW 50001, N'{CAPTURE_LOCK}: lock not granted', 1;\nGO\n"
-                    "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db;\nGO\n"
-                    + "".join(f"IF NOT EXISTS (SELECT 1 FROM cdc.change_tables WHERE source_object_id = OBJECT_ID('{schema}.{t}'))\n"
-                              f"  EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'{t}', "
-                              "@role_name = NULL, @supports_net_changes = 0;\nGO\n" for t in tables)
+                    f"{sqlserver.cdc_enable_db_sql(guard=True)}\nGO\n"
+                    + "".join(f"{sqlserver.cdc_enable_table_sql(schema, t, guard=True)}\nGO\n" for t in tables)
                     + f"EXEC sp_releaseapplock @Resource = N'{CAPTURE_LOCK}', @LockOwner = N'Session';\nGO\n")]
 
 
@@ -172,8 +171,8 @@ def mssql_new_capture(schema: str, table: str, name: str) -> str:
     """A table's next CDC capture instance, `name`, after an ALTER: an instance keeps the columns the table had when it
     was made, and Debezium moves to the newer one once it reads past its start LSN (Debezium's online schema update).
     SQL Server keeps two a table: a third is refused."""
-    return (f"EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'{table}', "
-            f"@role_name = NULL, @supports_net_changes = 0, @capture_instance = N'{name}';\n")
+    from lfc_source_contract import sqlserver
+    return sqlserver.cdc_enable_table_sql(schema, table, capture_instance=name) + "\n"
 
 
 # SQL Server's capture job, a database: its settings in msdb, and whether Agent runs it (its activity in Agent's

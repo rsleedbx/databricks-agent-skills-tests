@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import debezium
-from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, log_snapshot_sql, quote
+from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, log_snapshot_sql, order_sql, quote
 
 _MS_LSN = "COALESCE(value:source:change_lsn::STRING, value:source:commit_lsn::STRING)"   # a JSON null casts to NULL
 # the event field that orders a source's changes, as a BIGINT (moved from zerobus-debezium-test's silver generator)
@@ -398,8 +398,9 @@ class CdcLog:
         a delete before an insert at one position. Any event but a delete is an upsert."""
         seq = SEQUENCES[self.seq]
         where = [self._where(after, to)]
-        return (f"SELECT {self._cols()}, CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
-                f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
+        delete_op = "'delete'"   # the source's operation literal (lower case)
+        return (f"SELECT {self._cols()}, CASE operation WHEN {delete_op} THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
+                f"{order_sql(seq, 'operation', delete_op)} "
                 f"FROM {self._from(after, to)} WHERE {' AND '.join(where)}")
 
     def watermark(self, session, kind: str | None = None) -> Position | None:
