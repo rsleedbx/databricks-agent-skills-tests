@@ -421,8 +421,6 @@ class ConnCheck:
                 row = self.rows[-1]
                 if row["caught_up"]:
                     self.mark("check2")
-                if r == self.rounds:
-                    self.mark("rounds_end")   # the last round: the remove stage starts after it
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
                 if not row["caught_up"]:
@@ -432,6 +430,7 @@ class ConnCheck:
             self.error = f"{type(e).__name__}: {str(e)[:300]}"
             raise
         finally:
+            self.mark("rounds_end")   # the rounds' end, a failed one's too: the remove stage starts here
             for line in self.teardown():
                 self.out(f"teardown: {line}")
         return self.result()

@@ -99,6 +99,12 @@ stages:
   from: silver2
   to: check2
   grows_with: 'tables x rows: the test''s digest comparison after the change load'
+- name: extra_rounds
+  from: check2
+  to: rounds_end
+  optional: true
+  grows_with: 'a conn_check run only: its change rounds after the first (each: writes, land, silver, the digest check);
+    a driver run makes one change round, so it has no time here'
 - name: remove
   from:
   - rounds_end

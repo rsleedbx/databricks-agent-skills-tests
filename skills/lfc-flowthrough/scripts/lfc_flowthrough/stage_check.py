@@ -384,10 +384,16 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
 
 # --- reading the bands -------------------------------------------------------------------------------------------
 
-def latest_expectation(data: dict, iteration: int | None = None) -> dict:
+def latest_expectation(data: dict, iteration: int | None = None, route: str | None = None, n: int | None = None) -> dict:
+    """The expectations of an iteration; none given: the newest one that has the route and N (a later iteration may
+    measure fewer routes), else the newest one."""
     exps = sorted(data.get("expectations", []), key=lambda e: e["for_iteration"])
     if not exps:
         raise SystemExit("no expectations in the file: run build first")
+    if iteration is None and route is not None:
+        has = [e for e in exps if f"n{n}" in e["cells"].get(route, {})]
+        if has:
+            return has[-1]
     if iteration is None:
         return exps[-1]
     found = next((e for e in exps if e["for_iteration"] == iteration), None)
@@ -498,7 +504,7 @@ def main(argv: list | None = None) -> int:
     except (OSError, ValueError) as e:
         print(f"{a.times}: {e}")
         return 2
-    exp = latest_expectation(data, a.iteration)
+    exp = latest_expectation(data, a.iteration, route, n)
     if route not in exp["cells"] or f"n{n}" not in exp["cells"][route]:
         print(f"no expectation for {route} n{n} in iteration {exp['for_iteration']}: nothing to compare")
         return 2
