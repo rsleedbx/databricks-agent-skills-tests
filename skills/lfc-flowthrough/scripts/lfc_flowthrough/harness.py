@@ -410,7 +410,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     r["marks"] = r["hot"].get("marks", {}) if r["hot"]["ok"] else {}   # a failed run's marks are not judged
     rc = rc or (0 if r["hot"]["ok"] else 1)
     m = r["hot"]["measured"]
-    print(f"hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
+    kind = "silver" if getattr(chk, "jobs", None) else "hot silver"   # merge and hybrid: the jobs' silver; hot-only: the hot tier
+    print(f"{kind} {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
           f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
     times = os.path.join(out_dir, f"{name}-n{len(p.tenants)}.times")
     if r["hot"]["ok"]:   # a run that failed has no stage marks to judge: its results line only

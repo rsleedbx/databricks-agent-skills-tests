@@ -275,8 +275,23 @@ class Totals(unittest.TestCase):
         total = rows[-1]
         self.assertEqual((total["low"], total["high"], total["status"]), (10, 20, "ok"))
         self.assertIn("extra_rounds left out", total["basis"])
+        self.assertEqual(total["seconds"], 15)   # B12: the total shown is the total judged (the stages it sums)
+        self.assertIn("sum of a (the bands", total["basis"])
         rows = sc.check_rows({"a": 15, "extra_rounds": 30, "total": 75}, cells, "gateway", 1, xr)
         self.assertEqual(rows[-1]["status"], "OVER")
+
+
+class Save(unittest.TestCase):
+    def test_floats_one_decimal_and_text_on_one_line(self):   # B18
+        text = "lob grows with the count of tables and every table's rows, the whole sentence kept as written " * 2
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "e.yaml"
+            sc.save(path, {"measurements": [{"seconds": 20.700000047683716}], "note": text})
+            out = path.read_text()
+            self.assertIn("seconds: 20.7", out)
+            self.assertNotIn("20.700000047683716", out)
+            self.assertEqual(sum(1 for ln in out.splitlines() if ln.startswith("note: ")), 1)   # one line, not folded
+            self.assertEqual(sc.load(path)["note"], text)
 
 
 class ResultsLine(unittest.TestCase):

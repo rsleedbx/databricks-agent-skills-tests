@@ -94,14 +94,40 @@ def schemas(session, root: str) -> dict:
     return out
 
 
+def _no_files(e: Exception, column: str = "path") -> bool:
+    """True when a read_files over a folder found no file: Spark can't resolve the listing's column then (folders
+    with no data file yet, a gateway's first snapshot is still being written). Any other error is the caller's."""
+    return "UNRESOLVED_COLUMN" in str(e) and f"`{column}`" in str(e)
+
+
 def newest_snapshots(session, root: str) -> dict:
     """{table id: its newest snapshot folder (<snapshot time>)}: every table's snapshot folders, in one listing of the
-    snapshot folder (file paths only); a table with no snapshot file yet left out."""
-    rows = session.sql(f"SELECT regexp_extract(path, '/snapshot/([^/]+)/([0-9]+)/', 1) AS id, "
-                       f"max(regexp_extract(path, '/snapshot/([^/]+)/([0-9]+)/', 2)) AS at FROM read_files("
-                       f"'{root}/snapshot/', format => 'binaryFile', pathGlobFilter => '*.parquet', "
-                       "recursiveFileLookup => true) GROUP BY 1").collect()
+    snapshot folder (file paths only); a table with no snapshot file yet left out, and a snapshot folder with no
+    parquet file yet means no snapshot staged at all: {} (not an error)."""
+    try:
+        rows = session.sql(f"SELECT regexp_extract(path, '/snapshot/([^/]+)/([0-9]+)/', 1) AS id, "
+                           f"max(regexp_extract(path, '/snapshot/([^/]+)/([0-9]+)/', 2)) AS at FROM read_files("
+                           f"'{root}/snapshot/', format => 'binaryFile', pathGlobFilter => '*.parquet', "
+                           "recursiveFileLookup => true) GROUP BY 1").collect()
+    except Exception as e:  # noqa: BLE001  classified below: a folder with no file yet is not staged, the rest raise
+        if _no_files(e):
+            return {}
+        raise
     return {r[0]: r[1] for r in rows if r[0] and r[1]}
+
+
+def change_version(session, root: str):
+    """The newest change version staged in a gateway's change files (SQL Server change tracking: the gateway's cursor
+    sequence is the change version, a whole number), or None when no change file covers one yet (no cdc folder, or
+    cursors that aren't change versions: CDC's LSN cursors)."""
+    try:
+        rows = session.sql("SELECT max(try_cast(cursor.sequence AS BIGINT)) FROM read_files("
+                           f"'{root}/cdc/', format => 'json')").collect()
+    except Exception as e:  # noqa: BLE001  no cdc folder or no change file yet: not staged; anything else raises
+        if any(w in str(e) for w in ("UNABLE_TO_INFER_SCHEMA", "PATH_NOT_FOUND")):
+            return None
+        raise
+    return int(rows[0][0]) if rows and rows[0][0] is not None else None
 
 
 POSITIONS_CHUNK = 50   # tables one snapshot_positions statement reads

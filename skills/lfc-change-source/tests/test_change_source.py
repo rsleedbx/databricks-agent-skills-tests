@@ -394,6 +394,38 @@ class GatewayStaging(unittest.TestCase):
         self.assertEqual(order_sql("v", "operation", "'delete'"),
                          "named_struct('v', v, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS _seq")   # cdc_log's
 
+    def test_empty_snapshot_folder_is_not_staged_yet(self):   # B8: folders with no parquet: Spark has no `path` column
+        from lfc_change_source import gateway_staging as gs
+
+        def failing(msg):
+            def sql(q):
+                raise Exception(msg)
+            return types.SimpleNamespace(sql=sql)
+        unresolved = ("[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `path` "
+                      "cannot be resolved.")
+        self.assertEqual(gs.newest_snapshots(failing(unresolved), "/V/g"), {})
+        with self.assertRaises(Exception):   # any other failure is raised, not read as "no snapshot"
+            gs.newest_snapshots(failing("[PERMISSION_DENIED] no access"), "/V/g")
+        with self.assertRaises(Exception):   # another column missing is not the empty folder's
+            gs.newest_snapshots(failing("[UNRESOLVED_COLUMN] `other` cannot be resolved"), "/V/g")
+        rows = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: [("T1", "100"), (None, None)]))
+        self.assertEqual(gs.newest_snapshots(rows, "/V/g"), {"T1": "100"})
+
+    def test_change_version_is_the_newest_staged_cursor(self):   # B9: CT cursor = change version, a number
+        from lfc_change_source import gateway_staging as gs
+        seen = []
+        s = types.SimpleNamespace(sql=lambda q: seen.append(q) or types.SimpleNamespace(collect=lambda: [(4242,)]))
+        self.assertEqual(gs.change_version(s, "/V/g"), 4242)
+        self.assertIn("try_cast(cursor.sequence AS BIGINT)", seen[0])
+        self.assertIn("read_files('/V/g/cdc/', format => 'json')", seen[0])
+        none = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: [(None,)]))
+        self.assertIsNone(gs.change_version(none, "/V/g"))   # change files with no change version (CDC's LSNs)
+        missing = types.SimpleNamespace(sql=lambda q: (_ for _ in ()).throw(Exception("[PATH_NOT_FOUND] /V/g/cdc")))
+        self.assertIsNone(gs.change_version(missing, "/V/g"))   # no cdc folder yet
+        other = types.SimpleNamespace(sql=lambda q: (_ for _ in ()).throw(Exception("[PERMISSION_DENIED]")))
+        with self.assertRaises(Exception):
+            gs.change_version(other, "/V/g")
+
 
 class Land(unittest.TestCase):
     def test_copy_into_the_shared_log_and_read_by_cursor(self):   # a gateway's files in the Debezium log's shape
