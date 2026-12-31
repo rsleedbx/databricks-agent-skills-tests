@@ -230,10 +230,13 @@ class Harness(unittest.TestCase):
 
     def test_refusals(self):
         api = Api()
-        p = self.write("  source: connection\n  warehouse: {id: w1}")
+        p = self.write("  source: connection\n  warehouse: {id: w1}")   # mode merge, tables "*": jobs
         rc, out = self.main(["plan", p, "--profile", "P"], api)
+        self.assertEqual(rc, 0)                                                  # plan says why run refuses
+        self.assertIn("refused: the plan makes jobs", out)
+        rc, out = self.main(["run", p, "--profile", "P"], api)
         self.assertEqual(rc, 2)
-        self.assertIn("not mapped onto the harness yet", out)
+        self.assertIn("flowthrough_test.gate: required to run", out)
         p = os.path.join(self.d, "plain.yaml")
         with open(p, "w") as f:
             f.write(yaml_text("").replace("flowthrough_test:\n", ""))
