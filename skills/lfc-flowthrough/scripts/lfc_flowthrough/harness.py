@@ -297,12 +297,13 @@ def gws_of(pts: list) -> int:
 
 
 def run_name(p, test: dict, jobs=None) -> str:
-    """The route a source connection run is named by (its times file, its results line): the config's transport; with
-    _hot a deployment with no jobs (hot-only: no stage expectations of its own); with _<variant> the label
-    flowthrough_test.variant gives (a login granted only the tenant schemas: scoped), so its stages are judged against
-    its own bands."""
-    jobs = p.jobs if jobs is None else jobs   # the jobs apply made (its record) once run; the plan's before
-    return p.settings.route + ("" if jobs else "_hot") + (f"_{test['variant']}" if test.get("variant") else "")
+    """The route a source connection run is named by (its times file, its results line): the config's transport, then
+    _hot (no jobs: hot-only) or _hybrid (jobs and hot pipelines), which have no stage expectations of their own; a
+    merge run is the plain transport, the route the stage expectations measure; then _<variant> for the label
+    flowthrough_test.variant gives (a login granted only the tenant schemas: scoped)."""
+    jobs = p.jobs if jobs is None else jobs   # the jobs apply recorded once run; the plan's before
+    kind = "_hot" if not jobs else "_hybrid" if p.hot else ""
+    return p.settings.route + kind + (f"_{test['variant']}" if test.get("variant") else "")
 
 
 def connection_refusals(test: dict, p, runner) -> list:

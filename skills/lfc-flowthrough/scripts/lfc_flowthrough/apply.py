@@ -477,6 +477,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
         raise Refused("not confirmed")
     n, d = _plan_mod().names(p), record_of(p)
+    d["jobs"] = jobs_of(p)   # the jobs this deployment's record says it has (a check reads them, not a plan again)
     timings = {} if timings is None else timings
     timings["plan_check_s"] = round(time.time() - t0, 1)
 

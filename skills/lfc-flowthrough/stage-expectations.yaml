@@ -78,10 +78,12 @@ stages:
   to: landed_c1
   grows_with: change volume written during the churn, and the tables
 - name: update_wait
+  optional: true
   from: landed_c1
   to: update_done
   grows_with: 'integrated CDC only: the validate-only update''s own duration (product cycle)'
 - name: land_2
+  optional: true
   from:
   - update_done
   - landed_c1
@@ -98,7 +100,9 @@ stages:
   to: check2
   grows_with: 'tables x rows: the test''s digest comparison after the change load'
 - name: remove
-  from: check2
+  from:
+  - rounds_end
+  - check2
   to: removed
   grows_with: 'tables: stop, then remove --delete drops the run''s objects'
 - name: total

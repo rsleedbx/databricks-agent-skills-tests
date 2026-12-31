@@ -39,7 +39,7 @@ ID_GAP = 1_000_000   # the check's ids start this far above the largest key ther
 MIN_ROUNDS = 3   # round 3 is the first with a delete
 # the stage marks a run writes (stage_check's stage-expectations.yaml names them), in the order a run makes them
 MARKS = ("start", "plan_ok", "schema_done", "gateways_up", "code_up", "applied", "snapshot_landed", "silver1", "check1",
-         "churned", "landed_c1", "silver2", "check2", "removed")
+         "churned", "landed_c1", "silver2", "check2", "rounds_end", "removed")
 # apply's timings (its parts, seconds) -> the marks after each, in the order apply makes them. applied is apply's
 # real end (the clock when it returns): the hot pipelines' start and wait and the jobs fall between code_up and it.
 APPLY_MARKS = (("plan_ok", ("plan_check_s",)), ("schema_done", ("schemas_s", "change_log_s")),
@@ -206,6 +206,7 @@ class ConnCheck:
         why = refusals(p)
         if why:
             raise ValueError("ConnCheck: " + "; ".join(why))
+        self.jobs = apply.jobs_of(p)   # the plan's; the record's once apply has made them
         self.applied = True   # from here a teardown removes what apply recorded, even after a failure
         t0 = self.clock()
         try:
@@ -224,8 +225,8 @@ class ConnCheck:
         if not dep or dep.get("complete") is False:
             raise RuntimeError("ConnCheck: apply recorded no complete deployment")
         self.d = dep["deploy"]
-        # what apply made, from its record (not a plan made again): land and silver when the deployment has jobs
-        self.jobs = sorted({r["detail"].get("what") for r in rows if r["kind"] == "job"} - {None})
+        if "jobs" in self.d:   # what apply recorded for this deployment (land and silver when it has jobs)
+            self.jobs = list(self.d["jobs"])
 
     def connection_of(self, tenant: str) -> str:
         return next(g["connection"] for g in self.d["gateways"] if tenant in g["tenants"])
@@ -247,9 +248,12 @@ class ConnCheck:
         base (its largest key + ID_GAP). [x]"""
         flows = sorted(self.d["tables"])
         absent = {tuple(k) for k in self.d.get("absent") or []}
+        tenant_of = {t.lower(): t for g in self.d["gateways"] for t in g["tenants"]}   # the config's spelling, always:
+        table_of = {x.lower(): x for x in flows}                                     # the silver tables are named so
+        fix = lambda k: (tenant_of.get(k[0].lower(), k[0]), table_of.get(k[1].lower(), k[1]))   # noqa: E731
         for conn, tenants in self.by_connection().items():
             got = layout(self.remote(conn, columns_sql(tenants, flows)))
-            self.tables.update({k: v for k, v in got.items() if k not in absent})
+            self.tables.update({fix(k): v for k, v in got.items() if fix(k) not in absent})
         keyed = sorted(k for k, x in self.tables.items() if x["key"])
         for conn, tenants in self.by_connection().items():
             mine = [k for k in keyed if k[0] in tenants]
@@ -257,7 +261,7 @@ class ConnCheck:
                 q = " UNION ALL ".join(f"SELECT N'{t}' AS s, N'{x}' AS t, ISNULL(MAX(CAST({_q(self.tables[(t, x)]['key'])} "
                                        f"AS bigint)), 0) AS m FROM {_q(t)}.{_q(x)}" for t, x in mine[i:i + CHUNK])
                 for s, t, m in self.remote(conn, q):
-                    self.base[(s, t)] = int(m) + ID_GAP
+                    self.base[fix((s, t))] = int(m) + ID_GAP
 
     # -- the deployment's rounds (merge and hybrid: the jobs' work, run here as the driver runs it)
     def land(self, mark: str | None = None) -> None:
@@ -284,13 +288,14 @@ class ConnCheck:
             self.sleep(self.every_s)
         self.mark("snapshot_landed")
 
-    def silver(self, mark: str) -> None:
-        """One silver round over the deployment's tables (rounds.silver: snapshots first); the mark when it ends."""
+    def silver(self, mark: str, n: int | None = None) -> None:
+        """One silver round over the deployment's tables (rounds.silver: snapshots first); the mark when it ends (its
+        first time only). n: the change round it belongs to (None: a catch-up pass in wait())."""
         got = fr.run(self.w, self.session, self.d, "silver")
         if got.get("missing"):
             raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
         self.mark(mark)
-        self.pumps.append({"mark": mark, "silver_s": got.get("silver_s"), "moves": got.get("moves")})
+        self.pumps.append({"round": n, "mark": mark, "silver_s": got.get("silver_s"), "moves": got.get("moves")})
 
     # -- digests
     def source_digests(self) -> dict:
@@ -345,7 +350,7 @@ class ConnCheck:
             if self.jobs:
                 self.sleep(self.every_s)
                 self.land()
-                self.silver(silver_mark)
+                self.silver(silver_mark)   # a catch-up pass: its round is None in pumps
             else:
                 self.sleep(self.every_s)
         now = self.clock()
@@ -386,11 +391,13 @@ class ConnCheck:
             if gone:
                 raise RuntimeError("the deployment's tables the source doesn't have: "
                                    + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
+            t_snap = self.clock()
             if self.jobs:
                 self.snapshot_all()
-                self.silver("silver1")
+                self.silver("silver1", 0)
             want = self.source_digests()
-            self.rows.append(self.wait(0, self.clock(), want, self.snapshot_wait_s, "silver1"))
+            left = max(0.0, self.snapshot_wait_s - (self.clock() - t_snap))   # one budget for round 0, not two
+            self.rows.append(self.wait(0, self.clock(), want, left, "silver1"))
             if self.rows[-1]["caught_up"]:
                 self.mark("check1")
             self.out(f"round 0 (snapshot): {'caught up' if self.rows[-1]['caught_up'] else 'NOT caught up'}")
@@ -409,11 +416,13 @@ class ConnCheck:
                 want = new
                 if self.jobs:
                     self.land("landed_c1")
-                    self.silver("silver2")
+                    self.silver("silver2", r)
                 self.rows.append(self.wait(r, written, want, self.wait_s))
                 row = self.rows[-1]
                 if row["caught_up"]:
                     self.mark("check2")
+                if r == self.rounds:
+                    self.mark("rounds_end")   # the last round: the remove stage starts after it
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
                 if not row["caught_up"]:

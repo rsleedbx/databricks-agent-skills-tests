@@ -418,9 +418,11 @@ def check_rows(seconds: dict, cells: dict, route: str, n: int, stages: list) -> 
                      "basis": (e or {}).get("basis")})
     # the total's band is the sum of the bands of the stages this run has (a run that makes no land_2 has none for it)
     total = rows[-1] if rows and rows[-1]["stage"] == "total" else None
+    optional = {s["name"] for s in stages if s.get("optional")}   # a stage this route doesn't run (no time in the total)
     if total and total["seconds"] is not None:
         have = [r for r in rows[:-1] if r["seconds"] is not None]
-        if have and all(r["high"] is not None for r in have):
+        missing = [r["stage"] for r in rows[:-1] if r["seconds"] is None and r["stage"] not in optional and r["high"]]
+        if have and not missing and all(r["high"] is not None for r in have):
             total["low"], total["high"] = sum(r["low"] for r in have), sum(r["high"] for r in have)
             total["status"] = "OVER" if total["seconds"] > total["high"] else \
                 "under" if total["seconds"] < total["low"] else "ok"

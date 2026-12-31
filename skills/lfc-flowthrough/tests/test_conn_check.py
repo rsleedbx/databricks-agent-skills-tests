@@ -323,7 +323,8 @@ class MergeRun(unittest.TestCase):
         pairs = fr.pairs(self.record(), ["t1", "t2"])
         with mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]), \
              mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
-             mock.patch.object(fa, "_plan_mod"), mock.patch.object(cc, "refusals", return_value=[]), \
+             mock.patch.object(fa, "_plan_mod"), mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
+             mock.patch.object(cc, "refusals", return_value=[]), \
              mock.patch.object(fr, "run", side_effect=fake_run), \
              mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
             got = c.run()
@@ -354,6 +355,7 @@ class MergeRun(unittest.TestCase):
              mock.patch.object(fa, "remove", return_value=[]), \
              mock.patch.object(fa, "mine", return_value=MINE), \
              mock.patch.object(fa, "settings"), mock.patch.object(fa, "_plan_mod") as pm, \
+             mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
              mock.patch.object(cc, "refusals", return_value=[]), \
              mock.patch.object(fr, "run", side_effect=fake_run), \
              mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
@@ -370,14 +372,17 @@ class MergeRun(unittest.TestCase):
         self.assertEqual(m["applied"] - m["code_up"], 7.0)                   # jobs_s
         self.assertLessEqual(m["check1"], m["churned"])
         self.assertIn("removed", m)
+        self.assertGreaterEqual(m["rounds_end"], m["check2"])   # remove starts after the last round, not round 1
         stages = sc.load(sc.DEFAULT_EXPECT)["stages"]
         seconds = sc.with_parts(sc.stage_seconds(sc.marks_of(c.times_text()), stages), stages, {})
         self.assertEqual(seconds["apply_gateways"], 300.0)
         self.assertEqual(seconds["apply_code"], 18.0)
         self.assertEqual(seconds["land_1"], 20.0)
         self.assertEqual(seconds["silver_2"], 5.0)                           # the silver after the change round's land
+        self.assertEqual(seconds["remove"], round(m["removed"] - m["rounds_end"], 1))
         self.assertEqual(c.result()["pumps"][0]["silver_s"], 5.0)
         self.assertEqual(len(c.result()["rounds"]), 4)
+        self.assertEqual([p["round"] for p in c.result()["pumps"]], [0, 1, 2, 3])
 
 
 if __name__ == "__main__":
