@@ -95,6 +95,19 @@ def ensure_volume(api, catalog_name: str, schema_name: str, name: str) -> bool:
     return True
 
 
+def volume_exists(api, full_name: str) -> bool:
+    """Whether the volume <catalog>.<schema>.<volume> is there; missing (or its schema or catalog): False, any other
+    error is raised."""
+    from . import not_found
+    try:
+        api.get(f"{UC}/volumes/{_n(full_name)}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        if not_found(e):
+            return False
+        raise
+
+
 def schemas(api, catalog_name: str, limit: int | None = None):
     yield from api.pages(f"{UC}/schemas", "schemas", limit, catalog_name=catalog_name)
 

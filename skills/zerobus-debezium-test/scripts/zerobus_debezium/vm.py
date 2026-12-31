@@ -707,15 +707,8 @@ def make_store(v: Vm) -> None:
 
 
 def has_volume(v: Vm) -> bool:
-    """The run's snapshot volume is there (UC)."""
-    from lfc_rest import not_found
-    try:
-        v.api.get(f"/api/2.1/unity-catalog/volumes/{v.s.catalog}.{v.n.schema}.{v.n.volume}")
-        return True
-    except Exception as x:   # any error but a missing volume is raised
-        if not_found(x):
-            return False
-        raise
+    """The run's snapshot volume is there (UC); any error but a missing volume is raised."""
+    return uc.volume_exists(v.api, f"{v.s.catalog}.{v.n.schema}.{v.n.volume}")
 
 
 def snap_location(v: Vm) -> str:
