@@ -72,6 +72,8 @@ class Layout(unittest.TestCase):
         q = cc.columns_sql(["t1", "o'x"], ["a"])
         self.assertIn("s.name IN (N't1', N'o''x')", q)
         self.assertIn("t.name IN (N'a')", q)
+        for alias in ("AS sch", "AS tbl", "AS col", "AS typ", "AS max_len", "AS is_pk", "AS pk_columns"):
+            self.assertIn(alias, q)   # remote_query needs every column named (B7)
 
 
 class Changes(unittest.TestCase):
@@ -113,15 +115,19 @@ class Source:
     """A fake SQL Server behind a UC connection and a source SQL command: each (tenant, table)'s digest moves when a
     round's changes are written to it; silver follows after `lag` polls."""
 
-    def __init__(self, lag=1, stuck=False):
+    def __init__(self, lag=1, stuck=False, freeze=False):
+        # freeze: silver stops at each write (behind until a silver round lands it; the fake has none)
         self.version, self.silver_seen, self.lag, self.stuck, self.polls = 0, 0, lag, stuck, 0
+        self.freeze = freeze
         self.writes, self.statements = [], []
 
     def runner(self, sql, database):
         self.writes.append((sql, database))
         if "INSERT" in sql:
             self.version += 1
-        return ""
+        if self.freeze:
+            self.stuck = "INSERT" in sql
+        return f"lfc-ct-version: {self.version}\n"   # the batch's PRINT of CHANGE_TRACKING_CURRENT_VERSION()
 
     def sql(self, text, args=None):
         self.statements.append(text)
@@ -136,8 +142,11 @@ class Source:
         self.polls += 1
         if not self.stuck and self.polls % self.lag == 0:
             self.silver_seen = self.version
-        x = "a" if "`a`" in text else "b"
-        return Rows([("db.t1", 10, self.silver_seen), ("db.t2", 10, self.silver_seen)] if x else [])
+        rows = []   # a batched silver digest: label|member rows, each table's own label
+        for x in ("a", "b"):
+            if f"`{x}`" in text:
+                rows += [(f"{x}|db.t1", 10, self.silver_seen), (f"{x}|db.t2", 10, self.silver_seen)]
+        return Rows(rows)
 
 
 RECORD = {"catalog": "cat", "silver": "silver", "database": "db", "absent": [], "tables": ["a", "b"],
@@ -155,13 +164,14 @@ class Run(unittest.TestCase):
     def patches(self):
         return [mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]),
                 mock.patch.object(fa, "stop", return_value=[]),
-                mock.patch.object(fa, "mine", return_value=[{"kind": "deploy", "detail": {"deploy": RECORD}}])]
+                mock.patch.object(fa, "mine", return_value=[{"kind": "deploy", "detail": {"deploy": RECORD}}]),
+                mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: self.session.version)]
 
     def test_a_whole_run(self):
         src = Source()
         c = self.check(src)
         p = self.patches()
-        with p[0] as ap, p[1] as rm, p[2] as st, p[3]:
+        with p[0] as ap, p[1] as rm, p[2] as st, p[3], p[4]:
             got = c.run()
         self.assertEqual(ap.call_args.kwargs["yes"], True)
         rm.assert_called_once()                                              # removed, not only stopped
@@ -181,7 +191,7 @@ class Run(unittest.TestCase):
         src = Source(stuck=True)
         c = self.check(src, keep=True, wait_s=0)
         p = self.patches()
-        with p[0], p[1] as rm, p[2] as st, p[3], \
+        with p[0], p[1] as rm, p[2] as st, p[3], p[4], \
              self.assertRaisesRegex(RuntimeError, "round 1: silver not caught up after 0 s: t1.a"):
             c.run()
         st.assert_called_once()
@@ -201,8 +211,17 @@ class Run(unittest.TestCase):
         # merge (jobs) and hybrid run with one tenant or more; a route other than gateway is refused
         self.assertEqual(cc.refusals(fp.plan(config(mode="merge"))), [])
         self.assertEqual(cc.refusals(fp.plan(config(tenants=("t1",), mode="merge"))), [])
-        self.assertIn("transport integrated_cdc: the check runs the gateway route",
+        self.assertIn("transport integrated_cdc: the check runs the gateway and debezium_zerobus routes",
                       cc.refusals(fp.plan(config(route="integrated_cdc"))))
+        # debezium_zerobus: allowed with its flowthrough.debezium.* settings (apply starts Debezium with them); without
+        # them the missing key is named (B14: an outside source's shape is not in apply yet)
+        dbz = config(mode="merge", route="debezium_zerobus")
+        self.assertIn("flowthrough.debezium.cluster: missing", " ".join(cc.refusals(fp.plan(dbz))))
+        given = dbz.replace("  flowthrough.capture: ct", "  flowthrough.capture: ct\n"
+                            "  flowthrough.debezium.cluster: c1\n  flowthrough.debezium.slot: sqlserver\n"
+                            "  flowthrough.debezium.zerobus.client_id: cid\n"
+                            "  flowthrough.debezium.zerobus.secret_scope: sc")
+        self.assertEqual(cc.refusals(fp.plan(given)), [])
         with self.assertRaisesRegex(ValueError, "rounds 2: 3 or more"):
             cc.ConnCheck(config(), None, None, None, rounds=2)
 
@@ -309,29 +328,75 @@ class MergeRun(unittest.TestCase):
     def record(self):
         return {**RECORD, "hot": []}
 
-    def test_land_and_silver_again_when_the_source_is_not_caught_up(self):
+    def run_merge(self, src, fake_run, clock=lambda: 0.0, wait_s=10 ** 9):
         from lfc_flowthrough import rounds as fr
-        src = Source(stuck=True)   # silver stays behind the source until a silver round after the lag
-        c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1, wait_s=10 ** 9,
-                         out=lambda *_: None, clock=lambda: 0.0, sleep=lambda s: None)
+        c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1, wait_s=wait_s,
+                         out=lambda *_: None, clock=clock, sleep=lambda s: None)
+        pairs = fr.pairs(self.record(), ["t1", "t2"])
+        plan = mock.MagicMock(jobs=[{}], hot=[], tenants=["t1", "t2"],
+                              settings=mock.Mock(route="gateway", capture="ct", type="sqlserver"))
+        with mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]), \
+             mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
+             mock.patch.object(fa, "_plan_mod") as pm, \
+             mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
+             mock.patch.object(cc, "refusals", return_value=[]), \
+             mock.patch.object(job, "run", side_effect=fake_run), \
+             mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: self.session.version), \
+             mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
+            pm.return_value.plan.return_value = plan
+            return c, c.run()
+
+    def test_round_lands_once_after_its_writes_are_staged_and_silver_when_rows_landed(self):
+        src = Source()
         calls = []
 
         def fake_run(w, session, d, what):
             calls.append(what)
-            if what == "silver" and len([x for x in calls if x == "silver"]) >= 4:
-                src.stuck = False   # the gateway's changes staged by the next pass
+            if what == "land":
+                return {"land": {"g1": {"rows": 3}}}
             return {"missing": 0, "silver_s": 1.0} if what == "silver" else {}
-        pairs = fr.pairs(self.record(), ["t1", "t2"])
-        with mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]), \
-             mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
-             mock.patch.object(fa, "_plan_mod"), mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
-             mock.patch.object(cc, "refusals", return_value=[]), \
-             mock.patch.object(job, "run", side_effect=fake_run), \
-             mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
-            got = c.run()
+        c, got = self.run_merge(src, fake_run)
         self.assertTrue(got["ok"], got)
-        self.assertGreater(calls.count("silver"), 4)   # the round's silver ran again between the polls
-        self.assertIn("check2", c.marks)
+        # round 0: land, snapshots, silver; each change round: one land, then silver (its rows landed)
+        self.assertEqual(calls, ["land", "snapshots", "silver", "land", "silver", "land", "silver", "land", "silver"])
+
+    def test_no_silver_when_the_land_added_no_rows(self):
+        src = Source(freeze=True)
+        calls = []
+        tick = iter(range(10 ** 6))
+
+        def fake_run(w, session, d, what):
+            calls.append(what)
+            if what == "land":
+                return {"land": {"g1": {"rows": 0}}}
+            return {"missing": 0, "silver_s": 1.0} if what == "silver" else {}
+        with self.assertRaisesRegex(RuntimeError, "round 1: silver not caught up"):
+            self.run_merge(src, fake_run, clock=lambda: float(next(tick)), wait_s=3)
+        self.assertEqual(calls.count("silver"), 1)   # round 0's only: the change round's land added nothing
+        self.assertEqual(calls.count("land"), 2)     # round 0's snapshot land, round 1's land
+
+    def test_staging_not_at_the_writes_version_is_refused_after_wait_s(self):
+        src = Source()
+        tick = iter(range(10 ** 6))
+        with mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: 0):
+            c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1, wait_s=2,
+                             out=lambda *_: None, clock=lambda: float(next(tick)), sleep=lambda s: None)
+            c.d = self.record()
+            c.versions = {"t1": 5}
+            with self.assertRaisesRegex(RuntimeError, "round 4: staging not at the writes' change version"):
+                c.wait_staged(4)
+
+    def test_silver_digests_are_one_statement(self):   # B10 / D8: the tables in one batch, like the source's
+        src = Source()
+        c = cc.ConnCheck(config(), "W", src, src.runner, rounds=3)
+        c.d = RECORD
+        c.tables = {("t1", "a"): cc.layout(COLS)[("t1", "a")], ("t2", "a"): cc.layout(COLS)[("t1", "a")]}
+        c.tables[("t1", "b")] = cc.layout(COLS)[("t1", "b")]
+        src.statements.clear()
+        got, missing = c.silver_digests()
+        self.assertEqual(len(src.statements), 1)
+        self.assertEqual(got[("t1", "a")], (10, 0))
+        self.assertEqual(missing, [])
 
     def test_marks_follow_the_driver_and_apply_parts(self):
         from lfc_flowthrough import rounds as fr
@@ -344,6 +409,8 @@ class MergeRun(unittest.TestCase):
         def fake_run(w, session, d, what):
             calls.append(what)
             now[0] += {"land": 20.0, "silver": 5.0}.get(what, 0.0)
+            if what == "land":
+                return {"land": {"g1": {"rows": 3}}}
             return {"missing": 0, "silver_s": 5.0} if what == "silver" else {}
 
         def fake_apply(config, w, session, yes, out, hot_wait_s, timings):
@@ -359,8 +426,10 @@ class MergeRun(unittest.TestCase):
              mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
              mock.patch.object(cc, "refusals", return_value=[]), \
              mock.patch.object(job, "run", side_effect=fake_run), \
+             mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: self.session.version), \
              mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
-            pm.return_value.plan.return_value = mock.MagicMock(jobs=[{}], hot=[], tenants=["t1", "t2"])
+            pm.return_value.plan.return_value = mock.MagicMock(
+                jobs=[{}], hot=[], tenants=["t1", "t2"], settings=mock.Mock(route="gateway", capture="ct", type="sqlserver"))
             got = c.run()
         self.assertTrue(got["ok"], got)
         # round 0 lands and snapshots, then silver; each change round lands, then silver (no hot polling)

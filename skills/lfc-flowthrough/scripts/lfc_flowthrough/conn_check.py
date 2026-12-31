@@ -28,6 +28,7 @@ uniqueidentifier, sql_variant) are left out of the digest, said in result()["not
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import time
 
@@ -65,10 +66,13 @@ def columns_sql(tenants: list, tables: list) -> str:
     """SQL Server: every column of the tenants' tables: schema, table, ordinal, name, type, scale, max_length (in
     characters, -1 for max), is_identity, is_computed, is_pk (in the primary key) and pk_columns (its column count)."""
     lit = lambda xs: ", ".join("N'" + x.replace("'", "''") + "'" for x in xs)   # noqa: E731
-    return ("SELECT s.name, t.name, c.column_id, c.name, ty.name, c.scale, CASE WHEN c.max_length = -1 THEN -1 "
-            "WHEN ty.name IN ('nchar', 'nvarchar') THEN c.max_length / 2 ELSE c.max_length END, c.is_identity, "
-            "c.is_computed, CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END, "
+    # every column aliased: remote_query needs named columns (B7)
+    return ("SELECT s.name AS sch, t.name AS tbl, c.column_id AS ord, c.name AS col, ty.name AS typ, c.scale AS scale, "
+            "CASE WHEN c.max_length = -1 THEN -1 WHEN ty.name IN ('nchar', 'nvarchar') THEN c.max_length / 2 "
+            "ELSE c.max_length END AS max_len, c.is_identity AS is_identity, c.is_computed AS is_computed, "
+            "CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END AS is_pk, "
             "(SELECT COUNT(*) FROM sys.index_columns k WHERE k.object_id = t.object_id AND k.index_id = pk.index_id) "
+            "AS pk_columns "
             "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id "
             "JOIN sys.columns c ON c.object_id = t.object_id JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
             "LEFT JOIN sys.indexes pk ON pk.object_id = t.object_id AND pk.is_primary_key = 1 "
@@ -169,6 +173,52 @@ def failed(text: str) -> list:
     return out
 
 
+VERSION_LINE = "lfc-ct-version: "   # the write batches print the source's change-tracking version after their writes (PRINT)
+
+
+def version_of(text: str):
+    """The change-tracking version a write batch printed (VERSION_LINE), or None when its output has none."""
+    m = re.search(re.escape(VERSION_LINE) + r"(\d+)", text or "")
+    return int(m.group(1)) if m else None
+
+
+def digest_union(items: list, engine: str) -> str:
+    """One statement of checksum.query per item, UNION ALL: items [(label, columns, relation)]. On the source (engine
+    sqlserver) the label is a constant column (table|member); on Databricks (silver) the rows group by _source and
+    the label is prefixed to it (label|_source), so both read as label|member rows."""
+    from lfc_medallion import checksum
+    parts = []
+    for label, columns, rel in items:
+        if engine == "databricks":
+            by = f"concat('{label.replace(chr(39), chr(39) * 2)}|', _source)"
+            parts.append(checksum.query(columns, engine, rel, by=by))
+        else:
+            parts.append(checksum.query(columns, engine, rel, label=label))
+    return " UNION ALL ".join(parts)
+
+
+def digest_rows(engine: str, items: list, run) -> tuple:
+    """(rows, missing): the (label|member, rows, digest) rows of digest_union over items, CHUNK items a statement, run
+    (sql) -> rows. On Databricks an item whose silver table isn't made yet (NOT_MADE) is run alone and listed in
+    missing (by its label); the rest of its chunk still counts. The one digest builder for the source and silver."""
+    rows, missing = [], []
+    for i in range(0, len(items), CHUNK):
+        part = items[i:i + CHUNK]
+        try:
+            rows += [tuple(r) for r in run(digest_union(part, engine))]
+        except Exception as e:  # noqa: BLE001 -- a silver table not made yet; any other error raises
+            if engine != "databricks" or not any(w in str(e) for w in NOT_MADE):
+                raise
+            for item in part:
+                try:
+                    rows += [tuple(r) for r in run(digest_union([item], engine))]
+                except Exception as e2:  # noqa: BLE001
+                    if not any(w in str(e2) for w in NOT_MADE):
+                        raise
+                    missing.append(item[0])
+    return rows, missing
+
+
 class ConnCheck:
     def __init__(self, config, w, session, runner, rounds: int = 4, keep: bool = False, wait_s: float = 900,
                  snapshot_wait_s: float = 1800, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep):
@@ -193,6 +243,9 @@ class ConnCheck:
         self.gone = False        # apply.remove ran (the removed mark)
         self.down = False        # apply.stop ran (keep)
         self.dirty = False       # the check's rows were not all deleted from the source
+        self.dbz = False         # debezium_zerobus: Debezium lands and snapshots; the round is silver alone (set by deploy)
+        self.ct = True           # SQL Server change tracking capture: a gateway's cursor is the change version (deploy)
+        self.versions: dict = {} # the last writes' change-tracking version per tenant (write)
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -210,6 +263,8 @@ class ConnCheck:
         if why:
             raise ValueError("ConnCheck: " + "; ".join(why))
         self.jobs = apply.jobs_of(p)   # the plan's; the record's once apply has made them (a deployment with them runs its rounds here)
+        self.dbz = p.settings.route == "debezium_zerobus"
+        self.ct = p.settings.capture == "ct"   # the staging wait reads change versions; other captures wait on digests
         self.applied = True   # from here a teardown removes what apply recorded, even after a failure
         t0 = self.clock()
         try:
@@ -267,11 +322,12 @@ class ConnCheck:
                     self.base[fix((s, t))] = int(m) + ID_GAP
 
     # -- the deployment's rounds (merge and hybrid: the jobs' work, run here as the driver runs it)
-    def land(self, mark: str | None = None) -> None:
-        """Each gateway's change files into the change log (rounds.land)."""
-        job.run(self.w, self.session, self.d, "land")
+    def land(self, mark: str | None = None) -> int:
+        """Each gateway's change files into the change log (rounds.land): the rows it added, all gateways."""
+        got = job.run(self.w, self.session, self.d, "land")
         if mark:
             self.mark(mark)
+        return sum(int(v.get("rows") or 0) for v in (got.get("land") or {}).values())
 
     def snapshot_all(self) -> None:
         """Land and copy the staged snapshots, round after round, until every (tenant, table) is copied: the
@@ -303,16 +359,14 @@ class ConnCheck:
     # -- digests
     def source_digests(self) -> dict:
         """{(tenant, table): (rows, digest)} on the source, through each tenant's connection. [x]"""
-        from lfc_medallion import checksum
         out = {}
         for conn, tenants in self.by_connection().items():
-            mine = sorted(k for k in self.tables if k[0] in tenants and self.tables[k]["columns"])
-            for i in range(0, len(mine), CHUNK):
-                q = " UNION ALL ".join(checksum.query(self.tables[(t, x)]["columns"], "sqlserver", f"{_q(t)}.{_q(x)}",
-                                                      label=f"{t}|{x}") for t, x in mine[i:i + CHUNK])
-                for g, n, dg in self.remote(conn, q):
-                    t, _, x = str(g).partition("|")
-                    out[(t, x)] = (int(n), int(dg or 0))
+            items = [(f"{t}|{x}", self.tables[(t, x)]["columns"], f"{_q(t)}.{_q(x)}")
+                     for t, x in sorted(k for k in self.tables if k[0] in tenants and self.tables[k]["columns"])]
+            rows, _ = digest_rows("sqlserver", items, lambda q, conn=conn: self.remote(conn, q))
+            for g, n, dg in rows:
+                t, _, x = str(g).partition("|")
+                out[(t, x)] = (int(n), int(dg or 0))
         return out
 
     def spec_of(self, table: str) -> list:
@@ -320,28 +374,31 @@ class ConnCheck:
         return next(self.tables[k]["columns"] for k in sorted(self.tables) if k[1] == table)
 
     def silver_digests(self) -> tuple:
-        """({(tenant, table): (rows, digest)}, [tables not made yet]) in the deployment's silver, by _source. [x]"""
-        from lfc_medallion import checksum
+        """({(tenant, table): (rows, digest)}, [tables not made yet]) in the deployment's silver, by _source: one batch
+        of digests like source_digests (digest_rows). [x]"""
         cat, sch = hot._q(self.d["catalog"]), hot._q(self.d["silver"])
-        got, missing = {}, []
-        for x in sorted({t for _, t in self.tables}):
-            rel = f"{cat}.{sch}.{hot._q(x)}"
-            try:
-                rows = self.session.sql(checksum.query(self.spec_of(x), "databricks", rel, by="_source")).collect()
-            except Exception as e:  # noqa: BLE001 -- a table its first update hasn't made yet
-                if not any(w in str(e) for w in NOT_MADE):
-                    raise
-                missing.append(x)
-                continue
-            for g, n, dg in rows:
-                got[(str(g).split(".", 1)[-1], x)] = (int(n), int(dg or 0))
+        items = [(x, self.spec_of(x), f"{cat}.{sch}.{hot._q(x)}") for x in sorted({t for _, t in self.tables})]
+        rows, missing = digest_rows("databricks", items, lambda q: self.session.sql(q).collect())
+        got = {}
+        for g, n, dg in rows:
+            x, _, member = str(g).partition("|")
+            got[(member.split(".", 1)[-1], x)] = (int(n), int(dg or 0))
         return got, missing
 
-    def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2") -> dict:
-        """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. A
-        deployment with jobs runs its land and silver again between polls (a gateway's changes not staged yet land on
-        the next pass; a catch-up pass counts in the check stage, as the lag it is); one with hot pipelines waits for
-        them to catch up."""
+    def pass_(self, mark: str) -> None:
+        """One landing pass between two polls: Debezium's route runs its silver round alone (Debezium lands on its own);
+        a gateway's land, then its silver round. A catch-up pass counts in the check stage (its round is None in pumps)."""
+        if self.dbz:
+            self.silver(mark)
+        elif self.jobs:
+            self.land()
+            self.silver(mark)
+
+    def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2",
+             catch_up: bool = False) -> dict:
+        """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. catch_up:
+        a pass (pass_) between the polls, for a round whose changes don't reach silver by themselves (the snapshot,
+        Debezium's route); a gateway's change round lands and runs silver once, before its wait, and only polls."""
         t0, polls = self.clock(), 0
         while True:
             got, missing = self.silver_digests()
@@ -350,16 +407,47 @@ class ConnCheck:
                           + [f"{x} (not made)" for x in missing])
             if not diff or self.clock() - t0 > wait_s:
                 break
-            if self.jobs:
-                self.sleep(self.every_s)
-                self.land()
-                self.silver(silver_mark)   # a catch-up pass: its round is None in pumps
-            else:
-                self.sleep(self.every_s)
+            self.sleep(self.every_s)
+            if catch_up:
+                self.pass_(silver_mark)
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10]}
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
+
+    # -- staging (B9): a change round lands once its writes are staged
+    def staged_version(self, g: dict):
+        """The newest change version the gateway g has staged (gateway_staging.change_version), None while none. [x]"""
+        from lfc_change_source import gateway_staging as gs
+        return gs.change_version(self.session, fr._root(self.w, g["id"]))
+
+    def gateway_versions(self) -> dict:
+        """{gateway: the change version its tenants' writes of the last round reached} (the gateways with a write)."""
+        out = {}
+        for g in self.d["gateways"]:
+            seen = [self.versions[t] for t in g["tenants"] if t in self.versions]
+            if seen:
+                out[g["name"]] = max(seen)
+        return out
+
+    def wait_staged(self, n: int) -> None:
+        """Round n waits until every gateway the writes reached has staged a change file whose cursor covers the
+        version its writes read (a gateway's cursor is the change version). Polled every every_s, refused after wait_s."""
+        want = self.gateway_versions()
+        t0 = self.clock()
+        while True:
+            short = {}
+            for g in self.d["gateways"]:
+                if g["name"] in want:
+                    have = self.staged_version(g)
+                    if have is None or have < want[g["name"]]:
+                        short[g["name"]] = (have, want[g["name"]])
+            if not short:
+                return
+            if self.clock() - t0 > self.wait_s:
+                raise RuntimeError(f"round {n}: staging not at the writes' change version after {self.wait_s:.0f} s: "
+                                   + ", ".join(f"{k} at {h} of {v}" for k, (h, v) in short.items()))
+            self.sleep(self.every_s)
 
     # -- rounds
     def write(self, r: int) -> dict:
@@ -371,9 +459,16 @@ class ConnCheck:
             if s and info["key"] and (t, x) in self.base:
                 by.setdefault(t, []).append(s)
                 made += 1
+        self.versions = {}
         for t, stmts in by.items():
             self.written = True
-            bad += failed(self.runner("SET NOCOUNT ON; " + "\n".join(stmts), self.d["database"]))
+            # the tenant's writes, then the source's change-tracking version right after them (the same command)
+            tail = f"PRINT '{VERSION_LINE}' + CAST(CHANGE_TRACKING_CURRENT_VERSION() AS varchar(20));"
+            text = self.runner("SET NOCOUNT ON; " + "\n".join(stmts + [tail]), self.d["database"])
+            if version_of(text) is None:
+                raise RuntimeError(f"round {r}: no change-tracking version printed after {t}'s writes")
+            self.versions[t] = version_of(text)
+            bad += failed(text)
         row = {"round": r, "tables": made, "failed": [list(b) for b in bad[:20]], "failed_count": len(bad)}
         self.changes.append(row)
         return row
@@ -395,12 +490,14 @@ class ConnCheck:
                 raise RuntimeError("the deployment's tables the source doesn't have: "
                                    + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
             t_snap = self.clock()
-            if self.jobs:
+            if self.dbz:   # Debezium's own snapshot is in the log: silver is the round
+                self.silver("silver1", 0)
+            elif self.jobs:
                 self.snapshot_all()
                 self.silver("silver1", 0)
             want = self.source_digests()
             left = max(0.0, self.snapshot_wait_s - (self.clock() - t_snap))   # one budget for round 0, not two
-            self.rows.append(self.wait(0, self.clock(), want, left, "silver1"))
+            self.rows.append(self.wait(0, self.clock(), want, left, "silver1", catch_up=bool(self.jobs)))
             if self.rows[-1]["caught_up"]:
                 self.mark("check1")
             self.out(f"round 0 (snapshot): {'caught up' if self.rows[-1]['caught_up'] else 'NOT caught up'}")
@@ -417,10 +514,15 @@ class ConnCheck:
                 if not moved:
                     raise RuntimeError(f"round {r}: the source didn't change ({ch['failed_count']} table(s) failed)")
                 want = new
-                if self.jobs:
-                    self.land("landed_c1")
-                    self.silver("silver2", r)
-                self.rows.append(self.wait(r, written, want, self.wait_s))
+                if not self.dbz:
+                    if self.ct:   # the writes staged first: one land, then silver only when the land added rows
+                        self.wait_staged(r)
+                    if self.jobs and self.land("landed_c1"):
+                        self.silver("silver2", r)
+                # Debezium's changes reach silver on their own (silver each poll); a capture with no change version
+                # to wait on (CDC) polls with the land and silver passes between, as before
+                catch = self.dbz or (not self.ct and bool(self.jobs))
+                self.rows.append(self.wait(r, written, want, self.wait_s, catch_up=catch))
                 row = self.rows[-1]
                 if row["caught_up"]:
                     self.mark("check2")
@@ -499,13 +601,25 @@ class ConnCheck:
 
 
 def refusals(p) -> list:
-    """Why a config's plan can't run the check: not SQL Server, not the gateway route, no tenant, or a hot-only plan
-    with fewer than two tenants (n:1). A plan with jobs (merge, hybrid) runs with one tenant or more. [x]"""
+    """Why a config's plan can't run the check: not SQL Server, not the gateway or debezium_zerobus route, no tenant, a
+    hot-only plan with fewer than two tenants (n:1), or a debezium_zerobus plan without its flowthrough.debezium.*
+    settings (apply starts Debezium Server with them; without them Debezium is yours to run). A plan with jobs (merge,
+    hybrid) runs with one tenant or more. [x]"""
     out = []
     if (p.settings.type or "").lower() not in ("", "sqlserver"):
         out.append(f"source {p.settings.type}: the check writes SQL Server only so far")
-    if p.settings.route != "gateway":
-        out.append(f"transport {p.settings.route}: the check runs the gateway route")
+    if p.settings.route not in ("gateway", "debezium_zerobus"):
+        out.append(f"transport {p.settings.route}: the check runs the gateway and debezium_zerobus routes")
+    if p.settings.route == "debezium_zerobus":
+        from . import apply
+        try:
+            if apply.debezium_of(p.settings) is None:
+                # TODO(B14): apply.debezium_args takes only a classic cluster's source; an outside source's keys
+                # come with the ft-dbz-route-bugs branch. Until then the check needs apply to start the producer.
+                out.append("flowthrough.debezium.cluster: missing: the check runs Debezium Server through apply, which "
+                           "takes its source from flowthrough.debezium.* (an outside source: TODO(B14), not in apply yet)")
+        except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key, named
+            out.append(str(e).replace("\n", "; "))
     if not p.tenants:
         out.append("no tenants")
     hot_only = bool(p.hot) and not p.jobs
