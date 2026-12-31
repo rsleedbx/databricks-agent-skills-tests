@@ -6,14 +6,14 @@ over it; this module is what's tested.
 Layout read (lfc_change_source.gateway_staging's):
 
   <root>/metadata/table_schemas/<table id>/target_schema.<n>.json   a table's columns by id (the largest n is current)
-  <root>/metadata/snapshot/table_tokens/<table id>.json             a snapshot's startCursor (where its changes start)
+  <root>/metadata/snapshot/table_tokens/<table id>.json             a snapshot's state (FINISHED), folder and startCursor
   <root>/snapshot/<table id>/<snapshot time>/*.parquet              the snapshot, columns by id, __sequence
   <root>/cdc/<segment>/<n>                                          JSON lines, one change each, every table's
 
 A member is one tenant's table in one gateway. Its offset is the change file it reads next (segment, file: re-read,
 as the gateway may still be writing it) and the newest cursor it has given (seq): a change is given once, when its
-cursor is past the member's seq. A member's first read gives its snapshot (upserts at the snapshot's position), then
-the changes after that position.
+cursor is past the member's seq. A member's first read gives its finished snapshot (upserts at the snapshot's position),
+then the changes after that position.
 
     st = StagingSet(["/Volumes/c/s/__databricks_ingestion_gateway_staging_data-g1/g1"])
     st.list_tables()                       # ["account", "orders"]
@@ -189,32 +189,30 @@ class StagingSet:
                 + [(self.cursor_column, "STRING")])
 
     # ---- reads --------------------------------------------------------------------------------------------------
-    def snapshot_folder(self, m: Member) -> str | None:
-        """The member's newest snapshot folder with a data file, or None (not staged yet)."""
-        base = os.path.join(m.root, "snapshot", m.entry["id"])
-        if not os.path.isdir(base):
-            return None
-        for ts in sorted(os.listdir(base), key=_num, reverse=True):
-            d = os.path.join(base, ts)
-            if os.path.isdir(d) and any(f.endswith(".parquet") for f in os.listdir(d)):
-                return d
-        return None
-
-    def snapshot_position(self, m: Member, folder: str) -> str:
-        """The cursor a snapshot is consistent at: its table token's startCursor (written when the snapshot is), else
-        the largest __sequence in its files; "" when neither has one."""
+    def snapshot(self, m: Member) -> tuple | None:
+        """(folder, position) of the member's finished snapshot, or None while there's none: the gateway's table token
+        (metadata/snapshot/table_tokens/<table id>.json) with state FINISHED names it (jobRequestTimestamp, the
+        folder) and where its changes start (startCursor; else the largest __sequence in its files, else ""). A
+        snapshot folder without a finished token may still be being written, so it isn't read. A finished token
+        whose folder holds no data file is an empty snapshot."""
         tok = os.path.join(m.root, "metadata", "snapshot", "table_tokens", f"{m.entry['id']}.json")
-        if os.path.isfile(tok):
-            with open(tok) as fh:
-                seq = ((json.load(fh).get("startCursor") or {}).get("sequence")) or ""
-            if seq:
-                return seq
-        seqs = [r.get("__sequence") or "" for r in self._parquet_rows(folder, ["__sequence"])]
-        return max(seqs, default="")
+        if not os.path.isfile(tok):
+            return None
+        with open(tok) as fh:
+            t = json.load(fh)
+        if t.get("state") != "FINISHED" or t.get("jobRequestTimestamp") is None:
+            return None
+        folder = os.path.join(m.root, "snapshot", m.entry["id"], str(t["jobRequestTimestamp"]))
+        pos = (t.get("startCursor") or {}).get("sequence") or ""
+        if not pos and os.path.isdir(folder):
+            pos = max((r.get("__sequence") or "" for r in self._parquet_rows(folder, ["__sequence"])), default="")
+        return folder, pos
 
     @staticmethod
     def _parquet_rows(folder: str, columns=None):
         import pyarrow.parquet as pq   # on Databricks compute; tests: uv run --with pyarrow
+        if not os.path.isdir(folder):
+            return
         for f in sorted(os.listdir(folder)):
             if f.endswith(".parquet"):
                 yield from pq.read_table(os.path.join(folder, f), columns=columns).to_pylist()
@@ -274,10 +272,10 @@ class StagingSet:
             if s is None:
                 if full():
                     continue
-                folder = self.snapshot_folder(m)
-                if folder is None:
-                    continue           # not staged yet: nothing of it until its snapshot is
-                pos = self.snapshot_position(m, folder)
+                snap = self.snapshot(m)
+                if snap is None:
+                    continue           # no finished snapshot yet: nothing of it until there is
+                folder, pos = snap
                 if not deletes:
                     for r in self._parquet_rows(folder):
                         rows.append(self._row(m, r, pos, False))

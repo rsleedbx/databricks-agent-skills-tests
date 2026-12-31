@@ -24,9 +24,10 @@ destination table, plus a delete flow. With 60 table names that is 60 flows, wha
   `n`). A table one tenant lacks is still one table, and that tenant gives no rows. Each column takes its widest type
   across tenants (`lfc_medallion.coltypes.widest`). The tenants' primary keys must agree. A keyless table is refused,
   because AUTO CDC needs a key: keep it on the merge route.
-- **Rows:** a member (one tenant's table in one gateway) first gives its newest snapshot, as upserts at the snapshot's
-  position, then the changes after that position. The position is the table token's `startCursor`, else the largest
-  `__sequence`. Inserts and updates come through `read_table`, deletes (keys and cursor) through `read_table_deletes`.
+- **Rows:** a member (one tenant's table in one gateway) first gives its snapshot, as upserts at the snapshot's
+  position, then the changes after that position. A snapshot is read only once its table token
+  (`metadata/snapshot/table_tokens/<table id>.json`) says `FINISHED`; the token names its folder and its position
+  (`startCursor`, else the largest `__sequence`). Until then the member gives nothing. Inserts and updates come through `read_table`, deletes (keys and cursor) through `read_table_deletes`.
 - **Cursor column (`_seq`):** the gateway's cursor, then `-0` for a delete or `-1` otherwise, so a delete and an insert
   at one cursor apply delete first. It's the `sequence_by` of both flows.
 - **Offset:** for each member, the change file it reads next (segment and file, re-read because the gateway may still
@@ -45,7 +46,7 @@ names). A tenant's table staged by two gateways is refused.
 
 | Test | Runs in the offline checks | Covers |
 |---|---|---|
-| `tests/test_staging.py` | yes (`uv run --with pyarrow`) | the reader on fixture folders: two gateways, three tenants, two tables (one only two tenants have), snapshot then changes, resumed offsets, deletes, a file still being written, a table token, a tenant staged later, limits, refusals |
+| `tests/test_staging.py` | yes (`uv run --with pyarrow`) | the reader on fixture folders: two gateways, three tenants, two tables (one only two tenants have), snapshot then changes, resumed offsets, deletes, a change file and a snapshot still being written, the token's position, an empty snapshot, a tenant staged later, limits, refusals |
 | `tests/test_connector.py` | no: needs pyspark 4.2 and the framework's wheel | the interface: schema as Spark types, the metadata, both reads |
 | `tests/test_spark_local.py` | no: also needs Java | through the framework's `lakeflow_connect` data source on local Spark: the metadata virtual table, a batch read, a stream and its delete flow, a stream resumed from its checkpoint |
 

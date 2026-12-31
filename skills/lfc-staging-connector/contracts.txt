@@ -5,8 +5,7 @@ lfc_staging_connector.staging.StagingSet.list_tables: the table names staged by 
 lfc_staging_connector.staging.StagingSet.tenants_of: the tenants that have a table [x] | staging set, table name -> tenants
 lfc_staging_connector.staging.StagingSet.keys: the tenant column, then the table's primary key, the same in every tenant [x] | staging set, table name -> primary key
 lfc_staging_connector.staging.StagingSet.columns: the tenant column, every tenant's columns at their widest type, then the cursor column [x] | staging set, table name -> [(column, SQL type)]
-lfc_staging_connector.staging.StagingSet.snapshot_folder: a member's newest snapshot folder with a data file [x] | member -> snapshot folder or none
-lfc_staging_connector.staging.StagingSet.snapshot_position: the cursor a member's snapshot is consistent at, from its table token or its rows [x] | member, snapshot folder -> cursor
+lfc_staging_connector.staging.StagingSet.snapshot: a member's finished snapshot, named by its table token, and the cursor its changes start at [x] | member -> snapshot folder and cursor, or none
 lfc_staging_connector.staging.StagingSet.read: a table's rows after an offset across its tenants, upserts or deletes, and the offset after them [x] | staging set, table name, offset, deletes, limit -> rows, offset
 lfc_staging_connector.staging.pipeline_spec: the community framework's pipeline spec with one object a table name | connection, table names, catalog, schema -> pipeline spec
 lfc_staging_connector.connector.spark_type: a SQL type as a Spark type, string when not mapped | SQL type -> Spark type

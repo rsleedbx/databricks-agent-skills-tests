@@ -66,7 +66,11 @@ class Fixture:
         self.put(os.path.join(self.roots[g], "metadata", "table_schemas", tid(tenant, table),
                               f"target_schema.{n}.json"), json.dumps(doc))
 
-    def snapshot(self, g, tenant, table, rows, seq, ts="1000"):
+    def token(self, g, tenant, table, ts, seq, state="FINISHED"):
+        self.put(os.path.join(self.roots[g], "metadata", "snapshot", "table_tokens", tid(tenant, table) + ".json"),
+                 json.dumps({"jobRequestTimestamp": int(ts), "startCursor": {"sequence": seq}, "state": state}))
+
+    def snapshot(self, g, tenant, table, rows, seq, ts="1000", token_seq=None, state="FINISHED"):
         cols = [c for c, _ in TABLES[table][0]]
         d = os.path.join(self.roots[g], "snapshot", tid(tenant, table), ts)
         os.makedirs(d, exist_ok=True)
@@ -75,6 +79,7 @@ class Fixture:
         data["__operation"] = ["INSERT"] * len(rows)
         pq.write_table(pa.table(data), os.path.join(d, "part_0.parquet"))
         os.makedirs(os.path.join(d, "_spark_metadata"), exist_ok=True)   # not parquet: left alone
+        self.token(g, tenant, table, ts, seq if token_seq is None else token_seq, state)
 
     def changes(self, g, recs, seg="1700000000000", trailing=""):
         lines = []
@@ -188,16 +193,38 @@ class Staging(unittest.TestCase):
 
     def test_table_token_position_when_the_snapshot_has_none(self):
         # SQL Server change tracking: the snapshot's __sequence is empty, the token says where its changes start
-        self.f.snapshot("g2", "t3", "orders", [{"id": 1, "amount": "3.00", "note": "z"}], "", ts="2000")
-        self.f.put(os.path.join(self.f.roots["g2"], "metadata", "snapshot", "table_tokens",
-                                tid("t3", "orders") + ".json"), json.dumps({"startCursor": {"sequence": cur(8)}}))
+        self.f.snapshot("g2", "t3", "orders", [{"id": 1, "amount": "3.00", "note": "z"}], "", ts="2000",
+                        token_seq=cur(8))
         rows, _ = self.st.read("orders", None)
         t3 = sorted((r["id"], r["_seq"]) for r in rows if r["tenant"] == "t3")
         self.assertEqual(t3, [(1, cur(8) + "-1")])     # the change at cur(8) is in the snapshot: not given again
 
+    def test_position_from_the_rows_when_the_token_has_none(self):
+        self.f.token("g2", "t3", "orders", "1000", "")
+        rows, _ = self.st.read("orders", None)
+        self.assertEqual(sorted((r["id"], r["_seq"]) for r in rows if r["tenant"] == "t3"),
+                         [(1, cur(7) + "-1"), (2, cur(8) + "-1")])
+
+    def test_a_snapshot_still_being_written_is_not_read(self):
+        # newer files with no finished token (or a token not FINISHED): wait, don't read part of a snapshot
+        self.f.snapshot("g2", "t3", "orders", [{"id": 9, "amount": "1.00", "note": "partial"}], cur(9), ts="3000",
+                        state="RUNNING")
+        rows, off = self.st.read("orders", None)
+        self.assertNotIn("t3", {r["tenant"] for r in rows})
+        self.f.token("g2", "t3", "orders", "3000", cur(9))
+        rows, _ = self.st.read("orders", off)
+        self.assertEqual([(r["tenant"], r["id"]) for r in rows], [("t3", 9)])
+
+    def test_a_finished_empty_snapshot(self):
+        shutil.rmtree(os.path.join(self.f.roots["g2"], "snapshot"))
+        self.f.token("g2", "t3", "orders", "1000", cur(7))
+        rows, _ = self.st.read("orders", None)
+        self.assertEqual([(r["tenant"], r["id"]) for r in rows if r["tenant"] == "t3"], [("t3", 2)])
+
     def test_a_tenant_staged_later(self):
         st = StagingSet(list(self.f.roots.values()))
         shutil.rmtree(os.path.join(self.f.roots["g2"], "snapshot"))
+        os.remove(os.path.join(self.f.roots["g2"], "metadata", "snapshot", "table_tokens", tid("t3", "orders") + ".json"))
         rows, off = st.read("orders", None)
         self.assertNotIn("t3", {r["tenant"] for r in rows})        # nothing of it until its snapshot
         self.f.snapshot("g2", "t3", "orders", [{"id": 1, "amount": "3.00", "note": "z"}], cur(7))
