@@ -2,16 +2,18 @@
 (lfc_flowthrough.hot) run on a zerobus_debezium.vm run's synthetic gateways, as vm's round hook (wants_vm: every round,
 the run given). After round 1 it makes the hot AUTO CDC pipeline reading the gateways' staging (the snapshot, then the
 change files) with no land job, and each round it waits until the hot silver equals the round's expected state
-(vm's source digests, by lfc_medallion.checksum), recording how long after the round's changes were written. After the
-last round, and again from the harness if the run stopped early, it stops the pipeline, checks no update is active,
-deletes it, then drops its silver schema and code folder, before vm removes its own schema.
+(vm's source digests, by lfc_medallion.checksum), recording how long after the round's changes were written. vm calls
+its close() before vm's own cleanup (the harness calls it again if that failed): the pipeline stopped, no update
+active, deleted, then its silver schema and code folder dropped.
 
     check = HotCheck(tables=None)          # None: every table of the run
     vm.main(argv, round_hook=check)        # flowthrough_test's harness does this when the config is hot
-    check.result()                         # {"pipelines", "rounds", "build", "warm", "measured", "ok"}
+    check.result()                         # {"pipelines", "rounds", "build", "warm", "measured", "ok", "teardown"}
 
 The hot pipeline's silver is its own schema (<run schema>_hot), apart from vm's merge silver, so both are checked
-against the same expected state. Only tables the digests can render are compared (vm's: no time of day column).
+against the same expected state. Only tables the digests can render are compared (vm's: no time of day column), and
+not those hot_up left out (not an AUTO CDC flow). The first poll comes after vm's own round step (its merge silver and
+checks): a round caught up at its first poll has latency_s as an upper bound (row "bound": "upper").
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ ACTIVE = hot.ACTIVE
 
 
 class HotCheck:
-    wants_vm = True   # vm.hook: every round, with the run (v=)
+    wants_vm = True   # vm.hook: every round, with the run (v=); vm.main calls close(v) before its cleanup
 
     def __init__(self, tables: list | None = None, keep: bool = False, wait_s: int = 900, every_s: int = 15,
                  clock=time.time, sleep=time.sleep, upload=None):
@@ -35,7 +37,8 @@ class HotCheck:
         self.clock, self.sleep, self.upload = clock, sleep, upload
         self.error = None
         self.d = self.n = self.api = self.wh = self.base = None
-        self.rows, self.pipelines, self.torn, self.last = [], [], False, 0
+        self.rows, self.pipelines, self.torn, self.last, self.lines = [], [], False, 0, []
+        self.skipped, self.started = [], False
         self.made = {"pipeline": None, "schema": None, "folder": None}
 
     # -- vm's round hook
@@ -52,16 +55,24 @@ class HotCheck:
                 self.error = f"setup: {type(x).__name__}: {str(x)[:300]}"
                 self.teardown_quietly()
                 raise
-        row = self.wait(v, n)
+        elif not self.started:   # staging not readable at setup: its list again
+            self.sync()
+        try:
+            row = self.wait(v, n)
+        except Exception as x:   # a round not checked is a round not caught up
+            self.rows.append({"round": n, "caught_up": False, "error": f"{type(x).__name__}: {str(x)[:300]}"})
+            raise
         self.rows.append(row)
-        if n >= self.last:
-            self.teardown()
         return (f"round {n}: hot silver {'caught up' if row['caught_up'] else 'NOT caught up'} "
                 f"{row['latency_s']}s after the round's changes ({row['tables']} tables)")
 
+    def close(self, v=None) -> list:
+        """vm.main's call before its cleanup (the run's schema, the staging volumes): teardown_quietly."""
+        return self.teardown_quietly()
+
     def setup(self, v) -> None:
         """The deployment record for the run's synthetic gateways (no land job), the code folder, the hot silver
-        schema and the hot pipeline (CAN_VIEW for users), then hot.hot_up: its table list from staging, started. [x]"""
+        schema and the hot pipeline (CAN_VIEW for users), then sync. [x]"""
         from zerobus_debezium import synth_source
         self.api, self.wh = v.api, v.wh
         srcs = v.synth.sources
@@ -70,7 +81,9 @@ class HotCheck:
             raise ValueError(f"HotCheck: one database across the sources (got {sorted(database)})")
         gws = [{"name": g, "id": None, "root": root, "tenants": [srcs[i].split(".", 1)[1] for i in idx]}
                for g, (root, idx) in synth_source.gateways(v).items()]
-        tables = [t for t in (self.tables or v.tables) if t in v.tables]
+        tables = [t for t in (v.tables if self.tables is None else self.tables) if t in v.tables]
+        if not tables:
+            raise ValueError(f"HotCheck: none of the hot tables {self.tables} is a table of the run")
         self.n = {"catalog": v.s.catalog, "control": v.n.schema, "silver": f"{v.n.schema}_hot",
                   "log": v.log_table}
         self.base = f"/Workspace/Users/{v.me}/.flowthrough/{v.n.schema}"
@@ -84,60 +97,82 @@ class HotCheck:
         self.made["schema"] = f"{hot._q(self.n['catalog'])}.{hot._q(self.n['silver'])}"
         self.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {self.made['schema']}").collect()
         h["id"] = self.made["pipeline"] = hot.ensure(self.api, self.n, h, self.base, [])
+        self.sync()
+        if not self.checkable(v):
+            raise ValueError(f"HotCheck: no hot table to compare (a time of day column, or not AUTO CDC: "
+                             f"{self.skipped or tables})")
+
+    def sync(self) -> None:
+        """hot.hot_up: the pipeline's list from staging, started; the tables it left out kept (not compared), and
+        whether it started (not while staging isn't readable: tried again next round). [x]"""
         got = hot.hot_up(self.api, self.wh, self.d)
-        self.pipelines = [{"name": name, "id": h["id"], "source": "staging", "gateways": h["gateways"],
-                           "flows": len(tables), **got["pipelines"].get(name, {})}]
-        if got["not_auto_cdc"]:
-            self.pipelines[0]["not_auto_cdc"] = got["not_auto_cdc"]
+        h = self.d["hot"][0]
+        p = got["pipelines"].get(h["name"], {})
+        self.skipped = [x["table"] for x in got["not_auto_cdc"]]
+        self.started = self.started or bool(p) and "waiting" not in p
+        self.pipelines = [{"name": h["name"], "id": h["id"], "source": "staging", "gateways": h["gateways"],
+                           "flows": len(h["flows"]), **p,
+                           **({"not_auto_cdc": got["not_auto_cdc"]} if got["not_auto_cdc"] else {})}]
 
     def digests(self, v, tables: list) -> tuple:
-        """(expected, hot): {(table, source): (rows, digest)} of the round's expected state (vm's source side) and of
-        the hot silver (each table grouped by _source). A hot table not made yet reads as missing. [x]"""
+        """(spec, expected): each table's digest spec and the round's expected state {(table, source): (rows,
+        digest)} (vm's source side, read once a round). [x]"""
         from lfc_medallion import checksum
         from zerobus_debezium import vm as zv
         cols = {t["name"]: t["columns"] for t in zv.schema_tables(v)}
         spec = {t: zv.digest_spec(v, t, cols[t]) for t in tables}
-        want = zv.sources_of(v).digests(v, spec, tables, checksum)
+        return spec, zv.sources_of(v).digests(v, spec, tables, checksum)
+
+    def hot_digests(self, v, spec: dict) -> dict:
+        """The hot silver's {(table, source): (rows, digest)}, each table grouped by _source; a table not made yet
+        (its first update still running) reads as missing. [x]"""
+        from lfc_medallion import checksum
         got = {}
-        for t in tables:
+        for t in spec:
             rel = f"{self.made['schema']}.{hot._q(t)}"
             try:
                 for r in v.q(checksum.query(spec[t], "databricks", rel, by="_source")):
                     got[(t, r[0])] = (int(r[1]), int(r[2] or 0))
-            except (RuntimeError, OSError, ValueError):   # not made yet (its first update still running)
+            except (RuntimeError, OSError, ValueError):
                 continue
-        return want, got
+        return got
 
     def checkable(self, v) -> list:
-        """The hot tables digests() can compare (vm's rule: a DIGEST engine, no time of day column)."""
+        """The hot tables compared: a DIGEST engine, no time of day column (vm's rule), not left out by hot_up."""
         from zerobus_debezium import vm as zv
         times = {t["name"] for t in zv.schema_tables(v) if any(c.get("type") in zv.TIMES for c in t["columns"])}
-        return [t for t in self.d["hot"][0]["flows"] if v.s.engine in zv.DIGEST and t not in times]
+        return [t for t in self.d["hot"][0]["flows"]
+                if v.s.engine in zv.DIGEST and t not in times and t not in self.skipped]
 
     def wait(self, v, n: int) -> dict:
-        """Round n's row: polled until the hot silver equals the expected state, or wait_s: caught_up, latency_s
-        (from the round's changes written, v.written_at[n]), wait_s (from this call), what differs at the end."""
+        """Round n's row: polled until the hot silver equals the expected state (no group missing, differing or
+        extra), or wait_s: caught_up, latency_s (from the round's changes written, v.written_at[n]), first_poll_s
+        (when the first poll came, the same clock), wait_s (from this call), what differs at the end."""
         tables, t0 = self.checkable(v), self.clock()
         written = (getattr(v, "written_at", {}) or {}).get(n, t0)
-        diff = []
+        spec, want = self.digests(v, tables)
+        polls = 0
         while True:
-            want, got = self.digests(v, tables)
-            diff = sorted(f"{t} {g}" for (t, g), x in want.items() if got.get((t, g)) != x)
+            got = self.hot_digests(v, spec)
+            polls += 1
+            diff = sorted(f"{t} {g}" for (t, g) in set(want) | set(got) if got.get((t, g)) != want.get((t, g)))
             if not diff or self.clock() - t0 > self.wait_s:
                 break
             self.sleep(self.every_s)
         now = self.clock()
-        return {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
-                "tables": len(tables), "differs": diff[:10]}
+        row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1),
+               "first_poll_s": round(t0 - written, 1), "wait_s": round(now - t0, 1), "tables": len(tables),
+               "differs": diff[:10]}
+        return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
     def teardown(self) -> list:
         """Stop the hot pipeline, check no update is active, delete it; drop the hot silver schema and the code
-        folder (keep: only stopped and checked). Once (a second call does nothing). What it did, a line each. [x]"""
+        folder (keep: only stopped and checked). Done once it succeeds (a call after does nothing; one after a
+        failure tries again). What it did, a line each (also in self.lines). [x]"""
         if self.torn:
             return []
-        self.torn, out = True, []
         from lfc_change_source import jobs, pipeline
-        pid = self.made["pipeline"]
+        pid, out = self.made["pipeline"], []
         if pid:
             pipeline.stop(self.api, pid)
             self.api.poll_until(lambda: pipeline.get(self.api, pid),
@@ -147,7 +182,11 @@ class HotCheck:
             if st in ACTIVE:
                 raise RuntimeError(f"hot pipeline {pid}: update {u} still {st} after stop; not deleted")
             if self.keep:
-                return [f"stopped hot pipeline {pid}; kept with {self.made['schema']} and {self.made['folder']}"]
+                out.append(f"stopped hot pipeline {pid}; kept with {self.made['schema']} and {self.made['folder']} "
+                           "(vm's --cleanup doesn't remove them)")
+                self.torn = True
+                self.lines += out
+                return out
             pipeline.delete(self.api, pid)
             out.append(f"stopped and deleted hot pipeline {pid}")
         if self.made["schema"]:
@@ -156,25 +195,31 @@ class HotCheck:
         if self.made["folder"]:
             jobs.delete_folder(self.api, self.made["folder"])
             out.append(f"removed {self.made['folder']}")
+        self.torn = True
+        self.lines += out
         return out
 
     def teardown_quietly(self) -> list:
-        """teardown, its failure a line too (the harness's cleanup goes on)."""
+        """teardown, its failure a line too (in self.lines; the caller's cleanup goes on)."""
         try:
             return self.teardown()
         except Exception as x:  # noqa: BLE001 -- said; the run's own cleanup still runs
-            return [f"teardown failed: {type(x).__name__}: {str(x)[:300]}"]
+            line = f"teardown failed: {type(x).__name__}: {str(x)[:300]}"
+            self.lines.append(line)
+            return [line]
 
     def result(self) -> dict:
         """The check for a results line: the pipelines, every round's row, round 1 apart (build: the snapshot and its
-        first changes), round 2 the warm round, the steady rounds' median latency, ok (every round caught up)."""
+        first changes), round 2 the warm round, the steady rounds' median latency, ok (every round of the run checked
+        and caught up), what the teardown did."""
         by = {r["round"]: r for r in self.rows}
         steady = [r["latency_s"] for k, r in by.items() if k >= 3 and r["caught_up"]]
+        every = bool(self.last) and all(k in by for k in range(1, self.last + 1))
         return {"pipelines": self.pipelines, "rounds": self.rows, "build": by.get(1), "warm": by.get(2),
                 "measured": {"latency_s": round(statistics.median(steady), 1) if steady else None,
                              "steady_rounds": len(steady)},
-                "ok": not self.error and bool(self.rows) and all(r["caught_up"] for r in self.rows),
-                **({"error": self.error} if self.error else {})}
+                "ok": not self.error and every and all(r["caught_up"] for r in self.rows),
+                "teardown": list(self.lines), **({"error": self.error} if self.error else {})}
 
 
 def _upload(api, base: str) -> None:

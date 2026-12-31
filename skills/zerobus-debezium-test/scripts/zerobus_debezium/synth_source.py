@@ -233,9 +233,10 @@ def setup(v) -> None:
 
 def round_(v, n: int, part: str = "before") -> None:
     """Round n's change events, every table and source, into the events table and from it the change log (--synth-
-    producer gateway: each gateway's change files, landed into it); then the manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
+    producer gateway: each gateway's change files, landed into it; v.written_at[n] when they're written); then the manifests m<n><part>-<i>.json the changes' check reads: each table's events by operation so far."""
     src = driver(v)
     src.round(n, producer(v))
+    v.written_at = {**getattr(v, "written_at", {}), n: time.time()}   # the gateways' files written, before landing
     if gateway(v):   # each gateway's new change files into the log, as its reader lands them (COPY INTO), keyed
         staging = producer(v)
         keys = getattr(v, "gateway_keys", None) or {}

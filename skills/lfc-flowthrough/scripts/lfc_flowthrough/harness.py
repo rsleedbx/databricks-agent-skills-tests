@@ -24,11 +24,11 @@ tables a gateway; flowthrough_test gives the rest:
   the steady rounds (the warm round apart) and its class. The ladder stops on a superlinear phase (exit 3) unless
   continue_on_superlinear, and on a failed step; a step the fit of the steps run so far predicts over the round
   budget, and every step after it, is recorded as predicted, not run.
-- hot (configuration flowthrough.mode auto_cdc, every table; or hot table objects, those): the synthetic gateways
+- hot (the shape's tables the config puts on AUTO CDC: flowthrough_plan's table methods): the synthetic gateways
   write each table's snapshot into staging too (--synth-engine sqlserver), and lfc_flowthrough.hot_check runs as the
   harness's round hook: after round 1 the hot AUTO CDC pipeline reading the gateways' staging (no land job), each
-  round the seconds until its silver equals the round's expected state (a results line's "hot"), then the pipeline
-  stopped, checked idle and deleted, its silver schema and code folder dropped, before the harness removes its own.
+  round the seconds until its silver equals the round's expected state (a results line's "hot"), then (vm's close,
+  before its cleanup) the pipeline stopped, checked idle and deleted, its silver schema and code folder dropped.
   A round not caught up fails the run. Real gateways (source connection) aren't mapped yet.
 """
 from __future__ import annotations
@@ -66,11 +66,18 @@ _STAMP = re.compile(r"\[\+(\d+)s\]\s*$")
 HOT_ENGINE = "sqlserver"   # --synth-engine: the snapshot in staging, SQL Server's cursor grammar (the route's engine)
 
 
-def hot_of(s) -> dict | None:
-    """The config's hot check, None without one: {"tables": the hot tables (None: every table, mode auto_cdc)}."""
-    if s.mode == "auto_cdc":
-        return {"tables": None}
-    return {"tables": list(s.hot_tables)} if s.hot_tables else None
+def shape_names(path: str) -> list:
+    """A shape file's table names (its first column, after the header)."""
+    with open(os.path.expanduser(path)) as f:
+        return [x.split("\t", 1)[0] for x in f.read().splitlines()[1:] if x.strip()]
+
+
+def hot_of(s, shape: str) -> list:
+    """The shape's tables the config puts on AUTO CDC (flowthrough_plan's table methods: hot table objects, the mode's
+    rule, a table object's own bulk method; every synth tenant has every table): the hot check's tables, [] for none."""
+    from lfc_log_silver import flowthrough_plan as fp
+    names = shape_names(shape)
+    return [t for t in fp.hot_of(s, fp.table_methods(s, names, {}, 1)) if t in names]
 
 
 @dataclass
@@ -107,7 +114,7 @@ def gateways_for(s, test: dict, tables: int, per_gw: int, tenants: int | None = 
 def points(s, test: dict, profile: str, shape: str, out_dir: str, per_gw: int = 250) -> list:
     """The sweep's or ladder's steps: a Point a warehouse (a sweep) or a tenant count (a ladder, its one warehouse),
     each argv the harness's (zerobus_debezium.vm) for this config."""
-    syn, tables = test["synth"], shape_tables(shape)
+    syn, tables, hot = test["synth"], shape_tables(shape), hot_of(s, shape)
 
     def argv(tenants: int) -> list:
         a = ["--profile", profile, "--catalog", s.catalog, "--vm-ip", NO_VM, *ROUTE,
@@ -116,7 +123,7 @@ def points(s, test: dict, profile: str, shape: str, out_dir: str, per_gw: int = 
              "--synth-gateways", str(gateways_for(s, test, tables, per_gw, tenants)),
              "--synth-capture", syn.get("capture", "ct"), "--synth-rounds", str(test.get("rounds", 4)),
              "--prefix", s.schema]
-        return (a + (["--synth-engine", HOT_ENGINE] if hot_of(s) else [])
+        return (a + (["--synth-engine", HOT_ENGINE] if hot else [])
                 + (["--keep"] if test.get("keep") else []))
 
     def wlabel(w):
@@ -229,7 +236,7 @@ def local_shape(api, shape: str, work: str) -> str:
     return p
 
 
-def plan_text(s, test: dict, pts: list, user_name: str, have: dict) -> str:
+def plan_text(s, test: dict, pts: list, user_name: str, have: dict, hot: list = ()) -> str:
     """What run would do, nothing made: each run's warehouse (used, found or to be made) and harness argv."""
     syn, ladder = test["synth"], test.get("ladder")
     g = gate_of(test)
@@ -258,17 +265,17 @@ def plan_text(s, test: dict, pts: list, user_name: str, have: dict) -> str:
         lines += [f"- {p.label}: {w}", "  harness: zerobus_debezium.vm " + " ".join(p.argv)]
     lines.append("each run makes its own schema <prefix>_mssql_<model>_dbz_<epoch> (gateway staging volumes, change "
                  "log, silver tables) and removes it unless keep")
-    hc = hot_of(s)
-    if hc:
+    if hot:
         gws = ", ".join(f"<prefix>-gw{g}-<epoch>" for g in range(1, min(gws_of(pts), 3) + 1)) + \
             (", ..." if gws_of(pts) > 3 else "")
         lines += ["hot pipeline <run schema>_hot (AUTO CDC, continuous, CAN_VIEW for users): "
-                  f"{'every table' if hc['tables'] is None else ', '.join(hc['tables'])}",
+                  f"{len(hot)} table(s): {', '.join(hot[:10])}{', ...' if len(hot) > 10 else ''}",
                   "  source: staging (each gateway's snapshot, then its change files)",
                   f"  gateways: {gws} (synthetic: their staging volumes in the run's schema, no pipeline)",
                   "  no land job is made",
-                  "  silver: schema <run schema>_hot, and code folder ~/.flowthrough/<run schema>; after the last round "
-                  "the pipeline stopped, checked idle, deleted, then both dropped (kept stopped with keep)"]
+                  "  silver: schema <run schema>_hot, and code folder ~/.flowthrough/<run schema>; after the rounds, "
+                  "before the run's cleanup, the pipeline stopped, checked idle, deleted, then both dropped (with "
+                  "keep: stopped, kept)"]
     if test.get("results"):
         lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
     return "\n".join(lines)
@@ -321,7 +328,8 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
             del p.argv[k:k + 2]
     sized = {warehouse_name(me, p.warehouse["size"]) for p in pts if p.warehouse and "size" in p.warehouse}
     have = {n: Warehouse.find(api, n) for n in sorted(sized)}
-    print(plan_text(s, test, pts, me, have))
+    hot = hot_of(s, shape)
+    print(plan_text(s, test, pts, me, have, hot))
     if a.cmd == "plan":
         return 0
     missing = [n for n, i in have.items() if not i]
@@ -338,7 +346,7 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
     ladder = test.get("ladder")
     budget = budget_s(s, test)
     base = {"gate": gate_of(test), "workload": workload(test, shape)}
-    hc, check = hot_of(s), None
+    check = None
     if vm_main is None:
         from zerobus_debezium import vm
         vm_main = vm.main
@@ -359,9 +367,9 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
             print(f"{p.label}: running (output: {log})")
             t = time.time()
             run = vm_main
-            if hc:
+            if hot:
                 from lfc_flowthrough.hot_check import HotCheck
-                check = HotCheck(hc["tables"], keep=bool(test.get("keep")))
+                check = HotCheck(hot, keep=bool(test.get("keep")))
                 run = functools.partial(vm_main, round_hook=check)
             code, text = run_harness(argv_p, log, run)
             got = rounds_of(text)
@@ -369,11 +377,14 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
             r = {**base, "step": p.step, "status": "run", "warehouse": p.step["warehouse"], "warehouse_id": wid or "",
                  "exit": code, "wall_s": round(time.time() - t), **got, "measured": m, "predicted": pred}
             if check:
-                r["hot"] = {**check.result(), "teardown": check.teardown_quietly()}
+                check.teardown_quietly()   # vm closed it before its cleanup; again if that failed
+                r["hot"] = check.result()
                 check = None
                 hm = r["hot"]["measured"]
+                lat = "none" if hm["latency_s"] is None else f"{hm['latency_s']}s"
                 print(f"{p.label}: hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; "
-                      f"steady latency {hm['latency_s']}s ({hm['steady_rounds']} round(s))"
+                      f"steady latency {lat} ({hm['steady_rounds']} round(s)); teardown: "
+                      f"{'; '.join(r['hot']['teardown']) or 'nothing made'}"
                       + (f"; {r['hot']['error']}" if r["hot"].get("error") else ""))
                 if not r["hot"]["ok"]:
                     code = code or 1

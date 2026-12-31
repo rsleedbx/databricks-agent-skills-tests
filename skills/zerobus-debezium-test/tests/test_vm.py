@@ -1929,6 +1929,23 @@ class RoundHook(unittest.TestCase):
         self.assertEqual(seen, [(1, True), (2, True), (3, True), (4, True)])   # the synth rounds too, given the run
         self.assertEqual(notes, ["round-hook-1", "round-hook-2", "round-hook-3", "round-hook-4"])
 
+    def test_close_hook_before_the_cleanup_its_failure_said(self):
+        from types import SimpleNamespace
+        logged = []
+
+        class Hook:
+            def __call__(self, *a, **k):
+                return None
+
+            def close(self, v):
+                raise RuntimeError("pipeline busy")
+        v = SimpleNamespace(round_hook=Hook(), log=logged.append)
+        vm.close_hook(v)   # raises nothing: the cleanup still runs
+        self.assertEqual(logged, ["round hook closed: raised RuntimeError: pipeline busy"])
+        v.round_hook = lambda *a: None   # a plain function: nothing to close
+        vm.close_hook(v)
+        self.assertEqual(len(logged), 1)
+
 
 class Yugabyte(unittest.TestCase):
     """YugabyteDB through Debezium Server's PostgreSQL connector: every table REPLICA IDENTITY FULL and the run's own

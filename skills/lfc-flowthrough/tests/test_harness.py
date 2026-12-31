@@ -260,11 +260,12 @@ class FakeHotCheck:
 
     def result(self):
         return {"pipelines": [{"name": "run_hot", "source": "staging"}], "rounds": [], "ok": self.ok,
-                "measured": {"latency_s": 12.0, "steady_rounds": 1}}
+                "measured": {"latency_s": 12.0 if self.ok else None, "steady_rounds": int(self.ok)},
+                "teardown": ["stopped and deleted hot pipeline hp-1"] if self.torn else []}
 
     def teardown_quietly(self):
         self.torn += 1
-        return ["stopped and deleted hot pipeline hp-1"]
+        return [] if self.torn > 1 else ["stopped and deleted hot pipeline hp-1"]
 
 
 class Hot(unittest.TestCase):
@@ -308,7 +309,7 @@ class Hot(unittest.TestCase):
     def test_plan_names_the_hot_pipeline_its_staging_and_gateways_and_no_land_job(self):
         rc, out = self.main(["plan", self.write(), "--profile", "P", "--out-dir", self.d])
         self.assertEqual(rc, 0, out)
-        self.assertIn("hot pipeline <run schema>_hot (AUTO CDC, continuous, CAN_VIEW for users): every table", out)
+        self.assertIn("hot pipeline <run schema>_hot (AUTO CDC, continuous, CAN_VIEW for users): 60 table(s): t0, t1,", out)
         self.assertIn("  source: staging (each gateway's snapshot, then its change files)", out)
         self.assertIn("  gateways: <prefix>-gw1-<epoch>, <prefix>-gw2-<epoch> (synthetic", out)
         self.assertIn("  no land job is made", out)
@@ -321,26 +322,29 @@ class Hot(unittest.TestCase):
         self.assertNotIn("hot pipeline", out)
         self.assertNotIn("--synth-engine", out)
         from lfc_log_silver import flowthrough_config as fc
-        self.assertIsNone(h.hot_of(fc.settings(fc.load(open(self.write("merge")).read()))))
+        with open(self.write("merge")) as f:
+            self.assertEqual(h.hot_of(fc.settings(fc.load(f.read())), self.shape), [])
+        with open(self.write("hybrid")) as f:   # every synth tenant has every table: all on AUTO CDC
+            self.assertEqual(len(h.hot_of(fc.settings(fc.load(f.read())), self.shape)), 60)
 
     def test_run_hooks_the_check_and_records_its_latency(self):
         rc, out = self.main(["run", self.write(), "--profile", "P", "--out-dir", self.d])
         self.assertEqual(rc, 0, out)
         (argv, hook), = self.hooks
         self.assertIs(hook, FakeHotCheck.made[0])
-        self.assertEqual((hook.tables, hook.keep), (None, False))   # every table; not kept
+        self.assertEqual((len(hook.tables), hook.tables[0], hook.keep), (60, "t0", False))   # every table; not kept
         self.assertIn("--synth-engine", argv)
         self.assertEqual(hook.torn, 1)   # once after the run (its own last round tore it down already)
         with open(os.path.join(self.d, "results.jsonl")) as f:
             r = json.loads(f.readline())
         self.assertEqual((r["status"], r["hot"]["measured"]["latency_s"], r["hot"]["ok"]), ("run", 12.0, True))
         self.assertEqual(r["hot"]["teardown"], ["stopped and deleted hot pipeline hp-1"])
-        self.assertIn("hot silver caught up every round; steady latency 12.0s", out)
+        self.assertIn("hot silver caught up every round; steady latency 12.0s (1 round(s)); teardown: stopped", out)
 
     def test_a_round_not_caught_up_fails_the_run(self):
         rc, out = self.main(["run", self.write(), "--profile", "P", "--out-dir", self.d], ok=False)
         self.assertEqual(rc, 1, out)
-        self.assertIn("hot silver NOT caught up", out)
+        self.assertIn("hot silver NOT caught up; steady latency none (0 round(s))", out)
 
     def test_a_run_that_raises_still_tears_the_check_down(self):
         def boom(argv, round_hook=None):

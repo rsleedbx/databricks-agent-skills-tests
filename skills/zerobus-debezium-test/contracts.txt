@@ -211,6 +211,7 @@ zerobus_debezium.vm.synth_round_: a round's change events of every synthetic sou
 zerobus_debezium.vm.vm_schema: each VM source's schema into the volume, from the model, the host or the run's connection | run [x] -> schema.yaml
 zerobus_debezium.vm.synth_schema: the synthetic sources' schema, the model's, into the volume | run [x] -> schema.yaml
 zerobus_debezium.vm.vm_digests: every table's checksum at each VM source, by source_digests | run [x] -> checksum
+zerobus_debezium.vm.close_hook: the round hook's own close before the run's cleanup, its failure said | run [x] -> nothing
 zerobus_debezium.synth_source.expected_sql: the query of a table's expected state after a round, every synthetic source's rows | run, table, round -> SQL
 zerobus_debezium.synth_source.gateway: whether a synthetic run's sources write through gateways' staging | run -> yes or no
 zerobus_debezium.synth_source.gateway_snapshot: a synthetic run's gateway snapshots in each staging, read back through the gateway reader | run, job -> claim gateway-snapshot [x]

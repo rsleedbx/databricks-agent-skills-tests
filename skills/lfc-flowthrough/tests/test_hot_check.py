@@ -56,6 +56,8 @@ class Fakes:
 
     def __init__(self, test, v, lag=1, active_after_stop=False):
         self.log, self.v, self.lag, self.polls = test.log, v, lag, 0
+        self.ups = [{"flows": 2, "started": True}]   # what each hot_up says (the last one repeats)
+        self.not_auto_cdc = []
         want = {("a", s): (10, 5) for s in SOURCES} | {("b", s): (3, 7) for s in SOURCES}
         self.want, self.hot = want, dict(want)   # the expected state (vm's source side), the hot silver's
         v.q = self.q
@@ -89,7 +91,8 @@ class Fakes:
 
     def hot_up(self, w, session, d):
         self.log.append(("hot_up", d))
-        return {"pipelines": {d["hot"][0]["name"]: {"flows": 2, "started": True}}, "not_auto_cdc": []}
+        p = self.ups.pop(0) if len(self.ups) > 1 else self.ups[0]
+        return {"pipelines": {d["hot"][0]["name"]: p}, "not_auto_cdc": self.not_auto_cdc}
 
     def q(self, text):
         self.log.append(("q", text))
@@ -97,7 +100,7 @@ class Fakes:
         if self.polls <= self.lag:
             raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND")   # its first update still running
         t = "a" if "`a`" in text else "b"
-        return [(s, *self.hot[(t, s)]) for s in SOURCES]
+        return [(s, *x) for (u, s), x in self.hot.items() if u == t]
 
 
 class HotCheck(unittest.TestCase):
@@ -140,7 +143,8 @@ class HotCheck(unittest.TestCase):
         row = c.rows[0]
         self.assertTrue(row["caught_up"])
         self.assertEqual(row["tables"], 2)   # c has a time of day column: not compared
-        self.assertEqual((row["wait_s"], row["latency_s"]), (15.0, 25.0))   # a poll of 15 s, written 10 s before
+        self.assertEqual((row["wait_s"], row["latency_s"], row["first_poll_s"]), (15.0, 25.0, 10.0))   # written 10 s before
+        self.assertNotIn("bound", row)   # not there at the first poll: a measured catch-up
         self.assertIn(("q", "Q `cat`.`run1_hot`.`a` _source"), self.log)   # grouped by member
         f.want[("a", "tpce.tpce2")] = (11, 6)   # round 2 changes a row the hot silver never shows
         c.wait_s = 60
@@ -150,7 +154,7 @@ class HotCheck(unittest.TestCase):
         self.assertEqual(c.rows[1]["differs"], ["a tpce.tpce2"])
         self.assertFalse(c.result()["ok"])
 
-    def test_last_round_stops_checks_idle_then_deletes_before_dropping(self):
+    def test_close_stops_checks_idle_then_deletes_before_dropping(self):
         v = run(self.log, rounds=3)
         Fakes(self, v, lag=0)
         c = self.check()
@@ -158,33 +162,91 @@ class HotCheck(unittest.TestCase):
             self.clock.t += 100
             v.written_at[n] = self.clock.t - 20
             c(n, "cat", "run1", v=v)
+        self.assertNotIn("stop", [x[0] for x in self.log])   # the rounds don't tear down; vm's close does
+        self.assertEqual(c.rows[0]["bound"], "upper")   # caught up at the first poll: at most 20 s
+        c.close(v)
         tail = [x[0] if x[0] != "sql" else x[1].split(" ")[0] for x in self.log if x[0] in
                 ("stop", "poll", "delete", "rm") or (x[0] == "sql" and x[1].startswith("DROP"))]
         self.assertEqual(tail, ["stop", "poll", "delete", "DROP", "rm"])
         self.assertIn(("delete", "hp-1"), self.log)
-        self.assertEqual(c.teardown(), [])   # once: the harness's second call does nothing
+        self.assertEqual(c.teardown_quietly(), [])   # once: the harness's second call does nothing
         r = c.result()
         self.assertEqual((r["build"]["round"], r["warm"]["round"], r["measured"]),
                          (1, 2, {"latency_s": 20.0, "steady_rounds": 1}))
         self.assertTrue(r["ok"])
+        self.assertEqual(r["teardown"][0], "stopped and deleted hot pipeline hp-1")   # kept for results.jsonl
 
-    def test_an_update_still_active_after_stop_is_not_deleted(self):
+    def test_an_update_still_active_after_stop_is_not_deleted_and_is_tried_again(self):
         v = run(self.log, rounds=1)
         Fakes(self, v, lag=0, active_after_stop=True)
         c = self.check()
-        with self.assertRaisesRegex(RuntimeError, "still RUNNING after stop; not deleted"):
-            c(1, "cat", "run1", v=v)
+        c(1, "cat", "run1", v=v)
+        got = c.close(v)
+        self.assertIn("still RUNNING after stop; not deleted", got[0])
         self.assertNotIn("delete", [x[0] for x in self.log])
+        self.assertIn("teardown failed", c.result()["teardown"][0])
+        with mock.patch("lfc_change_source.pipeline.get_update", return_value={"state": "COMPLETED"}):
+            c.teardown_quietly()   # the harness's call after the run
+        self.assertIn("delete", [x[0] for x in self.log])
 
     def test_keep_only_stops(self):
         v = run(self.log, rounds=1)
         Fakes(self, v, lag=0)
         c = self.check(keep=True)
         c(1, "cat", "run1", v=v)
+        c.close(v)
         kinds = [x[0] for x in self.log]
         self.assertIn("stop", kinds)
         self.assertNotIn("delete", kinds)
         self.assertNotIn("rm", kinds)
+
+    def test_an_extra_group_in_the_hot_silver_is_a_difference(self):
+        v = run(self.log, rounds=1)
+        f = Fakes(self, v, lag=0)
+        f.hot[("a", "tpce.tpce9")] = (1, 1)   # a member the expected state doesn't have
+        c = self.check(wait_s=30)
+        c(1, "cat", "run1", v=v)
+        self.assertEqual(c.rows[0]["differs"], ["a tpce.tpce9"])
+
+    def test_tables_hot_up_left_out_are_not_compared(self):
+        v = run(self.log, rounds=1)
+        f = Fakes(self, v, lag=0)
+        f.not_auto_cdc = [{"table": "b", "method": "append"}]
+        c = self.check()
+        c(1, "cat", "run1", v=v)
+        self.assertEqual(c.rows[0]["tables"], 1)
+        self.assertTrue(c.rows[0]["caught_up"])
+        self.assertEqual(c.pipelines[0]["not_auto_cdc"], [{"table": "b", "method": "append"}])
+
+    def test_no_comparable_table_fails_setup(self):
+        v = run(self.log)
+        Fakes(self, v)
+        with self.assertRaisesRegex(ValueError, "no hot table to compare"):
+            self.check(tables=["c"])(1, "cat", "run1", v=v)   # c: a time of day column
+
+    def test_a_list_waiting_for_staging_is_tried_again_next_round(self):
+        v = run(self.log, rounds=2)
+        f = Fakes(self, v, lag=0)
+        f.ups = [{"flows": 2, "started": False, "waiting": "staging not readable yet: ft-gw2-1700"},
+                 {"flows": 2, "started": True}]
+        c = self.check(wait_s=0)
+        c(1, "cat", "run1", v=v)
+        c(2, "cat", "run1", v=v)
+        self.assertEqual([x[0] for x in self.log].count("hot_up"), 2)
+        self.assertTrue(c.started)
+
+    def test_a_round_missing_or_raising_is_not_ok(self):
+        v = run(self.log, rounds=3)
+        Fakes(self, v, lag=0)
+        c = self.check()
+        c(1, "cat", "run1", v=v)
+        c(2, "cat", "run1", v=v)
+        self.assertFalse(c.result()["ok"])   # round 3 never checked (the run stopped early)
+        with mock.patch.object(c, "digests", side_effect=RuntimeError("warehouse gone")), \
+                self.assertRaises(RuntimeError):
+            c(3, "cat", "run1", v=v)
+        self.assertEqual(c.rows[-1], {"round": 3, "caught_up": False, "error": "RuntimeError: warehouse gone"})
+        self.assertFalse(c.result()["ok"])
 
     def test_a_failed_setup_is_torn_down_and_not_tried_again(self):
         v = run(self.log)

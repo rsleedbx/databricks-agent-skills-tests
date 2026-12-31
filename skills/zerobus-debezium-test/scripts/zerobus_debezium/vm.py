@@ -920,9 +920,9 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     are its own (--tenant), so a change applied to another source shows in that source's digest. --round-tables: only
     those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
     own, in its own transaction. --synth: synth_source's events, every source's in one statement a table. When it's
-    done is kept (v.written_at[n]: a round hook's latency counts from it)."""
+    done is kept (v.written_at[n]: a round hook's latency counts from it), unless the source stamped it first."""
     sources_of(v).round_(v, n, part)
-    v.written_at = {**getattr(v, "written_at", {}), n: time.time()}
+    v.written_at = {n: time.time(), **getattr(v, "written_at", {})}   # a source's own stamp (synth's) kept
 
 
 def vm_round(v: Vm, n: int, part: str) -> None:
@@ -2564,6 +2564,19 @@ def hook(v: Vm, n: int) -> None:
     v.observe(f"round-hook-{n}", f"{getattr(fn, '__name__', 'round_hook')} {got[:300]}")
 
 
+def close_hook(v: Vm) -> None:
+    """A round hook's close(v), when it has one, before the run's cleanup (what it made reads the run's schema): what
+    it returns, or raises, said."""
+    fn = getattr(getattr(v, "round_hook", None), "close", None)
+    if not fn:
+        return
+    try:
+        got = fn(v)
+    except Exception as x:  # noqa: BLE001 -- the hook's failure is its own; the cleanup still runs
+        got = f"raised {type(x).__name__}: {x}"
+    v.log(f"round hook closed: {str(got)[:500]}")
+
+
 def round_trace(v: Vm, name: str):
     """A trace of its own for one round (--trace): session [engine, run-<epoch>, name]."""
     v.rname = name
@@ -3306,7 +3319,7 @@ def leftovers(v: Vm) -> None:
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:
     """round_hook: a function (round, catalog, run schema) called after rounds 1 to 3 (hook); with wants_vm, after
-    every round and given v= too."""
+    every round and given v= too; its close(v), if it has one, before the cleanup (close_hook)."""
     sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     argv = list(sys.argv[1:] if argv is None else argv)
     epoch = None
@@ -3385,6 +3398,7 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
             with open(s.out, "w") as f:
                 f.write(out)
         outputs.perf_record(v)   # --perf-dir / LFC_PERF_DIR: the configuration and numbers, kept outside this repo
+        close_hook(v)
         cleanup(v)
         import shutil
         shutil.rmtree(work, ignore_errors=True)
