@@ -48,14 +48,17 @@ def marks_of(text: str) -> dict:
 
 
 def stage_seconds(marks: dict, stages: list) -> dict:
-    """Each stage's seconds from the marks: `from` is a mark, or a list of marks whose latest present one starts the
-    stage; `to` is a mark. None when either is missing (a route that doesn't run the stage, or a partial run). A `to`
+    """Each stage's seconds from the marks: `from` is a mark, or a list of marks: the first present one (from_rule
+    first, the default) or the latest one (from_rule latest) starts the stage; `to` is a mark. None when either is missing (a route that doesn't run the stage, or a partial run). A `to`
     before its `from` is an error (a retried step or a clock change), not a negative time."""
     out = {}
     for st in stages:
         src = st["from"] if isinstance(st["from"], list) else [st["from"]]
         present = [m for m in src if m in marks]
-        a = max(present, key=lambda m: marks[m]) if present else None
+        if st.get("from_rule") == "latest":
+            a = max(present, key=lambda m: marks[m]) if present else None
+        else:   # first: the list's order (a route whose mark comes first starts the stage, the total stays contiguous)
+            a = present[0] if present else None
         if not (a and st["to"] in marks):
             out[st["name"]] = None
             continue
@@ -81,11 +84,11 @@ def _json_lines(path: Path) -> list:
 
 def _snapshots(path: Path) -> dict:
     """A snapshot poll's JSON (the last one on its log): {copied, failed, s, ...}."""
-    js = _json_lines(path)
-    if not js:
-        return {}
-    snap = js[0].get("snapshots", js[0])
-    return snap if isinstance(snap, dict) else {}
+    for d in _json_lines(path):
+        snap = d.get("snapshots", d)
+        if isinstance(snap, dict) and "copied" in snap:
+            return snap
+    return {}
 
 
 def parts_of(folder: Path, run: str) -> dict:
@@ -108,10 +111,13 @@ def parts_of(folder: Path, run: str) -> dict:
     return parts
 
 
-def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change_load_s, date: str) -> dict:
+def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change_load_s, date: str,
+            partial: tuple = ()) -> dict:
     """A directory of <route>-n<N>.times files as one measurement: each run's stages (an excluded one None, its measured
-    value kept under `excluded`; the total with it), its parts, and the iteration's change load and date."""
+    value kept under `excluded`; the total with it), its parts, and the iteration's change load and date. A partial
+    route's marks may not follow the stage list, so its total isn't taken."""
     runs: dict = {}
+    used: set = set()
     for f in sorted(folder.glob("*.times")):
         m = RUN_FILE.match(f.name)
         if not m:
@@ -119,6 +125,8 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
         route, n, name = m.group("route"), int(m.group("n")), f"{m.group('route')}-n{m.group('n')}"
         try:
             secs = stage_seconds(marks_of(f.read_text()), stages)
+            if route in partial:
+                secs.pop("total", None)
         except ValueError as e:
             raise SystemExit(f"{f.name}: {e}")
         cell: dict = {"route": route, "n": n, "stages": {k: v for k, v in secs.items() if v is not None},
@@ -127,12 +135,16 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
         for ex in exclusions:
             if ex["iteration"] == iteration and ex["run"] == name and ex["stage"] in cell["stages"]:
                 exc[ex["stage"]] = {"measured_s": cell["stages"].pop(ex["stage"]), "reason": ex["reason"]}
+                used.add((ex["run"], ex["stage"]))
         if exc:
             cell["excluded"] = exc
             if "total" in cell["stages"]:   # the end-to-end time holds the excluded stages' time too
                 inc = ", ".join(exc)
                 exc["total"] = {"measured_s": cell["stages"].pop("total"), "reason": f"includes the excluded {inc}"}
         runs[name] = cell
+    for ex in exclusions:
+        if ex["iteration"] == iteration and (ex["run"], ex["stage"]) not in used:
+            raise SystemExit(f"exclusion {ex['run']} {ex['stage']} (iteration {iteration}) matched no measured stage")
     return {"iteration": iteration, "date": date, "change_load_s": change_load_s, "runs": runs}
 
 
@@ -167,7 +179,8 @@ def estimate(route: str, n: int, parts: dict, stage: str, base: float, adjustmen
             used = True
         if used:
             ids.append(a["id"])
-    return max(lo, 0.0), max(hi, 0.0), ids
+    lo, hi = max(min(lo, hi), 0.0), max(hi, lo, 0.0)
+    return lo, hi, ids
 
 
 def band_of(lo: float, hi: float, slack: dict) -> dict:
@@ -179,17 +192,22 @@ def _basis(based: int, ids: list) -> str:
     return f"iteration {based}" + (f" + {', '.join(ids)}" if ids else ", carried")
 
 
-def _stage_band(st: str, c: dict, per: dict, by_n: dict, slack: dict, based: int):
+def _stage_band(st: str, c: dict, per: dict, by_n: dict, slack: dict, based: int, adjustments: list, for_iter: int,
+                cl):
     """One stage's band in a cell: its own estimate; an excluded cell borrows the nearest measured N's value (ties to the
-    higher N), carried as measured; any other cell has no band (the stage wasn't reached). -> (band or None, basis)."""
+    higher N), that value adjusted as this N would be (this N's filters, the global adjustments); any other cell has no
+    band (the stage wasn't reached). -> (band or None, basis)."""
     n = c["n"]
     if n in per:
         lo, hi, ids = per[n]
         return band_of(lo, hi, slack), _basis(based, ids)
     if st in c.get("excluded", {}) and per:
         donor = min(per, key=lambda k: (abs(k - n), -k))
-        v = by_n[donor]["stages"][st]
-        return band_of(v, v, slack), f"borrowed from n{donor}: its measured value, carried; excluded in iteration {based}"
+        d = by_n[donor]
+        lo, hi, ids = estimate(c["route"], n, d["parts"], st, d["stages"][st], adjustments, for_iter, cl)
+        return band_of(lo, hi, slack), (f"borrowed from n{donor}: its measured value, adjusted as n{n}"
+                                        + (f" + {', '.join(ids)}" if ids else "")
+                                        + f"; excluded in iteration {based}")
     return None, "not measured at this N: no band"
 
 
@@ -222,7 +240,7 @@ def expectations(meas: dict, stages: list, adjustments: list, slack: dict, route
                 if partial:
                     entry |= {"low": None, "high": None, "basis": nobands}
                 else:
-                    band, basis = _stage_band(st, c, per, by_n, slack, based)
+                    band, basis = _stage_band(st, c, per, by_n, slack, based, adjustments, for_iter, cl)
                     entry |= (band or {"low": None, "high": None}) | {"basis": basis}
                 table[f"n{c['n']}"][st] = entry
         if has_total and est:
@@ -235,7 +253,8 @@ def expectations(meas: dict, stages: list, adjustments: list, slack: dict, route
                 if partial:
                     entry |= {"low": None, "high": None, "basis": nobands}
                 else:
-                    bands = [(_stage_band(st, c, per, by_n, slack, based)) for st, per in est.items()]
+                    bands = [_stage_band(st, c, per, by_n, slack, based, adjustments, for_iter, cl)
+                             for st, per in est.items()]
                     if all(b is not None for b, _ in bands):
                         entry |= {"low": sum(b["low"] for b, _ in bands), "high": sum(b["high"] for b, _ in bands),
                                   "basis": f"sum of its stages' bands; iteration {based}"}
@@ -290,7 +309,8 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
         raise SystemExit(f"iteration {iteration} is older than the measured iteration {max(m['iteration'] for m in old)}: "
                          "build the latest iteration or a newer one")
     meas = [m for m in old if m["iteration"] != iteration]
-    new = runs_in(Path(folder), stages, data.get("exclusions", []), iteration, change_load_s, date)
+    partial = tuple(r for r, v in data.get("route_status", {}).items() if v == "partial")
+    new = runs_in(Path(folder), stages, data.get("exclusions", []), iteration, change_load_s, date, partial)
     meas = sorted(meas + [new], key=lambda m: m["iteration"])
     latest = meas[-1]
     measured = {m["iteration"] for m in meas}

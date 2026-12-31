@@ -21,7 +21,7 @@ STAGES = [
     {"name": "plan", "from": "start", "to": "plan_ok"},
     {"name": "apply", "from": "plan_ok", "to": "applied"},
     {"name": "churn", "from": ["check1", "churn_start"], "to": "churned"},
-    {"name": "land_2", "from": ["update_done", "landed_c1"], "to": "landed_c2"},
+    {"name": "land_2", "from": ["update_done", "landed_c1"], "from_rule": "latest", "to": "landed_c2"},
     {"name": "total", "from": "start", "to": "removed"},
 ]
 SLACK = {"ratio": 1.3, "seconds": 10, "low_ratio": 0.7}
@@ -107,17 +107,21 @@ class Expectations(unittest.TestCase):
         self.assertIn("borrowed from n2", exp["gateway"]["n1"]["check_1"]["basis"])
         self.assertIsNone(exp["debezium_zerobus"]["n1"]["check_1"]["high"])
 
-    def test_total_is_sum_of_stage_estimates(self):
+    def test_total_is_sum_of_stage_bands(self):
+        # two 5 s stages: each band is 3-15; their sum 6-30 differs from the band of the 10 s total (7-20)
         meas = {"iteration": 1, "change_load_s": 120, "runs": {"gateway-n2": {
-            "route": "gateway", "n": 2, "stages": {"apply": 100, "churn": 136, "total": 236}, "parts": {}}}}
+            "route": "gateway", "n": 2, "stages": {"apply": 5, "churn": 5, "total": 10}, "parts": {}}}}
         st = [{"name": "apply"}, {"name": "churn"}, {"name": "total"}]
-        adj = [{"id": "cl", "for_iteration": 2, "stage": "churn", "change_load_s": 30}]
-        exp = sc.expectations(meas, st, adj, SLACK, {}, 2)
-        self.assertEqual(exp["gateway"]["n2"]["total"]["high"], sc.band_of(100 + 46, 100 + 46, SLACK)["high"])
+        exp = sc.expectations(meas, st, [], SLACK, {}, 2)
+        total = exp["gateway"]["n2"]["total"]
+        self.assertEqual((total["low"], total["high"]), (6, 30))
+        self.assertEqual(sc.band_of(10, 10, SLACK), {"low": 7, "high": 20})
 
-    def test_latest_present_mark_starts_a_stage(self):
+    def test_from_rule_first_and_latest(self):
         marks = sc.marks_of("check1 x 100\nchurn_start x 150\nchurned x 200\n")
-        self.assertEqual(sc.stage_seconds(marks, STAGES)["churn"], 50)   # the later of the two starts it
+        self.assertEqual(sc.stage_seconds(marks, STAGES)["churn"], 100)   # first in the list: check1 (contiguous total)
+        marks = sc.marks_of("landed_c1 x 100\nupdate_done x 150\nlanded_c2 x 200\n")
+        self.assertEqual(sc.stage_seconds(marks, STAGES)["land_2"], 50)   # latest: update_done
 
     def test_conflicting_duplicate_marks_are_refused(self):
         with self.assertRaises(ValueError):
@@ -187,7 +191,7 @@ class Build(unittest.TestCase):
             folder.mkdir()
             (folder / "gateway-n1.times").write_text(TIMES)
             (folder / "gateway-n2.times").write_text(TIMES.replace("removed 00:13:00 1740", "removed 00:14:00 1800"))
-            (folder / "gateway-n2.apply.log").write_text('{"code_s": 119.3, "schemas_s": 13.9}\n')
+            (folder / "gateway-n2.apply.log").write_text('{"timings": {"code_s": 119.3, "schemas_s": 13.9}}\n')
             expect = Path(d) / "expect.yaml"
             data = sc.load(sc.DEFAULT_EXPECT)
             data["exclusions"] = [{"iteration": 1, "run": "gateway-n2", "stage": "churn", "reason": "test"}]
@@ -207,7 +211,9 @@ class Build(unittest.TestCase):
             folder.mkdir()
             (folder / "gateway-n1.times").write_text(TIMES)
             expect = Path(d) / "expect.yaml"
-            sc.save(expect, sc.load(sc.DEFAULT_EXPECT))
+            base = sc.load(sc.DEFAULT_EXPECT)
+            base["exclusions"] = []   # this fixture has no silver marks: the real exclusions don't match it
+            sc.save(expect, base)
             sc.build(folder, expect, 1, 120, "2026-12-31")
             data = sc.build(folder, expect, 2, 30, "2027-01-02")
             self.assertEqual([e["for_iteration"] for e in data["expectations"]], [2, 3])
