@@ -64,6 +64,9 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     from lfc_routing.routing import Policy
     hot, ex_all, members = hot_tables(d), {}, dict(members)
     split = silver_round.split_tables(members, edges)
+    if split & hot:   # a hot pipeline publishes into the one silver schema; a per-member table has no such pipeline
+        raise ValueError(f"hot table(s) {', '.join(sorted(split & hot))} are keyless or have foreign keys: they are kept per "
+                         "member, which an AUTO CDC pipeline doesn't write. Take them off auto_cdc (flowthrough.method).")
     for x, mem in members.items():
         ex = extra.get(x) or {"snapshot_table": {}, "position": {}}
         if x in hot and ex["snapshot_table"] and x not in split:   # its AUTO CDC flow streams one snapshot table, every member's rows

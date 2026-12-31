@@ -1229,11 +1229,21 @@ class OneApplier(unittest.TestCase):
         self.assertEqual([c["schema"] for c in calls], ["`cat`.`silver_dbz_pg_t1`"])   # no grouped table: the member's own
         self.assertEqual(list(calls[0]["srcs"]), ["a"])
 
+    def test_a_hot_table_kept_per_member_is_refused(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import applier
+        d = {**self.D, "hot": [{"name": "h", "flows": ["a"]}]}
+        cdc = CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", [], {"v": "STRING"}, seq="lsn")   # keyless
+        with self.assertRaisesRegex(ValueError, "AUTO CDC pipeline doesn't write"):
+            applier.apply_round(mock.MagicMock(), d, {"a": {"db.t1": cdc}}, {"a": {"snapshot_table": {}, "position": {}}},
+                                {"db.t1": Position("lsn", "7")})
+
     def test_the_round_names_the_snapshot_engine_and_keeps_a_split_tables_own_snapshots(self):
         from lfc_change_source.cdc_log import CdcLog
         from lfc_change_source.contract import Position
         from lfc_flowthrough import applier
-        d = {**self.D, "source_type": "postgresql", "hot": [{"name": "h", "flows": ["a"]}]}
+        d = {**self.D, "source_type": "postgresql", "hot": []}
         cdc = CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", [], {"v": "STRING"}, seq="lsn")   # keyless: split
         session = mock.MagicMock()
         session.sql.return_value.collect.return_value = []
