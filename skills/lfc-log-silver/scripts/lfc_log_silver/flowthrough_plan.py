@@ -224,6 +224,19 @@ def gateways_of(s: Settings, tenants: list, tables: list, per_gw: int, base: str
     return out
 
 
+DBZ_VOLUME = "debezium"   # debezium_zerobus: the Volume Debezium's side writes _sources.yaml and _schema/ into
+
+
+def names(p: Plan) -> dict:
+    """The deployment's unquoted names, from the plan (its schemas are quoted): catalog, control (`<base>_<epoch>`),
+    staging, snap, silver, the change log (quoted) and the Debezium volume."""
+    s = p.settings
+    cat, control = s.catalog, f"{p.base}_{p.epoch}"
+    return {"catalog": cat, "control": control, "staging": f"{control}_staging", "snap": f"{control}_snap",
+            "silver": s.schema, "log": f"{_ident(cat)}.{_ident(control)}.cdc_log",
+            "volume": f"/Volumes/{cat}/{control}/{DBZ_VOLUME}"}
+
+
 def coefficients_of(coefficients, session=None, statements: list | None = None) -> dict:
     """{key: value} from a dict, a JSON file, or a Unity Catalog table's key and value columns (read with session;
     the statement added to statements)."""

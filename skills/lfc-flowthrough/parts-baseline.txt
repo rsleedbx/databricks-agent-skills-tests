@@ -1,0 +1,7 @@
+# parts-baseline.txt: crossings the parts check allows until they're removed (its --baseline prints them;
+# docs/flowthrough-parts.md).
+# The merge tier's land and producer go through our gateway control (task files); spec and hot can't be listed here.
+merge lfc_flowthrough.rounds -> lfc_gateway_control.fanin_cdc
+merge lfc_flowthrough.rounds -> lfc_gateway_control.integrated
+merge lfc_flowthrough.rounds -> lfc_gateway_control.producer
+merge lfc_flowthrough.rounds -> lfc_gateway_control.task

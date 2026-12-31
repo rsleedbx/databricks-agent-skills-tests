@@ -474,6 +474,9 @@ def main(argv: list[str]) -> int:
     s.check("layers: every skill and bin script is in layers.yaml, every cross-skill reference is allowed or in layers-baseline.txt",
             ["python3", R / "bin/check_layers.py"])
     s.check("check_layers: unit tests on a fixture tree", ["python3", "-m", "unittest", "-q", R / "bin/test_check_layers.py"])
+    s.check("parts: FlowThrough's spec and hot parts import nothing from the merge tier or the test code, the rest only earlier parts or in parts-baseline.txt",
+            ["python3", R / "bin/check_parts.py"])
+    s.check("check_parts: unit tests on a fixture tree", ["python3", "-m", "unittest", "-q", R / "bin/test_check_parts.py"])
     s.check("packages: each skill's package declares the siblings it imports, installers closed, owners, docs current",
             ["python3", SK / "lfc-packages/scripts/packages.py", "check"])
     s.check("lfc_packages: plan, closure and each check on fixture trees",
@@ -721,7 +724,7 @@ def main(argv: list[str]) -> int:
     s.check("lfc_log_silver flowthrough_plan: a flowthrough config's errors by field, gateways by whole tenants, hot flows, warnings, the estimate, read-only checks (recording session)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "-q",
              SK / "lfc-log-silver/tests/test_flowthrough_plan.py"])
-    s.check("lfc-flowthrough: apply, rounds and flowthrough_test (the gate, a ladder's steps, growth classes, stop and skip rules; fakes)",
+    s.check("lfc-flowthrough: apply, rounds, hot and flowthrough_test (the gate, a ladder's steps, growth classes, stop and skip rules; spec and hot with the merge tier and test code absent; fakes)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "discover", "-q",
              "-s", SK / "lfc-flowthrough/tests"])
     s.check("zerobus_debezium slopes: a run's phases, each phase's slope and class, the growth ratio for 2x N",

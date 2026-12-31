@@ -149,6 +149,9 @@ behavior; everything else is visibly FlowThrough's.
 **Done when:** (a) and (b) import nothing from (c) or (d), a check in `bin/test_scripts.py` enforces it, and a hot-mode
 deployment runs with (c) and (d) absent.
 
+**Status:** each module's part and the functions of the mixed ones: [flowthrough-parts.md](flowthrough-parts.md),
+checked by `bin/check_parts.py`; what a hot-only deployment still needs is listed there.
+
 #### T4. The agent test
 
 **Why:** shows whether a customer's own agent can fix FlowThrough code from the public repo alone.

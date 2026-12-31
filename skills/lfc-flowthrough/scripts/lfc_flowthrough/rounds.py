@@ -13,7 +13,7 @@
     fr.run(w, session, deploy, "land")           # or "silver": snapshots then the round
 
 The bulk tier's method (d["method"]: merge_round, merge_changed or view) is every table's silver cell (routing's
-silver_chosen); a hot table (d["hot"]) is auto_cdc instead, kept by its AUTO CDC pipeline (continuous, serverless,
+silver_chosen); a hot table (d["hot"]) is auto_cdc instead, kept by its AUTO CDC pipeline (lfc_flowthrough.hot: continuous, serverless,
 lfc-log-silver's pipelines/auto_cdc_from_log.py over the change log): one flow a table name, every tenant's rows in it
 (n:1), its snapshot one table of every tenant's copy (<snap>.<table>__all). Each round writes each hot pipeline's
 table list; when the list changed, the pipeline is (re)started on it, the changed entries fully refreshed
@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import json
 import time
+
+from .hot import hot_sync, hot_tables
 
 SEQ_WIDTH = 40   # a cursor's sequence zero-padded to this width orders as a number (decimal) and as itself (hex)
 
@@ -187,10 +189,6 @@ def snapshots(w, session, d: dict, threads: int = 8) -> dict:
             "s": round(time.time() - t0, 1)}
 
 
-def hot_tables(d: dict) -> set:
-    return {x for h in d.get("hot") or [] for x in h["flows"]}
-
-
 def chosen(d: dict) -> dict:
     """{table: silver cell}: the table's own bulk method (d["methods"]), else the bulk method for every table (none:
     routing's own); auto_cdc for a hot one."""
@@ -207,53 +205,6 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     about = f"lfc_flowthrough rounds: the snapshot copies of {x}, every tenant, for its AUTO CDC flow"
     session.sql(f"CREATE TABLE IF NOT EXISTS {name} COMMENT {_lit(about)} AS {parts}").collect()
     return name
-
-
-HOT_TABLE = "_hot"
-
-
-def _hot_state(session, d: dict) -> dict:
-    t = f"{_q(d['catalog'])}.{_q(d['control'])}.{_q(HOT_TABLE)}"
-    session.sql(f"CREATE TABLE IF NOT EXISTS {t} (name STRING COMMENT 'The hot pipeline.', lists STRING COMMENT "
-                "'The table list its update started on (silver.auto_cdc_tables entries, JSON).', at TIMESTAMP "
-                "COMMENT 'When it was written.') COMMENT 'lfc_flowthrough rounds: the table list of each hot "
-                "AUTO CDC pipeline, so a round restarts it only when the list changed.'").collect()
-    rows = session.sql(f"SELECT name, max_by(lists, at) FROM {t} GROUP BY 1").collect()
-    return {r[0]: json.loads(r[1]) for r in rows}
-
-
-def hot_sync(w, session, d: dict, lists: list) -> dict:
-    """Each hot pipeline on its tables' entries (lists: auto_cdc_tables', flattened): written, then (re)started
-    when they changed: {pipeline: {flows, started, refresh}}."""
-    from lfc_change_source import jobs, pipeline
-    from lfc_log_silver import silver as sv
-    from lfc_rest import Rest
-    api, old, out = Rest.of(w), _hot_state(session, d), {}
-    for h in d.get("hot") or []:
-        mine = [x for x in lists if x["target"] in h["flows"]]
-        was = old.get(h["name"])
-        if was == mine:
-            out[h["name"]] = {"flows": len(mine), "started": False}
-            continue
-        jobs.upload_file(api, h["tables_json"], json.dumps(mine).encode())
-        refresh = sv.auto_cdc_refresh([was], [mine]) if was else []
-        spec = pipeline.spec(api, h["id"])
-        if not spec.get("continuous"):   # made triggered by apply (no list yet): continuous from its first list on
-            pipeline.edit(api, h["id"], {**spec, "continuous": True})
-        u = pipeline.newest_update(api, h["id"])
-        if u and pipeline.get_update(api, h["id"], u).get("state") in ACTIVE:
-            pipeline.stop(api, h["id"])
-            api.poll_until(lambda pid=h["id"]: pipeline.get(api, pid), lambda p: p.get("state") in ("IDLE", "FAILED"),
-                           every=10, timeout=900)
-        pipeline.start_update(api, h["id"], refresh=[r.lower() for r in refresh] or None)
-        t = f"{_q(d['catalog'])}.{_q(d['control'])}.{_q(HOT_TABLE)}"
-        session.sql(f"INSERT INTO {t} VALUES ({_lit(h['name'])}, {_lit(json.dumps(mine))}, current_timestamp())").collect()
-        out[h["name"]] = {"flows": len(mine), "started": True, "refresh": refresh}
-    return out
-
-
-ACTIVE = ("QUEUED", "CREATED", "WAITING_FOR_RESOURCES", "INITIALIZING", "RESETTING", "SETTING_UP_TABLES", "RUNNING",
-          "STOPPING")   # an update's states before it ends
 
 
 def newest(session, d: dict) -> dict:

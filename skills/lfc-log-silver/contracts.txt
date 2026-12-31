@@ -151,6 +151,7 @@ lfc_log_silver.flowthrough_plan.base_name: the default names' base from a connec
 lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants a gateway up to tables a gateway | tenant, tables a tenant, tables a gateway -> tenant groups
 lfc_log_silver.flowthrough_plan.connection_groups: the connection groups of flowthrough settings, the config's connection first | flowthrough settings -> connection groups
 lfc_log_silver.flowthrough_plan.gateways_of: gateways and their tenants: unnamed tenants split on the config's connection, each named gateway's split on its own connection | flowthrough settings, tenants, tables a tenant, tables a gateway, name, epoch -> gateways
+lfc_log_silver.flowthrough_plan.names: a deployment's names (control schema, staging, snapshots, silver, change log, Debezium volume) from its setup plan | setup plan -> deployment names
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients
 lfc_log_silver.flowthrough_plan.table_methods: each table name's table method by the first rule that applies: override, the flowthrough mode's rule, the default | flowthrough settings, tables, table presence, tenants -> table methods
 lfc_log_silver.flowthrough_plan.hot_of: the hot tier's table names: the hot table objects', then the tables the flowthrough mode put on AUTO CDC | flowthrough settings, table methods -> hot tables
