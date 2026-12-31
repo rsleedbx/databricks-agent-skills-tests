@@ -261,7 +261,10 @@ class Totals(unittest.TestCase):
         cells = {"gateway": {"n1": {"a": {"low": 10, "high": 20, "basis": "x"},
                                     "b": {"low": 30, "high": 40, "basis": "x"},
                                     "total": {"low": 40, "high": 60, "basis": "x"}}}}
-        rows = sc.check_rows({"a": 15, "total": 15}, cells, "gateway", 1, stages)
+        rows = sc.check_rows({"a": 15, "total": 15}, cells, "gateway", 1, stages)   # b (with a band) has no time
+        self.assertEqual((rows[-1]["stage"], rows[-1]["high"], rows[-1]["status"]), ("total", None, "no band"))
+        opt = [{"name": "a"}, {"name": "b", "optional": True}, {"name": "total"}]
+        rows = sc.check_rows({"a": 15, "total": 15}, cells, "gateway", 1, opt)
         total = rows[-1]
         self.assertEqual((total["stage"], total["low"], total["high"], total["status"]), ("total", 10, 20, "ok"))
         rows = sc.check_rows({"a": 15, "b": 35, "total": 50}, cells, "gateway", 1, stages)

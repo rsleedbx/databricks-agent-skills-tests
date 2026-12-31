@@ -413,9 +413,10 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     print(f"hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
           f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
     times = os.path.join(out_dir, f"{name}-n{len(p.tenants)}.times")
-    with open(times, "w") as f:
-        f.write(chk.times_text())
-    print(f"stage marks: {times}")
+    if r["hot"]["ok"]:   # a run that failed has no stage marks to judge: its results line only
+        with open(times, "w") as f:
+            f.write(chk.times_text())
+        print(f"stage marks: {times}")
     body = json.dumps(r, default=str) + "\n"
     local = os.path.join(out_dir, "results.jsonl")
     with open(local, "w") as f:
