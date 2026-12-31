@@ -612,6 +612,8 @@ def main(argv: list[str]) -> int:
             ["uv", "run", "-q", "--no-project", "--with", "pytest", "python", "-m", "pytest", "-q", SK / "lfc-workspace-setup/tests/test_ready.py"])
     s.check("lfc_classic: a classic cluster found, made or started; bash and spawn through a context; refused engines; the slot record (fake REST)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-source-classic/tests/test_classic.py"])
+    s.check("lfc_classic status: the driver's facts code runs and only reads, each problem's fix anchor is on references/debugging.md, a terminated cluster, the engine from its one slot record (fakes)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-source-classic/tests/test_status.py"])
     s.check("lfc_classic catalog: the source catalog file read with the engine's client on the driver, NULL either way, a refused size view's fallback, put in the Volume (stub shell)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "sqlglot", "python", "-m", "unittest", "-q",
              SK / "lfc-source-classic/tests/test_classic_catalog.py"])

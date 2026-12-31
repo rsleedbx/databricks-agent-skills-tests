@@ -6,6 +6,23 @@ parent: lfc-source-setup
 
 # Source database on a workspace's classic cluster
 
+## Test and debug only
+
+**Not a production deployment.** A classic cluster's driver runs the source database and Debezium Server side by
+side, so a database + Debezium + Zerobus situation can be reproduced and debugged inside one workspace with no outside
+cloud account. It isn't built to keep data:
+
+- one node: the database runs as root on the driver's local disk, which is lost when the cluster terminates;
+- localhost only: serverless and other clusters can't reach the database;
+- its passwords are kept on the driver;
+- no high availability and no backups;
+- Debezium Server shares the driver's CPU and memory with the database.
+
+A production setup keeps the database on its own host, runs Debezium Server on its own host or container (or uses
+the Lakeflow Connect gateway), and writes through Zerobus into the tables. Code for this route points here
+(`TEST_ONLY` in `lfc_classic`). What fails on it and how to check: [references/debugging.md](references/debugging.md);
+one view of a cluster's database, Debezium and change log: `python -m lfc_classic status`.
+
 A single-node classic cluster in the workspace runs the database on its driver, as root, on local disk. The
 database's files folder is a UC Volume's folder, so what it writes there (a CockroachDB changefeed into
 `nodelocal://self/<folder>`, an `EXPORT`) is in the Volume as it's written: `lfc_change_source.land.changefeed` and

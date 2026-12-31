@@ -1,4 +1,5 @@
 """python -m lfc_classic: a source database on a workspace's classic cluster (its driver), its files folder a UC Volume.
+Test and debug only, not a production deployment (why, and what production uses: lfc-source-classic's SKILL.md, "Test and debug only").
 
     python -m lfc_classic up cockroachdb --profile P --catalog C --schema S [--volume io] [--name N] [--node-type T]
     python -m lfc_classic sql cockroachdb --profile P --name N "SELECT 1" [--database D]
@@ -7,6 +8,7 @@
     python -m lfc_classic sh --profile P --name N "ls -la /local_disk0/lfc"
     python -m lfc_classic catalog cockroachdb --profile P --name N --database tpcc --schema public \
         --out /Volumes/C/S/io/cockroachdb/catalog/tpcc.public.json   # the catalog file a route reads (--source-catalog)
+    python -m lfc_classic status --profile P --name N [--engine E] [--producer /Volumes/..] [--log c.s.t]   # debug view
     python -m lfc_classic down --profile P --name N [--delete]
 
 up prints one JSON line: cluster_id, url, files (the Volume folder the database's nodelocal://self/ is), engine,
@@ -24,7 +26,7 @@ import time
 
 from lfc_rest import compute as cluster
 
-from . import catalog, engines
+from . import TEST_ONLY, catalog, engines, status
 
 
 def _api(profile):
@@ -117,7 +119,7 @@ def _cid(api, name: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m lfc_classic", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="python -m lfc_classic", description=__doc__.split("\n\n")[0], epilog=TEST_ONLY)
     ap.add_argument("--profile")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("up")
@@ -153,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sh")
     s.add_argument("--name", required=True)
     s.add_argument("script")
+    t = sub.add_parser("status", help="one view of the database, Debezium Server and the change log (debugging); "
+                   "exit 1 when it finds a problem", epilog=TEST_ONLY)
+    status.add_args(t)
     d = sub.add_parser("down")
     d.add_argument("--name", required=True)
     d.add_argument("--delete", action="store_true")
@@ -164,6 +169,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "up":
         print(json.dumps(up(api, a.engine, a.catalog, a.schema, a.volume, a.name, a.node_type, a.idle_minutes, a.nodes)))
         return 0
+    if a.cmd == "status":
+        argv2 = ["--name", a.name, "--engine", a.engine, "--database", a.database, "--producer", a.producer,
+                 "--log", a.log, "--lines", str(a.lines)]
+        return status.main(argv2 if a.name else argv2[2:], api=api)
     if a.cmd == "down":
         cid = down(api, a.name, a.delete, a.keep_cluster)
         print(f"servers stopped on {cid}" if a.keep_cluster else f"terminated{' and deleted' if a.delete else ''} {cid}")

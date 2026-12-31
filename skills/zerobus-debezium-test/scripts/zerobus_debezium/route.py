@@ -51,7 +51,7 @@ def add_args(ap) -> None:
     ap.add_argument("--with-schema", action="store_true", help="with --cleanup: the route's schema too (its change "
                                                                 "log, Volume and control tables): a schema of the run's own")
     ap.add_argument("--classic-cluster", default="", help="the source on this classic cluster's driver (a name or id: "
-                    "lfc-source-classic), not on --slot-host; its slot record is the engine's (--classic-slot)")
+                    "lfc-source-classic), not on --slot-host; its slot record is the engine's (--classic-slot). Test and debug only, not production: lfc-source-classic's SKILL.md.")
     ap.add_argument("--classic-slot", default="", help="with --classic-cluster: the slot record's name (default: the "
                                                         "engine)")
     ap.add_argument("--source-catalog", default="", help="a source catalog file (lfc_source_catalog.source_file, "
