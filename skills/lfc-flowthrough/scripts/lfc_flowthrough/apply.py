@@ -91,18 +91,8 @@ def settings(config):
     return config if isinstance(config, flowthrough_config.Settings) else flowthrough_config.settings(config)
 
 
-def names(p) -> dict:
-    """The deployment's unquoted names, from the plan (its schemas are quoted)."""
-    s = p.settings
-    cat, control = s.catalog, f"{p.base}_{p.epoch}"
-    return {"catalog": cat, "control": control, "staging": f"{control}_staging", "snap": f"{control}_snap",
-            "silver": s.schema, "log": f"{_q(cat)}.{_q(control)}.cdc_log",
-            "volume": f"/Volumes/{cat}/{control}/{DBZ_VOLUME}"}
-
-
 JOBS = {True: ("land", "silver"), False: ("silver",)}   # the jobs apply makes, by gateway_route(): Debezium lands its own
 ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus")   # crdb_changefeed: refused (lfc_fanin fanin_crdb_cdf, not wired here yet)
-DBZ_VOLUME = "debezium"   # debezium_zerobus: the Volume Debezium's side writes _sources.yaml and _schema/ into
 
 
 def gateway_route(p) -> bool:
@@ -135,8 +125,8 @@ def debezium_args(p, notebook: str, package: str, profile: str | None = None) ->
     """run_in_ws's arguments for this deployment's Debezium Server: the source on the classic cluster's driver,
     Debezium on the same cluster, its log the deployment's change log and its contract in the deployment's Volume,
     capture on, its own snapshot, no silver rounds of its own (the silver job runs them), left running."""
-    s, n, d = p.settings, names(p), debezium_of(p.settings)
-    out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", DBZ_VOLUME,
+    s, n, d = p.settings, _plan_mod().names(p), debezium_of(p.settings)
+    out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", _plan_mod().DBZ_VOLUME,
            "--engine", ENGINE[s.type], "--slot-name", producer_name(p),
            "--database", s.database, "--source-schema", p.tenants[0], "--tables", ",".join(p.tables),
            "--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
@@ -168,14 +158,14 @@ def package_url(repo: str | None = None) -> str:
 
 def schemas_of(p) -> list:
     """The schemas apply makes, unquoted, the silver one first: the gateway route's staging and snapshot copies too."""
-    n = names(p)
+    n = _plan_mod().names(p)
     return [n["silver"], n["control"]] + ([n["staging"], n["snap"]] if gateway_route(p) else [])
 
 
 def debezium_settings(p) -> dict:
     """debezium_zerobus: what Debezium Server (deployed by you, not by apply) writes to, for the silver job to read
     (lfc-fanin fanin_dbz_zbus): its Zerobus target table and the Volume for _sources.yaml and _schema/."""
-    n = names(p)
+    n = _plan_mod().names(p)
     return {"zerobus_table": n["log"].replace("`", ""), "snapshot_volume": n["volume"],
             "destination_prefix": f"{p.settings.database}.<tenant>"}
 
@@ -184,7 +174,7 @@ def record_of(p) -> dict:
     """The deployment's record (rounds' input); gateway ids are filled in as they're made. Each gateway carries its
     own connection (a flowthrough_gateways entry's, else the config's). Its read_from is recorded for status only: the
     connection's applicationIntent is what sends snapshot reads to the secondary, and plan checks it a connection."""
-    s, n = p.settings, names(p)
+    s, n = p.settings, _plan_mod().names(p)
     return {"catalog": n["catalog"], "control": n["control"], "staging": n["staging"], "silver": n["silver"],
             "log": n["log"], "database": s.database, "source_type": s.type,
             "history": s.history, "tables": list(p.tables),
@@ -298,7 +288,7 @@ def refusals(p) -> list:
 
 def folder(api, p) -> str:
     """The deployment's workspace folder for its code: under the signed-in user's home."""
-    return f"/Workspace/Users/{api.me()['userName']}/.flowthrough/{names(p)['control']}"
+    return f"/Workspace/Users/{api.me()['userName']}/.flowthrough/{_plan_mod().names(p)['control']}"
 
 
 def _read(path: str) -> bytes:
@@ -336,7 +326,7 @@ def upload(api, base: str, files: dict) -> int:
 
 def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
     """A deployment job's settings: serverless, one spark_python_task running rounds.job_main."""
-    n, m = names(p), p.settings.round_minutes
+    n, m = _plan_mod().names(p), p.settings.round_minutes
     name = next(j["name"] for j in p.jobs if j["name"].startswith(f"{p.base}_{'land' if what == 'land' else 'silver'}_"))
     s = {"name": name, "max_concurrent_runs": 1,
          "environments": [{"environment_key": "ft", "spec": {"client": "2"}}],
@@ -387,7 +377,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         f"({len(have)} rows recorded from an earlier apply)")
     if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
         raise Refused("not confirmed")
-    n, d = names(p), record_of(p)
+    n, d = _plan_mod().names(p), record_of(p)
     timings = {"plan_check_s": round(time.time() - t0, 1)}
 
     t = time.time()   # 1. schemas (the silver one first: the deployment's table lives there)
@@ -421,7 +411,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         land.ensure_log(session, n["log"])
     _record(session, cs, "table", n["log"], n["log"], made[n["control"]])
     if not gateway_route(p):   # debezium_zerobus: the Volume its side fills (_sources.yaml, _schema/)
-        session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(DBZ_VOLUME)}").collect()
+        session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(_plan_mod().DBZ_VOLUME)}").collect()
         if not dbz:
             out("Debezium Server (deployed by you) writes into: " + json.dumps(debezium_settings(p)))
     timings["change_log_s"] = round(time.time() - t, 1)
@@ -472,7 +462,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         new = r["created"] if r else not ids
         if not r:
             _record(session, cs, "pipeline", h["name"], None, new, {"flows": h["flows"]})
-        h["id"] = hot.ensure(api, names(p), h, base, ids)
+        h["id"] = hot.ensure(api, n, h, base, ids)
         _record(session, cs, "pipeline", h["name"], h["id"], new, {"flows": h["flows"]})
         out(f"hot pipeline {h['name']} {h['id']}: {len(h['flows'])} flows ({', '.join(h['flows'])})")
     if d["hot"]:
@@ -523,7 +513,7 @@ def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out)
 
 def producer_folder(p) -> str:
     """Debezium Server's folder in the deployment's Volume (offsets, schema history, STOP file): run_in_ws's."""
-    return f"{names(p)['volume']}/dbz-{ENGINE[p.settings.type]}-{producer_name(p)}"
+    return f"{_plan_mod().names(p)['volume']}/dbz-{ENGINE[p.settings.type]}-{producer_name(p)}"
 
 
 def active_runs(api, prefix: str) -> list:
@@ -537,7 +527,7 @@ def start_debezium(api, session, c, p, base: str, package: str, profile, have: d
     """Debezium Server started through run_in_ws (left running), unless a run of it is active already; recorded
     as a producer row before it starts, with the snapshot schema it makes. {"debezium": "started" or "running"}."""
     from lfc_change_source import jobs
-    n, folder_ = names(p), producer_folder(p)
+    n, folder_ = _plan_mod().names(p), producer_folder(p)
     name = folder_.rsplit("/", 1)[1]
     running = active_runs(api, f"debezium-{name}-")
     if running:

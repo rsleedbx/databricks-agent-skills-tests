@@ -7,9 +7,9 @@ schema, one flow a table name with every tenant's rows in it; its table list is 
   hot_sync(w, session, d, ...)  each pipeline on its current table list, (re)started only when the list changed
 
 It imports nothing from the merge tier (lfc_flowthrough.rounds, lfc_log_silver.flowthrough) or the test code
-(lfc_gateway_control, the harness): bin/check_parts.py checks it.
+(lfc_gateway_control, the harness): the parts check in docs/flowthrough-parts.md checks it.
 
-n: the deployment's names (lfc_flowthrough.apply.names). h: {"name", "id", "flows": [...], "tables_json"}.
+n: the deployment's names (lfc_log_silver.flowthrough_plan.names). h: {"name", "id", "flows": [...], "tables_json"}.
 d: the deployment record (lfc_flowthrough.rounds'), its "hot" a list of h.
 """
 from __future__ import annotations

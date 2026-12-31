@@ -114,6 +114,7 @@ layers:
       - deps.py
       - check_defaults.py
       - check_layers.py
+      - check_parts.py
       - check_model_counts.py
       - lint_scripts.py
       - plugin_session.py
@@ -121,6 +122,7 @@ layers:
       - run_matrix.py
       - scripts_index.py
       - test_check_layers.py
+      - test_check_parts.py
       - test_gate.py
       - test_test_gate.py
       - test_lint_bash32.py

@@ -138,7 +138,7 @@ class Jobs(unittest.TestCase):
 
     def test_hot_spec_triggered_until_its_list(self):
         h = {"name": "hp", "flows": ["a"], "tables_json": "/Workspace/x/hot/hp.json"}
-        s = fh.spec(fa.names(a_plan()), h, "/Workspace/x")
+        s = fh.spec(fp.names(a_plan()), h, "/Workspace/x")
         self.assertFalse(s["continuous"])
         self.assertTrue(s["serverless"])
         self.assertEqual(s["schema"], "silver")
@@ -271,7 +271,7 @@ class Apply(unittest.TestCase):
         hot = fp.plan(cfg, epoch=1000)
         base = "/Workspace/Users/u@x/.flowthrough/src_conn_1000"
         h = {**fa.record_of(hot)["hot"][0], "tables_json": f"{base}/hot/src_conn_hot_1000.json"}
-        same = {**fh.spec(fa.names(hot), h, base), "continuous": True, "id": "hid"}
+        same = {**fh.spec(fp.names(hot), h, base), "continuous": True, "id": "hid"}
         prod = mock.MagicMock()
         prod.return_value.start.return_value = {}
         prod.return_value.gateway_id = "gw-id"

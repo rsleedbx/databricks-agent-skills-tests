@@ -6,7 +6,7 @@ function is in. [skills/lfc-flowthrough/parts.yaml](../skills/lfc-flowthrough/pa
 
 | Part | What it does | Modules |
 |---|---|---|
-| (a) spec | YAML -> the plan: gateways, tenants, tables, the hot tier's pipelines, jobs, checks | `lfc_log_silver.flowthrough_config`, `lfc_log_silver.flowthrough_plan` |
+| (a) spec | YAML -> the plan: gateways, tenants, tables, the hot tier's pipelines, jobs, checks, the deployment's names | `lfc_log_silver.flowthrough_config`, `lfc_log_silver.flowthrough_plan` |
 | (b) hot | the n:1 AUTO CDC apply: each hot pipeline's spec, made or updated, and its table list kept current | `lfc_flowthrough.hot`, `pipelines/auto_cdc_from_log.py` |
 | (c) merge | the merge tier: land job, snapshots, change log rounds, MERGE silver | `lfc_log_silver.flowthrough`, `lfc_log_silver.flowthrough_run`, `lfc_flowthrough.rounds` |
 | (d) test | gateway control, synthetic sources, the test harness and ladder | `lfc_gateway_control`, `lfc_flowthrough.harness`, `lfc_flowthrough.ladder` |
@@ -20,7 +20,7 @@ the MERGE cells (c).
 
 | Module | Functions | Part |
 |---|---|---|
-| `lfc_flowthrough.apply` | `settings`, `names`, `gateway_route`, `schemas_of`, `record_of`, `refusals`, `debezium_of`, `debezium_settings`, `debezium_args`, `producer_name` | (a) spec |
+| `lfc_flowthrough.apply` | `settings`, `gateway_route`, `schemas_of`, `record_of`, `refusals`, `debezium_of`, `debezium_settings`, `debezium_args`, `producer_name` | (a) spec |
 | | `job_settings` (the land and silver jobs) | (c) merge |
 | | `integrated_up`, `producer_folder`, `active_runs`, `start_debezium`, `stop_debezium` | (d) test: gateway control, Debezium Server on a cluster |
 | | `apply`, `status`, `stop`, `remove`, `run_work`, the deployment record (`manifest`, `mine`, `_record`, ...) | compose |

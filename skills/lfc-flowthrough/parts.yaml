@@ -1,0 +1,27 @@
+# parts.yaml: FlowThrough's parts (docs/flowthrough-parts.md, docs/design-lfc-n1.md T3), the modules in each.
+# The repo's parts check reads it. A module may import its own part's modules and those of the parts listed before
+# it, at any depth and through any module in between (a library module that imports a later part counts too). A
+# module not listed (lfc_rest, lfc_change_source, lfc_log_silver.silver, ...) is a library any part may use. compose
+# may import every part; only compose and test may import compose. An entry is a module (a package name covers its
+# submodules) or a file path from the repo root. parts-baseline.txt lists the crossings not removed yet (a stale line
+# fails, so it only shrinks); parts spec and hot may have none.
+
+parts:
+  spec:
+    - lfc_log_silver.flowthrough_config
+    - lfc_log_silver.flowthrough_plan
+  hot:
+    - lfc_flowthrough.hot
+    - skills/lfc-log-silver/scripts/pipelines/auto_cdc_from_log.py
+  merge:
+    - lfc_log_silver.flowthrough
+    - lfc_log_silver.flowthrough_run
+    - lfc_flowthrough.rounds
+  test:
+    - lfc_gateway_control
+    - lfc_flowthrough.harness
+    - lfc_flowthrough.ladder
+    - skills/lfc-flowthrough/scripts/flowthrough_test.py
+  compose:
+    - lfc_flowthrough.apply
+    - skills/lfc-flowthrough/scripts/flowthrough_deploy.py
