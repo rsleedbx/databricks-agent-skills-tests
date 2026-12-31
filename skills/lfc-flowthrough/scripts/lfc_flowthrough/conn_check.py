@@ -190,6 +190,8 @@ class ConnCheck:
         self.timings: dict = {}  # apply's parts, seconds (apply's timings dict)
         self.pumps: list = []    # each silver round here: its mark and seconds
         self.gone = False        # apply.remove ran (the removed mark)
+        self.down = False        # apply.stop ran (keep)
+        self.dirty = False       # the check's rows were not all deleted from the source
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -448,6 +450,7 @@ class ConnCheck:
             try:
                 if self.keep:
                     apply.stop(self.config, self.w, self.session, out=out.append)
+                    self.down = True
                 else:
                     apply.remove(self.config, self.w, self.session, delete=True, out=out.append)
                     self.gone = True
@@ -465,6 +468,7 @@ class ConnCheck:
                     self.runner("SET NOCOUNT ON; " + "\n".join(stmts), self.d["database"])
                     out.append(f"deleted the check's rows from {len(stmts)} table(s) of {t} on the source")
                 except Exception as e:  # noqa: BLE001
+                    self.dirty = True
                     out.append(f"source rows of {t} not deleted: {type(e).__name__}: {str(e)[:300]}")
         self.lines += out
         return out
@@ -485,7 +489,7 @@ class ConnCheck:
                 "measured": {"latency_s": round(statistics.median(steady), 1) if steady else None,
                              "steady_rounds": len(steady)},
                 "ok": not self.error and every and all(r["caught_up"] for r in self.rows)
-                and (self.keep or self.gone),   # a remove that failed is not a clean run
+                and (self.down if self.keep else self.gone) and not self.dirty,   # a failed stop, remove or cleanup is not clean
                 "changes": self.changes,
                 "not_compared": {f"{t}.{x}": v["skipped"] for (t, x), v in sorted(self.tables.items()) if v["skipped"]},
                 "not_changed": sorted(f"{t}.{x}" for (t, x), v in self.tables.items() if not v["key"]),
