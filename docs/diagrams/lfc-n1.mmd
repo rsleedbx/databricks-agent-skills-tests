@@ -1,0 +1,21 @@
+flowchart LR
+  subgraph src["Source database"]
+    t1[("tenant t001<br/>orders, items, ...")]
+    t2[("tenant t002<br/>orders, items, ...")]
+  end
+  gw["Gateway<br/>(unchanged)"]
+  stg[("Staging volume<br/>snapshots + change files<br/>(unchanged)")]
+  spec["Ingestion spec<br/>many source objects -> one table<br/>+ tenant column in the key"]
+  flow["One AUTO CDC flow<br/>per destination table"]
+  silver[("silver.orders<br/>every tenant's rows<br/>key: _source + pk")]
+  land["Land job -> change log<br/>(merge tier)"]
+  merge["MERGE rounds<br/>(merge tier)"]
+  t1 --> gw
+  t2 --> gw
+  gw --> stg
+  spec --> flow
+  stg --> flow
+  flow --> silver
+  stg -.-> land
+  land -.-> merge
+  merge -.-> silver
