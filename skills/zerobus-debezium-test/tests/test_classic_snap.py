@@ -56,6 +56,8 @@ def fake_route(api=None, doc=None):
     claims = []
     return types.SimpleNamespace(wh=Wh(), catalog="c", names={"snap": "s_snap", "name": "dbz-postgres-pg"},
                                  columns_read=lambda ts, schema=None: COLS, e=types.SimpleNamespace(name="postgres"),
+                                 targets=lambda: [("customers", "dbo", "customers")] + [
+                                     (f"t00{i}__customers", f"t00{i}", "customers") for i in (1, 2, 3)],
                                  a=types.SimpleNamespace(schema="ctl", volume="debezium", database="lfc", service=""),
                                  api=api or Api(), catalog_file=lambda: doc, before=False, claims=claims,
                                  claim=lambda cid, ok, detail: claims.append((cid, ok, detail)))
@@ -209,6 +211,47 @@ class MultiSchema(unittest.TestCase):
         self.assertIsInstance(route.schema_table(self.DESTS["t002__customers"]), tuple)
 
 
+class SourceNamesNotDestinations(unittest.TestCase):
+    """The jdbc read names the source's schema from the route, not the destination's middle part (the database for
+    CockroachDB, so p.tpcb.customers reads public.customers)."""
+
+    def test_the_middle_part_of_a_destination_is_not_the_schema(self):
+        import json
+        from unittest import mock
+
+        from lfc_change_source import cdc_log
+        seen = {}
+
+        class Shell:
+            def __init__(self, api, cid):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def python(self, code, timeout):
+                seen["code"] = code
+                return "LFC_SNAP " + json.dumps({"`c`.`s_snap`.`customers`": 0})
+
+        r = fake_route()
+        r.targets = lambda: [("customers", "public", "customers")]
+        r.e = types.SimpleNamespace(name="cockroachdb")
+        class Rows(Wh):
+            def sql(self, q):
+                self.sqls.append(q)
+                return types.SimpleNamespace(collect=lambda: [[None]])
+
+        r.wh, r.log, r.seq = Rows(), "c.ctl.cdc_log", next(iter(cdc_log.SEQUENCES))
+        dests = {"customers": "dbz_cockroachdb_cr.tpcb.customers"}
+        with mock.patch("lfc_rest.compute.Shell", Shell):
+            classic_snap.jdbc_snapshot(r, "cid", {"port": 26257, "user": "u"}, "/pw", "tpcb")(dests)
+        self.assertIn("public.customers", seen["code"])
+        self.assertNotIn("tpcb.customers", seen["code"])
+
+
 class TenantsIntoFanin(unittest.TestCase):
     """The N=3 contract read by fan-in: one source a tenant schema, its destinations prefix.schema.table, and its
     rows' _source label is that prefix (so t002's rows are the tenant t002's)."""
@@ -219,6 +262,7 @@ class TenantsIntoFanin(unittest.TestCase):
         api = Api({f"{vol}/_sources.yaml": b"sources: []\n"})
         r = fake_route(api, catalog_doc())
         r.columns_read = lambda ts, schema=None: {t: COLS["customers"] for t in ts}
+        r.targets = lambda: [(f"t00{i}__customer", f"t00{i}", "customer") for i in (1, 2, 3)]
         dests = {f"t00{i}__customer": f"dbz_postgres_pg.t00{i}.customer" for i in (1, 2, 3)}
         classic_snap.log_snapshot(r)(dests)
 

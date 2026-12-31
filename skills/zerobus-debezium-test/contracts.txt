@@ -237,6 +237,7 @@ zerobus_debezium.classic_snap.contract: the producer contract for a log-alone sn
 zerobus_debezium.classic_snap.log_snapshot: Debezium's own snapshot as FlowThrough's: an empty snapshot table each, at the log's start, so silver is the log's read events and changes | route -> snapshot callable [x]
 zerobus_debezium.classic_snap.read_code: Python for the cluster's context that reads each table by spark.read.jdbc into its snapshot table, cast to the source's types | JDBC URL, driver, user, password file, tables -> Python
 zerobus_debezium.classic_snap.jdbc_snapshot: each destination's table read by spark.read.jdbc to localhost on the source's own cluster, from its own schema, at its newest event's position | route, cluster id, login, password file, database -> snapshot callable [x]
-zerobus_debezium.classic_snap.schema_columns: each destination's (schema, table) to the source's columns, one read a schema | route, destinations -> {(schema, table): columns}
+zerobus_debezium.classic_snap.source_names: each destination key's source (schema, table) from the route's targets, not the destination's middle part | route, destinations -> {key: (schema, table)}
+zerobus_debezium.classic_snap.schema_columns: each destination's source (schema, table) to the source's columns, one read a schema | route, destinations -> {(schema, table): columns}
 zerobus_debezium.engines.free_port: a TCP port nothing listens on now, for Debezium Server's HTTP | - -> port
 zerobus_debezium.workspace_server.workspace_url: the workspace's own URL as Zerobus's OAuth takes it, the runtime's before the SDK's host | spark session, host -> workspace URL

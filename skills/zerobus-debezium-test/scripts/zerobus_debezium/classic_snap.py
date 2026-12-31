@@ -58,11 +58,12 @@ def log_snapshot(r):
         from zerobus_debezium import route
         t0 = time.time()
         cols = schema_columns(r, dests)
+        names = source_names(r, dests)
         r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         tables = {}
         for k, d in dests.items():
             target = destination.q(r.catalog, r.names["snap"], k)
-            r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[route.schema_table(d)]))})")
+            r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[names[k]]))})")
             tables[k] = target
         try:
             vol = contract(r, dests)
@@ -92,12 +93,17 @@ def read_code(url: str, driver: str, user: str, pw_file: str, reads: list) -> st
             "print('LFC_SNAP ' + json.dumps(_got))\n")
 
 
+def source_names(r, dests: dict) -> dict:
+    """{key: (schema, table)} of the source for each destination key: the route's own names (route.targets), not the
+    destination's middle part, which is the database for CockroachDB."""
+    names = {k: (sc, t) for k, sc, t in r.targets()}
+    return {k: names[k] for k in dests}
+
+
 def schema_columns(r, dests: dict) -> dict:
-    """{(schema, table): the source's columns} for each destination in dests (route.schema_table), one read a schema."""
-    from zerobus_debezium import route
+    """{(schema, table): the source's columns} for each destination in dests, one read a schema."""
     by_schema = {}
-    for d in dests.values():
-        sc, t = route.schema_table(d)
+    for sc, t in source_names(r, dests).values():
         by_schema.setdefault(sc, set()).add(t)
     return {(sc, t): cs[t] for sc, ts in by_schema.items() for cs in [r.columns_read(ts, sc)] for t in ts}
 
@@ -115,13 +121,14 @@ def jdbc_snapshot(r, cid: str, login: dict, pw_file: str, database: str):
         r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         e = r.e.name
         url = JDBC_URL[e].format(port=login["port"], db=database)
-        one = len({route.schema_table(d)[0] for d in dests.values()}) == 1
+        names = source_names(r, dests)
+        one = len({sc for sc, _ in names.values()}) == 1
 
         def src(sc, t):   # MySQL's one-schema reads name the database; several schemas name each schema
             return f"{database}.{t}" if e == "mysql" and one else f"{sc}.{t}"
         reads = []
         for k, d in dests.items():
-            sc, t = route.schema_table(d)
+            sc, t = names[k]
             reads.append((src(sc, t), destination.q(r.catalog, r.names["snap"], k),
                           [(c["name"], c["type"]) for c in remote_schema.stored(cols[(sc, t)])]))
         with compute.Shell(r.api, cid) as sh:
