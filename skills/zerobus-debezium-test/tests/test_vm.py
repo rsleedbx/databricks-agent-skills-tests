@@ -1935,6 +1935,8 @@ class RoundHook(unittest.TestCase):
         logged = []
 
         class Hook:
+            wants_vm = True
+
             def __call__(self, *a, **k):
                 return None
 

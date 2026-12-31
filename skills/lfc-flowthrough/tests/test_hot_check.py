@@ -320,6 +320,13 @@ class HotCheck(unittest.TestCase):
         c(1, "cat", "run1", v=v)
         self.assertEqual(c.rows[0]["latency_from"], "first poll (no stamp)")
 
+    def test_a_hot_table_not_in_the_run_is_named(self):
+        v = run(self.log, rounds=1)
+        Fakes(self, v, lag=0)
+        c = self.check(tables=["a", "zz"])
+        c(1, "cat", "run1", v=v)
+        self.assertEqual(c.pipelines[0]["not_in_run"], ["zz"])
+
     def test_without_the_run_it_refuses(self):
         with self.assertRaisesRegex(ValueError, "wants_vm"):
             hc.HotCheck()(1, "cat", "run1")

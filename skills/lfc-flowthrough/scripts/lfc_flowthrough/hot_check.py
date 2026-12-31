@@ -40,6 +40,7 @@ class HotCheck:
         self.d = self.n = self.api = self.wh = self.base = None
         self.rows, self.pipelines, self.torn, self.last, self.lines = [], [], False, 0, []
         self.skipped, self.started, self.synced, self.exists, self.round = [], False, set(), set(), 0
+        self.absent = []
         self.made = {"pipeline": None, "schema": None, "folder": None}
 
     # -- vm's round hook
@@ -83,6 +84,7 @@ class HotCheck:
         gws = [{"name": g, "id": None, "root": root, "tenants": [srcs[i].split(".", 1)[1] for i in idx]}
                for g, (root, idx) in synth_source.gateways(v).items()]
         tables = [t for t in (v.tables if self.tables is None else self.tables) if t in v.tables]
+        self.absent = [t for t in (self.tables or []) if t not in v.tables]   # named, not a table of the run
         if not tables:
             raise ValueError(f"HotCheck: none of the hot tables {self.tables} is a table of the run")
         hs = f"{v.n.schema}_hot"   # its silver and its state (_hot) both, apart from vm's run schema
@@ -114,7 +116,8 @@ class HotCheck:
         self.started = self.started or bool(p.get("started"))
         self.pipelines = [{"name": h["name"], "id": h["id"], "source": "staging", "gateways": h["gateways"],
                            "flows": len(h["flows"]), **p,
-                           **({"not_auto_cdc": got["not_auto_cdc"]} if got["not_auto_cdc"] else {})}]
+                           **({"not_auto_cdc": got["not_auto_cdc"]} if got["not_auto_cdc"] else {}),
+                           **({"not_in_run": self.absent} if self.absent else {})}]
 
     def digests(self, v, tables: list) -> tuple:
         """(spec, expected): each table's digest spec and the round's expected state {(table, source): (rows,
@@ -136,9 +139,11 @@ class HotCheck:
         def q(t):
             rel = f"{schema}.{hot._q(t)}"
             return f"SELECT '{t}' AS tbl, g, n_rows, digest FROM ({checksum.query(spec[t], 'databricks', rel, by='_source')})"
-        got, missing = {}, []
+        from zerobus_debezium import vm as zv
+        got, missing, rows = {}, [], []
         made = [t for t in spec if t in self.exists]
-        rows = list(v.q(" UNION ALL ".join(q(t) for t in made))) if made else []
+        for k in range(0, len(made), zv.DIGEST_CHUNK):   # vm's chunk: a statement's size stays bounded
+            rows += list(v.q(" UNION ALL ".join(q(t) for t in made[k:k + zv.DIGEST_CHUNK])))
         for t in spec:
             if t in self.exists:
                 continue
@@ -168,6 +173,8 @@ class HotCheck:
         (when the first poll came, the same clock), wait_s (from this call), what differs at the end, latency_from
         (written, or the first poll when the round has no stamp)."""
         tables = self.checkable(v)
+        if not tables:
+            raise ValueError(f"HotCheck: no hot table to compare in round {n} (not AUTO CDC: {self.skipped})")
         spec, want = self.digests(v, tables)
         t0 = self.clock()
         stamp = (getattr(v, "written_at", {}) or {}).get(n)

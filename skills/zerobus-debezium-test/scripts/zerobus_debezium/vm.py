@@ -2573,9 +2573,10 @@ def hook(v: Vm, n: int) -> None:
 
 
 def close_hook(v: Vm) -> None:
-    """A round hook's close(v), when it has one, before the run's cleanup (what it made reads the run's schema): what
+    """A wants_vm round hook's close(v), when it has one, before the run's cleanup (what it made reads the run's schema): what
     it returns, or raises, said."""
-    fn = getattr(getattr(v, "round_hook", None), "close", None)
+    h = getattr(v, "round_hook", None)
+    fn = getattr(h, "close", None) if getattr(h, "wants_vm", False) else None   # a wants_vm hook's own close only
     if not fn:
         return
     try:
