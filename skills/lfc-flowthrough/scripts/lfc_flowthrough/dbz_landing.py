@@ -53,6 +53,10 @@ def silver(w, session, d: dict) -> dict:
     from .applier import apply_round, chosen
     if "auto_cdc" in chosen(d).values():
         raise ValueError("debezium_zerobus: an AUTO CDC table (flowthrough.method auto_cdc) has no pipeline in this round")
+    from lfc_change_source.fanin_state import check_group_layout
+
+    from .applier import silver_schema
     members, extra, to = inputs(w, session, d)
+    check_group_layout(session, silver_schema(d), sorted(d["tables"]))
     ran = apply_round(session, d, members, extra, {**to}, history=d.get("history", True))   # a record without the key keeps it
     return {"silver_s": ran["silver_s"], "routes": ran.get("routes"), "moves": len(ran.get("moves") or [])}

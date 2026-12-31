@@ -30,6 +30,8 @@ from __future__ import annotations
 import json
 import re
 
+from lfc_change_source.fanin_state import CONNECTORS, _q, check_group_layout, fq, load, not_yet, quoted, save
+
 # each source_type's position in its Debezium events (lfc-change-source cdc_log SEQUENCES); MySQL: binary values as
 # hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
 DBZ_SEQ = {"SQLSERVER": "change_lsn", "POSTGRESQL": "lsn", "MYSQL": "binlog", "ORACLE": "scn_rs", "DB2": "db2_lsn",
@@ -40,45 +42,10 @@ DBZ_BINHEX = {"MYSQL"}
 DBZ_FK_ACTIONS = {"MYSQL"}   # a log without its foreign keys' ON DELETE actions: silver derives them (lfc-log-silver fk)
 
 
-def _q(name: str) -> str:
-    return "`" + name.replace("`", "``") + "`"
-
-
-def fq(catalog: str, schema: str, table: str) -> str:
-    return f"{_q(catalog)}.{_q(schema)}.{_q(table)}"
-
-
-def quoted(name: str) -> str:
-    """catalog.schema.table quoted part by part (a name already in backticks is kept)."""
-    return name if "`" in name else ".".join(_q(x) for x in name.split("."))
-
-
 def ensure_state(spark, catalog: str, schema: str) -> None:
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(catalog)}.{_q(schema)}")
     spark.sql(f"CREATE TABLE IF NOT EXISTS {fq(catalog, schema, '_fanin')} (name STRING, connector_type STRING, "
               "spec STRING, parts STRING, updated_at TIMESTAMP) COMMENT 'lfc_fanin: each ingestion and what it created'")
-
-
-def load(spark, catalog: str, schema: str, name: str) -> dict:
-    """The parts an earlier run of this fan-in recorded ({} the first time)."""
-    rows = spark.sql(f"SELECT parts FROM {fq(catalog, schema, '_fanin')} WHERE name = :n", args={"n": name}).collect()
-    return json.loads(rows[0][0]) if rows and rows[0][0] else {}   # a Row or a tuple (a warehouse session)
-
-
-def save(spark, p: dict) -> None:
-    spark.sql(f"MERGE INTO {fq(p['catalog'], p['schema'], '_fanin')} s USING (SELECT :n AS name, :c AS ct, :s AS spec, "
-              ":p AS parts) n ON s.name = n.name WHEN MATCHED THEN UPDATE SET s.connector_type = n.ct, s.spec = n.spec, "
-              "s.parts = n.parts, s.updated_at = current_timestamp() WHEN NOT MATCHED THEN INSERT (name, connector_type, "
-              "spec, parts, updated_at) VALUES (n.name, n.ct, n.spec, n.parts, current_timestamp())",
-              args={"n": p["name"], "c": p["connector_type"], "s": json.dumps(p["ingestion_definition"]),
-                    "p": json.dumps(p["parts"])})
-
-
-def not_yet(e: Exception) -> bool:
-    """A Volume folder not written yet (not a missing table, schema or pipeline)."""
-    t = str(e)
-    return ("PATH_NOT_FOUND" in t or "CF_PATH_DOES_NOT_EXIST" in t   # read_files on a folder not written yet
-            or (type(e).__name__ in ("NotFound", "ResourceDoesNotExist") and "/Volumes/" in t))
 
 
 def _read_yaml(w, path: str):
@@ -253,7 +220,9 @@ def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
     extra = {t: {k: {s["label"]: s["extra"][t][k] for s in srcs if t in s["extra"]}
                  for k in ("snapshot_table", "position")} for t in tables if any(t in s["extra"] for s in srcs)}
     policy = _dbz_policy(p, tables, snapshot_method=srcs[0]["snapshot_method"])
-    got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(p['schema'])}", groups,
+    silver = f"{_q(p['catalog'])}.{_q(p['schema'])}"
+    check_group_layout(spark, silver, tables)
+    got = flowthrough.step(spark, silver, groups,
                            {s["label"]: to for s in srcs}, policy, extra=extra)
     if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
         raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
@@ -361,7 +330,7 @@ def _crdb_land(w, spark, p: dict) -> dict:
 
 
 # connector type -> (create(w, spark, p, d): fills p["parts"], land(w, spark, p): what it landed)
-CONNECTORS = {"fanin_dbz_zbus": (_dbz_create, _dbz_land), "fanin_crdb_cdf": (_crdb_create, _crdb_land)}
+CONNECTORS.update({"fanin_dbz_zbus": (_dbz_create, _dbz_land), "fanin_crdb_cdf": (_crdb_create, _crdb_land)})
 
 
 def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition: dict) -> dict:

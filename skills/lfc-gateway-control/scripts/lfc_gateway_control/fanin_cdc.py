@@ -17,14 +17,12 @@ import json
 import time
 import uuid
 
-from lfc_fanin import (
-    fanin as _pub,
-)
+from lfc_change_source import fanin_state as _pub
 from lfc_rest import Rest, not_found
 
 from . import task as g
 
-create, land, load, fq = _pub.create, _pub.land, _pub.load, _pub.fq
+load, fq = _pub.load, _pub.fq
 
 # the task's protocol version when no gateway has a task yet: what a real ingestion pipeline wrote (2026-11-24)
 TASK_VERSION = {"major": 6, "gitHash": "2819f769d8bfef24daffb521ccd79bb870f66b2b"}

@@ -72,8 +72,11 @@ class Dashboard(unittest.TestCase):
 
         def sql(q, **k):
             made.append(q)
-            rows = ([["x"]] if q.split("'")[1] in old else []) if q.startswith(("SHOW SCHEMAS", "SHOW TABLES")) \
-                else [["9"]]
+            if q.startswith("SHOW TABLES IN") and "LIKE" not in q:   # the tables a silver schema holds: none yet
+                rows = []
+            else:
+                rows = ([["x"]] if q.split("'")[1] in old else []) if q.startswith(("SHOW SCHEMAS", "SHOW TABLES")) \
+                    else [["9"]]
             return types.SimpleNamespace(collect=lambda: rows)
         spark = types.SimpleNamespace(sql=sql)
         p = {"name": "f", "catalog": "c", "schema": "s", "connector_type": "fanin_dbz_zbus", "log": "`c`.`d`.`cdc_log`",
