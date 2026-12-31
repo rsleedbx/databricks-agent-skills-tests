@@ -426,14 +426,20 @@ def check_rows(seconds: dict, cells: dict, route: str, n: int, stages: list) -> 
     total = rows[-1] if rows and rows[-1]["stage"] == "total" else None
     optional = {s["name"] for s in stages if s.get("optional")}   # a stage this route doesn't run (no time in the total)
     if total and total["seconds"] is not None:
-        have = [r for r in rows[:-1] if r["seconds"] is not None]
+        # an optional stage with time but no band (extra_rounds: a conn_check run's extra change rounds) is not in
+        # the band sum, so its seconds come off the total before it is judged
+        unbanded = [r for r in rows[:-1] if r["seconds"] is not None and r["high"] is None and r["stage"] in optional]
+        left_out = {r["stage"] for r in unbanded}
+        judged = total["seconds"] - sum(r["seconds"] for r in unbanded)
+        have = [r for r in rows[:-1] if r["seconds"] is not None and r["stage"] not in left_out]
         missing = [r["stage"] for r in rows[:-1] if r["seconds"] is None and r["stage"] not in optional
                    and (cell.get(r["stage"]) or {}).get("high") is not None]   # a band with no time in this run
         if have and not missing and all(r["high"] is not None for r in have):
             total["low"], total["high"] = sum(r["low"] for r in have), sum(r["high"] for r in have)
-            total["status"] = "OVER" if total["seconds"] > total["high"] else \
-                "under" if total["seconds"] < total["low"] else "ok"
+            total["status"] = "OVER" if judged > total["high"] else "under" if judged < total["low"] else "ok"
             total["basis"] = f"sum of the bands of the {len(have)} stage(s) this run has"
+            if left_out:
+                total["basis"] += f"; {', '.join(sorted(left_out))} left out (no band)"
         else:   # a stage of this run has no band (or a stage with a band has no time): the total isn't judged
             total.update(low=None, high=None, status="no band",
                          basis="a stage of this run has no band, or a stage with a band has no time")

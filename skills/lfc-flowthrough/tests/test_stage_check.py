@@ -269,6 +269,14 @@ class Totals(unittest.TestCase):
         self.assertEqual((total["stage"], total["low"], total["high"], total["status"]), ("total", 10, 20, "ok"))
         rows = sc.check_rows({"a": 15, "b": 35, "total": 50}, cells, "gateway", 1, stages)
         self.assertEqual((rows[-1]["low"], rows[-1]["high"], rows[-1]["status"]), (40, 60, "ok"))
+        # an optional stage with time but no band (extra rounds) is left out of the total, which is then judged
+        xr = [{"name": "a"}, {"name": "extra_rounds", "optional": True}, {"name": "total"}]
+        rows = sc.check_rows({"a": 15, "extra_rounds": 30, "total": 45}, cells, "gateway", 1, xr)
+        total = rows[-1]
+        self.assertEqual((total["low"], total["high"], total["status"]), (10, 20, "ok"))
+        self.assertIn("extra_rounds left out", total["basis"])
+        rows = sc.check_rows({"a": 15, "extra_rounds": 30, "total": 75}, cells, "gateway", 1, xr)
+        self.assertEqual(rows[-1]["status"], "OVER")
 
 
 class ResultsLine(unittest.TestCase):
