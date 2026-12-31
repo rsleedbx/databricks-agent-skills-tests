@@ -1,0 +1,38 @@
+# The hot tier on real gateways (flowthrough_test source: connection): two tenants of one SQL Server database, every
+# table on AUTO CDC, so apply makes the gateway and one hot pipeline reading its staging, and no job.
+#   python3 skills/lfc-flowthrough/scripts/flowthrough_test.py plan hot-real-gateways.yaml --profile <PROFILE> --source-sql "<cmd>"
+#   python3 skills/lfc-flowthrough/scripts/flowthrough_test.py run  hot-real-gateways.yaml --profile <PROFILE> --source-sql "<cmd>" --yes
+# <cmd> reads SQL on stdin and takes the database as its first argument (sqlcmd, or a wrapper that runs it).
+name: flowthrough-hot-real-gw
+catalog: <catalog>
+schema: <user>_ft_hot_real
+configuration:
+  flowthrough.transport: gateway
+  flowthrough.mode: auto_cdc
+  flowthrough.capture: ct
+  flowthrough.snapshot.read_from: primary
+  flowthrough.snapshot.reader: gateway
+ingestion_definition:
+  connection_name: <uc-connection>
+  connector_type: FLOWTHROUGH
+  source_type: SQLSERVER
+  objects:
+    - schema:
+        source_catalog: <database>
+        source_schema: t001
+        destination_catalog: <catalog>
+        destination_schema: <user>_ft_hot_real
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+    - schema:
+        source_catalog: <database>
+        source_schema: t002
+        destination_catalog: <catalog>
+        destination_schema: <user>_ft_hot_real
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+flowthrough_test:
+  gate:
+    prediction: "Each round's inserts, updates and deletes reach the hot silver from the gateway's staging with no land job."
+    decision: "Whether the hot path reads staging (T1) or keeps the land job."
+    why_not_known: "The staging read was checked on synthetic gateways only."
+  source: connection
+  rounds: 4

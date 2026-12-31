@@ -321,6 +321,13 @@ def connection_plan_text(s, test: dict, p, source_cmd: str) -> str:
     return "\n".join(lines)
 
 
+def workspace(profile: str | None):
+    """A signed-in WorkspaceClient (apply's gateways take one): the profile, or the environment's login."""
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.core import Config
+    return WorkspaceClient(config=Config(**({"profile": profile} if profile else {})))
+
+
 def source_runner(a):
     """The source's SQL command: --source-contract's sql_cmd, else --source-sql, else SRC_SQL; None for none."""
     from lfc_source_contract.srcsql import Runner
@@ -353,10 +360,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     if not a.yes:
         print("run: would deploy the config above; again with --yes", file=sys.stderr)
         return 2
-    from databricks.sdk import WorkspaceClient
-    from databricks.sdk.core import Config
     from lfc_rest import Rest
-    ws = WorkspaceClient(config=Config(**({"profile": a.profile} if a.profile else {})))
+    ws = workspace(a.profile)
     api = Rest.of(ws)
     session = Warehouse(w["id"], api) if w else Warehouse.pick(api)
     out_dir = a.out_dir or tempfile.mkdtemp(prefix="ft-test-")

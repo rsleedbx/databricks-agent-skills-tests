@@ -246,8 +246,7 @@ class Harness(unittest.TestCase):
 
             def result(self):
                 return {"ok": True, "measured": {"latency_s": 40.0, "steady_rounds": 2}}
-        with mock.patch("databricks.sdk.WorkspaceClient"), mock.patch("databricks.sdk.core.Config"), \
-             mock.patch("lfc_rest.Rest.of"), \
+        with mock.patch.object(h, "workspace"), mock.patch("lfc_rest.Rest.of"), \
              mock.patch.object(h.Warehouse, "pick", return_value=mock.MagicMock(id="wh")):
             rc, out = self.main(["run", self.write(config()), "--source-sql", "x", "--yes", "--out-dir", self.d],
                                 check=Fake)

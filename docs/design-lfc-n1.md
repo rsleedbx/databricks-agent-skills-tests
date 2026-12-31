@@ -119,7 +119,10 @@ path; the change files it reads are the gateway's internal format, so a gateway 
 **Status:** offline. `flowthrough_plan.hot_source` picks a hot pipeline's source by route, and plan prints the
 gateways whose staging it reads; `lfc_flowthrough.hot` moves a round's table list onto the gateways' staging
 (`staging_logs`), or builds it from staging alone (`staging_entries`, `hot_up`: no round); `auto_cdc_from_log.py` reads
-change files and snapshot files where the gateway wrote them. Not run live yet.
+change files and snapshot files where the gateway wrote them. With every table on AUTO CDC on the gateway route,
+plan makes no job and apply starts the hot pipelines on staging itself (`hot.hot_wait`); `flowthrough_test` checks it
+on synthetic gateways (`hot_check`) and on real gateways (`source: connection`, `conn_check`: changes written on the
+source each round, silver compared with the source through the UC connection). Not run live on real gateways yet.
 
 #### T2. Three modes in the YAML and the app
 
