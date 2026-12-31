@@ -24,6 +24,12 @@ Tenants without one are split over gateways on ingestion_definition.connection_n
 A schema object is a tenant; every tenant goes to one destination schema (n:1, the silver schema). A table object
 with flowthrough.method auto_cdc (or a trigger_interval) puts that table in the hot tier; one a tenant, and plan()
 folds them into one flow a table name.
+
+configuration flowthrough.mode (auto_cdc | merge | hybrid, optional) picks every table's method: auto_cdc, every table
+on AUTO CDC; merge, every table on the bulk method (MERGE rounds); hybrid, a table every tenant has on AUTO CDC and the
+rest on the bulk method. A table object's own flowthrough.method (or a trigger_interval) overrides the mode for that
+table name; without a mode, today's behavior: the bulk method, AUTO CDC only for hot table objects
+(flowthrough_plan.table_methods).
 """
 from __future__ import annotations
 
@@ -37,6 +43,7 @@ from dataclasses import dataclass, field
 SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flowthrough.schema.json")
 CONNECTOR_TYPE = "FLOWTHROUGH"
 HOT_METHOD = "auto_cdc"
+MODES = ("auto_cdc", "merge", "hybrid")   # configuration flowthrough.mode
 USED_TABLE_CONFIGURATION = ("scd_type", "flowthrough.method", "flowthrough.gateway")   # at ingestion and schema level; the rest kept, warned
 # A UC connection's type -> its IngestionSourceType (a JDBC connection says nothing: set source_type)
 SOURCE_TYPE_OF_CONNECTION = {"SQLSERVER": "SQLSERVER", "POSTGRESQL": "POSTGRESQL", "MYSQL": "MYSQL", "ORACLE": "ORACLE"}
@@ -115,6 +122,9 @@ class Settings:
     bulk_method: str                 # merge_round | merge_changed | view
     tenant_column: str
     hot: list = field(default_factory=list)          # [HotTable]
+    mode: str | None = None                          # flowthrough.mode: auto_cdc | merge | hybrid; None: no mode
+    method_overrides: dict = field(default_factory=dict)   # table name -> a table object's bulk flowthrough.method
+    method_conflicts: list = field(default_factory=list)   # "table: method" other table objects asked for (first kept)
     flows_per_pipeline: int = 10                    # asked for (configuration), before the cap
     max_flows_per_pipeline: int = 24                # the cap; plan splits at min(the two)
     max_dbu_per_hour: float | None = None
@@ -344,7 +354,7 @@ def settings(config) -> Settings:
     kept = [t for t in exact if t not in excl_names and not any(re.fullmatch(r, t) for r in excl_rx)]
     engine = conf.get("flowthrough.source.engine")
     stype = idef.get("source_type") or ("POSTGRESQL" if engine else None)
-    hot, overrides = {}, {}
+    hot, overrides, methods, method_conflicts = {}, {}, {}, []
     above = {sc["source_schema"]: {**(idef.get("table_configuration") or {}), **(sc.get("table_configuration") or {})}
              for _, sc in _schemas(c)}   # what a tenant's table objects inherit
     for _, t in _tables(c):
@@ -363,6 +373,11 @@ def settings(config) -> Settings:
                 elif v != getattr(h, attr) and f"{k} {v}" not in h.conflicts:
                     h.conflicts.append(f"{k} {v}")
             own.pop("flowthrough.method", None)
+        elif (t.get("table_configuration") or {}).get("flowthrough.method"):   # a bulk method for this table name
+            m = t["table_configuration"]["flowthrough.method"]
+            own.pop("flowthrough.method", None)
+            if methods.setdefault(t["source_table"], m) != m and f"{t['source_table']}: {m}" not in method_conflicts:
+                method_conflicts.append(f"{t['source_table']}: {m}")
         if own:
             overrides[key] = own
     unused = [f"ingestion_definition.table_configuration.{k}" for k in idef.get("table_configuration") or {}
@@ -394,7 +409,8 @@ def settings(config) -> Settings:
         round_minutes=_int(conf.get("flowthrough.round_minutes"), 10),
         bulk_method=_tc(c, first, "flowthrough.method", "merge_round"),
         tenant_column=conf.get("flowthrough.tenant_column", "_source"),
-        hot=list(hot.values()),
+        hot=list(hot.values()), mode=conf.get("flowthrough.mode"), method_overrides=methods,
+        method_conflicts=method_conflicts,
         flows_per_pipeline=_int(conf.get("flowthrough.hot.flows_per_pipeline"), 10),
         max_flows_per_pipeline=_int(conf.get("flowthrough.hot.max_flows_per_pipeline"), MAX_FLOWS_PER_PIPELINE),
         max_dbu_per_hour=float(conf["flowthrough.max_dbu_per_hour"]) if conf.get("flowthrough.max_dbu_per_hour") else None,

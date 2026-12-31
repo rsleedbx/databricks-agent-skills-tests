@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass, field
 
 from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transport, debezium, ConfigError: this module's API too
     DEBEZIUM_PREFIX,
+    HOT_METHOD,
     ISV_GUIDELINE,
     SOURCE_TYPE_OF_CONNECTION,
     STAGED,
@@ -87,13 +88,22 @@ class Pipeline:
 
 
 @dataclass
+class TableMethod:
+    table: str                       # a source (and silver) table name
+    method: str                      # auto_cdc | merge_round | merge_changed | view
+    why: str                         # override | mode <mode> | default
+    tenants: int | None = None       # how many tenants have it; None until check reads the tables
+
+
+@dataclass
 class Plan:
     config: dict
     settings: Settings
     base: str
     epoch: int
     tenants: list
-    tables: list                     # source table names every tenant has ([] with "*" until check reads them)
+    tables: list                     # source table names every tenant has ([] with "*" until check reads them); with
+                                     # flowthrough.mode, every name at least one tenant has
     gateways: list = field(default_factory=list)
     jobs: list = field(default_factory=list)         # [{"name", "does", "schedule"}]
     schemas: list = field(default_factory=list)      # quoted catalog.schema, made by apply
@@ -105,10 +115,12 @@ class Plan:
     estimate: dict | None = None
     checks: list = field(default_factory=list)       # [(PASS|FAIL|NOTE, what)]
     statements: list = field(default_factory=list)   # every sql text check ran
+    methods: list = field(default_factory=list)      # [TableMethod]: each table name's method and why
+    presence: dict = field(default_factory=dict)     # table -> the tenants that have it, for a table only some have
 
     @property
     def table_count(self) -> int:
-        return len(self.tenants) * len(self.tables)
+        return sum(len(self.presence.get(t, self.tenants)) for t in self.tables)
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -138,6 +150,17 @@ class Plan:
         for j in self.jobs:
             out.append(f"  job {j['name']}: {j['does']}" + (f" ({j['schedule']})" if j.get("schedule") else ""))
             out += [f"    writes {f}" for f in j.get("files", [])]
+        if self.methods:
+            by = {}
+            for m in self.methods:
+                by.setdefault(m.method, []).append(m)
+            out.append(f"Tables by method ({'mode ' + s.mode if s.mode else 'no mode'}): " +
+                       ", ".join(f"{k} {len(v)}" for k, v in by.items()))
+            for m in self.methods[:30]:
+                have = "" if m.tenants is None else f", in {m.tenants} of {len(self.tenants)} tenants"
+                out.append(f"  {m.table}: {m.method} ({m.why}{have})")
+            if len(self.methods) > 30:
+                out.append(f"  ... {len(self.methods) - 30} more")
         for p in self.hot:
             out.append(f"  hot pipeline {p.name} (AUTO CDC, continuous): {len(p.flows)} flows (a silver table each, "
                        f"every tenant's changes): {', '.join(p.flows)}")
@@ -363,11 +386,12 @@ def _check(p: Plan, session) -> None:
     ok = [_connection_check(p, session, conn, rf, i == 0) for i, (conn, rf, _) in enumerate(groups)]
     if not ok[0]:
         return
-    rows, read = [], False
+    rows, read, unread = [], False, []
     for (conn, _, tenants), good in zip(groups, ok):
         q = tables_query(s.type, tenants) if s.type and good and tenants else None
         if not s.type or not good or not tenants:
-            continue   # the source type isn't known, or the connection can't be read (a FAIL says why)
+            unread += tenants   # the source type isn't known, or the connection can't be read (a FAIL says why)
+            continue
         if q is None:
             p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
             break
@@ -376,9 +400,10 @@ def _check(p: Plan, session) -> None:
                                             st, {"conn": conn, "db": s.database, "q": q}).collect()]
             read = True
         except Exception as e:  # noqa: BLE001
+            unread += tenants
             p.checks.append(("FAIL", f"source catalog read on {conn}: {str(e).splitlines()[0][:160]}"))
     if read:
-        _table_checks(p, rows)
+        _table_checks(p, rows, unread)
     _catalog_check(p, session)
 
 
@@ -450,22 +475,39 @@ def _catalog_check(p: Plan, session) -> None:
                                   f"group may still allow it): ask for GRANT USE CATALOG, CREATE SCHEMA ON CATALOG {cat}")))
 
 
-def _table_checks(p: Plan, rows: list) -> None:
+def _table_checks(p: Plan, rows: list, unread: list = ()) -> None:
+    """The tables found, keys, capture and grants from the catalog rows; unread: tenants whose tables weren't read (a
+    FAIL says why), so which tenants lack a table isn't known and no presence is kept."""
     capture = p.settings.capture
     by = {}
     for schema_name, table, has_pk, ct, cdc, can in (r[:6] for r in rows):
         by[(schema_name, table)] = (int(has_pk), int(ct), int(cdc), int(can))
-    if not p.tables:   # "*" (or include_tables regexes): every tenant's tables, as the first tenant has them
-        st = p.settings
+    st = p.settings
+    if not p.tables:   # "*" (or include_tables regexes): the first tenant's tables; with a mode, every tenant's
         rx = [re.compile(r) for r in st.table_regexes]
         out_rx = [re.compile(r) for r in st.exclude_regexes]
-        p.tables = sorted(t for s, t in by if s == p.tenants[0] and t not in st.exclude_names and
-                          not any(r.fullmatch(t) for r in out_rx) and
-                          (not rx or t in st.include_names or any(r.fullmatch(t) for r in rx)))
-    missing = [f"{s}.{t}" for s in p.tenants for t in p.tables if (s, t) not in by]
-    p.checks.append(("PASS" if not missing else "FAIL",
-                     f"{p.table_count - len(missing)} of {p.table_count} tables found" +
-                     (f"; missing {', '.join(missing[:5])}{' ...' if len(missing) > 5 else ''}" if missing else "")))
+        p.tables = sorted({t for s, t in by if (st.mode or s == p.tenants[0]) and s in p.tenants and
+                           t not in st.exclude_names and not any(r.fullmatch(t) for r in out_rx) and
+                           (not rx or t in st.include_names or any(r.fullmatch(t) for r in rx))})
+    if st.mode and unread:
+        p.checks.append(("NOTE", f"{len(unread)} tenants' tables not read: which tenants have each table isn't known, "
+                                 "so every table counts as in every tenant"))
+    elif st.mode:   # a table only some tenants have is a mode's case, not a failure; one no tenant has fails
+        p.presence = {t: have for t in p.tables
+                      if len(have := [s for s in p.tenants if (s, t) in by]) < len(p.tenants)}
+        none = [t for t, have in p.presence.items() if not have]
+        some = {t: have for t, have in p.presence.items() if have}
+        p.checks.append(("PASS" if not none else "FAIL",
+                         f"{len(p.tables) - len(none)} of {len(p.tables)} table names found in a tenant" +
+                         (f"; in none: {', '.join(none[:5])}{' ...' if len(none) > 5 else ''}" if none else "")))
+        if some:
+            p.checks.append(("NOTE", f"{len(some)} table names in only some tenants ({', '.join(list(some)[:5])}): "
+                                     f"mode {st.mode} decides their method"))
+    else:
+        missing = [f"{s}.{t}" for s in p.tenants for t in p.tables if (s, t) not in by]
+        p.checks.append(("PASS" if not missing else "FAIL",
+                         f"{p.table_count - len(missing)} of {p.table_count} tables found" +
+                         (f"; missing {', '.join(missing[:5])}{' ...' if len(missing) > 5 else ''}" if missing else "")))
     found = [(s, t, by[(s, t)]) for s in p.tenants for t in p.tables if (s, t) in by]
     no_pk = sorted({t for _, t, v in found if not v[0]})
     if no_pk:
@@ -512,7 +554,13 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     control = f"{catalog}.{_ident(f'{b}_{e}')}"
     p.change_log = f"{control}.cdc_log"
     p.schemas = [control, f"{catalog}.{_ident(s.schema)}"]
-    hot_names = s.hot_tables   # one flow a table name: its table objects (one a tenant) fold into it
+    p.methods = table_methods(s, p.tables, p.presence, len(p.tenants), known=check)
+    hot_names = hot_of(s, p.methods)   # one flow a table name: its table objects (one a tenant) fold into it
+    if s.mode and not p.tables:
+        p.warnings.append(f"mode {s.mode}: each table's method is decided once --check has read the tables")
+    if s.mode == "hybrid" and not check and p.tables:
+        p.warnings.append("mode hybrid: until --check reads the tenants' tables, every listed table counts as in "
+                          "every tenant (on AUTO CDC)")
 
     if s.route in STAGED:
         p.schemas.insert(1, f"{catalog}.{_ident(f'{b}_{e}_staging')}")
@@ -550,8 +598,11 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         p.jobs.append({"name": f"{b}_land_{e}", "does": f"land the changefeed files into {p.change_log}",
                        "schedule": f"every {s.round_minutes} min"})
     bulk = s.bulk_method
+    merged = [m for m in p.methods if m.method != HOT_METHOD]
+    tiers = "" if not s.mode or not p.methods else (f", {len(merged)} tables on MERGE rounds" if merged else
+                                                     ", no table on MERGE rounds: the AUTO CDC flows' snapshots")
     p.jobs.append({"name": f"{b}_silver_{e}", "does": f"FlowThrough rounds into {p.schemas[-1]} ({bulk}"
-                                                      f"{', history' if s.history else ''})",
+                                                      f"{', history' if s.history else ''}{tiers})",
                    "schedule": f"every {s.round_minutes} min"})
     if hot_names:
         n = min(s.flows_per_pipeline, s.max_flows_per_pipeline)
@@ -572,6 +623,39 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         elif ceiling and dbu is None:
             p.warnings.append("flowthrough.max_dbu_per_hour is set but DBU an hour isn't estimated (a coefficient is missing)")
     return p
+
+
+def table_methods(s: Settings, tables: list, presence: dict, tenants: int, known: bool = False) -> list:
+    """Each table name's method, the first rule that applies (docs/design-lfc-n1.md, the three modes): a table
+    object's own flowthrough.method or trigger_interval (override); flowthrough.mode's rule (auto_cdc: AUTO CDC;
+    merge: the bulk method; hybrid: AUTO CDC for a table every tenant has, the bulk method for the rest, a table one
+    tenant has too); without a mode, the bulk method (default). presence: table -> the tenants that have it, for the
+    tables only some have; known: the tables were read (check), so a count is given."""
+    hot = set(s.hot_tables)
+    out = []
+    for t in tables:
+        n = len(presence[t]) if t in presence else tenants
+        if t in hot:
+            m, why = HOT_METHOD, "override"
+        elif t in s.method_overrides:
+            m, why = s.method_overrides[t], "override"
+        elif s.mode == "auto_cdc":
+            m, why = HOT_METHOD, "mode auto_cdc"
+        elif s.mode == "hybrid":
+            m, why = (HOT_METHOD if n == tenants else s.bulk_method), "mode hybrid"
+        elif s.mode == "merge":
+            m, why = s.bulk_method, "mode merge"
+        else:
+            m, why = s.bulk_method, "default"
+        out.append(TableMethod(t, m, why, n if known else None))
+    return out
+
+
+def hot_of(s: Settings, methods: list) -> list:
+    """The hot tier's table names: the hot table objects' (in their order, also one not among the tables: plan warns),
+    then every other table the mode put on AUTO CDC."""
+    hot = list(s.hot_tables)
+    return hot + [m.table for m in methods if m.method == HOT_METHOD and m.table not in hot]
 
 
 def _grants(p: Plan) -> None:
@@ -657,6 +741,9 @@ def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     if s.unused:
         p.warnings.append(f"table_configuration {', '.join(s.unused[:3])}{' ...' if len(s.unused) > 3 else ''}: "
                           "kept but not used yet")
+    if s.method_conflicts:
+        p.warnings.append(f"flowthrough.method differs between a table's objects ({', '.join(s.method_conflicts[:3])}): "
+                          "the first one is kept")
     if s.table_overrides:
         p.warnings.append(f"table_configuration on {len(s.table_overrides)} table objects "
                           f"({', '.join(list(s.table_overrides)[:3])}) is kept but not used yet")

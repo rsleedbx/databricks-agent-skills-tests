@@ -30,6 +30,8 @@ export function stateFromConfig(c: FlowthroughConfig, base: WizardState): Wizard
     roundMinutes: v.roundMinutes,
     bulkMethod: v.bulkMethod,
     hotTables: v.hotTables,
+    mode: v.mode,
+    tableMethods: Object.keys(v.tableMethods).length ? v.tableMethods : undefined,
     flowsPerPipeline: v.flowsPerPipeline,
     targetFreshness: v.targetFreshness,
     maxDbuPerHour: v.maxDbuPerHour,

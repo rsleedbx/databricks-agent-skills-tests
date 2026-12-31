@@ -10,7 +10,7 @@ import {
   Switch,
 } from '@databricks/appkit-ui/react';
 import type { WizardState } from '../../../shared/ftc/build';
-import { BULK_METHODS, CAPTURES, MAX_FLOWS_PER_PIPELINE, READ_FROM, ROUTES, SNAPSHOTS } from '../../../shared/ftc/config';
+import { BULK_METHODS, CAPTURES, MAX_FLOWS_PER_PIPELINE, MODES, READ_FROM, ROUTES, SNAPSHOTS } from '../../../shared/ftc/config';
 import type { Patch } from './state';
 
 function Choice<T extends string>({
@@ -50,9 +50,29 @@ function Choice<T extends string>({
 
 const num = (v: string) => (v === '' ? undefined : Number(v));
 
+const MODE_CHOICES = ['none', ...MODES] as const;
+type ModeChoice = (typeof MODE_CHOICES)[number];
+
 export function OptionsStep({ state, patch }: { state: WizardState; patch: Patch }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="md:col-span-2">
+        <Choice<ModeChoice>
+          id="mode"
+          label="Mode: each table's method"
+          value={state.mode ?? 'none'}
+          options={MODE_CHOICES}
+          onChange={(m) => patch({ mode: m === 'none' ? undefined : m })}
+          help={
+            <>
+              auto_cdc: every table on AUTO CDC (latency first). merge: every table on MERGE rounds with the bulk method
+              below (cost first). hybrid: a table every tenant has on AUTO CDC, the rest (one a tenant added, a table only
+              one tenant has) on MERGE rounds. none: MERGE rounds, AUTO CDC only for the tables marked hot. A table&apos;s
+              own method on the Tables step overrides the mode.
+            </>
+          }
+        />
+      </div>
       <Choice
         id="capture"
         label="Change capture"

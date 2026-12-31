@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { buildConfig, configYaml } from './build';
-import { CONNECTOR_TYPE_HINT, configErrors, configJsonSchema, configView } from './config';
+import { FROM_MODE, buildConfig, configYaml, derivedMethods, hotOf, overrideOf, withOverride } from './build';
+import type { WizardState } from './build';
+import { CONNECTOR_TYPE_HINT, MODES, configErrors, configJsonSchema, configView } from './config';
+import { stateFromConfig, unmapped } from './load';
 import { components, estimate, hotLatency, recommendWarehouseSize, roundTimes } from './estimate';
 import { summarizeTables } from './tables';
 import { toYaml } from './yaml';
@@ -254,5 +256,56 @@ describe('tables', () => {
       { table_name: 'a', tenants: 2, all_pk: false, all_ct: true, all_cdc: false, all_readable: true, rows: 20 },
       { table_name: 'b', tenants: 1, all_pk: true, all_ct: true, all_cdc: false, all_readable: true, rows: 10 },
     ]);
+  });
+});
+
+describe('modes', () => {
+  // The same tenants for every mode: trade is in two of the three (the Tables step's count).
+  const base = { ...state, tables: ['orders', 'items', 'trade'], hotTables: [], tableTenants: { orders: 3, items: 3, trade: 2 } };
+  const methods = (s: WizardState) => Object.fromEntries(derivedMethods(s).map((m) => [m.table, m.method]));
+
+  it('each mode on the same tenants', () => {
+    expect(methods({ ...base, mode: 'auto_cdc' })).toEqual({ orders: 'auto_cdc', items: 'auto_cdc', trade: 'auto_cdc' });
+    expect(methods({ ...base, mode: 'merge' })).toEqual({ orders: 'merge_round', items: 'merge_round', trade: 'merge_round' });
+    expect(methods({ ...base, mode: 'hybrid' })).toEqual({ orders: 'auto_cdc', items: 'auto_cdc', trade: 'merge_round' });
+    expect(hotOf({ ...base, mode: 'hybrid' })).toEqual(['orders', 'items']);
+    expect(derivedMethods({ ...base, mode: 'hybrid' }).map((m) => m.why)).toEqual(['mode hybrid', 'mode hybrid', 'mode hybrid']);
+  });
+
+  it('an override wins whatever the mode', () => {
+    for (const mode of MODES) {
+      const s = { ...base, mode, ...withOverride({ ...base, mode }, 'items', 'merge_changed') };
+      const t = { ...s, ...withOverride(s, 'trade', 'auto_cdc') };
+      expect(methods(t).items).toBe('merge_changed');
+      expect(methods(t).trade).toBe('auto_cdc');
+      expect(derivedMethods(t).find((m) => m.table === 'items')?.why).toBe('override');
+      expect(overrideOf(t, 'orders')).toBe(FROM_MODE);
+      expect(overrideOf({ ...t, ...withOverride(t, 'items', FROM_MODE) }, 'items')).toBe(FROM_MODE);
+    }
+  });
+
+  it('no mode is unchanged: the bulk method, AUTO CDC for the hot tables only', () => {
+    const s = { ...base, hotTables: ['trade'] };
+    expect(methods(s)).toEqual({ orders: 'merge_round', items: 'merge_round', trade: 'auto_cdc' });
+    expect(buildConfig(s).configuration).not.toHaveProperty(['flowthrough.mode']);
+  });
+
+  it('the config carries the mode and a table\u2019s own method, validates, and opens back the same', () => {
+    const s = { ...base, mode: 'auto_cdc' as const, tableMethods: { items: 'merge_changed' as const } };
+    const c = buildConfig(s);
+    expect(configErrors(c)).toEqual([]);
+    expect(c.configuration?.['flowthrough.mode']).toBe('auto_cdc');
+    expect(c.configuration?.['flowthrough.hot.flows_per_pipeline']).toBe('10');   // the mode's AUTO CDC tables
+    const own = c.ingestion_definition.objects.filter((o) => 'table' in o && o.table.table_configuration?.['flowthrough.method'] === 'merge_changed');
+    expect(own).toHaveLength(3);
+    expect(configView(c).tableMethods).toEqual({ items: 'merge_changed' });
+    const back = stateFromConfig(c, base);
+    expect(back.mode).toBe('auto_cdc');
+    expect(unmapped(c, back)).toBe('');
+  });
+
+  it('a mode outside the three is refused', () => {
+    const c = buildConfig(base);
+    expect(configErrors({ ...c, configuration: { ...c.configuration, 'flowthrough.mode': 'hot' } }).some((e) => e.startsWith('configuration.flowthrough.mode'))).toBe(true);
   });
 });

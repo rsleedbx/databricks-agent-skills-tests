@@ -16,6 +16,7 @@ export const SNAPSHOTS = ['qbc', 'flowthrough', 'gateway'] as const;
 export const ROUTES = ['gateway', 'integrated_cdc', 'debezium_zerobus', 'crdb_changefeed'] as const;
 export const BULK_METHODS = ['merge_round', 'merge_changed', 'view'] as const;
 export const TABLE_METHODS = [...BULK_METHODS, 'auto_cdc'] as const;
+export const MODES = ['auto_cdc', 'merge', 'hybrid'] as const;
 export const SCD_TYPES = ['SCD_TYPE_1', 'SCD_TYPE_2'] as const;
 export const ENGINES = ['cockroachdb'] as const;
 export const CLASSIC_SLOTS = ['postgres', 'mysql', 'sqlserver', 'cockroachdb', 'oracle', 'db2'] as const;
@@ -33,6 +34,14 @@ const secretName = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/, 'a secret scope o
 /** Pipeline-wide FlowThrough settings: the pipeline's configuration map, every value a string. Keys outside
  *  flowthrough.* are kept (a pipeline's own configuration); a flowthrough.* key not listed here is an error. */
 export const configurationShape = {
+  'flowthrough.mode': z
+    .enum(MODES)
+    .optional()
+    .describe(
+      "Every table's method: auto_cdc, every table on AUTO CDC; merge, every table on the bulk method (MERGE rounds); " +
+        'hybrid, a table every tenant has on AUTO CDC and the rest on the bulk method. A table object\'s own ' +
+        'flowthrough.method or trigger_interval overrides it. Unset: the bulk method, AUTO CDC only for hot table objects.',
+    ),
   'flowthrough.capture': z
     .enum(CAPTURES)
     .optional()
@@ -341,6 +350,8 @@ export interface ConfigView {
   bulkMethod: (typeof BULK_METHODS)[number];
   tenantColumn: string;
   hotTables: string[];
+  mode?: (typeof MODES)[number]; // flowthrough.mode; undefined: no mode
+  tableMethods: Record<string, (typeof BULK_METHODS)[number]>; // a table object's own bulk method, by table name (first kept)
   hotTriggerInterval?: string;
   targetFreshness?: string;
   flowsPerPipeline: number;
@@ -393,6 +404,12 @@ export function configView(c: FlowthroughConfig): ConfigView {
     bulkMethod: ((first?.table_configuration?.['flowthrough.method'] ?? def['flowthrough.method'] ?? 'merge_round') as (typeof BULK_METHODS)[number]),
     tenantColumn: conf['flowthrough.tenant_column'] ?? '_source',
     hotTables: [...new Set(hot.map((t) => t.source_table))],
+    mode: conf['flowthrough.mode'],
+    tableMethods: tables.reduce<Record<string, (typeof BULK_METHODS)[number]>>((acc, t) => {
+      const m = t.table_configuration?.['flowthrough.method'];
+      if (!isHot(t) && m !== undefined && m !== 'auto_cdc' && !(t.source_table in acc)) acc[t.source_table] = m;
+      return acc;
+    }, {}),
     hotTriggerInterval: firstHot.trigger_interval,
     targetFreshness: firstHot['flowthrough.target_freshness'],
     flowsPerPipeline: Math.min(

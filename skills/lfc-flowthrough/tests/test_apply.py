@@ -117,6 +117,15 @@ class Jobs(unittest.TestCase):
         sch = fa.job_settings(p, "silver", "/Workspace/x", scheduled=True)["schedule"]
         self.assertEqual(sch["quartz_cron_expression"], "0 2/10 * * * ?")
 
+    def test_record_carries_a_modes_methods_and_absent_pairs(self):
+        p = a_plan(extra={"flowthrough.mode": "hybrid"})
+        p.presence = {"b": ["t1"]}
+        p.methods = fp.table_methods(p.settings, p.tables, p.presence, len(p.tenants), known=True)
+        d = fa.record_of(p)
+        self.assertEqual(d["methods"], {})                                        # b on the bulk method: not listed
+        self.assertEqual(d["absent"], [["t2", "b"], ["t3", "b"]])
+        self.assertEqual(fa.record_of(a_plan())["absent"], [])
+
     def test_record_keeps_gateway_tenants(self):
         d = fa.record_of(a_plan())
         self.assertEqual([g["tenants"] for g in d["gateways"]], [["t1", "t2"], ["t3"]])   # 4 tables a gateway
@@ -202,6 +211,32 @@ class Apply(unittest.TestCase):
         d = fa.record_of(plan)
         self.assertEqual((d["route"], d["volume"], d["gateways"]), ("debezium_zerobus", "/Volumes/cat/src_conn_1000/debezium", []))
         self.assertEqual(fa.debezium_settings(plan)["zerobus_table"], "cat.src_conn_1000.cdc_log")
+
+    def test_a_table_a_tenant_lacks_is_not_captured(self):
+        """A mode's absent (tenant, table): neither in a gateway's task nor an integrated pipeline's objects."""
+        for route in ("gateway", "integrated_cdc"):
+            s = Recorder()
+            plan = fp.plan(v1(route=route, extra={"flowthrough.mode": "merge"}), epoch=1000)
+            plan.presence = {"b": ["t1", "t3"]}                                     # t2 has no b
+            prod = mock.MagicMock()
+            prod.return_value.start.return_value = {}
+            prod.return_value.gateway_id = "gw-id"
+            with self._patches(plan)[0], self._patches(plan)[1], \
+                 mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+                 mock.patch.object(fa, "upload", return_value=3), \
+                 mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)), \
+                 mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_gateway_control.task.grant_view"), \
+                 mock.patch("lfc_change_source.land.ensure_log"), \
+                 mock.patch("lfc_change_source.pipeline.find", return_value=[]), \
+                 mock.patch("lfc_change_source.pipeline.create", side_effect=["ic-1", "ic-2"]) as mk, \
+                 mock.patch("lfc_change_source.pipeline.get", return_value={"state": "IDLE"}), \
+                 mock.patch("lfc_change_source.pipeline.start_update", return_value="u1"):
+                fa.apply(plan.config, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+            if route == "gateway":
+                self.assertEqual(prod.call_args_list[0].args[0].tables, ("t1.a", "t1.b", "t2.a"))
+            else:
+                objs = mk.call_args_list[0].args[1]["ingestion_definition"]["objects"]
+                self.assertEqual([o["table"]["destination_table"] for o in objs], ["t1__a", "t1__b", "t2__a"])
 
     def test_integrated_route_makes_integrated_pipelines_and_no_task(self):
         s = Recorder()
@@ -460,6 +495,18 @@ class Round(unittest.TestCase):
         d = {**self.D, "method": "merge_round", "hot": [{"name": "hp", "id": "h", "flows": ["b"], "tables_json": "/j"}]}
         self.assertEqual(fr.chosen(d), {"a": "merge_round", "b": "auto_cdc"})
         self.assertEqual(fr.chosen({**self.D, "method": None}), {})                # none: routing's own
+
+    def test_a_tables_own_method_and_absent_pairs(self):
+        d = {**self.D, "method": "merge_round", "methods": {"b": "merge_changed"},
+             "gateways": [{"name": "g", "id": "p", "connection": "c", "tenants": ["t1", "t2"]}], "absent": [["t2", "b"]]}
+        self.assertEqual(fr.chosen(d), {"a": "merge_round", "b": "merge_changed"})
+        self.assertEqual(fr.pairs(d, ["t1", "t2"]), [("t1", "a"), ("t1", "b"), ("t2", "a")])
+        with mock.patch.object(fr, "snapshots", return_value={"copied": 0}), \
+             mock.patch.object(fr, "done", return_value={("t1", "a"): ("x", "1")}), \
+             mock.patch.object(fr, "_entries", return_value={k: ({}, "/r", {}) for k in fr.pairs(d, ["t1", "t2"])}):
+            got = fr.silver(None, Recorder(), d)
+        self.assertEqual(got["missing"], 2)                                      # t2.b is absent, not waited for
+        self.assertEqual(sorted(got["first_missing"]), [("t1", "b"), ("t2", "a")])
 
     def test_hot_sync_restarts_only_on_a_new_list(self):
         d = {**self.D, "hot": [{"name": "hp", "id": "h", "flows": ["b"], "tables_json": "/j"}]}

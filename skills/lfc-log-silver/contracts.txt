@@ -140,7 +140,7 @@ lfc_log_silver.flowthrough.plan: a flowthrough config's setup plan, nothing crea
 lfc_log_silver.flowthrough_config.schema: flowthrough.schema.json read | - -> flowthrough config schema
 lfc_log_silver.flowthrough_config.load: a flowthrough config from YAML text or a dict, validated by the schema and rules, every error with its field path | flowthrough config -> flowthrough config
 lfc_log_silver.flowthrough_config.rules: a flowthrough config's n:1 checks the schema can't hold (one destination, one source database, the same tables a tenant, auto_cdc on table objects, known flowthrough settings) | flowthrough config -> errors
-lfc_log_silver.flowthrough_config.settings: a flowthrough config read flat, defaults filled in, hot table objects folded a table name | flowthrough config -> flowthrough settings
+lfc_log_silver.flowthrough_config.settings: a flowthrough config read flat, defaults filled in, hot table objects folded a table name, the flowthrough mode and each table object's own bulk method | flowthrough config -> flowthrough settings
 lfc_log_silver.flowthrough_config.gateway_rules: a flowthrough config's named gateway checks (a name once, flowthrough.gateway only on schema objects and only a named one, a staged route) | flowthrough config -> errors
 lfc_log_silver.flowthrough_config.test_rules: a flowthrough config's flowthrough test checks (source and synth agree, the tenants given once by synth or the ladder, a ladder varies one thing on one warehouse with a steady round) | flowthrough config -> errors
 lfc_log_silver.flowthrough_config.setting: one pipeline-wide setting from the config's configuration map, or a default | flowthrough config, key -> value
@@ -152,6 +152,8 @@ lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants 
 lfc_log_silver.flowthrough_plan.connection_groups: the connection groups of flowthrough settings, the config's connection first | flowthrough settings -> connection groups
 lfc_log_silver.flowthrough_plan.gateways_of: gateways and their tenants: unnamed tenants split on the config's connection, each named gateway's split on its own connection | flowthrough settings, tenants, tables a tenant, tables a gateway, name, epoch -> gateways
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients
+lfc_log_silver.flowthrough_plan.table_methods: each table name's table method by the first rule that applies: override, the flowthrough mode's rule, the default | flowthrough settings, tables, table presence, tenants -> table methods
+lfc_log_silver.flowthrough_plan.hot_of: the hot tier's table names: the hot table objects', then the tables the flowthrough mode put on AUTO CDC | flowthrough settings, table methods -> hot tables
 lfc_log_silver.flowthrough_plan.hot_latency: a continuous AUTO CDC pipeline's apply latency, per flow times flows, never below one micro-batch | flows, estimate coefficients -> seconds
 lfc_log_silver.flowthrough_plan.estimate: tables, gateways, primaries, warehouses, round, freshness, hot latency and DBU an hour from the estimate coefficients | tenants, tables a tenant, round minutes, hot tables, estimate coefficients -> estimate
 lfc_log_silver.flowthrough_plan.tables_query: one catalog query over every tenant schema: per table keyed, change tracking, CDC and read grant | connection type, tenant -> sql text

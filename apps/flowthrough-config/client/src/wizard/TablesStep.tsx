@@ -20,7 +20,9 @@ import {
   TableHeader,
   TableRow,
 } from '@databricks/appkit-ui/react';
-import type { WizardState } from '../../../shared/ftc/build';
+import { OVERRIDES, derivedMethods, overrideOf, withOverride } from '../../../shared/ftc/build';
+import type { DerivedMethod, Override, WizardState } from '../../../shared/ftc/build';
+import { MODES } from '../../../shared/ftc/config';
 import { api } from './api';
 import type { SchemaRow, TableSummary } from './api';
 import type { Patch } from './state';
@@ -29,6 +31,52 @@ const BROWSE_TYPE: Record<string, string> = { sqlserver: 'SQLSERVER', postgresql
 
 function Flag({ ok, yes, no }: { ok: boolean; yes: string; no: string }) {
   return ok ? <Badge variant="secondary">{yes}</Badge> : <Badge variant="destructive">{no}</Badge>;
+}
+
+/** The mode, also on the FlowThrough options step: here so each table's derived method shows as it is picked. */
+function ModePick({ state, patch }: { state: WizardState; patch: Patch }) {
+  return (
+    <div className="flex gap-2 items-center">
+      <Label htmlFor="tables-mode">Mode</Label>
+      <Select value={state.mode ?? 'none'} onValueChange={(m) => patch({ mode: m === 'none' ? undefined : (m as (typeof MODES)[number]) })}>
+        <SelectTrigger id="tables-mode" className="w-40">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {['none', ...MODES].map((m) => (
+            <SelectItem key={m} value={m}>
+              {m}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <span className="text-xs text-muted-foreground">auto_cdc, merge or hybrid sets every table&apos;s method; a table&apos;s own pick overrides it.</span>
+    </div>
+  );
+}
+
+function MethodCell({ state, patch, table, derived, disabled }: { state: WizardState; patch: Patch; table: string; derived?: DerivedMethod; disabled: boolean }) {
+  return (
+    <div className="flex gap-2 items-center">
+      <Select value={overrideOf(state, table)} disabled={disabled} onValueChange={(o) => patch(withOverride(state, table, o as Override))}>
+        <SelectTrigger aria-label={`method ${table}`} className="w-36">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {OVERRIDES.map((o) => (
+            <SelectItem key={o} value={o}>
+              {o}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {derived && (
+        <Badge variant={derived.method === 'auto_cdc' ? 'default' : 'secondary'} title={derived.why}>
+          {derived.method}
+        </Badge>
+      )}
+    </div>
+  );
 }
 
 export function TablesStep({ state, patch }: { state: WizardState; patch: Patch }) {
@@ -99,7 +147,7 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
     patch({ schemas, tables: [], hotTables: [] });
   };
   const included = new Set(state.tables === '*' ? (tables ?? []).map((t) => t.table_name) : state.tables);
-  const hot = new Set(state.hotTables);
+  const derived = new Map(derivedMethods(state).map((m) => [m.table, m]));
 
   if (!type) {
     return <ManualTables state={state} patch={patch} />;
@@ -212,8 +260,10 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
             onClick={() =>
               run('tables', api.tables(state.connection, type, state.database, state.schemas), (r) => {
                 setTables(r.tables);
-                const all = r.tables.filter((t) => t.tenants === state.schemas.length).map((t) => t.table_name);
-                patch({ tables: all, hotTables: [] });
+                // With a mode, a table only some tenants have is a mode's case: picked too. Without one, as before.
+                const all = r.tables.filter((t) => state.mode || t.tenants === state.schemas.length).map((t) => t.table_name);
+                const tableTenants = Object.fromEntries(r.tables.map((t) => [t.table_name, t.tenants]));
+                patch({ tables: all, hotTables: [], tableMethods: undefined, tableTenants });
               })
             }
           >
@@ -226,15 +276,17 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
       {tables && (
         <div className="space-y-2">
           <p className="text-sm text-muted-foreground">
-            One row a table name across the {state.schemas.length} tenants. A table missing from some tenants starts
-            unselected. Mark the tables that need seconds-level latency as hot (one AUTO CDC flow each).
+            One row a table name across the {state.schemas.length} tenants. Without a mode, a table missing from some
+            tenants starts unselected. Method: the mode decides each table&apos;s (the badge, with why on hover); pick one
+            to override it (auto_cdc: one AUTO CDC flow over every tenant).
           </p>
+          <ModePick state={state} patch={patch} />
           <div className="max-h-96 overflow-auto border rounded-md">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-10">Include</TableHead>
-                  <TableHead className="w-10">Hot</TableHead>
+                  <TableHead>Method</TableHead>
                   <TableHead>Table</TableHead>
                   <TableHead className="text-right">Tenants</TableHead>
                   <TableHead>Key</TableHead>
@@ -254,22 +306,21 @@ export function TablesStep({ state, patch }: { state: WizardState; patch: Patch 
                           const next = v
                             ? [...included, t.table_name]
                             : [...included].filter((x) => x !== t.table_name);
-                          patch({ tables: next, hotTables: state.hotTables.filter((h) => next.includes(h)) });
+                          patch({
+                            tables: next,
+                            hotTables: state.hotTables.filter((h) => next.includes(h)),
+                            tableMethods: Object.fromEntries(Object.entries(state.tableMethods ?? {}).filter(([x]) => next.includes(x))),
+                          });
                         }}
                       />
                     </TableCell>
                     <TableCell>
-                      <Checkbox
-                        aria-label={`hot ${t.table_name}`}
+                      <MethodCell
+                        state={state}
+                        patch={patch}
+                        table={t.table_name}
+                        derived={derived.get(t.table_name)}
                         disabled={!included.has(t.table_name)}
-                        checked={hot.has(t.table_name)}
-                        onCheckedChange={(v) =>
-                          patch({
-                            hotTables: v
-                              ? [...state.hotTables, t.table_name]
-                              : state.hotTables.filter((x) => x !== t.table_name),
-                          })
-                        }
                       />
                     </TableCell>
                     <TableCell className="font-mono text-xs">{t.table_name}</TableCell>
@@ -356,6 +407,7 @@ function ManualTables({ state, patch }: { state: WizardState; patch: Patch }) {
           onNames={(t) => patch({ schemas: splitNames(t), hotTables: [] })}
         />
       </div>
+      <ModePick state={state} patch={patch} />
       <div className="space-y-1">
         <Label htmlFor="m-tables">Tables (every tenant), or *</Label>
         <NamesInput

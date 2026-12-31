@@ -189,6 +189,8 @@ def record_of(p) -> dict:
             "history": s.history, "tables": list(p.tables),
             "round_minutes": s.round_minutes, "route": s.route,
             "volume": n["volume"], "method": s.bulk_method,
+            "methods": {m.table: m.method for m in p.methods if m.method not in ("auto_cdc", s.bulk_method)},
+            "absent": [[t, x] for x, have in p.presence.items() for t in p.tenants if t not in have],
             "hot": [{"name": h.name, "id": None, "flows": list(h.flows), "tables_json": None} for h in p.hot],
             "gateways": [{"name": g.name, "id": None, "connection": g.connection or s.connection,
                           "read_from": g.read_from, "tenants": list(g.tenants)} for g in p.gateways]}
@@ -443,10 +445,12 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     from lfc_gateway_control import fanin_cdc as fanin
     from lfc_gateway_control import task as g
     from lfc_gateway_control.producer import GatewayProducer
+
+    from . import rounds as fr
     for gw in d["gateways"] if cs.route == "integrated_cdc" else ():
         integrated_up(api, session, cs, d, n, gw, have, out)
     for gw in d["gateways"] if cs.route == "gateway" else ():
-        tables = tuple(f"{tn}.{x}" for tn in gw["tenants"] for x in d["tables"])
+        tables = tuple(f"{tn}.{x}" for tn, x in fr.pairs(d, gw["tenants"]))   # rounds' producer's list
         pr = GatewayProducer(Spec(gw["name"], n["log"], tables), w, session, gw["connection"], n["catalog"],
                              n["control"], d["database"], staging_schema=n["staging"], up_s=1800)
         r = have.get(("gateway", gw["name"]))
@@ -523,7 +527,9 @@ def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out)
     from lfc_change_source import pipeline
 
     from lfc_gateway_control import integrated
-    objs = integrated.objects(d["database"], gw["tenants"], d["tables"], n["catalog"], n["staging"])
+    absent = {tuple(k) for k in d.get("absent") or []}   # a table a tenant doesn't have: not an object
+    objs = [o for o in integrated.objects(d["database"], gw["tenants"], d["tables"], n["catalog"], n["staging"])
+            if (o["table"]["source_schema"], o["table"]["source_table"]) not in absent]
     r = have.get(("gateway", gw["name"]))
     new = r["created"] if r else not pipeline.find(api, gw["name"])
     if not r:
