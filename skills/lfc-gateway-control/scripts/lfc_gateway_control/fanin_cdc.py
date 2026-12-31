@@ -4,7 +4,8 @@ connection (connection_name: a name, a comma list, a list or {name: connection})
 the same objects in its own task (task; schema objects listed through the connection), landed into
 <catalog>.<schema>.cdc_log with keys (lfc-change-source land). Importing this module registers it:
 
-    from lfc_gateway_control import fanin_cdc as fanin   # lfc_fanin with fanin_cdc added
+    from lfc_fanin import fanin
+    from lfc_gateway_control import fanin_cdc  # noqa: F401  (registers the fanin_cdc connector type)
     p = fanin.create(w, spark, name="orders-fanin", catalog="<catalog>", schema="orders_fanin",
                      ingestion_definition={"connection_name": "lob1_sql,lob2_sql", "connector_type": "fanin_cdc",
                                            "objects": [{"table": {"source_catalog": "orders", "source_schema": "dbo",

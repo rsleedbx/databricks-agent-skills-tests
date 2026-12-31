@@ -33,7 +33,14 @@ class GroupLayout(unittest.TestCase):
         with self.assertRaises(ValueError) as e:
             fanin_state.check_group_layout(s, "`c`.`silver`", ["orders"])
         self.assertIn("built without _source", str(e.exception))
-        self.assertIn("DROP SCHEMA", str(e.exception))
+        self.assertIn("DROP TABLE IF EXISTS `c`.`silver`.`orders`", str(e.exception))
+        self.assertNotIn("DROP SCHEMA", str(e.exception))
+
+    def test_a_schema_not_made_yet_has_nothing_to_check(self):
+        class Missing:
+            def sql(self, q):
+                raise RuntimeError("[SCHEMA_NOT_FOUND] The schema `s` cannot be found.")
+        fanin_state.check_group_layout(Missing(), "`c`.`silver`", ["orders"])
 
     def test_the_group_layout_and_a_table_not_built_yet_pass(self):
         s = Session({"orders": ["_source", "id", "amount"]})

@@ -57,11 +57,18 @@ def columns(spark, table: str) -> list:
 
 
 def check_group_layout(spark, schema: str, tables: list) -> None:
-    """Refuses a silver schema whose tables were built before a table group kept its member's label (no _source):
-    a round would add rows that conflict with them. The schema is rebuilt, not converted."""
-    names = {str(r[1]) for r in spark.sql(f"SHOW TABLES IN {schema}").collect()}
+    """Refuses a silver schema whose tables were built before a table group kept its member's label (no _source): a
+    round would add rows that conflict with them. Only those tables are named for a rebuild; the schema's state (the
+    deploy record, _fanin) stays. A schema not made yet has nothing to check."""
+    try:
+        names = {str(r[1]) for r in spark.sql(f"SHOW TABLES IN {schema}").collect()}
+    except Exception as e:  # noqa: BLE001  the schema isn't there yet: the round makes it
+        if "SCHEMA_NOT_FOUND" in str(e) or "not found" in str(e).lower():
+            return
+        raise
     old = [t for t in tables if t in names and GROUP_SOURCE not in columns(spark, f"{schema}.{_q(t)}")]
     if old:
+        drop = "; ".join(f"DROP TABLE IF EXISTS {schema}.{_q(t)}, {schema}.{_q(t + '__history')}" for t in old)
         raise ValueError(f"{schema}: {len(old)} silver table(s) were built without {GROUP_SOURCE} (an earlier layout: "
-                         f"{', '.join(old[:5])}). Drop the silver schema (DROP SCHEMA {schema} CASCADE) and land again to "
-                         "rebuild it in the table-group layout.")
+                         f"{', '.join(old[:5])}). Drop these tables, not the schema (its deploy record stays): {drop}; "
+                         "then land again to rebuild them in the table-group layout.")

@@ -134,7 +134,7 @@ lfc_change_source.cassette.replay: a cassette's files copied into a staging root
 lfc_change_source.cassette.show: a cassette's manifest as text | manifest -> text
 staging_cassette.tenant_names: t001 .. tNNN, the names synth runs give tenants | count -> [tenant]
 staging_cassette.main: record, show or replay a cassette from the command line or main([...]) | argv -> exit code
-lfc_change_source.fanin_state.check_group_layout: a silver schema whose tables predate the table group's _source column is refused with the rebuild (DROP SCHEMA ... CASCADE) | session, silver schema, tables -> None (raises ValueError)
+lfc_change_source.fanin_state.check_group_layout: a silver schema whose tables predate the table group's _source column is refused, naming the DROP TABLE of those tables (the schema and its deploy record stay) | session, silver schema, tables -> None (raises ValueError)
 lfc_change_source.fanin_state.columns: a table's column names from DESCRIBE TABLE | session, table -> [names]
 lfc_change_source.fanin_state.load: the parts an earlier run of a fan-in recorded ({} the first time) | session, catalog, schema, name -> dict
 lfc_change_source.fanin_state.save: keeps a fan-in's parts and spec in its _fanin record | session, parts dict -> None
