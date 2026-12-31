@@ -7,6 +7,13 @@ import type { TestSpec } from '../../../shared/ftc/config';
 import type { Patch } from './state';
 
 type Synth = NonNullable<TestSpec['synth']>;
+type Gate = NonNullable<TestSpec['gate']>;
+type Ladder = NonNullable<TestSpec['ladder']>;
+const GATE_FIELDS: { key: keyof Gate; label: string; help: string }[] = [
+  { key: 'prediction', label: 'Prediction', help: 'What the run should show, from the model, the docs and earlier runs.' },
+  { key: 'decision', label: 'Decision', help: 'Which choice changes if the run shows something else. No decision: no run.' },
+  { key: 'why_not_known', label: 'Why it is not known yet', help: 'Why the docs, the system tables and earlier runs can\'t settle it.' },
+];
 type Choice = { size: (typeof WAREHOUSE_SIZES)[number] } | { id: string };
 
 const STARTER: TestSpec = { source: 'synth', synth: { shape: '', master: '', tenants: 2 }, warehouse: [{ size: 'xs' }], rounds: 4 };
@@ -28,6 +35,22 @@ export function TestStep({ state, patch }: { state: WizardState; patch: Patch })
   const set = (p: Partial<TestSpec>) => patch({ test: { ...(t ?? STARTER), ...p } });
   const synth: Synth = t?.synth ?? STARTER.synth!;
   const setSynth = (p: Partial<Synth>) => set({ synth: { ...synth, ...p } });
+  const gate: Partial<Gate> = t?.gate ?? {};
+  const setGate = (k: keyof Gate, v: string) => {
+    const next = { ...gate, [k]: v };
+    const any = GATE_FIELDS.some((f) => next[f.key]);
+    set({ gate: any ? ({ prediction: next.prediction ?? '', decision: next.decision ?? '', why_not_known: next.why_not_known ?? '' } as Gate) : undefined });
+  };
+  const ladder = t?.ladder;
+  const setLadder = (p: Partial<Ladder>) => ladder && set({ ladder: { ...ladder, ...p } });
+  const ladderOn = (on: boolean) => {
+    if (on) {
+      const start = synth.tenants ?? 2;
+      const rest: Synth = { ...synth };
+      delete rest.tenants; // a ladder gives the tenants
+      set({ synth: rest, ladder: { start, target: start * 8, factor: 2, vary: 'tenants' }, warehouse: list.length ? list.slice(0, 1) : undefined });
+    } else set({ synth: { ...synth, tenants: ladder?.start ?? 2 }, ladder: undefined });
+  };
   const list: Choice[] = t?.warehouse === undefined ? [] : Array.isArray(t.warehouse) ? t.warehouse : [t.warehouse];
   const sizes = new Set(list.flatMap((w) => ('size' in w ? [w.size] : [])));
   const ids = list.flatMap((w) => ('id' in w ? [w.id] : []));
@@ -53,6 +76,14 @@ export function TestStep({ state, patch }: { state: WizardState; patch: Patch })
       </p>
       {t && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="md:col-span-2 space-y-3">
+            <p className="text-sm font-medium">Gate: why this test runs (run refuses a test without it)</p>
+            {GATE_FIELDS.map((f) => (
+              <Field key={f.key} id={`test-gate-${f.key}`} label={f.label} help={f.help}>
+                <Input id={`test-gate-${f.key}`} className="w-full max-w-3xl" value={gate[f.key] ?? ''} onChange={(e) => setGate(f.key, e.target.value)} />
+              </Field>
+            ))}
+          </div>
           <Field id="test-source" label="Source" help="synth: generated tenants written as gateway change files (no source database). connection: the config's real source.">
             <Select
               value={t.source ?? 'synth'}
@@ -78,16 +109,55 @@ export function TestStep({ state, patch }: { state: WizardState; patch: Patch })
               <Field id="test-master" label="Synth master (catalog.schema)">
                 <Input id="test-master" className="w-80" value={synth.master} onChange={(e) => setSynth({ master: e.target.value })} />
               </Field>
-              <Field id="test-tenants" label="Synth tenants">
-                <Input
-                  id="test-tenants"
-                  className="w-40"
-                  type="number"
-                  min={1}
-                  value={synth.tenants}
-                  onChange={(e) => setSynth({ tenants: whole(e.target.value) ?? 1 })}
-                />
-              </Field>
+              <div className="md:col-span-2 flex items-center gap-3">
+                <Switch id="test-ladder" checked={!!ladder} onCheckedChange={ladderOn} />
+                <Label htmlFor="test-ladder">Grow the tenants step by step (a ladder on one warehouse)</Label>
+              </div>
+              {ladder ? (
+                <>
+                  <Field id="test-ladder-start" label="Ladder start (tenants)" help="Each step doubles the tenants up to the target.">
+                    <Input
+                      id="test-ladder-start"
+                      className="w-40"
+                      type="number"
+                      min={1}
+                      value={ladder.start}
+                      onChange={(e) => setLadder({ start: whole(e.target.value) ?? 1 })}
+                    />
+                  </Field>
+                  <Field id="test-ladder-target" label="Ladder target (tenants)">
+                    <Input
+                      id="test-ladder-target"
+                      className="w-40"
+                      type="number"
+                      min={1}
+                      value={ladder.target}
+                      onChange={(e) => setLadder({ target: whole(e.target.value) ?? 1 })}
+                    />
+                  </Field>
+                  <Field id="test-ladder-budget" label="Round budget, seconds (blank: the round minutes)" help="A step the fit predicts over it is recorded as predicted, not run.">
+                    <Input
+                      id="test-ladder-budget"
+                      className="w-40"
+                      type="number"
+                      min={1}
+                      value={ladder.budget_s ?? ''}
+                      onChange={(e) => setLadder({ budget_s: whole(e.target.value) })}
+                    />
+                  </Field>
+                </>
+              ) : (
+                <Field id="test-tenants" label="Synth tenants">
+                  <Input
+                    id="test-tenants"
+                    className="w-40"
+                    type="number"
+                    min={1}
+                    value={synth.tenants ?? ''}
+                    onChange={(e) => setSynth({ tenants: whole(e.target.value) ?? 1 })}
+                  />
+                </Field>
+              )}
               <Field id="test-gateways" label="Synth gateways (blank: by tables a gateway)">
                 <Input
                   id="test-gateways"
@@ -114,7 +184,11 @@ export function TestStep({ state, patch }: { state: WizardState; patch: Patch })
               </Field>
             </>
           )}
-          <Field id="test-wh" label="Warehouses (more than one: a sweep, one after another)" help="Blank: the runner picks a running warehouse.">
+          <Field
+            id="test-wh"
+            label={ladder ? 'Warehouse (a ladder runs on one)' : 'Warehouses (more than one: a sweep, one after another)'}
+            help="Blank: the runner picks a running warehouse."
+          >
             <div className="flex flex-wrap gap-3">
               {WAREHOUSE_SIZES.map((z) => (
                 <label key={z} className="flex items-center gap-1 text-sm">

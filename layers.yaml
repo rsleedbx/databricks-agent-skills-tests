@@ -66,6 +66,7 @@ layers:
     skills:
       - lfc-lakehouse-builder
       - lfc-flowthrough
+      - lfc-perf-method
 
   lakeflow:
     may_use: [shape, contract, common]

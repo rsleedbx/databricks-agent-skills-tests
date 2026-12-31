@@ -89,6 +89,36 @@
     "flowthrough_test": {
       "type": "object",
       "properties": {
+        "gate": {
+          "description": "Why the test runs: the prediction, the decision it changes, why nothing else settles it. run refuses without it.",
+          "type": "object",
+          "properties": {
+            "prediction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "description": "What the run should show, from the model, the docs and earlier runs."
+            },
+            "decision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "description": "Which choice changes if the run shows something else."
+            },
+            "why_not_known": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "description": "Why the docs, the system tables and earlier runs can't settle it."
+            }
+          },
+          "required": [
+            "prediction",
+            "decision",
+            "why_not_known"
+          ],
+          "additionalProperties": false
+        },
         "source": {
           "description": "synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.",
           "type": "string",
@@ -118,10 +148,10 @@
               "description": "The synth master schema (catalog.schema) the tenants are copied from."
             },
             "tenants": {
+              "description": "Synthetic tenants (required without a ladder; a ladder gives them).",
               "type": "integer",
               "exclusiveMinimum": 0,
-              "maximum": 9007199254740991,
-              "description": "Synthetic tenants."
+              "maximum": 9007199254740991
             },
             "capture": {
               "description": "ct (default) or cdc change files.",
@@ -140,8 +170,7 @@
           },
           "required": [
             "shape",
-            "master",
-            "tenants"
+            "master"
           ],
           "additionalProperties": false
         },
@@ -231,6 +260,52 @@
               }
             }
           ]
+        },
+        "ladder": {
+          "description": "Tenants grown step by step on one warehouse, a growth table after each step.",
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "The first step's value (tenants)."
+            },
+            "target": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "The last step's value; the steps grow by factor up to it."
+            },
+            "factor": {
+              "description": "Each step's value over the one before (default 2).",
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 9007199254740991
+            },
+            "vary": {
+              "description": "What the steps vary (default tenants); everything else stays.",
+              "type": "string",
+              "enum": [
+                "tenants"
+              ]
+            },
+            "budget_s": {
+              "description": "A round's budget in seconds (default flowthrough.round_minutes x 60): a step the fit predicts over it is recorded as predicted, not run.",
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "continue_on_superlinear": {
+              "description": "Keep climbing after a phase grows superlinearly (default false: the ladder stops there).",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "start",
+            "target"
+          ],
+          "additionalProperties": false
         },
         "rounds": {
           "description": "Rounds a warehouse: the first warms, the rest are measured (default 4).",

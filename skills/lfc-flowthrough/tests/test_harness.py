@@ -1,6 +1,7 @@
 """Offline checks of lfc_flowthrough.harness: a flowthrough_test section mapped onto the zerobus_debezium.vm
 harness's argv, plan making nothing, warehouses found or made only with --yes and removed unless keep, rounds read
-from the harness's output, results written.
+from the harness's output, results written; the gate refused when missing, and a ladder's steps, growth classes,
+stop rule and skip rule (lfc_flowthrough.ladder).
 
     python3 -m unittest discover -s skills/lfc-flowthrough/tests
 """
@@ -17,6 +18,8 @@ from lfc_flowthrough import _skills as skills
 
 skills.add()
 from lfc_flowthrough import harness as h  # noqa: E402
+from lfc_flowthrough import ladder as lad  # noqa: E402
+from zerobus_debezium import slopes  # noqa: E402
 
 SHAPE = "table\tlike\trows\trow_bytes\tpad\tcreates\tsnapshot_updates\trecent_updates\n" + \
         "".join(f"t{i}\ttrade\t10\t100\t0\t1\t0\t1\n" for i in range(60))
@@ -53,6 +56,22 @@ PASS changes-3 landed [+260s]
 OBSERVED silver-work-round-3 [+281s]
 FAIL silver-3 rows differ
 """
+
+
+GATE = """  gate: {prediction: round under budget, decision: warehouse size, why_not_known: no run of this shape}"""
+
+
+def output(n: int, land, silver, warm: float = 1.5, rounds: int = 4) -> str:
+    """A harness run's output at n tenants: rounds 2.. with land(n) and silver(n) seconds, round 2 warm times slower."""
+    lines, t = [f"run 17670528{n:02d}: schema cat.silver_mssql_tpce_dbz_x", "PASS changes-1 written [+100s]",
+                "OBSERVED silver-work-round-1 [+160s]"], 160
+    for r in range(2, rounds + 1):
+        f = warm if r == 2 else 1
+        t += int(land(n) * f)
+        lines.append(f"PASS changes-{r} landed [+{t}s]")
+        t += int(silver(n) * f)
+        lines.append(f"OBSERVED silver-work-round-{r} [+{t}s]")
+    return "\n".join(lines) + "\n"
 
 
 class Api:
@@ -115,7 +134,8 @@ class Harness(unittest.TestCase):
             rc = h.main(argv, vm_main=self.vm, connect=lambda p: api)
         return rc, out.getvalue()
 
-    SWEEP = """  synth: {shape: SHAPE, master: cat.lfc_synth_masters, tenants: 500, gateways: 2}
+    SWEEP = GATE + """
+  synth: {shape: SHAPE, master: cat.lfc_synth_masters, tenants: 500, gateways: 2}
   warehouse: [{size: 2xs}, {size: xs}, {id: abc123}]
   rounds: 3"""
 
@@ -227,6 +247,168 @@ class Harness(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("--profile", out.split("harness:")[1])
         self.assertIn("the harness picks a running warehouse", out)
+
+
+class Ladder(unittest.TestCase):
+    """The gate, a ladder's steps, growth classes, and its stop and skip rules (lfc-perf-method)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.shape = os.path.join(self.d, "shape.tsv")
+        with open(self.shape, "w") as f:
+            f.write(SHAPE)
+        self.runs = []
+        self.land = lambda n: 20 + 0.1 * n
+        self.silver = lambda n: 30 + 0.2 * n
+
+    def write(self, test):
+        p = os.path.join(self.d, "ft.yaml")
+        with open(p, "w") as f:
+            f.write(yaml_text(test.replace("SHAPE", self.shape)))
+        return p
+
+    def vm(self, argv):
+        n = int(argv[argv.index("--nsrc") + 1])
+        self.runs.append(n)
+        print(output(n, self.land, self.silver))
+        return 0
+
+    def main(self, argv, api=None):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = h.main(argv, vm_main=self.vm, connect=lambda p: api or Api())
+        return rc, out.getvalue()
+
+    def rows(self):
+        with open(os.path.join(self.d, "results.jsonl")) as f:
+            return [json.loads(x) for x in f]
+
+    def ladder(self, extra="", gate=GATE):
+        return self.write((gate + "\n" if gate else "") + """  synth: {shape: SHAPE, master: c.m, gateways: 2}
+  warehouse: {id: w1}
+  ladder: {start: 50, target: 400""" + extra + "}")
+
+    def test_steps(self):
+        self.assertEqual(lad.steps({"start": 50, "target": 800}), [50, 100, 200, 400, 800])
+        self.assertEqual(lad.steps({"start": 50, "target": 1000}), [50, 100, 200, 400, 800, 1000])
+        self.assertEqual(lad.steps({"start": 10, "target": 90, "factor": 3}), [10, 30, 90])
+        self.assertEqual(lad.steps({"start": 5, "target": 5}), [5])
+
+    def test_growth_class(self):
+        self.assertEqual(slopes.growth_class(slopes.ratio_2x(100, 10, 200, 11)), "log/flat")
+        self.assertEqual(slopes.growth_class(slopes.ratio_2x(100, 10, 200, 20)), "linear")
+        self.assertEqual(slopes.growth_class(slopes.ratio_2x(100, 10, 200, 45)), "superlinear")
+        self.assertAlmostEqual(slopes.ratio_2x(100, 10, 400, 40), 2.0)     # 4x N, 4x time: linear, scaled to 2x
+        self.assertAlmostEqual(slopes.ratio_2x(800, 10, 1000, 12.5), 2.0)  # a last step under 2x
+        self.assertIsNone(slopes.ratio_2x(100, 0, 200, 10))
+        self.assertEqual(slopes.growth_class(None), "-")
+
+    def test_steady_rounds_leave_the_warm_round_out(self):
+        m = lad.steady([{"round": 2, "land_s": 90, "silver_s": 90}, {"round": 3, "land_s": 30, "silver_s": 40},
+                        {"round": 4, "land_s": 34, "silver_s": 40}])
+        self.assertEqual((m["land_s"], m["silver_s"], m["round_s"], m["steady_rounds"]), (32, 40, 72, 2))
+        self.assertEqual(m["warm"], {"land_s": 90, "silver_s": 90, "round_s": 180})
+        self.assertIsNone(lad.steady([{"round": 2, "land_s": 9, "silver_s": 9}])["round_s"])
+
+    def test_run_refuses_without_a_gate(self):
+        api = Api()
+        rc, out = self.main(["run", self.ladder(gate=""), "--profile", "P", "--out-dir", self.d], api)
+        self.assertEqual(rc, 2)
+        self.assertIn("flowthrough_test.gate: required to run; add gate: {prediction:", out)
+        self.assertEqual((api.calls, self.runs), ([], []))
+        rc, out = self.main(["plan", self.ladder(gate=""), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("gate: missing; run refuses", out)
+
+    def test_plan_shows_the_gate_and_steps(self):
+        rc, out = self.main(["plan", self.ladder(", budget_s: 900"), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  decision: warehouse size", out)
+        self.assertIn("steps 50, 100, 200, 400 on one warehouse", out)
+        self.assertIn("round budget 900s", out)
+        self.assertIn("--nsrc 400", out)
+        self.assertEqual(self.runs, [])
+
+    def test_linear_ladder_runs_every_step(self):
+        rc, out = self.main(["run", self.ladder(), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.runs, [50, 100, 200, 400])
+        rows = self.rows()
+        self.assertEqual([r["status"] for r in rows], ["run"] * 4)
+        self.assertEqual(rows[0]["gate"]["decision"], "warehouse size")
+        self.assertEqual(rows[1]["step"], {"index": 1, "vary": "tenants", "value": 100, "tenants": 100, "warehouse": "w1"})
+        self.assertEqual(rows[0]["workload"], "synth:tpce shape shape.tsv capture ct")
+        self.assertEqual(rows[1]["measured"]["round_s"], 80)            # 30 + 50 steady; the warm round apart
+        self.assertEqual(rows[1]["measured"]["warm"]["round_s"], 120)
+        self.assertIsNone(rows[1]["predicted"])                          # one step before it: no fit
+        self.assertAlmostEqual(rows[2]["predicted"]["round_s"], rows[2]["measured"]["round_s"], delta=2)
+        self.assertEqual({g["class"] for g in rows[3]["growth"]}, {"linear"})
+        self.assertNotIn("growth", rows[0])
+        self.assertIn("growth 200 -> 400 tenants", out)
+        self.assertIn("every step run", out)
+
+    def test_superlinear_stops_the_ladder(self):
+        self.silver = lambda n: 10 + n * n / 100
+        rc, out = self.main(["run", self.ladder(), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, h.SUPERLINEAR_EXIT, out)
+        rows = self.rows()
+        stop = next(i for i, r in enumerate(rows) if r.get("growth") and "superlinear" in {g["class"] for g in r["growth"]})
+        self.assertEqual(self.runs, [r["step"]["value"] for r in rows[:stop + 1]])
+        self.assertTrue(all(r["status"] == "not run" and "design problem" in r["reason"] for r in rows[stop + 1:]))
+        self.assertTrue(rows[stop + 1:])
+        self.assertIn("ladder stopped: silver, round grew superlinearly from 50 to 100 tenants", out)
+        self.runs = []
+        rc, out = self.main(["run", self.ladder(", continue_on_superlinear: true, budget_s: 5000"), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual((rc, self.runs), (0, [50, 100, 200, 400]))
+
+    def test_steps_over_the_budget_are_predicted_not_run(self):
+        # steady rounds 65 s at 50 and 80 s at 100: the fit gives 110 s at 200 (under the budget: run); with 200's
+        # 110 s, 170 s at 400 (over: predicted)
+        rc, out = self.main(["run", self.ladder(", budget_s: 120"), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.runs, [50, 100, 200])
+        rows = self.rows()
+        self.assertEqual([r["status"] for r in rows], ["run", "run", "run", "predicted"])
+        self.assertEqual((rows[3]["step"]["value"], rows[3]["predicted"]["round_s"], rows[3]["budget_s"]), (400, 170, 120))
+        self.assertNotIn("measured", rows[3])
+        self.assertIn("predicted, not run", out)
+
+    def test_a_failed_step_stops_the_ladder(self):
+        def vm(argv):
+            print(output(50, self.land, self.silver) + "FAIL silver-3 rows differ\n")
+            return 0
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = h.main(["run", self.ladder(), "--profile", "P", "--out-dir", self.d], vm_main=vm, connect=lambda p: Api())
+        self.assertEqual(rc, 1)
+        self.assertEqual([r["status"] for r in self.rows()], ["run", "not run", "not run", "not run"])
+
+    def test_rules(self):
+        from lfc_log_silver import flowthrough_config as fc
+
+        def errs(test):
+            return fc.test_rules({"flowthrough_test": test})
+        syn = {"shape": "s", "master": "c.m"}
+        self.assertEqual(errs({"synth": syn, "ladder": {"start": 2, "target": 8}, "warehouse": {"size": "xs"}}), [])
+        self.assertIn("flowthrough_test.ladder: one variable a sweep; a ladder over tenants runs on one warehouse (got 2)",
+                      errs({"synth": syn, "ladder": {"start": 2, "target": 8}, "warehouse": [{"size": "xs"}, {"size": "s"}]}))
+        self.assertIn("flowthrough_test.synth.tenants: the ladder gives the tenants; leave it out",
+                      errs({"synth": {**syn, "tenants": 4}, "ladder": {"start": 2, "target": 8}}))
+        self.assertIn("flowthrough_test.synth.tenants: required without a ladder", errs({"synth": syn}))
+        self.assertIn("flowthrough_test.ladder.target: at least start (8)", errs({"synth": syn, "ladder": {"start": 8, "target": 2}}))
+        self.assertIn("flowthrough_test.rounds: a ladder needs 3 or more (the first measured round warms, later ones are fit)",
+                      errs({"synth": syn, "ladder": {"start": 2, "target": 8}, "rounds": 2}))
+        with self.assertRaises(fc.ConfigError):
+            fc.load(yaml_text(GATE + "\n  synth: {shape: s, master: c.m}\n  ladder: {start: 2, target: 8}\n"
+                              "  warehouse: [{size: xs}, {size: s}]"))
+
+    def test_the_skills_example_is_valid(self):
+        from lfc_log_silver import flowthrough_config as fc
+        ex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-perf-method", "examples", "ladder.yaml")
+        with open(ex) as f:
+            s = fc.settings(fc.load(f.read()))
+        self.assertEqual(lad.steps(s.test["ladder"]), [50, 100, 200, 400, 800])
+        self.assertTrue(h.gate_of(s.test))
 
 
 if __name__ == "__main__":

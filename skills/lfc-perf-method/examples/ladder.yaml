@@ -1,0 +1,26 @@
+# A flowthrough config with a tenant ladder: flowthrough_test.py plan|run this file --profile <PROFILE>.
+# main, ft_perf, perf, the shape and the master are example names: put in the catalog, schemas and paths to use.
+name: ft_perf
+catalog: main
+schema: ft_perf
+configuration:
+  flowthrough.transport: gateway
+  flowthrough.round_minutes: "10"
+ingestion_definition:
+  connection_name: sales_sqlserver
+  connector_type: FLOWTHROUGH
+  source_type: SQLSERVER
+  objects:
+    - schema: {source_catalog: sales, source_schema: t001, destination_catalog: main, destination_schema: ft_perf}
+    - schema: {source_catalog: sales, source_schema: t002, destination_catalog: main, destination_schema: ft_perf}
+flowthrough_test:
+  gate:
+    prediction: "round time grows linearly with tenants and stays under the budget up to the target"
+    decision: "warehouse size for the target tenant count"
+    why_not_known: "no earlier run of this shape on this warehouse size; the docs give no per-tenant cost"
+  source: synth
+  synth: {shape: /Volumes/main/perf/files/shape.tsv, master: main.perf_synth_masters, capture: ct}
+  ladder: {start: 50, target: 800, factor: 2, vary: tenants, budget_s: 600}
+  warehouse: {size: xs}
+  rounds: 4
+  results: /Volumes/main/perf/files/results/

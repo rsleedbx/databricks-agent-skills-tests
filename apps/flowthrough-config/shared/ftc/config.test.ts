@@ -53,6 +53,26 @@ describe('config', () => {
     expect(lines.find((l) => l.key === 'hot_pipelines')?.value).toBe(2);   // the 25th hot table opens a second pipeline
   });
 
+  it('flowthrough_test: a gate, a ladder of tenants on one warehouse, the tenants given once (lfc-perf-method)', () => {
+    const c = buildConfig(state);
+    const gate = { prediction: 'p', decision: 'd', why_not_known: 'w' };
+    const synth = { shape: '/Volumes/c/s/v/shape.tsv', master: 'c.m' };
+    const withTest = (t: Record<string, unknown>) => ({ ...c, flowthrough_test: t });
+    expect(configErrors(withTest({ gate, synth, ladder: { start: 50, target: 800 }, warehouse: { size: 'xs' } }))).toEqual([]);
+    expect(configErrors(withTest({ gate, synth, ladder: { start: 2, target: 8 }, warehouse: [{ size: 'xs' }, { size: 's' }] }))).toEqual([
+      'flowthrough_test.ladder: one variable a sweep; a ladder over tenants runs on one warehouse (got 2)',
+    ]);
+    expect(configErrors(withTest({ synth: { ...synth, tenants: 4 }, ladder: { start: 2, target: 8 } }))).toEqual([
+      'flowthrough_test.synth.tenants: the ladder gives the tenants; leave it out',
+    ]);
+    expect(configErrors(withTest({ synth }))).toEqual(['flowthrough_test.synth.tenants: required without a ladder']);
+    expect(configErrors(withTest({ synth, ladder: { start: 8, target: 2 }, rounds: 2 }))).toEqual([
+      'flowthrough_test.ladder.target: at least start (8)',
+      'flowthrough_test.rounds: a ladder needs 3 or more (the first measured round warms, later ones are fit)',
+    ]);
+    expect(configErrors(withTest({ synth: { ...synth, tenants: 2 }, gate: { prediction: 'p', decision: '' } })).length).toBe(2);
+  });
+
   it('connector_type FLOWTHROUGH is required, with the fix in the message; source_type is optional', () => {
     const c = buildConfig(state);
     const { connector_type: _drop, ...rest } = c.ingestion_definition;
