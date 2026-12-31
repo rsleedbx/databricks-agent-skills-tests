@@ -32,14 +32,24 @@ def current_sql(src, snapshot_sql: str | None = None, position=None, to=None) ->
     return f"SELECT {cols}, {OP} FROM ({last_sql(src, snapshot_sql, position, to)}) WHERE {OP} <> '{DELETE}'"
 
 
+def versions_sql(src, snapshot_sql: str | None = None, position=None, to=None) -> str:
+    """The keyed source's rows as they were at each change (its columns, _op, _seq): the snapshot's rows at `position`
+    (an upsert, before every change when None), then each change after it up to `to`, a delete kept. With no snapshot,
+    the changes alone. last_sql keeps each key's last of these; fk derives its cascades from them."""
+    from lfc_change_source.cdc_log import TEXT
+    from lfc_change_source.contract import OP, SEQ, UPSERT, quote
+    cols = ", ".join(quote(c) for c in src.columns)
+    changes = f"SELECT {cols}, {OP}, {SEQ} FROM ({src.changes_sql(position, to)})"
+    if not snapshot_sql:
+        return changes
+    typed = ", ".join(f"CAST({quote(c)} AS {t}) AS {quote(c)}" for c, t in src.columns.items())
+    v = src.position_sql(position) if position is not None else ("''" if src.seq in TEXT else "-1")
+    return (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM ({snapshot_sql}) "
+            f"UNION ALL {changes}")
+
+
 def last_sql(src, snapshot_sql: str, position=None, to=None) -> str:
     """Each key's last row of a keyed source (its columns, _op, _seq): the snapshot's row at `position` (an upsert)
     or its last change after it up to `to`, a delete kept (current_sql drops them; a patch deletes by them)."""
-    from lfc_change_source.cdc_log import TEXT
-    from lfc_change_source.contract import OP, SEQ, UPSERT, last_change_sql, quote
-    cols = ", ".join(quote(c) for c in src.columns)
-    typed = ", ".join(f"CAST({quote(c)} AS {t}) AS {quote(c)}" for c, t in src.columns.items())
-    v = src.position_sql(position) if position is not None else ("''" if src.seq in TEXT else "-1")
-    both = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM ({snapshot_sql}) "
-            f"UNION ALL SELECT {cols}, {OP}, {SEQ} FROM ({src.changes_sql(position, to)})")
-    return last_change_sql(both, src.keys)
+    from lfc_change_source.contract import last_change_sql
+    return last_change_sql(versions_sql(src, snapshot_sql, position, to), src.keys)

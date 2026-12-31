@@ -80,13 +80,7 @@ def ensure_comments(session, schema: str) -> list:
 def load(session, schema: str) -> dict:
     """{name: (route, events, at)} from the last round; the state table made if it is missing (no CREATE a round)."""
     q = f"SELECT name, route, events, at FROM {schema}.{STATE}"
-    try:
-        rows = session.sql(q).collect()
-    except Exception as e:   # Spark's AnalysisException or the warehouse's RuntimeError
-        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e):
-            raise
-        ensure_state(session, schema)
-        rows = []
+    rows = silver.read_state_rows(session, q, lambda: ensure_state(session, schema), reread=False)
     return {r[0]: (json.loads(r[1]), int(r[2] or 0), float(r[3] or 0)) for r in rows}
 
 

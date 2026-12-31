@@ -353,6 +353,9 @@ def _make_folder(api, path: str) -> str:
 CODE_MARKER = ".complete.json"   # written last: a code folder without it is a half upload, redone
 UPLOAD_WORKERS = 8
 UPLOAD_TRIES = 4
+# the uploads' POSTs, which Rest doesn't retry (mkdirs and an import with overwrite are safe to repeat): a dropped
+# connection again after 2, 4, 6 s (lfc_rest.retry_dropped)
+UPLOAD_WAITS = tuple(2.0 * (i + 1) for i in range(UPLOAD_TRIES - 1))
 
 
 def code_hash(files: dict) -> str:
@@ -370,19 +373,6 @@ def code_folder(api, files: dict) -> str:
     return f"/Workspace/Users/{api.me()['userName']}/.flowthrough/code/{code_hash(files)}"
 
 
-def _retried(fn, tries: int = UPLOAD_TRIES, wait_s: float = 2.0, sleep=time.sleep):
-    """fn() again after a dropped connection (lfc_rest.dropped), up to tries times; an API answer is raised at once.
-    For the uploads' POSTs, which Rest doesn't retry: mkdirs and an import with overwrite are safe to repeat."""
-    from lfc_rest import dropped
-    for i in range(tries):
-        try:
-            return fn()
-        except Exception as e:  # noqa: BLE001
-            if not dropped(e) or i == tries - 1:
-                raise
-            sleep(wait_s * (i + 1))
-
-
 def upload(api, base: str, files: dict, workers: int = UPLOAD_WORKERS, sleep=time.sleep) -> int:
     """files under base: each folder made once, then the files imported in parallel (workers at a time), each retried
     after a dropped connection. The count uploaded."""
@@ -390,14 +380,15 @@ def upload(api, base: str, files: dict, workers: int = UPLOAD_WORKERS, sleep=tim
     from concurrent.futures import ThreadPoolExecutor
     skills.add("lfc-change-source")
     from lfc_change_source import jobs
+    from lfc_rest import retry_dropped
     dirs = sorted({posixpath.dirname(f"{base}/{rel}") for rel in files})
     for d in dirs:   # leaves only: mkdirs makes the parents
         if not any(o != d and o.startswith(d + "/") for o in dirs):
-            _retried(lambda d=d: jobs.make_folder(api, d), sleep=sleep)
+            retry_dropped(lambda d=d: jobs.make_folder(api, d), UPLOAD_WAITS, sleep)
 
     def one(item):
         rel, data = item
-        _retried(lambda: jobs.import_file(api, f"{base}/{rel}", data), sleep=sleep)
+        retry_dropped(lambda: jobs.import_file(api, f"{base}/{rel}", data), UPLOAD_WAITS, sleep)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
         list(ex.map(one, sorted(files.items())))
     return len(files)

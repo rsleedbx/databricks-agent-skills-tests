@@ -183,13 +183,6 @@ def copy_threads(session) -> int:
     return max(1, min(MAX_THREADS, n * WAREHOUSE_SLOTS))
 
 
-def _dropped(e: Exception) -> bool:
-    """A connection that dropped (the statement may not have run), not the statement's own failure."""
-    t = f"{type(e).__name__}: {e}"
-    return isinstance(e, ConnectionError) or any(x in t for x in (
-        "Connection reset", "Connection aborted", "RemoteDisconnected", "Max retries exceeded", "ProtocolError"))
-
-
 def _staged(session, d: dict, ent: dict) -> tuple:
     """({(tenant, table): its newest snapshot folder}, {(tenant, table): Position}): each gateway's snapshot
     folders in one listing and their positions in one statement a POSITIONS_CHUNK tables. A table with no data
@@ -223,6 +216,7 @@ def _copy(w, session, d: dict, threads: int | None = None) -> tuple:
 
     from lfc_change_source import gateway_staging as gs
     from lfc_change_source import intake
+    from lfc_rest import retry_dropped
 
     from lfc_gateway_control import fanin_cdc as fanin
     t0 = time.time()
@@ -234,17 +228,13 @@ def _copy(w, session, d: dict, threads: int | None = None) -> tuple:
     def one(k):
         gw, root, e = ent[k]
         st = gs.Staging(gw["name"], root, e, folder=folders[k])
-        for n in range(RETRIES + 1):
-            try:
-                got = intake.gateway(session, st, f"{snap_schema(d)}.{_q(k[0] + '__' + k[1])}", position=pos[k],
-                                     measure=False)
-                return k, (got["table"], pos[k]), None
-            except Exception as x:  # noqa: BLE001  reported: a dropped connection retried, not-yet waits
-                if _dropped(x) and n < RETRIES:
-                    time.sleep(2 ** n)
-                    continue
-                return k, None, ("waiting" if fanin._pub.not_yet(x) else str(x)[:200])
-        raise AssertionError("unreachable")
+        try:   # a dropped connection (the copy may not have run) again, 2 ** n s apart; reported: not-yet waits
+            got = retry_dropped(lambda: intake.gateway(session, st, f"{snap_schema(d)}.{_q(k[0] + '__' + k[1])}",
+                                                       position=pos[k], measure=False),
+                                [2 ** n for n in range(RETRIES)], text=True)
+            return k, (got["table"], pos[k]), None
+        except Exception as x:  # noqa: BLE001  reported
+            return k, None, ("waiting" if fanin._pub.not_yet(x) else str(x)[:200])
 
     copied, failed, late = [], [], []
     with ThreadPoolExecutor(max(1, min(threads or copy_threads(session), len(todo) or 1))) as ex:

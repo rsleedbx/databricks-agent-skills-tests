@@ -115,9 +115,34 @@ class CdcLog(unittest.TestCase):
         from types import SimpleNamespace
         from lfc_change_source.cdc_log import CdcLog as Log
         src = Log("ms1", "`c`.`x`.`log`", "t", "ms1.db.dbo.t", ["id"], {"id": "INT"}, seq="lsn")
-        rows = lambda v: SimpleNamespace(sql=lambda q: SimpleNamespace(collect=lambda: [(v,)]))  # noqa: E731
+        rows = lambda v: SimpleNamespace(sql=lambda q: SimpleNamespace(  # noqa: E731
+            collect=lambda: [("ms1.db.dbo.t", v)] if v is not None else []))   # complete_sql's (destination, position) rows
         self.assertIsNone(src.watermark(rows(None)))
         self.assertEqual(src.watermark(rows(42)), Position("lsn", "42"))
+
+    def test_watermark_is_one_query_for_the_destination_or_the_group(self):   # landed_positions: CdcLog and GroupLog alike
+        from types import SimpleNamespace
+        from lfc_change_source.cdc_log import CdcLog as Log, landed_positions
+        from lfc_change_source.group_log import GroupLog as G
+        asked = []
+
+        def session(rows):
+            def sql(q):
+                asked.append(q)
+                return SimpleNamespace(collect=lambda: rows)
+            return SimpleNamespace(sql=sql)
+        src = Log("p1", "`c`.`x`.`log`", "t", "p1.dbo.t", ["id"], {"id": "INT"}, seq="lsn")
+        self.assertEqual(src.watermark(session([("p1.dbo.t", 9)])), Position("lsn", "9"))
+        self.assertEqual(len(asked), 1)
+        self.assertIn("destination IN ('p1.dbo.t')", asked[0])
+        hlc = Log("p1", "`c`.`x`.`log`", "t", "p1.dbo.t", ["id"], {"id": "INT"}, seq="hlc")
+        self.assertEqual(hlc.watermark(session([("p1.dbo.t", "3.0")])), Position("hlc", "3.0"))
+        self.assertIn("operation = 'resolved'", asked[-1])   # a changefeed's newest resolved mark
+        g = G.of({"p1.d.s1": Log("p1.d.s1", "`c`.`x`.`log`", "t", "p1.d.s1.t", ["id"], {"id": "INT"}, seq="lsn"),
+                  "p2.d.s2": Log("p2.d.s2", "`c`.`x`.`log`", "t", "p2.d.s2.t", ["id"], {"id": "INT"}, seq="lsn")})
+        got = g.watermark(session([("p1.d.s1.t", 9)]))   # p2 has no event yet: None, not a position of 0
+        self.assertEqual(got, {"p1.d.s1": Position("lsn", "9"), "p2.d.s2": None})
+        self.assertEqual(landed_positions(session([("a", 1), ("b", None)]), "`c`.`x`.`log`", "lsn", "", ["a", "b"]), {"a": 1})
 
 
 SEQ = "value:source:lsn::BIGINT"
