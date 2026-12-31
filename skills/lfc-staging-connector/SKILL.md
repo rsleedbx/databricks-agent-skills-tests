@@ -40,7 +40,10 @@ destination table, plus a delete flow. With 60 table names that is 60 flows, wha
 `staging_roots` (comma-separated gateway staging folders) or `staging_schema` (`/Volumes/<catalog>/<schema>`: every
 `__databricks_ingestion_gateway_staging_data-<gateway id>` volume in it); `tenant_from` (`schema`, `catalog` or
 `catalog.schema`); `database`, `tenants`, `tables` (filters); `tenant_column`, `cursor_column` (the added columns'
-names). A tenant's table staged by two gateways is refused.
+names). A tenant's table staged by two gateways is refused, and so is a gateway that writes partial row updates
+(`partialRowUpdateEnabled` in its `metadata/general_metadata.json`): an update's missing columns would overwrite
+stored values with null. Columns are matched by column id with the current schema file's names, so a rename keeps a
+column's values and a change from before a column was added has none for it.
 
 ## Tests
 

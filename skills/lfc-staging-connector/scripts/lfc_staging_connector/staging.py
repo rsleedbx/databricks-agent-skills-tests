@@ -116,6 +116,13 @@ class StagingSet:
             if os.path.isdir(os.path.join(root, "metadata", "general_table_schemas")):
                 raise StagingError(f"{root}: staging laid out by name (table ids off), which this reader doesn't read")
             return {}     # nothing staged yet
+        gm = os.path.join(root, "metadata", "general_metadata.json")
+        if os.path.isfile(gm):
+            with open(gm) as fh:
+                if json.load(fh).get("partialRowUpdateEnabled"):
+                    raise StagingError(f"{root}: the gateway writes partial row updates (partialRowUpdateEnabled), so "
+                                       "an update's missing columns would overwrite stored values with null; this "
+                                       "reader needs whole rows")
         out = {}
         for tid in sorted(os.listdir(base)):
             files = [(int(m.group(1)), f) for f in os.listdir(os.path.join(base, tid)) if (m := _SCHEMA_FILE.match(f))]
@@ -218,7 +225,10 @@ class StagingSet:
                 yield from pq.read_table(os.path.join(folder, f), columns=columns).to_pylist()
 
     def _row(self, m: Member, data: dict, seq: str, delete: bool) -> dict:
-        """A change's or snapshot row's values by column name, with the tenant and cursor columns."""
+        """A change's or snapshot row's values by column name, with the tenant and cursor columns. Columns are matched
+        by column id with the current schema file's names: an id keeps its column across schema versions (a rename
+        keeps it), a dropped column's values are left out, and a change from before a column was added has none for
+        it (null, the state then; changes apply in cursor order, so it can't overwrite a later value)."""
         row = {self.tenant_column: m.tenant}
         for name, _, cid in m.entry["columns"]:
             if cid in data:

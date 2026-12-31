@@ -263,6 +263,15 @@ class Staging(unittest.TestCase):
         with self.assertRaisesRegex(StagingError, "has a column named note"):
             st.columns("orders")
 
+    def test_partial_row_updates_refused(self):
+        self.f.put(os.path.join(self.f.roots["g2"], "metadata", "general_metadata.json"),
+                   json.dumps({"sourceType": "SQLSERVER", "partialRowUpdateEnabled": True}))
+        with self.assertRaisesRegex(StagingError, "partial row updates"):
+            StagingSet(list(self.f.roots.values())).list_tables()
+        self.f.put(os.path.join(self.f.roots["g2"], "metadata", "general_metadata.json"),
+                   json.dumps({"partialRowUpdateEnabled": False}))
+        self.assertEqual(StagingSet(list(self.f.roots.values())).list_tables(), ["items", "orders"])
+
     def test_keyless_and_differing_keys(self):
         TABLES["logs"] = ([("msg", "STRING")], [])
         try:
