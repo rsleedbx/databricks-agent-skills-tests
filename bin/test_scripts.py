@@ -708,6 +708,8 @@ def main(argv: list[str]) -> int:
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_land_filtered.py"])
     s.check("lfc_change_source moved: a moved table read as its old log up to the cut and its new one after it (the overlap once)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_moved.py"])
+    s.check("lfc_change_source cassette: a gateway's staging recorded (manifest, replay order, newest snapshot, no task files), replayed, appended as a round, a release that differs warned, re-keyed to tenants (fake Files API)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_cassette.py"])
     s.check("lfc_change_source producer: a split make before break (steps, order, the cut, refusals), Debezium properties retargeted",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_producer.py"])
     s.check("lfc_routing shapes: repeating tables grouped by shape (1,000 tenants: 2 groups, a variant, rows summed, classify once a group)",

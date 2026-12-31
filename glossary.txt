@@ -65,6 +65,11 @@ synthetic source: N sources of one schema made by synth_sql on the warehouse, no
 expected state: the rows a synthetic source's tables hold after a round, computed from the same function (what a check compares silver with instead of reading a source)
 staging: a Lakeflow Connect gateway's own folder in its own volume (<gateway id>/), one a gateway, every one of its tables': its schema files, snapshots and change files; the applier's task file in it (not: staging table)
 change file: a gateway's file under its staging's cdc/, JSON lines of every table's changes: table id, cursor, operation, data by column id
+cassette: a gateway's staging files recorded once into a volume folder with a manifest (source, release, tables, the files in replay order by round), replayed with no source database (lfc_change_source.cassette) (not: recording, fixture)
+cassette round: a cassette's files copied together: 0 the schema files, snapshots and version files, 1 the first record's change files, each record --append the next
+replay: a cassette's files copied into a staging root in order, so a reader takes them as a gateway's (not: playback)
+re-key: a replay that copies one recorded tenant's tables to other tenants, the schema name and table ids rewritten
+gateway release: the gateway build whose staging format a cassette holds: a label given at record time and the digests of its version files
 schema file: a gateway's metadata/table_schemas/<table id>/target_schema.<n>.json in its staging: the table's columns, their column ids and types, its keys
 events table: a synthetic run's change events, a row each: source, table, key, operation, version, position, round (synth_sql.EVENTS)
 sizing file: a TSV of a synthetic run's tables, each a model table's columns, its rows a source, row width and change events a round (not: shape)
