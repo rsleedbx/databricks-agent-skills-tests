@@ -54,8 +54,8 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
             extra={t: extra[t] for t in grouped if t in extra}, **kw)
     for m in dict.fromkeys(m for t in split for m in tables[t]):
         mine = {t: tables[t][m] for t in split if m in tables[t]}
-        ex = {t: {"snapshot_table": extra[t]["snapshot_table"].get(m), "position": extra[t]["position"][m]}
-              for t in mine if t in extra}
+        ex = {t: {"snapshot_table": extra[t]["snapshot_table"].get(m), "position": extra[t]["position"].get(m)}
+              for t in mine if t in extra and m in extra[t]["position"]}
         if not (schema_of or {}).get(m):
             raise ValueError(f"apply_round: {m} has tables in its own schema (keyless or foreign keys): schema_of names it")
         own_edges = {c: [f for f in fks if f["parent"] in mine] for c, fks in edges.get(m, {}).items() if c in mine}
@@ -64,6 +64,7 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
             srcs = fk.with_actions(srcs, own_edges, _snapshots(ex))
         own = {t: "foreign key actions" for t in mine if own_edges.get(t)}
         pol = policy_for(list(mine), own) if policy_for else policy
+        session.sql(f"CREATE SCHEMA IF NOT EXISTS {schema_of[m]}")   # the member's own schema (a round makes it)
         out["members"][m] = flowthrough.step(session, schema_of[m], srcs, to[m] if isinstance(to, dict) else to, pol,
                                              extra=ex, **kw)
     return out

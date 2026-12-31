@@ -31,7 +31,7 @@ class Rounds(unittest.TestCase):
     def run_round(self, tables, **kw):
         rec = Recorder()
         with mock.patch("lfc_log_silver.flowthrough.step", rec):
-            out = silver_round.apply_round(object(), "`c`.`silver`", tables, kw.pop("to", {}), object(), **kw)
+            out = silver_round.apply_round(mock.MagicMock(), "`c`.`silver`", tables, kw.pop("to", {}), object(), **kw)
         return out, rec.calls
 
     def test_a_plain_table_is_one_step_in_the_schema(self):
