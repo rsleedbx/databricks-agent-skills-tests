@@ -59,11 +59,24 @@ class Rounds(unittest.TestCase):
 
     def test_a_member_with_foreign_key_edges_needs_its_own_schema_and_policy(self):
         members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
-        edges = {"db.t1": {"a": [{"parent": "x", "on_delete": "CASCADE"}]}}   # the table splits: every member its own
+        edges = {"db.t1": {"a": [{"parent": "a", "on_delete": "CASCADE"}]}}   # the table splits: every member its own
         with self.assertRaises(ValueError) as e:
             self.run_round(members, to={"db.t1": Position("lsn", "1"), "db.t2": Position("lsn", "2")}, edges=edges,
                            policy_for=lambda t, o: object())
         self.assertIn("schema_of", str(e.exception))
+
+    def test_edges_reach_only_the_tables_of_their_member_step(self):
+        members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}, "b": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
+        seen = []
+
+        def with_actions(sources, edges, snaps=None, depth=4):
+            seen.append((sorted(sources), edges))
+            return sources
+        edges = {"db.t1": {"a": [{"parent": "b", "on_delete": "CASCADE"}], "zz": [{"parent": "yy", "on_delete": "X"}]}}
+        with mock.patch.object(silver_round.fk, "with_actions", with_actions):
+            self.run_round(members, to={m: Position("lsn", "1") for m in ("db.t1", "db.t2")}, edges=edges,
+                           schema_of={"db.t1": "`c`.`s_t1`", "db.t2": "`c`.`s_t2`"}, policy_for=lambda t, o: object())
+        self.assertEqual(seen, [(["a", "b"], {"a": [{"parent": "b", "on_delete": "CASCADE"}]})])
 
     def test_a_member_with_edges_gets_the_foreign_key_actions_wrapper(self):
         members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
@@ -74,10 +87,10 @@ class Rounds(unittest.TestCase):
             return sources
         with mock.patch.object(silver_round.fk, "with_actions", with_actions):
             out, calls = self.run_round(members, to={"db.t1": Position("lsn", "1"), "db.t2": Position("lsn", "2")},
-                                        edges={"db.t1": {"a": [{"parent": "x", "on_delete": "CASCADE"}]}},
+                                        edges={"db.t1": {"a": [{"parent": "a", "on_delete": "CASCADE"}]}},
                                         schema_of={"db.t1": "`c`.`s_t1`", "db.t2": "`c`.`s_t2`"},
                                         policy_for=lambda t, o: object())
-        self.assertEqual(seen["edges"], {"a": [{"parent": "x", "on_delete": "CASCADE"}]})   # db.t1's only
+        self.assertEqual(seen["edges"], {"a": [{"parent": "a", "on_delete": "CASCADE"}]})   # db.t1's only
         self.assertEqual(sorted(c["schema"] for c in calls), ["`c`.`s_t1`", "`c`.`s_t2`"])   # the table is per member
         self.assertEqual(sorted(out["members"]), ["db.t1", "db.t2"])
 

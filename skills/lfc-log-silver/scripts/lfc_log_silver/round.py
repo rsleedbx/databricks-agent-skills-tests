@@ -25,6 +25,16 @@ def _snapshots(extra: dict) -> dict:
     return {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in extra.items() if e.get("snapshot_table")}
 
 
+def split_tables(tables: dict, edges: dict | None = None) -> set:
+    """The table group's tables that take the per-member layout: every group table of a round where a member has a
+    keyless table (the table's own) or foreign key ON DELETE edges (all of the round's group tables, so each parent
+    of a child is in its member's step)."""
+    edges = edges or {}
+    fk_round = any(any(e.values()) for e in edges.values())
+    return {t for t, s in tables.items() if isinstance(s, dict)
+            and (fk_round or any(not r.keys for r in s.values()))}
+
+
 def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict | None = None,
                 edges: dict | None = None, schema_of: dict | None = None, policy_for=None, **kw) -> dict:
     extra, edges = extra or {}, edges or {}
@@ -36,26 +46,40 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
             srcs = fk.with_actions(plain, edges[None], _snapshots({t: extra[t] for t in plain if t in extra}))
         out["plain"] = flowthrough.step(session, schema, srcs, to, policy,
                                         extra={t: extra[t] for t in plain if t in extra}, **kw)
-    split = {t: s for t, s in tables.items() if isinstance(s, dict)
-             and (not next(iter(s.values())).keys or any(edges.get(m, {}).get(t) for m in s))}
+    split = split_tables(tables, edges)
     grouped = {t: s for t, s in tables.items() if isinstance(s, dict) and t not in split}
     if grouped:
         out["grouped"] = flowthrough.step(
             session, schema, {t: GroupLog.of(s) for t, s in grouped.items()}, to, policy,
             extra={t: extra[t] for t in grouped if t in extra}, **kw)
-    for m in dict.fromkeys(m for s in split.values() for m in s):
-        mine = {t: s[m] for t, s in split.items() if m in s}
+    for m in dict.fromkeys(m for t in split for m in tables[t]):
+        mine = {t: tables[t][m] for t in split if m in tables[t]}
         ex = {t: {"snapshot_table": extra[t]["snapshot_table"].get(m), "position": extra[t]["position"][m]}
               for t in mine if t in extra}
         if not (schema_of or {}).get(m):
             raise ValueError(f"apply_round: {m} has tables in its own schema (keyless or foreign keys): schema_of names it")
+        own_edges = {c: [f for f in fks if f["parent"] in mine] for c, fks in edges.get(m, {}).items() if c in mine}
         srcs = dict(mine)
-        own_edges = edges.get(m, {})
         if own_edges:
             srcs = fk.with_actions(srcs, own_edges, _snapshots(ex))
         own = {t: "foreign key actions" for t in mine if own_edges.get(t)}
         pol = policy_for(list(mine), own) if policy_for else policy
-        sch = schema_of[m]   # the caller names it (a member's tag: flowthrough_plan.base_name)
-        out["members"][m] = flowthrough.step(session, sch, srcs, to[m] if isinstance(to, dict) else to, pol,
+        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, to[m] if isinstance(to, dict) else to, pol,
                                              extra=ex, **kw)
+    return out
+
+
+def results(ran: dict) -> list:
+    """Every step result a round made, its plain, grouped and per-member ones."""
+    return [x for x in [ran.get("plain"), ran.get("grouped"), *(ran.get("members") or {}).values()] if x]
+
+
+def merged(ran: dict) -> dict:
+    """The round's results as one: routes, moves, silver and auto_cdc (each step's, in order)."""
+    out = {"routes": {}, "moves": [], "silver": {}, "auto_cdc": []}
+    for got in results(ran):
+        out["routes"].update(got.get("routes") or {})
+        out["moves"] += list(got.get("moves") or [])
+        out["silver"].update(got.get("silver") or {})
+        out["auto_cdc"] += list(got.get("auto_cdc") or [])
     return out

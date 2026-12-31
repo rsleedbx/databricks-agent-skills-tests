@@ -76,6 +76,5 @@ def silver(w, session, d: dict) -> dict:
     members, extra, to, edges = inputs(w, session, d)
     check_group_layout(session, silver_schema(d), sorted(d["tables"]))
     ran = apply_round(session, d, members, extra, to, history=d.get("history", True), edges=edges)
-    got = ran.get("grouped") or ran.get("plain") or {}
-    return {"silver_s": ran["silver_s"], "routes": got.get("routes"),
-            "moves": len(got.get("moves") or []), "members": sorted(ran.get("members") or {})}
+    return {"silver_s": ran["silver_s"], "routes": ran["routes"], "moves": len(ran["moves"]),
+            "members": sorted(ran.get("members") or {})}

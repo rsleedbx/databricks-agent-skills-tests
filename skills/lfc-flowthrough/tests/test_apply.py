@@ -742,13 +742,13 @@ class Round(unittest.TestCase):
              "gateways": []}
         members = {"a": {"dbz_pg.t1": CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", ["id"], {"id": "INT"})}}
         with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=(members, {}, {}, {})) as inp, \
-             mock.patch("lfc_log_silver.flowthrough.step", return_value={"routes": 1, "moves": []}) as step, \
+             mock.patch("lfc_log_silver.flowthrough.step", return_value={"routes": {"merge": 1}, "moves": []}) as step, \
              mock.patch("lfc_fanin.fanin.create") as no_fanin:
             got = job.run("w", mock.MagicMock(), d, "silver")
         no_fanin.assert_not_called()   # one applier: the fan-in's silver isn't built
         inp.assert_called_once()
         self.assertEqual(sorted(step.call_args.args[2]), ["a"])
-        self.assertEqual((got["routes"], got["moves"]), (1, 0))
+        self.assertEqual((got["routes"], got["moves"]), ({"merge": 1}, 0))
 
     def test_debezium_round_takes_the_deployments_history_and_method(self):   # as the gateway route's chosen()
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": [],
@@ -1206,6 +1206,17 @@ class OneApplier(unittest.TestCase):
                            {"dbz_pg.t1": Position("lsn", "7")})
         self.assertEqual([c["schema"] for c in calls], ["`cat`.`silver_dbz_pg_t1`"])   # no grouped table: the member's own
         self.assertEqual(list(calls[0]["srcs"]), ["a"])
+
+    def test_a_keyless_table_grouped_by_an_earlier_round_is_refused(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import applier
+        cdc = CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", [], {"v": "STRING"}, seq="lsn")
+        session = mock.MagicMock()
+        session.sql.return_value.collect.return_value = [("silver", "a", False)]   # SHOW TABLES: the grouped table is there
+        with self.assertRaisesRegex(ValueError, "grouped here by an earlier round"):
+            applier.apply_round(session, self.D, {"a": {"db.t1": cdc}},
+                                {"a": {"snapshot_table": {}, "position": {}}}, {"db.t1": Position("lsn", "7")})
 
     def test_gateway_and_debezium_feed_the_same_applier(self):
         from lfc_change_source import gateway_log

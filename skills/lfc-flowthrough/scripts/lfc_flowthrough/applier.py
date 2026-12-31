@@ -85,6 +85,12 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     base = f"{_q(d['catalog'])}.{_q(d['silver'])}"
     names = {m for x in members.values() if isinstance(x, dict) for m in x}
     own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
+    split = silver_round.split_tables(members, edges)
+    if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
+        built = sorted(t for t in split if t in {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()})
+        if built:
+            raise ValueError(f"{silver_schema(d)}: {', '.join(built)} grouped here by an earlier round; a keyless or "
+                             "foreign-key table is kept per member now. Drop those tables (and their __history) and land again.")
     ran = silver_round.apply_round(session, base, members, to, policy_for([], {}), extra=ex_all, edges=edges,
                                    schema_of=own, policy_for=policy_for)
-    return {**ran, "silver_s": round(time.time() - t0, 1)}
+    return {**ran, **silver_round.merged(ran), "silver_s": round(time.time() - t0, 1)}
