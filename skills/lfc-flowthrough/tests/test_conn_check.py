@@ -232,6 +232,48 @@ class Run(unittest.TestCase):
             cc.ConnCheck(config(), None, None, None, rounds=2)
 
 
+class WriteVersion(unittest.TestCase):
+    """write(): the change-tracking version is read (and required) only on a CT gateway; a CDC gateway and Debezium's
+    route write without it (their version is NULL, and they wait on their own)."""
+
+    def check(self, ct: bool, dbz: bool, runner_text=None):
+        src = Source()
+        if runner_text is not None:
+            src.runner = lambda sql, database: (src.writes.append((sql, database)) or runner_text)
+        c = cc.ConnCheck(config(), "W", src, src.runner, rounds=3)
+        c.d = RECORD
+        c.ct, c.dbz = ct, dbz
+        c.tables = {("t1", "a"): cc.layout(COLS)[("t1", "a")]}
+        c.base = {("t1", "a"): 1000}
+        return c, src
+
+    def test_ct_gateway_reads_the_version_after_its_writes(self):
+        c, src = self.check(ct=True, dbz=False)
+        c.write(1)
+        self.assertIn("CHANGE_TRACKING_CURRENT_VERSION()", src.writes[-1][0])
+        self.assertEqual(c.versions, {"t1": 1})
+        self.assertTrue(c.versioned())
+
+    def test_ct_gateway_without_a_printed_version_is_refused(self):
+        c, _ = self.check(ct=True, dbz=False, runner_text="")
+        with self.assertRaisesRegex(RuntimeError, "no change-tracking version printed"):
+            c.write(1)
+
+    def test_cdc_gateway_writes_without_a_version(self):
+        c, src = self.check(ct=False, dbz=False, runner_text="")
+        c.write(1)
+        self.assertNotIn("CHANGE_TRACKING_CURRENT_VERSION", src.writes[-1][0])
+        self.assertEqual(c.versions, {})
+        self.assertFalse(c.versioned())
+
+    def test_debezium_writes_without_a_version(self):
+        c, src = self.check(ct=True, dbz=True, runner_text="")
+        c.write(1)
+        self.assertNotIn("CHANGE_TRACKING_CURRENT_VERSION", src.writes[-1][0])
+        self.assertEqual(c.versions, {})
+        self.assertFalse(c.versioned())
+
+
 class Harness(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -334,13 +376,13 @@ class MergeRun(unittest.TestCase):
     def record(self):
         return {**RECORD, "hot": []}
 
-    def run_merge(self, src, fake_run, clock=lambda: 0.0, wait_s=10 ** 9):
+    def run_merge(self, src, fake_run, clock=lambda: 0.0, wait_s=10 ** 9, route="gateway", capture="ct"):
         from lfc_flowthrough import rounds as fr
         c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1, wait_s=wait_s,
                          out=lambda *_: None, clock=clock, sleep=lambda s: None)
         pairs = fr.pairs(self.record(), ["t1", "t2"])
         plan = mock.MagicMock(jobs=[{}], hot=[], tenants=["t1", "t2"],
-                              settings=mock.Mock(route="gateway", capture="ct", type="sqlserver"))
+                              settings=mock.Mock(route=route, capture=capture, type="sqlserver"))
         with mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]), \
              mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
              mock.patch.object(fa, "_plan_mod") as pm, \
@@ -365,6 +407,33 @@ class MergeRun(unittest.TestCase):
         self.assertTrue(got["ok"], got)
         # round 0: land, snapshots, silver; each change round: one land, then silver (its rows landed)
         self.assertEqual(calls, ["land", "snapshots", "silver", "land", "silver", "land", "silver", "land", "silver"])
+
+    def test_debezium_round_is_silver_alone_and_writes_no_version(self):
+        src = Source()
+        calls = []
+
+        def fake_run(w, session, d, what):
+            calls.append(what)
+            return {"missing": 0, "silver_s": 1.0} if what == "silver" else {}
+        c, got = self.run_merge(src, fake_run, route="debezium_zerobus", capture="cdc")
+        self.assertTrue(got["ok"], got)
+        self.assertNotIn("land", calls)                 # Debezium lands its own changes
+        self.assertNotIn("snapshots", calls)            # and snapshots them: silver is the round
+        self.assertTrue(all("CHANGE_TRACKING_CURRENT_VERSION" not in w for w, _ in src.writes))
+
+    def test_cdc_gateway_round_polls_with_the_land_and_silver_passes(self):
+        src = Source()
+        calls = []
+
+        def fake_run(w, session, d, what):
+            calls.append(what)
+            if what == "land":
+                return {"land": {"g1": {"rows": 3}}}
+            return {"missing": 0, "silver_s": 1.0} if what == "silver" else {}
+        c, got = self.run_merge(src, fake_run, capture="cdc")
+        self.assertTrue(got["ok"], got)
+        self.assertTrue(all("CHANGE_TRACKING_CURRENT_VERSION" not in w for w, _ in src.writes))   # no version read
+        self.assertIn("land", calls)
 
     def test_no_silver_when_the_land_added_no_rows(self):
         src = Source(freeze=True)

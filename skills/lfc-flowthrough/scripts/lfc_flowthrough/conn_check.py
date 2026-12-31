@@ -415,6 +415,11 @@ class ConnCheck:
                "pairs": len(want), "differs": diff[:10]}
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
+    def versioned(self) -> bool:
+        """The writes read the source's change-tracking version and the staging wait uses it: a gateway route whose
+        capture is change tracking (Debezium's route and CDC captures wait on their own)."""
+        return self.ct and not self.dbz
+
     # -- staging (B9): a change round lands once its writes are staged
     def staged_version(self, g: dict):
         """The newest change version the gateway g has staged (gateway_staging.change_version), None while none. [x]"""
@@ -462,12 +467,16 @@ class ConnCheck:
         self.versions = {}
         for t, stmts in by.items():
             self.written = True
-            # the tenant's writes, then the source's change-tracking version right after them (the same command)
-            tail = f"PRINT '{VERSION_LINE}' + CAST(CHANGE_TRACKING_CURRENT_VERSION() AS varchar(20));"
-            text = self.runner("SET NOCOUNT ON; " + "\n".join(stmts + [tail]), self.d["database"])
-            if version_of(text) is None:
-                raise RuntimeError(f"round {r}: no change-tracking version printed after {t}'s writes")
-            self.versions[t] = version_of(text)
+            if self.versioned():
+                # the tenant's writes, then the source's change-tracking version right after them (the same command)
+                tail = [f"PRINT '{VERSION_LINE}' + CAST(CHANGE_TRACKING_CURRENT_VERSION() AS varchar(20));"]
+            else:   # Debezium's route, or a capture without change tracking: its version is NULL, nothing to wait on
+                tail = []
+            text = self.runner("SET NOCOUNT ON; " + "\n".join(stmts + tail), self.d["database"])
+            if self.versioned():
+                if version_of(text) is None:
+                    raise RuntimeError(f"round {r}: no change-tracking version printed after {t}'s writes")
+                self.versions[t] = version_of(text)
             bad += failed(text)
         row = {"round": r, "tables": made, "failed": [list(b) for b in bad[:20]], "failed_count": len(bad)}
         self.changes.append(row)
@@ -515,7 +524,7 @@ class ConnCheck:
                     raise RuntimeError(f"round {r}: the source didn't change ({ch['failed_count']} table(s) failed)")
                 want = new
                 if not self.dbz:
-                    if self.ct:   # the writes staged first: one land, then silver only when the land added rows
+                    if self.versioned():   # the writes staged first: one land, then silver only when the land added rows
                         self.wait_staged(r)
                     if self.jobs and self.land("landed_c1"):
                         self.silver("silver2", r)
