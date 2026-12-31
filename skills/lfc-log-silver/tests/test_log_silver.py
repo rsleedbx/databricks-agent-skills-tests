@@ -1660,3 +1660,112 @@ class ChangesAndState(unittest.TestCase):
         self.assertEqual(flowthrough.load(types.SimpleNamespace(sql=sql), "`c`.`s`"), {})
         self.assertTrue(any(x.startswith("CREATE TABLE IF NOT EXISTS `c`.`s`._flowthrough") for x in seen))
         self.assertEqual(sum(x.startswith("SELECT name") for x in seen), 1)   # read once: the table just made is empty
+
+
+class VersionBound(unittest.TestCase):
+    """The version bound (cdc_log.VERSION_BOUND, on for a source with by_version): a round reads a log's commit versions
+    (table_changes) and guards each key by its seq, the late path with a side table that keeps every key's newest seq.
+    The repro of the data loss (two commits of one round's events, interleaved seqs, a round between them) is modelled
+    row by row here; the SQL's shape is asserted. The real Delta check is test_late.py (Spark)."""
+
+    def src(self, **kw):
+        from lfc_change_source.cdc_log import CdcLog
+        return CdcLog("crdb1", "`c`.`s`.`cdc_log`", "t001", "crdb1.public.t001", keys=["id"],
+                      columns={"id": "BIGINT", "v": "STRING"}, seq="lsn", **kw)
+
+    def test_the_late_path_reads_one_version_back_and_never_drops_by_version(self):
+        s = self.src(by_version=True)
+        self.assertEqual(silver.late_of(s), 1)
+        self.assertEqual(silver.late_of(self.src()), 0)            # the bound off: no change
+        stmts = silver.late_merge_sql(s, "`c`.`s`.`t`", Position("log_version", "4"), Position("log_version", "9"))
+        text = "\n".join(stmts)
+        self.assertIn("table_changes('`c`.`s`.`cdc_log`', 4, 9)", text)   # from version 4 (3 + 1 after the lookback)
+        self.assertNotIn("NOT MATCHED BY SOURCE", text)                     # the side table keeps every key's newest seq
+        off = "\n".join(silver.late_merge_sql(self.src(late=20), "`c`.`s`.`t`", Position("lsn", "30"), Position("lsn", "40")))
+        self.assertNotIn("table_changes", off)
+        self.assertIn("NOT MATCHED BY SOURCE", off)
+
+    def test_the_seen_guard_applies_only_a_newer_seq_per_key(self):
+        s = self.src(by_version=True)
+        text = "\n".join(silver.late_merge_sql(s, "`c`.`s`.`t`", Position("log_version", "1"), Position("log_version", "2")))
+        self.assertIn("c._seq > s._seq", text)
+
+    def test_b13_repro_every_event_applied_with_the_guard(self):
+        """Two commits of one round: commit 1 holds key a at seq 1520960 (applied in round 1); commit 2 (landed after
+        round 1 read version 1) holds a at 1520950 (older: must not overwrite) and b at 1520945 (below round 1's max,
+        which the old watermark skipped: must apply), and key c, deleted at 1520970 in commit 1, gets an insert at
+        1520960 in commit 2 (older than its delete: must not apply). Per round: each key's newest event in the window,
+        applied only when its seq is above the key's seen seq."""
+        def guard_round(events, window, state, seen):
+            staged = {}
+            for v, key, seq, op, val in events:
+                if v in window and (key not in staged or seq > staged[key][0]):
+                    staged[key] = (seq, op, val)
+            for key, (seq, op, val) in staged.items():
+                if key in seen and seen[key] >= seq:
+                    continue                      # the seen guard: a late older event changes nothing
+                seen[key] = seq
+                if op == "delete":
+                    state.pop(key, None)
+                else:
+                    state[key] = val
+        events = [(1, "a", 1520960, "update", "x"), (1, "c", 1520970, "delete", None),
+                  (2, "a", 1520950, "update", "y"), (2, "b", 1520945, "create", "z"),
+                  (2, "c", 1520960, "create", "w")]
+        state, seen = {}, {}
+        guard_round(events, {1}, state, seen)                 # round 1: commit 1
+        guard_round(events, {2}, state, seen)                 # round 2: commit 2 (after version 1)
+        self.assertEqual(state, {"a": "x", "b": "z"})          # every event applied, none regressed
+        guard_round(events, {1, 2}, state, seen)               # re-applied from the start: idempotent
+        self.assertEqual(state, {"a": "x", "b": "z"})
+
+    def test_a_version_build_seeds_the_seen_side_table_with_what_it_applied(self):   # else the first round rolls rows back
+        from lfc_change_source import cdc_log
+        s = self.src(by_version=True)
+        built = silver.late_build_sql(silver.Table(s, "merge"), "`c`.`s`.`t`", Position("log_version", "5"))
+        self.assertIn("FROM (SELECT * FROM table_changes('`c`.`s`.`cdc_log`', 0, 5)", built[1])
+        self.assertNotIn("WHERE false", built[1])
+        empty = silver.late_build_sql(silver.Table(self.src(), "merge"), "`c`.`s`.`t`", Position("lsn", "5"))
+        self.assertIn("WHERE false", empty[1])                     # the position bound: the seen table starts empty
+        self.assertTrue(cdc_log.VERSION_BOUND is False)
+
+    def test_upkeep_is_refused_on_the_version_bound(self):
+        from lfc_change_source import cdc_log
+        from lfc_log_silver import flowthrough
+        cdc_log.VERSION_BOUND = True
+        try:
+            with self.assertRaisesRegex(ValueError, "version bound"):
+                flowthrough.upkeep(None, "`c`.`s`", {}, None, Position("log_version", "5"), "`c`.`s`.`snap`")
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+    def test_a_checkpoint_is_refused_on_the_version_bound(self):
+        from lfc_change_source import cdc_log
+        from lfc_log_silver import flowthrough
+        cdc_log.VERSION_BOUND = True
+        try:
+            with self.assertRaisesRegex(ValueError, "version bound"):
+                flowthrough.checkpoint(None, "`c`.`s`", {}, Position("log_version", "5"), "`c`.`s`.`snap`")
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+    def test_a_version_table_is_kept_by_its_own_merge_only(self):   # shared and history read by sequence: refused
+        route = types.SimpleNamespace(silver="merge_round", group="", history=False)
+        self.assertEqual(silver.from_route(self.src(by_version=True), route).method, "merge")
+        shared = types.SimpleNamespace(silver="shared", group="0", history=False)
+        with self.assertRaisesRegex(ValueError, "its own MERGE only|own MERGE"):
+            silver.from_route(self.src(by_version=True), shared)
+        hist = types.SimpleNamespace(silver="merge_round", group="", history=True)
+        with self.assertRaisesRegex(ValueError, "with history"):
+            silver.from_route(self.src(by_version=True), hist)
+
+    def test_a_table_group_of_one_member_is_refused_on_the_bound(self):   # round.apply_round groups every keyed table
+        from lfc_change_source import cdc_log
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        cdc_log.VERSION_BOUND = True
+        try:
+            with self.assertRaisesRegex(ValueError, "table group"):
+                flowthrough._keyed({"t": GroupLog.of({"p1": self.src()})})
+        finally:
+            cdc_log.VERSION_BOUND = False

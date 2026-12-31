@@ -51,6 +51,35 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     return name
 
 
+def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, keep, hot: set, split: set) -> list:
+    """Why this round can't run on the version bound (cdc_log.VERSION_BOUND), one line per refused table or setting:
+    every reason at once, before any SQL, so a round never stops partway. [] with the bound off or nothing refused."""
+    from lfc_change_source import cdc_log
+    if not cdc_log.VERSION_BOUND:
+        return []
+    out = []
+    fk_tables = {c for m_edges in (edges or {}).values() for c, fks in m_edges.items() if fks}
+    if keep:
+        out.append("history is on: set history: false in the FlowThrough config (history is a choice; the version bound "
+                   "doesn't keep it yet)")
+    logs = {getattr(r, "fq", None) for mem in members.values() for r in mem.values()}
+    if len(logs) > 1:
+        out.append(f"{len(logs)} change logs in one round ({', '.join(sorted(map(str, logs)))}): one log per round")
+    for x, mem in members.items():
+        if x not in split:   # every keyed table of a round is a group (one member too: round.apply_round)
+            out.append(f"{x}: a table group (n:1) isn't on the version bound yet")
+        if x in hot:
+            out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet")
+        if x in fk_tables:
+            out.append(f"{x}: foreign key ON DELETE actions aren't on the version bound yet")
+        if any(not getattr(r, "keys", None) for r in mem.values()):
+            out.append(f"{x}: a keyless table isn't on the version bound yet")
+        ex = extra.get(x) or {}
+        if ex.get("snapshot_table") or any(p is not None for p in (ex.get("position") or {}).values()):
+            out.append(f"{x}: a snapshot position (a sequence) isn't on the version bound yet: it can't bound the version reads")
+    return out
+
+
 def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history: bool | None = None,
                 edges: dict | None = None) -> dict:
     """The one FlowThrough silver round, whichever route landed the changes. members: {table: {member: its change log
@@ -64,6 +93,10 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     from lfc_routing.routing import Policy
     hot, ex_all, members = hot_tables(d), {}, dict(members)
     split = silver_round.split_tables(members, edges)
+    refused = version_refusals(d, members, extra, edges, d.get("history") if history is None else history, hot, split)
+    if refused:   # every reason, before any SQL
+        raise ValueError("FlowThrough can't run this round on the version bound (cdc_log.VERSION_BOUND): "
+                         + "; ".join(refused))
     if split & hot:   # a hot pipeline publishes into the one silver schema; a per-member table has no such pipeline
         raise ValueError(f"hot table(s) {', '.join(sorted(split & hot))} are keyless or have foreign keys: they are kept per "
                          "member, which an AUTO CDC pipeline doesn't write. Take them off auto_cdc (flowthrough.method).")
@@ -75,12 +108,15 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
         ex_all[x] = ex
     to = dict(to)
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
-        for m, p in ex["position"].items():
-            if m not in to or seq_key(to[m].value) < seq_key(p.value):
+        for m, p in ex["position"].items():   # same kind only: a snapshot's sequence and a log version don't compare
+            if m not in to or (to[m].kind == p.kind and seq_key(to[m].value) < seq_key(p.value)):
                 to[m] = p
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
     chosen_cells = chosen(d)
+    from lfc_change_source import cdc_log
+    if cdc_log.VERSION_BOUND:   # the version bound: every table is kept by its own MERGE (routing's merge_round)
+        chosen_cells = {x: "merge_round" for x in d["tables"]}
 
     def policy_for(tables, own):
         return Policy(shared_log=d["log"], engine=SNAPSHOT_ENGINE.get(d.get("source_type"), "sqlserver"), snapshot_method="volume",

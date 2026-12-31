@@ -102,6 +102,14 @@ class Table:
     # default, else NULL. (): read as it is. A group's: {_source: its member's}
     snapshot_columns: tuple | dict = ()
 
+    def __post_init__(self):
+        # the version bound: a table is kept by its own MERGE only (its reads are by commit version; shared and history
+        # read by sequence). Checked here, so every path that makes a Table (from_route, a rebuild) is refused alike.
+        if getattr(self.src, "by_version", False) and (self.method != "merge" or self.history):
+            raise ValueError(f"{getattr(self.src, 'table', '?')}: on the version bound a table is kept by its own MERGE; the "
+                             f"{self.method}{' with history' if self.history else ''} method isn't on it yet (its reads "
+                             "and bounds are by sequence)")
+
     def current_sql(self, to=None) -> str:
         # silver's one rule: the snapshot table and the log's changes after it (up to `to`)
         from .combine import current_sql
@@ -564,8 +572,12 @@ def seen_target(target: str) -> str:
 
 def late_of(src) -> int:
     """How far below a round's position its events can still land (CdcLog.late); 0 for a source that doesn't say,
-    or one silver doesn't key."""
-    return int(getattr(src, "late", 0) or 0) if keyed(src).keys else 0
+    or one silver doesn't key. On the version bound (by_version) a round reads one commit version back: that version's
+    events are already in the side table at their seq, so the re-read applies nothing (the side table keeps every key's
+    newest seq on the version bound: late_merge_sql drops none by version)."""
+    if not keyed(src).keys:
+        return 0
+    return 1 if getattr(src, "by_version", False) else int(getattr(src, "late", 0) or 0)
 
 
 def lookback(src, at, floor=None):
@@ -603,13 +615,29 @@ def late_build_sql(t: Table, target: str, to=None) -> list:
     lookback's newest changes once."""
     src = keyed(t.src)
     _, cols = _seen_cols(src)
-    return [build_sql(t, target, to), f"CREATE OR REPLACE TABLE {seen_target(target)} AS SELECT {cols} FROM "
-            f"({_late_changes(src, None, None)}) WHERE false"]
+    if getattr(src, "by_version", False) and t.snapshot_table:
+        raise ValueError(f"{getattr(src, 'table', '?')}: a snapshot isn't on the version bound yet (its sequence can't bound "
+                         "the version reads)")
+    if getattr(src, "by_version", False) and to is not None:   # seeded with each key's newest seq the build applied
+        seen = f"CREATE OR REPLACE TABLE {seen_target(target)} AS SELECT {cols} FROM ({_late_changes(src, None, to)})"
+    else:
+        seen = f"CREATE OR REPLACE TABLE {seen_target(target)} AS SELECT {cols} FROM ({_schema_changes(src)}) WHERE false"
+    return [build_sql(t, target, to), seen]
 
 
 def late_target(target: str) -> str:
     """A late table's round's changes, read once a round: `<schema>`.`<table>__late`."""
     return target[:-1] + "__late`"
+
+
+def _schema_changes(src) -> str:
+    """A source's changes with no row (a side table's columns only): on the version bound an empty window, which reads
+    no feed (a log's own rows, none); else the changes from the start, which is never run."""
+    from lfc_change_source.contract import Position
+    if getattr(src, "by_version", False):
+        empty = Position("log_version", "0")
+        return _late_changes(src, empty, empty)
+    return _late_changes(src, None, None)
 
 
 def _late_changes(src, lo, to) -> str:
@@ -638,12 +666,20 @@ def late_merge_sql(src, target: str, after, to, floor=None) -> list:
     src = keyed(src)
     keys, cols = _seen_cols(src)
     on = " AND ".join(f"s.{k} <=> c.{k}" for k in keys)
+    if getattr(src, "by_version", False) and floor is not None and getattr(floor, "kind", None) != "log_version":
+        # a snapshot's (sequence) floor: not on the version bound
+        raise ValueError(f"{getattr(src, 'table', '?')}: a snapshot's floor isn't on the version bound yet (its sequence "
+                         "can't be compared with a commit version)")
     lo = lookback(src, after, floor)
     gone = lookback(src, to, floor)
     least = _least(gone)
+    # the side table keeps every key's newest seq on the version bound (its values are commit versions, not positions:
+    # nothing is dropped by them); on a position it drops the keys at or below the next round's lookback
+    if getattr(src, "by_version", False):
+        least = None
     drop = (f" WHEN NOT MATCHED BY SOURCE AND s.{SEQ}.v <= {least} THEN DELETE" if least is not None else "")
     made = (f"CREATE TABLE IF NOT EXISTS {seen_target(target)} AS SELECT {cols} FROM "
-            f"({_late_changes(src, None, None)}) WHERE false")
+            f"({_schema_changes(src)}) WHERE false")
     stage = f"CREATE OR REPLACE TABLE {late_target(target)} AS {_late_changes(src, lo, to)}"
     c = f"SELECT * FROM {late_target(target)}"
     new = (f"SELECT c.* FROM ({c}) c LEFT JOIN {seen_target(target)} s ON {on} "   # a seen _seq is never NULL

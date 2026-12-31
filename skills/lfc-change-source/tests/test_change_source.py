@@ -546,16 +546,37 @@ class Comments(unittest.TestCase):
         finally:
             cdc_log.VERSION_BOUND = False
 
-    def test_round_position_is_the_newest_commit_as_a_log_version(self):
+    def test_a_version_bound_source_reads_the_feed_between_versions_and_refuses_seq_bounds(self):
+        from lfc_change_source.cdc_log import CdcLog
+        def make(**kw):
+            return CdcLog("crdb1", "`c`.`s`.`cdc_log`", "t", "crdb1.public.t", keys=["id"],
+                          columns={"id": "BIGINT"}, seq="lsn", **kw)
+        v = lambda n: Position("log_version", str(n))  # noqa: E731
+        bounded = make(by_version=True).changes_sql(v(3), v(9))
+        self.assertIn("FROM (SELECT * FROM table_changes('`c`.`s`.`cdc_log`', 4, 9) WHERE _change_type IN ('insert', 'update_postimage'))", bounded)
+        self.assertNotIn("> 3", bounded)                    # the version is the bound, not the sequence
+        with self.assertRaisesRegex(ValueError, "open end"):
+            make(by_version=True).changes_sql(v(3), None)          # no latest commit here: the round's position
+        with self.assertRaisesRegex(ValueError, "version bound"):
+            make(by_version=True).changes_sql(Position("lsn", "3"), v(9))   # a snapshot's sequence: refused
+        self.assertNotIn("table_changes", make().changes_sql(Position("lsn", "3"), Position("lsn", "9")))
+        empty = make(by_version=True).changes_sql(v(9), v(9))   # nothing after 9 up to 9: no range read
+        self.assertIn("(SELECT * FROM `c`.`s`.`cdc_log` WHERE false)", empty)   # the log's own rows, none: no feed read
+
+    def test_round_position_is_the_newest_commit_as_a_log_version_and_refuses_a_log_without_the_feed(self):
         from lfc_change_source import cdc_log
-        rows = [(7, "WRITE")]
-        session = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
-        self.assertEqual(cdc_log.round_position(session, "`c`.`x`.`cdc_log`"), Position("log_version", "7"))
-        self.assertIsNone(cdc_log.round_position(types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=list)),
-                                                 "`c`.`x`.`cdc_log`"))
 
+        def session(feed, versions):
+            def sql(q):
+                rows = [("delta.enableChangeDataFeed", feed)] if "SHOW TBLPROPERTIES" in q else versions
+                return types.SimpleNamespace(collect=lambda: rows)
+            return types.SimpleNamespace(sql=sql)
+        self.assertEqual(cdc_log.round_position(session("true", [(7, "WRITE")]), "`c`.`s`.`cdc_log`"),
+                         Position("log_version", "7"))
+        self.assertIsNone(cdc_log.round_position(session("true", []), "`c`.`s`.`cdc_log`"))
+        with self.assertRaisesRegex(ValueError, "rebuild the change log"):
+            cdc_log.round_position(session("false", [(7, "WRITE")]), "`c`.`s`.`cdc_log`")
 
-class Conformance(unittest.TestCase):
     def test_scenario_truth(self):
         from lfc_change_source import conformance
         self.assertEqual(conformance.expected(), {1: "a2", 2: None, 3: "c2", 4: "d", 5: None})
