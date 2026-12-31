@@ -494,6 +494,34 @@ class Comments(unittest.TestCase):
         self.assertLessEqual({"destination", "operation", "key", "value", "gateway", "file", "target_table",
                               "partition", "idempotency_key", "source_position", "headers"}, set(cdc_log.LOG_COMMENTS))
 
+    def test_version_bound_off_keeps_the_ddl_and_on_creates_with_the_change_feed(self):
+        from lfc_change_source import cdc_log, land, producer
+        seen = []
+        session = types.SimpleNamespace(sql=seen.append)
+        off = producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app")[0]
+        land.ensure_log(session, "`c`.`x`.`cdc_log`")
+        self.assertFalse(cdc_log.VERSION_BOUND)
+        self.assertEqual(cdc_log.create_props(), "")
+        self.assertNotIn("delta.enableChangeDataFeed", off)
+        self.assertNotIn("delta.enableChangeDataFeed", seen[0])
+        cdc_log.VERSION_BOUND = True
+        try:
+            on = producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app")[0]
+            land.ensure_log(session, "`c`.`x`.`cdc_log`")
+            self.assertIn("(destination) TBLPROPERTIES (delta.enableChangeDataFeed = true) COMMENT 'Append-only", seen[1])
+            self.assertIn("CLUSTER BY (destination) TBLPROPERTIES (delta.enableChangeDataFeed = true) COMMENT", on)
+            self.assertEqual(cdc_log.create_props(), " TBLPROPERTIES (delta.enableChangeDataFeed = true)")
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+    def test_round_position_is_the_newest_commit_as_a_log_version(self):
+        from lfc_change_source import cdc_log
+        rows = [(7, "WRITE")]
+        session = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: rows))
+        self.assertEqual(cdc_log.round_position(session, "`c`.`x`.`cdc_log`"), Position("log_version", "7"))
+        self.assertIsNone(cdc_log.round_position(types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=list)),
+                                                 "`c`.`x`.`cdc_log`"))
+
 
 class Conformance(unittest.TestCase):
     def test_scenario_truth(self):

@@ -82,6 +82,8 @@ lfc_change_source.land.log_version: the change log's latest version from its his
 lfc_change_source.land.landed: the rows and bytes written into the change log after a version, every write but OPTIMIZE's | session, change log, version [history] -> rows, bytes
 lfc_change_source.intake._bytes: a snapshot table's Delta size in bytes, None for a view | session, [snapshot table] -> bytes
 lfc_change_source.cdc_log.complete_sql: the query of each group's complete position in a change log: the newest event's position, or the smallest of each producer's newest | change log, position expression, group expression, producer expression -> sql text
+lfc_change_source.cdc_log.create_props: the table property clause a change log's CREATE carries before its COMMENT: the change data feed when the version bound is on, else nothing | VERSION_BOUND -> sql text
+lfc_change_source.cdc_log.round_position: a round's position on the version bound: the change log's newest commit as a log_version position | session, change log [x] -> position
 lfc_change_source.cdc_log.landed_positions: each destination's complete position in one query (complete_sql; a kind with RESOLVED: its newest resolved mark) | change log [x], destinations -> {destination: value}
 lfc_change_source.gateway_staging.snapshot_folder: a table's snapshot folder for a snapshot time | root, table id, snapshot time -> folder path
 lfc_change_source.gateway_staging.token_path: a table's snapshot token file in a gateway's staging | root, table id -> file path

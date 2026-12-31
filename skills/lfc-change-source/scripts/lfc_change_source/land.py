@@ -33,11 +33,12 @@ from __future__ import annotations
 
 def ensure_log(session, log: str) -> None:
     """The change log, clustered by destination so one table's read skips the others' files."""
-    from .cdc_log import LOG_COMMENT, LOG_COMMENTS
+    from .cdc_log import LOG_COMMENT, LOG_COMMENTS, create_props
     from .comments import columns_sql, sq
     cols = columns_sql([("destination", "STRING"), ("operation", "STRING"), ("key", "VARIANT"), ("value", "VARIANT"),
                         ("gateway", "STRING"), ("file", "STRING")], LOG_COMMENTS)
-    session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination) COMMENT '{sq(LOG_COMMENT)}'")
+    session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination){create_props()} "
+                f"COMMENT '{sq(LOG_COMMENT)}'")
 
 
 WRITES = ("WRITE", "COPY INTO", "MERGE", "STREAMING UPDATE", "CREATE TABLE AS SELECT", "REPLACE TABLE AS SELECT")

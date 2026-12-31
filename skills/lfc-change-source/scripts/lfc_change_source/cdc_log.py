@@ -79,6 +79,26 @@ def position_of(kind: str, n) -> str:
 RESOLVED = {"hlc": "value:resolved::STRING"}
 EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark
 
+# The commit-version bound (the fix for events that land out of sequence order): a round is bounded by the log's Delta
+# commit version (kind log_version), read with change data feed (table_changes, _commit_version). OFF: no log is created
+# with the feed and no round reads a version; the readers that take it come in later changes.
+VERSION_BOUND = False
+VERSION_KIND = "log_version"
+CDF_PROPERTY = "TBLPROPERTIES (delta.enableChangeDataFeed = true)"
+
+
+def create_props() -> str:
+    """The table property clause a change log's CREATE carries before its COMMENT: the change data feed when the
+    version bound is on, else nothing (a log made with the bound off keeps its current DDL)."""
+    return f" {CDF_PROPERTY}" if VERSION_BOUND else ""
+
+
+def round_position(session, fq: str) -> Position | None:
+    """A round's `to` on the version bound: the log's newest commit as a Position of kind log_version (None: no commit)."""
+    from .land import log_version   # land imports this module: the lookup is made here
+    v = log_version(session, fq)
+    return Position(VERSION_KIND, str(v)) if v is not None else None
+
 # a round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds
 # every event of its destinations past their floors, up to the round's `to` at least (lfc_log_silver log_slice writes
 # them and clears this after the round). A read takes its log's slice only when the slice holds all it wants (read_from)
