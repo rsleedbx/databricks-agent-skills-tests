@@ -76,7 +76,7 @@ class HotCheck:
         """The deployment record for the run's synthetic gateways (no land job), the code folder, the hot silver
         schema and the hot pipeline (CAN_VIEW for users), then sync. [x]"""
         from zerobus_debezium import synth_source
-        if not getattr(v.s, "synth", False) or getattr(v.s, "synth_producer", "gateway") != "gateway":
+        if not getattr(v.s, "synth", False) or getattr(v.s, "synth_producer", "") != "gateway":
             raise ValueError("HotCheck: a --synth --synth-producer gateway run (its gateways' staging is what it reads)")
         self.api, self.wh = v.api, v.wh
         srcs = v.synth.sources
