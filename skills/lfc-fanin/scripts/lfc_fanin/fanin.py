@@ -98,6 +98,23 @@ def _defaults(cols: list) -> dict:
     return {c["name"]: lit for c in cols if (lit := literal_default(c.get("default")))}
 
 
+def _temporal_kinds(cols: list, engine: str) -> dict:
+    """{column: the temporal kind its Debezium value decodes as} for the temporal columns, from the same mapping as the
+    column's declared type (lfc_medallion.coltypes.spark_type): a column declared TIMESTAMP (an instant, a SQL Server
+    datetime2) decodes as timestamptz, so its value is the source's wall time read as UTC; a TIMESTAMP_NTZ one as timestamp.
+    The declared type and the decode can't disagree."""
+    from lfc_change_source.debezium import TEMPORAL, kind_of
+    from lfc_medallion.coltypes import ctype, spark_type
+    out = {}
+    for c in cols:
+        k = ctype(c)
+        if k not in TEMPORAL:
+            continue
+        declared = spark_type(c, engine)
+        out[c["name"]] = kind_of(declared) if k == "timestamp" and kind_of(declared) else k
+    return out
+
+
 def dbz_sources(w, p: dict) -> list:
     """Each source in _sources.yaml: {label (its destination prefix, its rows' _source), tag (a name for its schema),
     sources: {table: a change source over the customer's log}, extra: {table: its snapshot table and position},
@@ -112,7 +129,6 @@ def dbz_sources(w, p: dict) -> list:
 
     from lfc_change_source.cdc_log import CdcLog, position_of
     from lfc_change_source.contract import Position
-    from lfc_change_source.debezium import TEMPORAL
     from lfc_log_silver import fk
     from lfc_medallion.coltypes import ctype, spark_type
     part, st = p["parts"], p["parts"]["source_type"]
@@ -126,7 +142,7 @@ def dbz_sources(w, p: dict) -> list:
                              "lfc-fanin reads a snapshot table a source")
         sources, extra = {}, {}
         for t, cols in schema.items():
-            tem = {c["name"]: ctype(c) for c in cols if ctype(c) in TEMPORAL}
+            tem = _temporal_kinds(cols, st)
             sources[t] = CdcLog(s["prefix"], p["log"], t, f"{s['prefix']}.{t}",
                                 [c["name"] for c in cols if c.get("primary_key")],
                                 {c["name"]: spark_type(c, st) for c in cols}, seq=seq,

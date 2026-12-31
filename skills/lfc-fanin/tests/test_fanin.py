@@ -502,3 +502,28 @@ class SourceDefaults(unittest.TestCase):   # B19 / D10: a catalog file's and a c
         cols = [{"name": "a", "default": "(sysutcdatetime())"}, {"name": "b", "default": "'x'"}, {"name": "c", "default": "0"},
                 {"name": "d"}]
         self.assertEqual(fanin._defaults(cols), {"b": "'x'", "c": "0"})
+
+
+def _spark(c, engine):
+    from lfc_medallion.coltypes import spark_type
+    return spark_type(c, engine)
+
+
+class TemporalKinds(unittest.TestCase):   # B20 / the rebased review: the decode kind follows the declared type
+    def test_a_sql_server_timestamp_declared_and_decoded_as_an_instant(self):
+        from lfc_change_source import debezium
+        cols = [{"name": "ts", "type": "timestamp"}]
+        kind = fanin._temporal_kinds(cols, "SQLSERVER")["ts"]
+        self.assertEqual(_spark(cols[0], "SQLSERVER"), "TIMESTAMP")
+        self.assertEqual(kind, "timestamptz")
+        sql = debezium.decode(kind, "TIMESTAMP", None, "v")
+        self.assertIn("timestamp_micros", sql)                   # the epoch value as UTC wall time, no session zone
+        self.assertNotIn("TIMESTAMP_NTZ'1970", sql)
+
+    def test_other_engines_stay_without_time_zone(self):
+        from lfc_change_source import debezium
+        cols = [{"name": "ts", "type": "timestamp"}]
+        kind = fanin._temporal_kinds(cols, "MYSQL")["ts"]
+        self.assertEqual(_spark(cols[0], "MYSQL"), "TIMESTAMP_NTZ")
+        self.assertEqual(kind, "timestamp")
+        self.assertIn("TIMESTAMP_NTZ'1970", debezium.decode(kind, "TIMESTAMP_NTZ", None, "v"))
