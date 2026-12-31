@@ -116,6 +116,11 @@ path; the change files it reads are the gateway's internal format, so a gateway 
 
 **Done when:** a hot table's silver follows the gateway with no land job running, and plan shows the staging source.
 
+**Status:** offline. `flowthrough_plan.hot_source` picks a hot pipeline's source by route, and plan prints the
+gateways whose staging it reads; `lfc_flowthrough.hot` moves a round's table list onto the gateways' staging
+(`staging_logs`), or builds it from staging alone (`staging_entries`, `hot_up`: no round); `auto_cdc_from_log.py` reads
+change files and snapshot files where the gateway wrote them. Not run live yet.
+
 #### T2. Three modes in the YAML and the app
 
 **Why:** three choices a customer can make without knowing each table's method, with the per-table keys left for the

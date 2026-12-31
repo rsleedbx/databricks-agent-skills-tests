@@ -15,10 +15,12 @@ PACKAGE = os.path.join(HERE, "..", "..", "lfc-change-source", "scripts")
 
 
 class Frame:
-    """A streaming DataFrame's calls, recorded."""
+    """A streaming DataFrame's calls, recorded (columns: the files' columns, None: not known)."""
+    COLUMNS: dict = {}
 
     def __init__(self, table, calls):
         self.table, self.calls = table, calls
+        self.columns = Frame.COLUMNS.get(table)
 
     def option(self, *_):
         return self
@@ -31,7 +33,7 @@ class Frame:
         self.calls.append(("select", self.table, cols))
         return self
 
-    def unionByName(self, other):
+    def unionByName(self, other, **_):
         return self
 
 
@@ -43,7 +45,8 @@ def define(entries: list, extra: dict | None = None) -> tuple:
         view=lambda name: lambda fn: defs.append(("view", name, fn)),
         create_streaming_table=lambda name, **k: defs.append(("table", name, k)),
         create_auto_cdc_flow=lambda **k: defs.append(("flow", k["name"], k)))
-    stream = types.SimpleNamespace(option=lambda *a: stream, table=lambda t: Frame(t, reads))
+    stream = types.SimpleNamespace(option=lambda *a: stream, table=lambda t: Frame(t, reads),
+                                   format=lambda *a: stream, load=lambda path: Frame(f"files:{path}", reads))
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "tables.json")
         with open(path, "w") as f:
@@ -101,6 +104,70 @@ class AutoCdcSource(unittest.TestCase):
         _, reads = define([{**ENTRY, "destination": "p1.d.s1.t"}], {"cdc.log_partition": "table_name"})
         self.assertIn(("where", "`c`.`s`.`log`", "table_name = 't' AND destination = 'p1.d.s1.t' "
                                                  "AND operation <> 'resolved'"), reads)
+
+
+    def test_a_staging_snapshot_reads_each_members_files_at_each_rows_cursor(self):
+        snap = {"staging": [{"path": "/Volumes/c/s/gw1/snapshot/u1/", "source": "db.t1",
+                             "columns": [["c1", "id"], ["c2", "name"]]},
+                            {"path": "/Volumes/c/s/gw2/snapshot/u2/", "source": "db.t2",
+                             "columns": [["d1", "id"], ["d2", "name"]]}],
+                "columns": ["_source", "id", "name"], "position_sql": "nullif(__sequence, '')",
+                "exprs": ["CAST(`_source` AS STRING) AS `_source`", "CAST(`id` AS INT) AS `id`",
+                          "CAST(`name` AS STRING) AS `name`"]}
+        defs, reads = define([{**ENTRY, "destinations": ["db.t1.trade", "db.t2.trade"], "keys": ["_source", "id"],
+                               "seq_type": "STRING", "snapshot": snap}])
+        self.assertEqual([n for k, n, _ in defs if k == "flow"], ["t_changes", "t_snapshot"])
+        files = [r for r in reads if r[1].startswith("files:")]
+        self.assertEqual([r[1] for r in files if r[0] == "select" and "`c1` AS `id`" in r[2]],
+                         ["files:/Volumes/c/s/gw1/snapshot/u1/"])
+        self.assertIn("'db.t2' AS `_source`", next(r[2] for r in files if r[1].endswith("/u2/")))
+        last = [r[2] for r in reads if r[0] == "select" and any("named_struct" in c for c in r[2])
+                and "CAST(`id` AS INT) AS `id`" in r[2]]
+        self.assertTrue(any("named_struct('v', CAST(nullif(__sequence, '') AS STRING), 'o', 0) AS _seq" in c
+                            for c in last[0]), last)
+        self.assertFalse([r for r in reads if r[1] == "`c`.`snap`.`t`"])   # no Delta copy read
+        Frame.COLUMNS = {"files:/Volumes/c/s/gw1/snapshot/u1/": ["c1", "__sequence"]}   # c2 added after it
+        try:
+            _, reads = define([{**ENTRY, "destinations": ["db.t1.trade"], "keys": ["_source", "id"],
+                                "seq_type": "STRING", "snapshot": {**snap, "staging": snap["staging"][:1]}}])
+        finally:
+            Frame.COLUMNS = {}
+        sel = next(r[2] for r in reads if r[1].endswith("/u1/") and r[0] == "select")
+        self.assertEqual(sel[:2], ("`c1` AS `id`", "NULL AS `name`"))
+
+
+class GatewayStaging(unittest.TestCase):
+    def test_a_gateway_root_log_reads_the_staging_not_a_table(self):
+        from unittest import mock
+
+        from lfc_change_source import autoloader
+        seen = []
+        fake = lambda spark, root, name, **k: seen.append((root, name)) or Frame(f"staging:{root}", reads)  # noqa: E731
+        reads = []
+        with mock.patch.object(autoloader, "gateway_stream", fake):
+            _, got = define([{**ENTRY, "destination": "db.t1.trade",
+                              "logs": [{"gateway_root": "/Volumes/c/s/gw1", "gateway": "gw1"}]}])
+        self.assertEqual(seen, [("/Volumes/c/s/gw1", "gw1")])
+        self.assertIn(("where", "staging:/Volumes/c/s/gw1", "destination = 'db.t1.trade' AND operation <> 'resolved'"),
+                      reads)
+        self.assertFalse([r for r in got if r[1] == "`c`.`s`.`log`"])   # no landed log read
+
+    def test_staging_skips_the_partition_filter_and_refuses_replays(self):
+        from unittest import mock
+
+        from lfc_change_source import autoloader
+        reads = []
+        fake = lambda spark, root, name, **k: Frame(f"staging:{root}", reads)  # noqa: E731
+        gw = {"gateway_root": "/Volumes/c/s/gw1", "gateway": "gw1", "keys": {"u1": ["c1"]}}
+        with mock.patch.object(autoloader, "gateway_stream", fake):
+            _, got = define([{**ENTRY, "destination": "db.t1.trade", "logs": [gw, "`c`.`s`.`log`"]}],
+                            extra={"cdc.log_partition": "tbl"})
+            self.assertIn(("where", "staging:/Volumes/c/s/gw1",
+                           "destination = 'db.t1.trade' AND operation <> 'resolved'"), reads)
+            self.assertIn(("where", "`c`.`s`.`log`",
+                           "tbl = 'trade' AND destination = 'db.t1.trade' AND operation <> 'resolved'"), got)
+            with self.assertRaisesRegex(ValueError, "replays_s 30 with a gateway_root log"):
+                define([{**ENTRY, "destination": "db.t1.trade", "logs": [gw], "replays_s": 30, "history": "h"}])
 
 
 if __name__ == "__main__":

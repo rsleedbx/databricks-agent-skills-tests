@@ -108,8 +108,10 @@ lfc_log_silver.dashboard.over: one dashboard for every source of an n:1 run: the
 lfc_log_silver.dashboard.each: the dashboard on each silver schema not deployed yet, one that fails said and left out | workspace, warehouse, silver schema, change log, routing tables, dashboard -> [dashboard], dashboard
 lfc_log_silver.dashboard.deployed: the dashboards deploy() made on a catalog's silver schemas, from the user's flowthrough folder | workspace, [workspace] -> dashboard
 lfc_log_silver.dashboard.main: deploys the dashboard on one silver schema and prints its URL | argv, [workspace] -> dashboard
+pipelines.auto_cdc_from_log._read: one logs entry as a stream of the change log's columns: a landed change log, or a gateway's change files in its staging | auto cdc lists, [change log | gateway staging] -> change events
 pipelines.auto_cdc_from_log.changes: one table's change events from each of its logs, typed, with _op and _seq (unreplayed: a producer's replays dropped) | auto cdc lists, [change log] -> change events
 pipelines.auto_cdc_from_log.snapshot: one table's snapshot table streamed, an upsert a row at its position | auto cdc lists, [snapshot table] -> change events
+pipelines.auto_cdc_from_log.staged_snapshot: a snapshot's staging parts as one stream: each member's snapshot files, columns by id renamed, its member and cursor | auto cdc lists, [gateway staging] -> snapshot rows
 pipelines.auto_cdc_from_log.define: one table's views, streaming table and AUTO CDC flows (changes, snapshot), and its versions table when asked | auto cdc lists -> [silver table], [versions table]
 lfc_log_silver.flowthrough.ensure_rounds: the silver rounds table made with its comments when missing | session, silver schema [x] -> -
 lfc_log_silver.flowthrough.migrate_rounds: an older silver rounds table given the landing columns it lacks, with their comments | session, silver schema [x] -> columns
@@ -155,6 +157,7 @@ lfc_log_silver.flowthrough_plan.names: a deployment's names (control schema, sta
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients
 lfc_log_silver.flowthrough_plan.table_methods: each table name's table method by the first rule that applies: override, the flowthrough mode's rule, the default | flowthrough settings, tables, table presence, tenants -> table methods
 lfc_log_silver.flowthrough_plan.hot_of: the hot tier's table names: the hot table objects', then the tables the flowthrough mode put on AUTO CDC | flowthrough settings, table methods -> hot tables
+lfc_log_silver.flowthrough_plan.hot_source: a route's hot source: staging where a gateway stages the changes, else change_log | route -> hot source
 lfc_log_silver.flowthrough_plan.hot_latency: a continuous AUTO CDC pipeline's apply latency, per flow times flows, never below one micro-batch | flows, estimate coefficients -> seconds
 lfc_log_silver.flowthrough_plan.estimate: tables, gateways, primaries, warehouses, round, freshness, hot latency and DBU an hour from the estimate coefficients | tenants, tables a tenant, round minutes, hot tables, estimate coefficients -> estimate
 lfc_log_silver.flowthrough_plan.tables_query: one catalog query over every tenant schema: per table keyed, change tracking, CDC and read grant | connection type, tenant -> sql text

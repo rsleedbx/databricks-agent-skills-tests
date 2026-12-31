@@ -349,6 +349,27 @@ DBZ = {"debezium__cluster": "my-classic", "debezium__slot": "postgres",
        "debezium__zerobus__secret_scope": "my_scope"}
 
 
+class HotSource(unittest.TestCase):
+    """The hot tier reads the gateways' staging on a route a gateway stages, the change log on the others."""
+
+    def test_a_gateway_route_reads_every_gateways_staging_and_says_so(self):
+        p = fp.plan(cfg(gateway__tables_per_gateway=3), epoch=1)
+        self.assertGreater(len(p.gateways), 1)
+        self.assertEqual({h.source for h in p.hot}, {"staging"})
+        self.assertEqual(p.hot[0].gateways, [g.name for g in p.gateways])
+        self.assertIn(f"reads the staging volume of {len(p.gateways)} gateway(s), snapshot then change files, "
+                      "no land job between", p.summary())
+        self.assertEqual(fp.plan(cfg(transport="integrated_cdc"), epoch=1).hot[0].source, "staging")
+
+    def test_a_route_without_staging_reads_the_change_log(self):
+        p = fp.plan(dbz(), epoch=1)
+        self.assertEqual([(h.source, h.gateways) for h in p.hot], [("change_log", [])])
+        self.assertIn(f"reads the change log {p.change_log} (route debezium_zerobus: no gateway staging)", p.summary())
+        self.assertEqual([fp.hot_source(r) for r in ("gateway", "integrated_cdc", "debezium_zerobus",
+                                                     "crdb_changefeed")],
+                         ["staging", "staging", "change_log", "change_log"])
+
+
 def dbz(**more):
     """A debezium_zerobus PostgreSQL config (no capture ct, no secondary reads) with the DBZ settings and more."""
     return cfg(source_type="POSTGRESQL", transport="debezium_zerobus", capture="cdc", snapshot__read_from=None,
