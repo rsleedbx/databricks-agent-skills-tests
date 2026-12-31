@@ -24,9 +24,7 @@ parts:
   merge:
     - lfc_log_silver.flowthrough
     - lfc_log_silver.flowthrough_run
-    - lfc_flowthrough.applier
     - lfc_flowthrough.rounds
-    - lfc_flowthrough.dbz_landing
   test:
     - lfc_flowthrough.harness
     - lfc_flowthrough.hot_check
@@ -42,6 +40,7 @@ parts:
 
 applier:
   - lfc_log_silver.flowthrough
+  - lfc_flowthrough.applier
 applier_entries:
   - lfc_log_silver.flowthrough.step
 
@@ -53,3 +52,4 @@ routes:
   debezium_zerobus:
     - lfc_fanin.fanin
     - zerobus_debezium
+    - lfc_flowthrough.dbz_landing

@@ -41,12 +41,14 @@ Each route gets its changes into the change log through its own landing adapter,
 its entry `step`) makes the silver from the log: the applier reaches no route's module, and a route's module reaches no other
 route's. parts.yaml's `routes:` lists them: `gateway` and `integrated_cdc` share `lfc_gateway_control` (its producer, its task
 files, the staging reads and the integrated pipeline's capture); it's a route's landing, not a test part, because the merge
-tier's gateway rounds call it in production. `debezium_zerobus` is `lfc_fanin.fanin` and the `zerobus_debezium` package. The check
+tier's gateway rounds call it in production. `debezium_zerobus` is `lfc_fanin.fanin`, the `zerobus_debezium` package and `lfc_flowthrough.dbz_landing`. The applier is
+`lfc_flowthrough.applier` (its `apply_round`, which routes call) and `lfc_log_silver.flowthrough` (whose `step` is the guarded entry). The check
 fails on a route reaching another route, the applier reaching a route, a call of `step` outside the applier, and (with
 `--changed`) a diff that changes a route's adapter and the applier together unless a commit in the range has the trailer
-`Applier-change: <why it applies to every route>`. Today's findings are in `parts-baseline.txt`: one gateway module reaching
-`lfc_fanin`, and six call sites of `step` (two in `lfc_fanin.fanin`, one in `rounds.silver`, three in `zerobus_debezium`). Each
-line is removed when its call goes through the one applier (the refactor that moves the callers into `lfc_flowthrough`).
+`Applier-change: <why it applies to every route>`. Named exceptions in `parts-baseline.txt` (six): `lfc_fanin.fanin`'s two `step` calls (the fan-in connector's own silver, used by
+lfc-fanin's users, not by FlowThrough any more); `zerobus_debezium.vm`'s two and `zerobus_debezium.workspace`'s one (the test
+routes' own silver harness, with their own group shapes); and `lfc_gateway_control.fanin_cdc` importing `lfc_fanin.fanin` for
+its create, land, load and quoted helpers. Each is removed when its caller goes through `apply_round`.
 
 ## What a hot-only deployment needs
 

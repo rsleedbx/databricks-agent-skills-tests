@@ -64,7 +64,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     {member: Position}}}, a member with no snapshot table built from the log alone; to: {member: Position}, each
     member's newest landed. Returns flowthrough.step's result with silver_s."""
     from lfc_log_silver import flowthrough
-    from zerobus_debezium import snaps as zsnaps
+    from lfc_routing.routing import Policy
     hot, srcs, ex_all = hot_tables(d), {}, {}
     for x, mem in members.items():
         ex = extra.get(x) or {"snapshot_table": {}, "position": {}}
@@ -79,8 +79,8 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
                 to[m] = p
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
-    pol = zsnaps.policy(d.get("source_type", "sqlserver"), "files", d["log"],
-                        history="all" if keep else (), silver_chosen=chosen(d))
+    pol = Policy(shared_log=d["log"], engine=d.get("source_type", "sqlserver"), snapshot_method="volume",
+                 snapshot_small="", history="all" if keep else (), silver_chosen=chosen(d))   # the files snapshot
     t0 = time.time()
     ran = flowthrough.step(session, silver_schema(d), srcs, to, pol, extra=ex_all)
     return {**ran, "silver_s": round(time.time() - t0, 1)}

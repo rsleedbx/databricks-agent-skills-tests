@@ -754,11 +754,11 @@ class Round(unittest.TestCase):
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": [],
              "history": False, "method": "merge_changed"}
         with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=({}, {}, {})), \
-             mock.patch("lfc_log_silver.flowthrough.step", return_value={}), \
-             mock.patch("zerobus_debezium.snaps.policy", return_value=None) as pol:
+             mock.patch("lfc_log_silver.flowthrough.step", return_value={}) as step:
             job.run("w", mock.MagicMock(), d, "silver")
-        self.assertEqual(pol.call_args.kwargs["history"], ())
-        self.assertEqual(pol.call_args.kwargs["silver_chosen"], {"a": "merge_changed", "b": "merge_changed"})
+        pol = step.call_args.args[4]
+        self.assertEqual((pol.history, pol.snapshot_method), ((), "volume"))
+        self.assertEqual(pol.silver_chosen, {"a": "merge_changed", "b": "merge_changed"})
 
     def test_debezium_land_is_not_a_round_of_its_own(self):
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": []}

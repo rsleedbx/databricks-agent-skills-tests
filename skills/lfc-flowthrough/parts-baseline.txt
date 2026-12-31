@@ -7,7 +7,6 @@ route gateway+integrated_cdc lfc_gateway_control.fanin_cdc -> lfc_fanin.fanin
 #   (lfc_log_silver.flowthrough.step) is called from each route's own code; the refactor makes its callers one.
 call lfc_fanin.fanin:_dbz_group -> lfc_log_silver.flowthrough.step
 call lfc_fanin.fanin:_dbz_land -> lfc_log_silver.flowthrough.step
-call lfc_flowthrough.rounds:silver -> lfc_log_silver.flowthrough.step
 call zerobus_debezium.vm:group_round -> lfc_log_silver.flowthrough.step
 call zerobus_debezium.vm:part -> lfc_log_silver.flowthrough.step
 call zerobus_debezium.workspace:silver_step -> lfc_log_silver.flowthrough.step
