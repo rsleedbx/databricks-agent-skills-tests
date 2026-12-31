@@ -528,6 +528,14 @@ class Remove(unittest.TestCase):
         self.assertFalse(any("silver_db_t2" in n or "`other`" in n for n in names))   # not there, not this deployment's
         self.assertTrue(names[-1].startswith("`cat`.`silver`"))                         # the silver schema still last
 
+    def test_a_kept_silver_schema_has_no_per_member_drops(self):
+        kept = tuple((k, n, i, False if n == "`cat`.`silver`" else c, d) for k, n, i, c, d in self.ROWS)
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",), ("silver_db_t1",)]), (r"SELECT kind, name", list(kept))])
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.jobs.delete_job"), mock.patch("lfc_change_source.jobs.delete_folder"):
+            steps = fa.remove(CONFIG, mock.MagicMock(), s, out=lambda *_: None)
+        self.assertFalse(any("silver_db_t1" in n for _, n in steps))   # not this deployment's: left alone
+
     def test_delete_runs_each_step(self):
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
         api = mock.MagicMock()
