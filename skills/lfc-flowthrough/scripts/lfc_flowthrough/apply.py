@@ -301,8 +301,6 @@ def refusals(p) -> list:
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
-        if dbz and len(p.tenants) != 1:
-            out.append(f"flowthrough.debezium.* (a source on a classic cluster): one tenant, not {len(p.tenants)}")
     if route not in ROUTES:
         out.append(f"transport {route}: apply makes the {' and '.join(ROUTES)} routes")
     if route == "debezium_zerobus" and p.hot:

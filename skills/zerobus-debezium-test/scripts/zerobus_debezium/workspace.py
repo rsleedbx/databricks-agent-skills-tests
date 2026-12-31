@@ -28,11 +28,18 @@ from lfc_source_contract import federation, jdbc  # noqa: E402
 from zerobus_debezium import destination, remote_schema, snaps  # noqa: E402
 
 
-def destinations(wh, log: str, prefix: str, tables: list) -> dict:
-    """{table: its destination in the log}, matched on the destination's last part (case folded)."""
+def destinations(wh, log: str, prefix: str, targets: list) -> dict:
+    """{key: its destination in the log} for targets [(key, schema, table)]: a destination is prefix.schema.table,
+    matched on its last two parts (case folded)."""
     rows = [r[0] for r in wh.sql(f"SELECT DISTINCT destination FROM {log} WHERE startswith(destination, '{prefix}.')")
             .collect()]
-    return {t: d for t in tables for d in rows if d.rsplit(".", 1)[-1].lower() == t.lower()}
+    out = {}
+    for key, schema, table in targets:
+        for d in rows:
+            parts = d.rsplit(".", 2)
+            if len(parts) == 3 and parts[1].lower() == schema.lower() and parts[2].lower() == table.lower():
+                out[key] = d
+    return out
 
 
 def columns_of(wh, table: str) -> dict:

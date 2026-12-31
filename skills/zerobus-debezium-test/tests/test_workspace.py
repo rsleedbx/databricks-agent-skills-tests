@@ -243,7 +243,8 @@ class Landed(unittest.TestCase):
         calls = iter(seen)
         with mock.patch.object(route.workspace, "destinations", lambda *a: next(calls)), \
                 mock.patch.object(route, "caught_up", lambda *a, **k: (True, "", 0)):
-            return route.landed(None, "log", "ms", ["a", "b", "quiet"], 60, 180, sleep=lambda s: None)
+            return route.landed(None, "log", "ms", [(t, "dbo", t) for t in ("a", "b", "quiet")], 60, 180,
+                                sleep=lambda s: None)
 
     def test_the_quiet_table_named_beside_the_landed_ones(self):
         got = self.run_it([{}, {"a": "ms.db.dbo.a"}, {"a": "ms.db.dbo.a", "b": "ms.db.dbo.b"}])
@@ -258,7 +259,8 @@ class Landed(unittest.TestCase):
         from zerobus_debezium import route
         with mock.patch.object(route.workspace, "destinations", lambda *a: {}), mock.patch.object(route.time, "time",
                                                                                                   side_effect=[0, 0, 700]):
-            self.assertEqual(route.landed(None, "log", "ms", ["a"], 60, 180, sleep=lambda s: None), ({}, ["a"]))
+            self.assertEqual(route.landed(None, "log", "ms", [("a", "dbo", "a")], 60, 180, sleep=lambda s: None),
+                             ({}, ["a"]))
 
 
 class Changefeed(unittest.TestCase):
@@ -359,3 +361,33 @@ class CharPadding(unittest.TestCase):
         src = workspace.cdc_source(engines.get("cockroachdb"), "`c`.`s`.`cdc_log`", "p", "history", "p.tpcb.history",
                                    [], {"h_t_id": "INT", "h_filler": "STRING"}, kinds=remote_schema.column_kinds(cols))
         self.assertIn("rtrim(", src.column_values()["h_filler"])
+
+
+class TenantDestinations(unittest.TestCase):
+    """Several schemas with the same table names: a destination matched on its schema and table, and a quiet table
+    named in its own schema."""
+
+    class Wh:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def sql(self, q):
+            return types.SimpleNamespace(collect=lambda: [[d] for d in self.rows])
+
+    def test_each_tenant_table_matched_to_its_own_destination(self):
+        from zerobus_debezium import workspace
+        rows = ["dbz_x.t001.customers", "dbz_x.t002.customers", "dbz_x.t003.customers"]
+        got = workspace.destinations(self.Wh(rows), "log", "dbz_x",
+                                     [("t002__customers", "t002", "customers"), ("t009__customers", "t009", "customers")])
+        self.assertEqual(got, {"t002__customers": "dbz_x.t002.customers"})
+
+    def test_a_quiet_tenant_table_named_in_its_own_schema(self):
+        from unittest import mock
+
+        from zerobus_debezium import route
+        targets = [("t001__c", "t001", "c"), ("t002__c", "t002", "c")]
+        seen = iter([{"t001__c": "ms.t001.c"}, {"t001__c": "ms.t001.c"}])
+        with mock.patch.object(route.workspace, "destinations", lambda *a: next(seen)), \
+                mock.patch.object(route, "caught_up", lambda *a, **k: (True, "", 0)):
+            got = route.landed(None, "log", "ms", targets, 60, 180, sleep=lambda s: None)
+        self.assertEqual(got, ({"t001__c": "ms.t001.c", "t002__c": "ms.t002.c"}, ["t002__c"]))

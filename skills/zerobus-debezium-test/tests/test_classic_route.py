@@ -65,9 +65,11 @@ class ClassicRoute(unittest.TestCase):
 
 
     def test_several_schemas_need_the_log_snapshot(self):
-        with self.assertRaisesRegex(SystemExit, "classic-snapshot debezium"):
+        with self.assertRaisesRegex(SystemExit, "need --classic-snapshot"):
             route_of(args(source_schema="t1,t2", classic_cluster="c1"))
-        r = route_of(args(source_schema=" t1, t2 ,", classic_cluster="c1", classic_snapshot="debezium"))
+        with self.assertRaisesRegex(SystemExit, "need --rounds 0"):
+            route_of(args(source_schema="t1,t2", classic_cluster="c1", classic_snapshot="debezium"))
+        r = route_of(args(source_schema=" t1, t2 ,", classic_cluster="c1", classic_snapshot="debezium", rounds=0))
         self.assertEqual((r.schemas, r.schema), (["t1", "t2"], "t1"))
         self.assertEqual(r.scope_prefix(), f"{r.names['prefix']}.")
         one = route_of(args(source_schema="public", classic_cluster="c1"))

@@ -1076,7 +1076,7 @@ class Debezium(unittest.TestCase):
     def test_refusals(self):
         self.assertEqual(fa.refusals(fp.plan(DBZ_CONFIG, epoch=1000)), [])
         two = dbz(tenants=("t1", "t2"))
-        self.assertTrue(any("one tenant" in w for w in fa.refusals(fp.plan(two, epoch=1000))))
+        self.assertFalse(any("tenant" in w for w in fa.refusals(fp.plan(two, epoch=1000))))
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
         self.assertTrue(any("cluster: required" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
 

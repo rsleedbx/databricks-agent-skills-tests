@@ -12,6 +12,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 from zerobus_debezium import route  # noqa: E402,F401  (first: it puts the sibling skills on the path)
+for _dep in ("lfc-fanin", "lfc-medallion", "lfc-log-silver"):   # fan-in's reader (TenantsIntoFanin)
+    sys.path.insert(0, os.path.join(HERE, "..", "..", _dep, "scripts"))
 from lfc_change_source import jobs  # noqa: E402
 from zerobus_debezium import classic_snap, engines  # noqa: E402
 
@@ -53,7 +55,7 @@ def catalog_doc():
 def fake_route(api=None, doc=None):
     claims = []
     return types.SimpleNamespace(wh=Wh(), catalog="c", names={"snap": "s_snap", "name": "dbz-postgres-pg"},
-                                 columns_read=lambda ts: COLS, e=types.SimpleNamespace(name="postgres"),
+                                 columns_read=lambda ts, schema=None: COLS, e=types.SimpleNamespace(name="postgres"),
                                  a=types.SimpleNamespace(schema="ctl", volume="debezium", database="lfc", service=""),
                                  api=api or Api(), catalog_file=lambda: doc, before=False, claims=claims,
                                  claim=lambda cid, ok, detail: claims.append((cid, ok, detail)))
@@ -150,3 +152,82 @@ class OnTheSourcesCluster(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MultiSchema(unittest.TestCase):
+    """Three tenant schemas with the same table names: each destination keyed schema__table, its snapshot named so,
+    and the contract lists one prefix a schema (what fan-in stacks by _source)."""
+    DESTS = {f"t00{i}__customers": f"dbz_postgres_pg.t00{i}.customers" for i in (1, 2, 3)}
+
+    def test_log_snapshot_one_table_per_tenant_and_a_prefix_each(self):
+        api = Api({"/Volumes/c/ctl/debezium/_sources.yaml": b"sources: []\n"})
+        r = fake_route(api, catalog_doc())
+        got = classic_snap.log_snapshot(r)(self.DESTS)
+        self.assertEqual(got["tables"]["t002__customers"], "`c`.`s_snap`.`t002__customers`")
+        self.assertEqual(sum("CREATE OR REPLACE TABLE" in q for q in r.wh.sqls), 3)
+        self.assertEqual(r.claims[0][:2], ("contract", True))
+        import yaml
+        prefixes = [s["prefix"] for s in yaml.safe_load(api.files["/Volumes/c/ctl/debezium/_sources.yaml"])["sources"]]
+        self.assertEqual(prefixes, ["dbz_postgres_pg.t001", "dbz_postgres_pg.t002", "dbz_postgres_pg.t003"])
+
+    def test_jdbc_reads_each_tenant_table_from_its_own_schema(self):
+        import json
+        from unittest import mock
+
+        from lfc_change_source import cdc_log
+        from zerobus_debezium import route
+        seen = {}
+
+        class Shell:
+            def __init__(self, api, cid):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def python(self, code, timeout):
+                seen["code"] = code
+                return "LFC_SNAP " + json.dumps({f"`c`.`s_snap`.`t00{i}__customers`": 0 for i in (1, 2, 3)})
+
+        class Rows(Wh):
+            def sql(self, q):
+                self.sqls.append(q)
+                return types.SimpleNamespace(collect=lambda: [[None]])
+
+        r = fake_route()
+        r.wh, r.log, r.seq = Rows(), "c.ctl.cdc_log", next(iter(cdc_log.SEQUENCES))
+        r.e = types.SimpleNamespace(name="postgres")
+        with mock.patch("lfc_rest.compute.Shell", Shell):
+            got = classic_snap.jdbc_snapshot(r, "cid", {"port": 5432, "user": "u"}, "/pw", "lfc")(self.DESTS)
+        self.assertEqual(sorted(got["tables"]), ["t001__customers", "t002__customers", "t003__customers"])
+        self.assertIn("t002.customers", seen["code"])
+        self.assertIn("t003.customers", seen["code"])
+        self.assertEqual(got["rows"]["t002__customers"], 0)
+        self.assertIsInstance(route.schema_table(self.DESTS["t002__customers"]), tuple)
+
+
+class TenantsIntoFanin(unittest.TestCase):
+    """The N=3 contract read by fan-in: one source a tenant schema, its destinations prefix.schema.table, and its
+    rows' _source label is that prefix (so t002's rows are the tenant t002's)."""
+
+    def test_each_tenant_is_a_source_with_its_own_destinations(self):
+        from lfc_fanin import fanin
+        vol = "/Volumes/c/ctl/debezium"
+        api = Api({f"{vol}/_sources.yaml": b"sources: []\n"})
+        r = fake_route(api, catalog_doc())
+        r.columns_read = lambda ts, schema=None: {t: COLS["customers"] for t in ts}
+        dests = {f"t00{i}__customer": f"dbz_postgres_pg.t00{i}.customer" for i in (1, 2, 3)}
+        classic_snap.log_snapshot(r)(dests)
+
+        class W:   # the fan-in's reader over the same files
+            files = types.SimpleNamespace(download=lambda p: types.SimpleNamespace(
+                contents=types.SimpleNamespace(read=lambda: api.download(p))),
+                list_directory_contents=lambda p: [])
+        p = {"parts": {"volume": vol, "source_type": "POSTGRESQL"}, "log": "c.ctl.cdc_log"}
+        srcs = fanin.dbz_sources(W, p)
+        self.assertEqual([s["label"] for s in srcs], ["dbz_postgres_pg.t001", "dbz_postgres_pg.t002", "dbz_postgres_pg.t003"])
+        t2 = next(s for s in srcs if s["label"].endswith(".t002"))
+        self.assertEqual(t2["sources"]["customer"].destination, "dbz_postgres_pg.t002.customer")

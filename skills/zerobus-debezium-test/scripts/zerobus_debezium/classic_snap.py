@@ -55,23 +55,24 @@ def log_snapshot(r):
     """Debezium's own snapshot through the log: an empty snapshot table a destination, typed by the source's columns,
     at no position (before every event), so silver takes every read event and change from the log."""
     def take(dests: dict) -> dict:
+        from zerobus_debezium import route
         t0 = time.time()
-        cols = r.columns_read(set(dests))
+        cols = schema_columns(r, dests)
         r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         tables = {}
-        for t in dests:
-            target = destination.q(r.catalog, r.names["snap"], t)
-            r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[t]))})")
-            tables[t] = target
+        for k, d in dests.items():
+            target = destination.q(r.catalog, r.names["snap"], k)
+            r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[route.schema_table(d)]))})")
+            tables[k] = target
         try:
             vol = contract(r, dests)
             r.claim("contract", True, f"_sources.yaml and _schema/schema.yaml in {vol}")
         except Exception as x:  # noqa: BLE001 -- the rounds go on; fanin_dbz_zbus then has no contract
             r.claim("contract", False, str(x)[:300])
-        return {"tables": tables, "rows": {t: 0 for t in dests}, "seconds": round(time.time() - t0, 1),
+        return {"tables": tables, "rows": {k: 0 for k in dests}, "seconds": round(time.time() - t0, 1),
                 "took": {"debezium": f"{len(tables)} table(s): Debezium's initial snapshot, its read events in the log "
                                      "(an empty snapshot table each, at the log's start)"},
-                "at": {t: None for t in dests}}
+                "at": {k: None for k in dests}}
     return take
 
 
@@ -91,30 +92,46 @@ def read_code(url: str, driver: str, user: str, pw_file: str, reads: list) -> st
             "print('LFC_SNAP ' + json.dumps(_got))\n")
 
 
-def jdbc_snapshot(r, cid: str, login: dict, pw_file: str, database: str, schema: str):
+def schema_columns(r, dests: dict) -> dict:
+    """{(schema, table): the source's columns} for each destination in dests (route.schema_table), one read a schema."""
+    from zerobus_debezium import route
+    by_schema = {}
+    for d in dests.values():
+        sc, t = route.schema_table(d)
+        by_schema.setdefault(sc, set()).add(t)
+    return {(sc, t): cs[t] for sc, ts in by_schema.items() for cs in [r.columns_read(ts, sc)] for t in ts}
+
+
+def jdbc_snapshot(r, cid: str, login: dict, pw_file: str, database: str):
     """spark.read.jdbc to localhost on cluster cid (the source's), as login's user (its password pw_file's, on the
-    driver), each table of database.schema at its newest event's position, read just before."""
+    driver), each table of each destination's schema at its newest event's position, read just before."""
     def take(dests: dict) -> dict:
         from lfc_rest import compute
 
         from zerobus_debezium import route
         t0 = time.time()
         at = route.positions(r.wh, r.log, r.seq, dests)
-        cols = r.columns_read(set(dests))
+        cols = schema_columns(r, dests)
         r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         e = r.e.name
         url = JDBC_URL[e].format(port=login["port"], db=database)
-        src = (lambda t: f"{database}.{t}") if e == "mysql" else (lambda t: f"{schema}.{t}")
-        reads = [(src(t), destination.q(r.catalog, r.names["snap"], t),
-                  [(c["name"], c["type"]) for c in remote_schema.stored(cols[t])]) for t in dests]
+        one = len({route.schema_table(d)[0] for d in dests.values()}) == 1
+
+        def src(sc, t):   # MySQL's one-schema reads name the database; several schemas name each schema
+            return f"{database}.{t}" if e == "mysql" and one else f"{sc}.{t}"
+        reads = []
+        for k, d in dests.items():
+            sc, t = route.schema_table(d)
+            reads.append((src(sc, t), destination.q(r.catalog, r.names["snap"], k),
+                          [(c["name"], c["type"]) for c in remote_schema.stored(cols[(sc, t)])]))
         with compute.Shell(r.api, cid) as sh:
             out = str(sh.python(read_code(url, JDBC_DRIVER.get(e, ""), login["user"], pw_file, reads), 3600) or "")
         line = next((x for x in out.splitlines() if x.startswith("LFC_SNAP ")), None)
         if line is None:
             raise RuntimeError(f"jdbc snapshot on {cid}: no result: {out[-500:]}")
         got = json.loads(line[len("LFC_SNAP "):])
-        tables = {t: dst for t, (_, dst, _) in zip(dests, reads)}
-        return {"tables": tables, "rows": {t: got[dst] for t, dst in tables.items()},
+        tables = {k: dst for k, (_, dst, _) in zip(dests, reads)}
+        return {"tables": tables, "rows": {k: got[dst] for k, dst in tables.items()},
                 "seconds": round(time.time() - t0, 1),
                 "took": {"jdbc": f"{len(tables)} table(s): spark.read.jdbc to localhost on {cid} in "
                                  f"{time.time() - t0:.0f} s"},

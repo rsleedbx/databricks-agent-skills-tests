@@ -14,7 +14,7 @@ gateway's live tests do, not against the source.
         --slot-name mysql --scope <scope> [--snap <method>]   # remove what that producer made
 
 --source-schema is one schema or a comma-separated list: each schema's tables are captured and streamed. Several need
---classic-snapshot debezium, whose log snapshot covers every schema; Oracle's database schema is the first one.
+--classic-snapshot (debezium or jdbc) and --rounds 0 (fan-in builds the silver); Oracle's database schema is the first one.
 
 It keeps what it made (the log, the snapshot, silver, the dashboard) until --cleanup removes this producer's own:
 the dashboard on its silver schema, the query-based snapshot pipeline, the snapshot and silver schemas, its offsets
@@ -66,8 +66,7 @@ def classic_snapshot(r, a, login: dict):
         return classic_snap.log_snapshot(r)
     # lfc_user's password file on the driver (lfc_classic.engines); CockroachDB's insecure node: none
     pw_file = "" if a.engine == "cockroachdb" else f"/local_disk0/lfc/{a.engine}/lfc_user.pw"
-    return classic_snap.jdbc_snapshot(r, existing_cluster(r.api, a.classic_cluster), login, pw_file,
-                                      a.database, r.schema)
+    return classic_snap.jdbc_snapshot(r, existing_cluster(r.api, a.classic_cluster), login, pw_file, a.database)
 
 
 def main(argv=None) -> int:

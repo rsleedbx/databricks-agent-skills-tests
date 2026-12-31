@@ -49,7 +49,7 @@ zerobus_debezium.sources_file.text: _sources.yaml text from each source's prefix
 zerobus_debezium.sources_file.schema_text: _schema/schema.yaml text, a source catalog file's canonical schema | source catalog file -> schema.yaml text
 zerobus_debezium.sources_file.read: the sources already in a Volume's _sources.yaml, none when it has none | Volume [x] -> sources
 zerobus_debezium.sources_file.write: the producer contract into a Volume, schema.yaml then _sources.yaml | Volume, _sources.yaml text, schema.yaml text [x] -> -
-zerobus_debezium.workspace.destinations: each table's destination in the change log, by the destination's last part | warehouse, log, prefix, tables [x] -> {table: destination}
+zerobus_debezium.workspace.destinations: each target's destination in the change log, matched on its schema and table (last two parts, case folded) | warehouse, log, prefix, targets [x] -> {key: destination}
 zerobus_debezium.workspace.columns_of: a snapshot table's columns and their Databricks types, in order | warehouse, table [x] -> {column: type}
 zerobus_debezium.workspace.connection: the UC connection a snapshot method reads through, made or replaced (qbc: the engine's type; jdbc: TYPE JDBC) | engine, snapshot method, name, host, port, login [x] -> connection name
 zerobus_debezium.workspace.snapshot: each table's snapshot by the snapshot method through a UC connection (qbc: one pipeline; jdbc: one job) | engine, snapshot method, connection, catalog, schema, tables, keys [x] -> state, snapshot tables, link
@@ -81,6 +81,7 @@ zerobus_debezium.remote_schema.file_rows: the schema query's rows from a source 
 zerobus_debezium.remote_schema.columns_of: each table's columns from schema rows already read | rows, tables -> {table: columns}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
 zerobus_debezium.route.schemas_of: --source-schema's schemas, a comma-separated list in order (empty: none) | text -> [schema]
+zerobus_debezium.route.schema_table: a destination's schema and table (its last two parts) | destination -> (schema, table)
 zerobus_debezium.engines.Engine.include_schemas: table.include.list for each schema's tables, the schemas' lists joined | schemas, tables, database -> include list
 zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason
 zerobus_debezium.route.login_password: --user's password from a file, an environment variable the caller set, or the database's container | settings, slot -> password
@@ -89,7 +90,8 @@ zerobus_debezium.route.check: each silver table against the snapshot and the cha
 zerobus_debezium.route.Route: one producer's run whichever host runs Debezium: settings checked, workspace signed in, the names of what it makes | settings, kind, entry point [x] -> route
 zerobus_debezium.route.Route.prepare: the connection checked, the warehouse, each table's key, the source's login and capture | route [x] -> login
 zerobus_debezium.route.Route.catalog_file: the source catalog file the route was given, read once | route [x] -> source catalog file
-zerobus_debezium.route.Route.columns_read: the source's columns from its source catalog file, else through its connection | route, tables [x] -> {table: columns}
+zerobus_debezium.route.Route.columns_read: the columns of a source schema (default: the first) from its source catalog file, else through its connection | route, tables, schema [x] -> {table: columns}
+zerobus_debezium.route.Route.targets: (key, schema, table) of each table of each schema; the key is the table's name for one schema, else schema__table | route -> [target]
 zerobus_debezium.route.Route.slot: the source's slot database, on a classic cluster's driver or on a source VM, one a run | route [x] -> slot database
 zerobus_debezium.route.Route.close_slot: a classic slot database's execution context closed | route -> - [x]
 zerobus_debezium.route.Route.source_host: where the source runs, as a claim says it | route -> text
@@ -99,7 +101,7 @@ zerobus_debezium.route.Route.cleanup: the workspace's side of what one producer 
 zerobus_debezium.run_in_ws.main: Debezium Server in a workspace notebook into the change log, then the route's rounds | argv [x] -> exit code
 zerobus_debezium.run_in_vm.host_of: the source's address as a container on the host sees it | settings -> address
 zerobus_debezium.run_in_vm.main: Debezium Server in a container on a host over ssh into the change log, then the route's rounds | argv [x] -> exit code
-zerobus_debezium.route.landed: each table's destination in the log once the source's first events are in and the producer caught up, a table with no change yet named beside a landed one | warehouse, log, prefix, tables, lag, timeout [x] -> {table: destination}, tables with no event
+zerobus_debezium.route.landed: each target's destination in the log once the source's first events are in and the producer caught up, a target with no change yet named in its schema beside a landed one | warehouse, log, prefix, targets [x] -> ({key: destination}, keys with no event)
 zerobus_debezium.route.stop_on_term: makes SIGTERM end the process as an exit, so a route's finally still stops its producer | - -> -
 zerobus_debezium.route.lag_s: how far a producer is behind its source, its newest send time less the newest commit time it sent | warehouse, log, prefix [x] -> seconds
 zerobus_debezium.route.caught_up: waits until a producer is at most a lag behind its source, up to a timeout | warehouse, log, prefix, lag, timeout [x] -> caught up, lag, seconds waited
@@ -234,6 +236,7 @@ zerobus_debezium.classic_snap.ddl: a table's stored columns as a CREATE TABLE co
 zerobus_debezium.classic_snap.contract: the producer contract for a log-alone snapshot in the route's Volume, _schema/schema.yaml from the source catalog file and _sources.yaml with each destination prefix, another producer's entries kept | route, destinations [x] -> Volume path
 zerobus_debezium.classic_snap.log_snapshot: Debezium's own snapshot as FlowThrough's: an empty snapshot table each, at the log's start, so silver is the log's read events and changes | route -> snapshot callable [x]
 zerobus_debezium.classic_snap.read_code: Python for the cluster's context that reads each table by spark.read.jdbc into its snapshot table, cast to the source's types | JDBC URL, driver, user, password file, tables -> Python
-zerobus_debezium.classic_snap.jdbc_snapshot: each table read by spark.read.jdbc to localhost on the source's own cluster, at its newest event's position | route, cluster id, login, password file, database, schema -> snapshot callable [x]
+zerobus_debezium.classic_snap.jdbc_snapshot: each destination's table read by spark.read.jdbc to localhost on the source's own cluster, from its own schema, at its newest event's position | route, cluster id, login, password file, database -> snapshot callable [x]
+zerobus_debezium.classic_snap.schema_columns: each destination's (schema, table) to the source's columns, one read a schema | route, destinations -> {(schema, table): columns}
 zerobus_debezium.engines.free_port: a TCP port nothing listens on now, for Debezium Server's HTTP | - -> port
 zerobus_debezium.workspace_server.workspace_url: the workspace's own URL as Zerobus's OAuth takes it, the runtime's before the SDK's host | spark session, host -> workspace URL
