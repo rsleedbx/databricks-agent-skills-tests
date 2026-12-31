@@ -34,10 +34,11 @@ def destinations(wh, log: str, prefix: str, targets: list) -> dict:
     rows = [r[0] for r in wh.sql(f"SELECT DISTINCT destination FROM {log} WHERE startswith(destination, '{prefix}.')")
             .collect()]
     out = {}
+    one = len({sc for _, sc, _ in targets}) == 1   # one schema: its table's name, as before (a MySQL topic's schema is its database)
     for key, schema, table in targets:
         for d in rows:
             parts = d.rsplit(".", 2)
-            if len(parts) == 3 and parts[1].lower() == schema.lower() and parts[2].lower() == table.lower():
+            if len(parts) == 3 and parts[2].lower() == table.lower() and (one or parts[1].lower() == schema.lower()):
                 out[key] = d
     return out
 

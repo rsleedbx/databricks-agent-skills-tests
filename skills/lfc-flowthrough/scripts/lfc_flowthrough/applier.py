@@ -52,12 +52,9 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
 
 
 def _one_source(x: str, mem: dict):
-    """A table's members as one log source: the group (GroupLog.of, a column _source), or a keyless table of one
-    member read as its own (what fan-in built); a keyless table of several members can't be grouped."""
+    """A table's members as one log source: the group (GroupLog.of, a column _source). A keyless table can't be
+    grouped, and this round doesn't apply one (fan-in did); GroupLog.of says so."""
     from lfc_change_source.group_log import GroupLog
-    only = next(iter(mem.values())) if len(mem) == 1 else None
-    if only is not None and not only.keys:
-        return only
     return GroupLog.of(mem)
 
 
@@ -85,11 +82,5 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     pol = zsnaps.policy(d.get("source_type", "sqlserver"), "files", d["log"],
                         history="all" if keep else (), silver_chosen=chosen(d))
     t0 = time.time()
-    for x, src in srcs.items():   # a keyless table of one member: its own source, with that member's snapshot and position
-        if not hasattr(src, "members"):
-            m = next(iter(members[x]))
-            ex = ex_all[x]
-            ex_all[x] = {k: v for k, v in (("snapshot_table", ex["snapshot_table"].get(m)),
-                                            ("position", ex["position"].get(m))) if v is not None}
     ran = flowthrough.step(session, silver_schema(d), srcs, to, pol, extra=ex_all)
     return {**ran, "silver_s": round(time.time() - t0, 1)}

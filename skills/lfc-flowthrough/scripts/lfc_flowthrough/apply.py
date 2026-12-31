@@ -301,10 +301,10 @@ def refusals(p) -> list:
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
-        if dbz and len(p.tenants) > 1:   # run_in_ws takes several schemas only with a classic snapshot, and not Oracle
-            if dbz["snapshot"] not in ("debezium", "jdbc"):
-                out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium or "
-                           f"jdbc, not {dbz['snapshot']}")
+        if dbz and len(p.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
+            if dbz["snapshot"] != "debezium":
+                out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "
+                           f"(the jdbc snapshot writes no per-tenant contract yet), not {dbz['snapshot']}")
             if ENGINE.get(p.settings.type) == "oracle":
                 out.append(f"{len(p.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
     if route not in ROUTES:
