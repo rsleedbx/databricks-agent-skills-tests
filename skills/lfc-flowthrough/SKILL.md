@@ -82,13 +82,26 @@ reading the synthetic gateways' staging (no land job), each round's seconds unti
 expected state in `results.jsonl` (`hot`), then the pipeline stopped, checked idle and deleted. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
 (serverless, RemoveAfter tag, CAN_VIEW for users) and removed after the sweep unless `keep`.
 
-`source: connection` tests the config on its real source (SQL Server so far): apply deploys it (real gateways, the
-hot pipelines on their staging, no job; two tenants or more), round 0 waits for the snapshot in silver, then each
-round writes inserts, updates and deletes on rows of its own (an id range above every key) and waits until each
-(tenant, table)'s count and digest in silver equals the source's, read through the UC connection. Writes go through
-the source's SQL command (`--source-sql`, `--source-contract` or `SRC_SQL`): a UC connection only reads. At the end:
-`remove --delete` (`keep`: stopped), then its rows deleted from the source. Example:
-[examples/hot-real-gateways.yaml](examples/hot-real-gateways.yaml).
+`source: connection` tests the config on its real source (SQL Server, the gateway route): apply deploys it on real
+gateways. A hot-only config (every table on AUTO CDC, no job; two tenants or more) waits for its hot pipelines to match
+the source. A merge or hybrid config (with its land and silver jobs; one tenant or more) runs the rounds in the test's
+process as the jobs run them: land and copy the snapshots until every table is copied, one silver round, the digest
+check; then the test's own inserts, updates and deletes on the source, land, silver, the digest check; then the
+teardown. Each (tenant, table)'s count and digest in silver is compared with the source's, read through the UC
+connection. Writes go through the source's SQL command (`--source-sql`, `--source-contract` or `SRC_SQL`): a UC
+connection only reads. At the end: `remove --delete` (`keep`: stopped), then its rows deleted from the source.
+`plan` refuses what `run` refuses (exit 2 with the reasons), so a plan that exits 0 is one `run` starts.
+
+Each run writes its stage marks as `<route>-n<N>.times` next to `results.jsonl` (the driver's marks, in the stage
+names of [stage-expectations.yaml](stage-expectations.yaml)); `stage_check.py check` reads that file or the results
+line. Examples: [examples/e2e-merge-connection.yaml](examples/e2e-merge-connection.yaml) (the full end-to-end test,
+merge mode, N = 2 tenants: placeholders for the catalog, database, connection and warehouse) and
+[examples/hot-real-gateways.yaml](examples/hot-real-gateways.yaml) (hot-only).
+
+Run the source connection test with a login granted only the tenant schemas (the schemas the test reads and writes),
+not a login that sees the whole server. In the iteration-2 runs that login explored 180 tables instead of 10,143, and
+the plan's CT/DDL check took 20-26 s instead of 41-171 s. Its stage times are kept apart as the `gateway_scoped`
+route in the expectations.
 
 How to grow a test from small runs (the gate, a tenant ladder, each phase's growth for 2x N, when the ladder stops or
 skips a step): [lfc-perf-method](../lfc-perf-method/SKILL.md).
@@ -105,9 +118,11 @@ python3 $S show                                  # the table: measured, band, ba
 python3 $S check <route>-n<N>.times              # each stage: seconds, band, ok / OVER / under
 ```
 
-Investigate any stage marked OVER before scaling up (a larger N on the same route). A times file is the driver's marks
-(`<mark> <time> <epoch>`). After a new iteration, `build <dir> --iteration K --change-load-s S` re-measures the directory
-and regenerates the bands and growth; the bands are one environment's expectations, not limits.
+Investigate any stage marked OVER before scaling up (a larger N on the same route). A times file is the marks
+(`<mark> <time> <epoch>`). The apply stages are split (`apply_schema`, `apply_gateways`, `apply_code`, `apply_jobs`):
+a run whose marks don't split apply takes each part from its apply log's timings. After a new iteration,
+`build <dir> --iteration K --change-load-s S` re-measures the directory and regenerates the bands and growth; the bands
+are one environment's expectations, not limits.
 
 ## Checks
 

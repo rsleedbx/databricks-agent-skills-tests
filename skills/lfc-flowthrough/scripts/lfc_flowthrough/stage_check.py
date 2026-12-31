@@ -68,6 +68,32 @@ def stage_seconds(marks: dict, stages: list) -> dict:
     return out
 
 
+def with_parts(secs: dict, stages: list, parts: dict) -> dict:
+    """A stage with a `part` (a key or a list of them) that has no marks in this run takes the sum of those parts (apply's
+    timings: the split apply stages of a driver run, whose times file has only plan_ok and applied). A stage the marks
+    gave is kept; a run without the parts gives none."""
+    out = dict(secs)
+    for st in stages:
+        if "part" not in st or out.get(st["name"]) is not None:
+            continue
+        keys = st["part"] if isinstance(st["part"], list) else [st["part"]]
+        if all(parts.get(k) is not None for k in keys):
+            out[st["name"]] = round(sum(float(parts[k]) for k in keys), 1)
+    return out
+
+
+def read_marks(path: Path) -> str:
+    """A run's marks as times-file text: the file itself, or a results line's (`marks`, a .jsonl: its last line,
+    conn_check's marks written as <mark> <hh:mm:ss> <epoch> lines)."""
+    if path.suffix != ".jsonl":
+        return path.read_text()
+    lines = [x for x in path.read_text().splitlines() if x.strip().startswith("{")]
+    if not lines:
+        raise ValueError(f"{path.name}: no results line")
+    marks = json.loads(lines[-1]).get("marks") or {}
+    return "".join(f"{k} {'x'} {float(v)}\n" for k, v in marks.items())
+
+
 def _json_lines(path: Path) -> list:
     """The JSON objects on a log's lines, last first."""
     out = []
@@ -127,7 +153,7 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
         present.add(f"{m.group('route')}-n{m.group('n')}")
         route, n, name = m.group("route"), int(m.group("n")), f"{m.group('route')}-n{m.group('n')}"
         try:
-            secs = stage_seconds(marks_of(f.read_text()), stages)
+            secs = with_parts(stage_seconds(marks_of(f.read_text()), stages), stages, parts_of(folder, name))
             if route in partial:
                 secs.pop("total", None)
         except ValueError as e:
@@ -305,6 +331,15 @@ def save(path, data: dict) -> None:
         f.write(body)
 
 
+def filled(meas: dict, stages: list) -> dict:
+    """A measurement with each cell's split stages taken from its parts (with_parts): what an older measurement gives
+    under the stage list as it is now. The stored measurement is not changed."""
+    runs = {}
+    for name, c in meas["runs"].items():
+        runs[name] = {**c, "stages": with_parts(c["stages"], stages, c.get("parts", {}))}
+    return {**meas, "runs": runs}
+
+
 def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     """Measure folder as iteration `iteration` (the latest measured one, or a newer one), replacing any earlier measurement
     of it, and regenerate the bands (for the iteration after the latest measured one), growth ratios and measurements.
@@ -324,14 +359,19 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     latest = meas[-1]
     measured = {m["iteration"] for m in meas}
     kept = [e for e in data.get("expectations", []) if e["for_iteration"] <= latest["iteration"]]
+    by_iter = {m["iteration"]: m for m in meas}
     for e in kept:
         if e["for_iteration"] in measured:
             e["measured_in"] = e["for_iteration"]
+        if e["based_on"] in by_iter:   # the same prediction, its stages named as the list has them now
+            e["cells"] = expectations(filled(by_iter[e["based_on"]], stages), stages, data.get("adjustments", []),
+                                      data.get("slack", SLACK), data.get("route_status", {}), e["for_iteration"])
     nxt = latest["iteration"] + 1
     adj = [a for a in data.get("adjustments", []) if a.get("for_iteration") == nxt]
     cl = next((a["change_load_s"] for a in adj if "change_load_s" in a), None)
     kept.append({"for_iteration": nxt, "based_on": latest["iteration"], "estimated": True, "change_load_s": cl,
-                 "cells": expectations(latest, stages, adj, data.get("slack", SLACK), data.get("route_status", {}), nxt)})
+                 "cells": expectations(filled(latest, stages), stages, adj, data.get("slack", SLACK),
+                                       data.get("route_status", {}), nxt)})
     kept.sort(key=lambda e: e["for_iteration"])
     data["measurements"] = meas
     data["expectations"] = kept
@@ -411,7 +451,7 @@ def main(argv: list | None = None) -> int:
     b.add_argument("--date", default=dt.date.today().isoformat())
     b.add_argument("--expect", default=str(DEFAULT_EXPECT))
     c = sub.add_parser("check", help="one run's stages against the expected band (the latest expectations)")
-    c.add_argument("times", help="a <route>-n<N>.times file")
+    c.add_argument("times", help="a <route>-n<N>.times file, or a results.jsonl (its last line's marks)")
     c.add_argument("--route")
     c.add_argument("--n", type=int)
     c.add_argument("--iteration", type=int, help="the expectations for this iteration (default: the latest)")
@@ -432,10 +472,13 @@ def main(argv: list | None = None) -> int:
     m = RUN_FILE.match(Path(a.times).name)
     route = a.route if a.route is not None else (m.group("route") if m else None)
     n = a.n if a.n is not None else (int(m.group("n")) if m else None)
+    if Path(a.times).suffix == ".jsonl" and (route is None or n is None):   # a results line names its route and N
+        last = json.loads([x for x in Path(a.times).read_text().splitlines() if x.strip().startswith("{")][-1])
+        route, n = route or last.get("route"), n or last.get("n")
     if route is None or n is None:
         p.error("the file name must be <route>-n<N>.times, or give --route and --n")
     try:
-        seconds = stage_seconds(marks_of(Path(a.times).read_text()), data["stages"])
+        seconds = with_parts(stage_seconds(marks_of(read_marks(Path(a.times))), data["stages"]), data["stages"], {})
     except (OSError, ValueError) as e:
         print(f"{a.times}: {e}")
         return 2

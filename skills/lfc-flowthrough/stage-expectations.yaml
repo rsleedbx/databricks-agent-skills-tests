@@ -11,6 +11,10 @@ environment:
     integrated_cdc: serverless integrated CDC pipelines, run as validate-only updates; serverless jobs
     gateway_classic: 'classic gateway: a comparison only, not gating'
     debezium_zerobus: Debezium Server on a classic cluster, Zerobus sink; the run was partial when measured
+  variants:
+    gateway_scoped: 'the gateway route on a login granted only the tenant schemas (iteration 2, a separate route
+      name in the measurements): the CT/DDL check in the plan explored 180 tables instead of 10,143 and took 20-26
+      s instead of 41-171 s; the other stages are as on the wide login'
   caveat: These times depend on the environment that measured them. Use them as expectations, not limits. A stage
     over its high end is a reason to investigate before scaling up, not a failure by itself.
 route_status:
@@ -27,11 +31,29 @@ stages:
   from: start
   to: plan_ok
   grows_with: 'fixed: flowthrough_plan --check (seven checks)'
-- name: apply
+- name: apply_schema
   from: plan_ok
+  to: schema_done
+  part:
+  - schemas_s
+  - change_log_s
+  grows_with: 'fixed: the schema step (the silver, staging and gateway schemas) and the change log; a driver run''s
+    times file has no marks for it, so its parts from the apply log'
+- name: apply_gateways
+  from: schema_done
+  to: gateways_up
+  part: gateways_up_s
+  grows_with: the gateways' start-up, which the product's cycle sets; not a function of N in these runs
+- name: apply_code
+  from: gateways_up
+  to: code_up
+  part: code_s
+  grows_with: 'fixed: the code upload (shared, uploaded once a version) and the deployment''s folder'
+- name: apply_jobs
+  from: code_up
   to: applied
-  grows_with: fixed parts (code upload, schema step, change log, jobs) plus the gateways' start-up, which the product's
-    cycle sets; not a function of N in these runs
+  part: jobs_s
+  grows_with: 'fixed: the land and silver jobs (upserted); a hot pipeline''s start counts here too'
 - name: snapshot
   from: applied
   to: snapshot_landed
@@ -65,7 +87,9 @@ stages:
   to: landed_c2
   grows_with: change volume staged since the last land; for a gateway it includes the run's fixed 20 s pause
 - name: silver_2
-  from: landed_c2
+  from:
+  - landed_c2
+  - landed_c1
   to: silver2
   grows_with: 'tables and change volume: the steady silver round'
 - name: check_2
@@ -93,7 +117,7 @@ adjustments:
 - id: code-upload
   fix: '#334'
   for_iteration: 2
-  stage: apply
+  stage: apply_code
   part: code_s
   expected_s:
   - 0
@@ -102,7 +126,7 @@ adjustments:
 - id: apply-schema
   fix: merged (apply's schema step; no PR number recorded)
   for_iteration: 2
-  stage: apply
+  stage: apply_schema
   part: schemas_s
   expected_s:
   - 7
@@ -322,6 +346,172 @@ measurements:
         code_s: 120.2
         jobs_s: 6.0
         snapshot_first_copy_s: 41.8
+- iteration: 2
+  date: '2026-12-31'
+  change_load_s: 30.0
+  runs:
+    gateway-n1:
+      route: gateway
+      n: 1
+      stages:
+        plan: 7.0
+        apply_schema: 14.7
+        apply_gateways: 300.4
+        apply_code: 18.5
+        apply_jobs: 7.1
+        snapshot: 57.0
+        silver_1: 62.0
+        check_1: 9.0
+        churn: 45.0
+        land_1: 11.0
+        land_2: 28.0
+        silver_2: 52.0
+        check_2: 9.0
+        remove: 14.0
+        total: 647.0
+      parts:
+        plan_check_s: 4.2
+        schemas_s: 10.9
+        change_log_s: 3.8
+        gateways_up_s: 300.4
+        code_s: 18.5
+        jobs_s: 7.1
+        snapshot_first_copy_s: 43.3
+    gateway-n2:
+      route: gateway
+      n: 2
+      stages:
+        plan: 6.0
+        apply_schema: 9.7
+        apply_gateways: 278.7
+        apply_code: 4.4
+        apply_jobs: 6.0
+        snapshot: 72.0
+        silver_1: 66.0
+        check_1: 9.0
+        churn: 46.0
+        land_1: 8.0
+        land_2: 28.0
+        silver_2: 59.0
+        check_2: 9.0
+        remove: 13.0
+        total: 626.0
+      parts:
+        plan_check_s: 4.0
+        schemas_s: 6.5
+        change_log_s: 3.2
+        gateways_up_s: 278.7
+        code_s: 4.4
+        jobs_s: 6.0
+        snapshot_first_copy_s: 60.6
+    gateway-n3:
+      route: gateway
+      n: 3
+      stages:
+        plan: 6.0
+        apply_schema: 9.0
+        apply_gateways: 413.2
+        apply_code: 5.1
+        apply_jobs: 6.9
+        snapshot: 104.0
+        silver_1: 81.0
+        check_1: 9.0
+        churn: 45.0
+        land_1: 10.0
+        land_2: 28.0
+        silver_2: 72.0
+        check_2: 9.0
+        remove: 14.0
+        total: 822.0
+      parts:
+        plan_check_s: 3.7
+        schemas_s: 6.2
+        change_log_s: 2.8
+        gateways_up_s: 413.2
+        code_s: 5.1
+        jobs_s: 6.9
+        snapshot_first_copy_s: 90.7
+    gateway_scoped-n1:
+      route: gateway_scoped
+      n: 1
+      stages:
+        plan: 6.0
+        apply_schema: 9.3
+        apply_gateways: 89.0
+        apply_code: 4.8
+        apply_jobs: 6.2
+        snapshot: 47.0
+        silver_1: 56.0
+        check_1: 9.0
+        churn: 45.0
+        land_1: 14.0
+        land_2: 28.0
+        silver_2: 47.0
+        check_2: 9.0
+        remove: 14.0
+        total: 395.0
+      parts:
+        plan_check_s: 4.1
+        schemas_s: 6.4
+        change_log_s: 2.9
+        gateways_up_s: 89.0
+        code_s: 4.8
+        jobs_s: 6.2
+        snapshot_first_copy_s: 35.7
+    gateway_scoped-n2:
+      route: gateway_scoped
+      n: 2
+      stages:
+        plan: 6.0
+        apply_schema: 9.5
+        apply_gateways: 87.9
+        apply_code: 4.5
+        apply_jobs: 6.3
+        snapshot: 182.0
+        silver_1: 68.0
+        check_1: 10.0
+        churn: 45.0
+        land_1: 9.0
+        land_2: 28.0
+        silver_2: 58.0
+        check_2: 10.0
+        remove: 14.0
+        total: 548.0
+      parts:
+        plan_check_s: 3.6
+        schemas_s: 6.5
+        change_log_s: 3.0
+        gateways_up_s: 87.9
+        code_s: 4.5
+        jobs_s: 6.3
+        snapshot_first_copy_s: 19.6
+    gateway_scoped-n3:
+      route: gateway_scoped
+      n: 3
+      stages:
+        plan: 6.0
+        apply_schema: 9.4
+        apply_gateways: 90.4
+        apply_code: 4.4
+        apply_jobs: 6.3
+        snapshot: 205.0
+        silver_1: 79.0
+        check_1: 9.0
+        churn: 45.0
+        land_1: 9.0
+        land_2: 28.0
+        silver_2: 71.0
+        check_2: 9.0
+        remove: 13.0
+        total: 595.0
+      parts:
+        plan_check_s: 3.7
+        schemas_s: 6.4
+        change_log_s: 3.0
+        gateways_up_s: 90.4
+        code_s: 4.4
+        jobs_s: 6.3
+        snapshot_first_copy_s: 24.3
 expectations:
 - for_iteration: 2
   based_on: 1
@@ -354,11 +544,26 @@ expectations:
           low: 4
           high: 16
           basis: iteration 1, carried
-        apply:
-          measured_s: 226.0
-          low: 56
-          high: 124
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 28.8
+          low: 7
+          high: 22
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 48.7
+          low: 34
+          high: 64
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 128.1
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 7.3
+          low: 5
+          high: 18
+          basis: iteration 1, carried
         snapshot:
           measured_s: 282.0
           low: 197
@@ -408,8 +613,8 @@ expectations:
         total:
           measured_s: null
           excluded: true
-          low: 480
-          high: 944
+          low: 470
+          high: 949
           basis: sum of its stages' bands; iteration 1
       n2:
         plan:
@@ -417,11 +622,26 @@ expectations:
           low: 4
           high: 17
           basis: iteration 1, carried
-        apply:
-          measured_s: 226.0
-          low: 69
-          high: 150
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 17.1
+          low: 7
+          high: 21
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 73.3
+          low: 51
+          high: 96
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 119.3
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 6.2
+          low: 4
+          high: 17
+          basis: iteration 1, carried
         snapshot:
           measured_s: 99.0
           low: 69
@@ -471,8 +691,8 @@ expectations:
         total:
           measured_s: null
           excluded: true
-          low: 305
-          high: 632
+          low: 298
+          high: 641
           basis: sum of its stages' bands; iteration 1
       n3:
         plan:
@@ -480,11 +700,26 @@ expectations:
           low: 4
           high: 16
           basis: iteration 1, carried
-        apply:
-          measured_s: 195.0
-          low: 50
-          high: 114
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 16.0
+          low: 6
+          high: 20
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 46.3
+          low: 32
+          high: 61
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 116.8
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 6.3
+          low: 4
+          high: 17
+          basis: iteration 1, carried
         snapshot:
           measured_s: 186.0
           low: 78
@@ -532,8 +767,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 711.0
-          low: 293
-          high: 621
+          low: 285
+          high: 630
           basis: sum of its stages' bands; iteration 1
     gateway_classic:
       n1:
@@ -542,11 +777,26 @@ expectations:
           low: 4
           high: 16
           basis: iteration 1, carried
-        apply:
-          measured_s: 559.0
-          low: 303
-          high: 583
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 16.1
+          low: 6
+          high: 20
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 406.0
+          low: 284
+          high: 528
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 119.3
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 6.3
+          low: 4
+          high: 17
+          basis: iteration 1, carried
     integrated_cdc:
       n1:
         plan:
@@ -554,11 +804,26 @@ expectations:
           low: 4
           high: 17
           basis: iteration 1, carried
-        apply:
-          measured_s: 164.0
-          low: 23
-          high: 63
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 16.5
+          low: 6
+          high: 20
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 7.2
+          low: 5
+          high: 18
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 123.9
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 6.3
+          low: 4
+          high: 17
+          basis: iteration 1, carried
         snapshot:
           measured_s: 148.0
           low: 103
@@ -611,8 +876,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 738.0
-          low: 356
-          high: 736
+          low: 348
+          high: 753
           basis: sum of its stages' bands; iteration 1
       n2:
         plan:
@@ -620,11 +885,26 @@ expectations:
           low: 4
           high: 17
           basis: iteration 1, carried
-        apply:
-          measured_s: 167.0
-          low: 27
-          high: 70
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 15.8
+          low: 6
+          high: 20
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 7.3
+          low: 5
+          high: 18
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 122.3
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 8.1
+          low: 5
+          high: 19
+          basis: iteration 1, carried
         snapshot:
           measured_s: 198.0
           low: 138
@@ -677,8 +957,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 828.0
-          low: 421
-          high: 856
+          low: 410
+          high: 868
           basis: sum of its stages' bands; iteration 1
       n3:
         plan:
@@ -686,11 +966,26 @@ expectations:
           low: 3
           high: 15
           basis: iteration 1, carried
-        apply:
-          measured_s: 160.0
-          low: 23
-          high: 63
-          basis: iteration 1 + code-upload, apply-schema
+        apply_schema:
+          measured_s: 16.5
+          low: 6
+          high: 20
+          basis: iteration 1 + apply-schema
+        apply_gateways:
+          measured_s: 7.5
+          low: 5
+          high: 18
+          basis: iteration 1, carried
+        apply_code:
+          measured_s: 120.2
+          low: 0
+          high: 25
+          basis: iteration 1 + code-upload
+        apply_jobs:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 1, carried
         snapshot:
           measured_s: 237.0
           low: 157
@@ -743,85 +1038,584 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 902.0
-          low: 465
-          high: 952
+          low: 457
+          high: 968
           basis: sum of its stages' bands; iteration 1
+  measured_in: 2
+- for_iteration: 3
+  based_on: 2
+  estimated: true
+  change_load_s: null
+  cells:
+    gateway:
+      n1:
+        plan:
+          measured_s: 7.0
+          low: 4
+          high: 17
+          basis: iteration 2, carried
+        apply_schema:
+          measured_s: 14.7
+          low: 10
+          high: 25
+          basis: iteration 2, carried
+        apply_gateways:
+          measured_s: 300.4
+          low: 210
+          high: 391
+          basis: iteration 2, carried
+        apply_code:
+          measured_s: 18.5
+          low: 12
+          high: 29
+          basis: iteration 2, carried
+        apply_jobs:
+          measured_s: 7.1
+          low: 4
+          high: 18
+          basis: iteration 2, carried
+        snapshot:
+          measured_s: 57.0
+          low: 39
+          high: 75
+          basis: iteration 2, carried
+        silver_1:
+          measured_s: 62.0
+          low: 43
+          high: 81
+          basis: iteration 2, carried
+        check_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        churn:
+          measured_s: 45.0
+          low: 31
+          high: 59
+          basis: iteration 2, carried
+        land_1:
+          measured_s: 11.0
+          low: 7
+          high: 21
+          basis: iteration 2, carried
+        land_2:
+          measured_s: 28.0
+          low: 19
+          high: 38
+          basis: iteration 2, carried
+        silver_2:
+          measured_s: 52.0
+          low: 36
+          high: 68
+          basis: iteration 2, carried
+        check_2:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        remove:
+          measured_s: 14.0
+          low: 9
+          high: 24
+          basis: iteration 2, carried
+        total:
+          measured_s: 647.0
+          low: 436
+          high: 884
+          basis: sum of its stages' bands; iteration 2
+      n2:
+        plan:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 2, carried
+        apply_schema:
+          measured_s: 9.7
+          low: 6
+          high: 20
+          basis: iteration 2, carried
+        apply_gateways:
+          measured_s: 278.7
+          low: 195
+          high: 363
+          basis: iteration 2, carried
+        apply_code:
+          measured_s: 4.4
+          low: 3
+          high: 15
+          basis: iteration 2, carried
+        apply_jobs:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 2, carried
+        snapshot:
+          measured_s: 72.0
+          low: 50
+          high: 94
+          basis: iteration 2, carried
+        silver_1:
+          measured_s: 66.0
+          low: 46
+          high: 86
+          basis: iteration 2, carried
+        check_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        churn:
+          measured_s: 46.0
+          low: 32
+          high: 60
+          basis: iteration 2, carried
+        land_1:
+          measured_s: 8.0
+          low: 5
+          high: 18
+          basis: iteration 2, carried
+        land_2:
+          measured_s: 28.0
+          low: 19
+          high: 38
+          basis: iteration 2, carried
+        silver_2:
+          measured_s: 59.0
+          low: 41
+          high: 77
+          basis: iteration 2, carried
+        check_2:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        remove:
+          measured_s: 13.0
+          low: 9
+          high: 23
+          basis: iteration 2, carried
+        total:
+          measured_s: 626.0
+          low: 426
+          high: 864
+          basis: sum of its stages' bands; iteration 2
+      n3:
+        plan:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 2, carried
+        apply_schema:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        apply_gateways:
+          measured_s: 413.2
+          low: 289
+          high: 538
+          basis: iteration 2, carried
+        apply_code:
+          measured_s: 5.1
+          low: 3
+          high: 16
+          basis: iteration 2, carried
+        apply_jobs:
+          measured_s: 6.9
+          low: 4
+          high: 17
+          basis: iteration 2, carried
+        snapshot:
+          measured_s: 104.0
+          low: 72
+          high: 136
+          basis: iteration 2, carried
+        silver_1:
+          measured_s: 81.0
+          low: 56
+          high: 106
+          basis: iteration 2, carried
+        check_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        churn:
+          measured_s: 45.0
+          low: 31
+          high: 59
+          basis: iteration 2, carried
+        land_1:
+          measured_s: 10.0
+          low: 7
+          high: 20
+          basis: iteration 2, carried
+        land_2:
+          measured_s: 28.0
+          low: 19
+          high: 38
+          basis: iteration 2, carried
+        silver_2:
+          measured_s: 72.0
+          low: 50
+          high: 94
+          basis: iteration 2, carried
+        check_2:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        remove:
+          measured_s: 14.0
+          low: 9
+          high: 24
+          basis: iteration 2, carried
+        total:
+          measured_s: 822.0
+          low: 562
+          high: 1121
+          basis: sum of its stages' bands; iteration 2
+    gateway_scoped:
+      n1:
+        plan:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 2, carried
+        apply_schema:
+          measured_s: 9.3
+          low: 6
+          high: 20
+          basis: iteration 2, carried
+        apply_gateways:
+          measured_s: 89.0
+          low: 62
+          high: 116
+          basis: iteration 2, carried
+        apply_code:
+          measured_s: 4.8
+          low: 3
+          high: 15
+          basis: iteration 2, carried
+        apply_jobs:
+          measured_s: 6.2
+          low: 4
+          high: 17
+          basis: iteration 2, carried
+        snapshot:
+          measured_s: 47.0
+          low: 32
+          high: 62
+          basis: iteration 2, carried
+        silver_1:
+          measured_s: 56.0
+          low: 39
+          high: 73
+          basis: iteration 2, carried
+        check_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        churn:
+          measured_s: 45.0
+          low: 31
+          high: 59
+          basis: iteration 2, carried
+        land_1:
+          measured_s: 14.0
+          low: 9
+          high: 24
+          basis: iteration 2, carried
+        land_2:
+          measured_s: 28.0
+          low: 19
+          high: 38
+          basis: iteration 2, carried
+        silver_2:
+          measured_s: 47.0
+          low: 32
+          high: 62
+          basis: iteration 2, carried
+        check_2:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        remove:
+          measured_s: 14.0
+          low: 9
+          high: 24
+          basis: iteration 2, carried
+        total:
+          measured_s: 395.0
+          low: 262
+          high: 564
+          basis: sum of its stages' bands; iteration 2
+      n2:
+        plan:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 2, carried
+        apply_schema:
+          measured_s: 9.5
+          low: 6
+          high: 20
+          basis: iteration 2, carried
+        apply_gateways:
+          measured_s: 87.9
+          low: 61
+          high: 115
+          basis: iteration 2, carried
+        apply_code:
+          measured_s: 4.5
+          low: 3
+          high: 15
+          basis: iteration 2, carried
+        apply_jobs:
+          measured_s: 6.3
+          low: 4
+          high: 17
+          basis: iteration 2, carried
+        snapshot:
+          measured_s: 182.0
+          low: 127
+          high: 237
+          basis: iteration 2, carried
+        silver_1:
+          measured_s: 68.0
+          low: 47
+          high: 89
+          basis: iteration 2, carried
+        check_1:
+          measured_s: 10.0
+          low: 7
+          high: 20
+          basis: iteration 2, carried
+        churn:
+          measured_s: 45.0
+          low: 31
+          high: 59
+          basis: iteration 2, carried
+        land_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        land_2:
+          measured_s: 28.0
+          low: 19
+          high: 38
+          basis: iteration 2, carried
+        silver_2:
+          measured_s: 58.0
+          low: 40
+          high: 76
+          basis: iteration 2, carried
+        check_2:
+          measured_s: 10.0
+          low: 7
+          high: 20
+          basis: iteration 2, carried
+        remove:
+          measured_s: 14.0
+          low: 9
+          high: 24
+          basis: iteration 2, carried
+        total:
+          measured_s: 548.0
+          low: 371
+          high: 765
+          basis: sum of its stages' bands; iteration 2
+      n3:
+        plan:
+          measured_s: 6.0
+          low: 4
+          high: 16
+          basis: iteration 2, carried
+        apply_schema:
+          measured_s: 9.4
+          low: 6
+          high: 20
+          basis: iteration 2, carried
+        apply_gateways:
+          measured_s: 90.4
+          low: 63
+          high: 118
+          basis: iteration 2, carried
+        apply_code:
+          measured_s: 4.4
+          low: 3
+          high: 15
+          basis: iteration 2, carried
+        apply_jobs:
+          measured_s: 6.3
+          low: 4
+          high: 17
+          basis: iteration 2, carried
+        snapshot:
+          measured_s: 205.0
+          low: 143
+          high: 267
+          basis: iteration 2, carried
+        silver_1:
+          measured_s: 79.0
+          low: 55
+          high: 103
+          basis: iteration 2, carried
+        check_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        churn:
+          measured_s: 45.0
+          low: 31
+          high: 59
+          basis: iteration 2, carried
+        land_1:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        land_2:
+          measured_s: 28.0
+          low: 19
+          high: 38
+          basis: iteration 2, carried
+        silver_2:
+          measured_s: 71.0
+          low: 49
+          high: 93
+          basis: iteration 2, carried
+        check_2:
+          measured_s: 9.0
+          low: 6
+          high: 19
+          basis: iteration 2, carried
+        remove:
+          measured_s: 13.0
+          low: 9
+          high: 23
+          basis: iteration 2, carried
+        total:
+          measured_s: 595.0
+          low: 404
+          high: 826
+          basis: sum of its stages' bands; iteration 2
 growth:
-  based_on: 1
+  based_on: 2
   routes:
     gateway:
       plan:
       - n1: 1
         n2: 2
-        ratio: 1.17
+        ratio: 0.86
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.77
-        class: log/flat
-      apply:
-      - n1: 1
-        n2: 2
         ratio: 1.0
         class: log/flat
+      apply_schema:
+      - n1: 1
+        n2: 2
+        ratio: 0.66
+        class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.78
+        ratio: 0.88
+        class: log/flat
+      apply_gateways:
+      - n1: 1
+        n2: 2
+        ratio: 0.93
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.96
+        class: linear
+      apply_code:
+      - n1: 1
+        n2: 2
+        ratio: 0.24
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.29
+        class: log/flat
+      apply_jobs:
+      - n1: 1
+        n2: 2
+        ratio: 0.85
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.27
         class: log/flat
       snapshot:
       - n1: 1
         n2: 2
-        ratio: 0.35
+        ratio: 1.26
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 2.94
-        class: superlinear
+        ratio: 1.88
+        class: linear
       silver_1:
       - n1: 1
-        n2: 3
-        ratio: 0.96
+        n2: 2
+        ratio: 1.06
         class: log/flat
-      check_1:
       - n1: 2
         n2: 3
-        ratio: 0.33
+        ratio: 1.42
         class: log/flat
-      churn:
+      check_1:
       - n1: 1
         n2: 2
-        ratio: 0.87
+        ratio: 1.0
         class: log/flat
       - n1: 2
         n2: 3
         ratio: 1.0
         class: log/flat
+      churn:
+      - n1: 1
+        n2: 2
+        ratio: 1.02
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 0.96
+        class: log/flat
       land_1:
       - n1: 1
         n2: 2
-        ratio: 0.38
+        ratio: 0.73
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.64
-        class: linear
+        ratio: 1.46
+        class: log/flat
       land_2:
       - n1: 1
         n2: 2
-        ratio: 0.45
+        ratio: 1.0
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.06
+        ratio: 1.0
         class: log/flat
       silver_2:
       - n1: 1
         n2: 2
-        ratio: 0.96
+        ratio: 1.13
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.19
+        ratio: 1.41
         class: log/flat
       check_2:
       - n1: 1
@@ -830,18 +1624,27 @@ growth:
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.77
+        ratio: 1.0
         class: log/flat
       remove:
       - n1: 1
         n2: 2
-        ratio: 0.58
+        ratio: 0.93
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.88
+        ratio: 1.14
         class: log/flat
-    integrated_cdc:
+      total:
+      - n1: 1
+        n2: 2
+        ratio: 0.97
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.59
+        class: linear
+    gateway_scoped:
       plan:
       - n1: 1
         n2: 2
@@ -849,54 +1652,63 @@ growth:
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.56
+        ratio: 1.0
         class: log/flat
-      apply:
+      apply_schema:
       - n1: 1
         n2: 2
         ratio: 1.02
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.93
+        ratio: 0.98
+        class: log/flat
+      apply_gateways:
+      - n1: 1
+        n2: 2
+        ratio: 0.99
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.05
+        class: log/flat
+      apply_code:
+      - n1: 1
+        n2: 2
+        ratio: 0.94
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 0.96
+        class: log/flat
+      apply_jobs:
+      - n1: 1
+        n2: 2
+        ratio: 1.02
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.0
         class: log/flat
       snapshot:
       - n1: 1
         n2: 2
-        ratio: 1.34
-        class: log/flat
+        ratio: 3.87
+        class: superlinear
       - n1: 2
         n2: 3
-        ratio: 1.36
+        ratio: 1.23
         class: log/flat
       silver_1:
       - n1: 1
         n2: 2
-        ratio: 1.16
+        ratio: 1.21
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.24
+        ratio: 1.29
         class: log/flat
       check_1:
-      - n1: 1
-        n2: 2
-        ratio: 1.0
-        class: log/flat
-      - n1: 2
-        n2: 3
-        ratio: 1.0
-        class: log/flat
-      churn:
-      - n1: 1
-        n2: 2
-        ratio: 1.0
-        class: log/flat
-      - n1: 2
-        n2: 3
-        ratio: 1.0
-        class: log/flat
-      land_1:
       - n1: 1
         n2: 2
         ratio: 1.11
@@ -905,19 +1717,28 @@ growth:
         n2: 3
         ratio: 0.84
         class: log/flat
-      update_wait:
+      churn:
       - n1: 1
         n2: 2
-        ratio: 1.16
+        ratio: 1.0
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.37
+        ratio: 1.0
+        class: log/flat
+      land_1:
+      - n1: 1
+        n2: 2
+        ratio: 0.64
+        class: log/flat
+      - n1: 2
+        n2: 3
+        ratio: 1.0
         class: log/flat
       land_2:
       - n1: 1
         n2: 2
-        ratio: 1.1
+        ratio: 1.0
         class: log/flat
       - n1: 2
         n2: 3
@@ -926,20 +1747,20 @@ growth:
       silver_2:
       - n1: 1
         n2: 2
-        ratio: 1.15
+        ratio: 1.23
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.16
+        ratio: 1.41
         class: log/flat
       check_2:
       - n1: 1
         n2: 2
-        ratio: 0.91
+        ratio: 1.11
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.18
+        ratio: 0.84
         class: log/flat
       remove:
       - n1: 1
@@ -948,14 +1769,14 @@ growth:
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 0.89
+        ratio: 0.88
         class: log/flat
       total:
       - n1: 1
         n2: 2
-        ratio: 1.12
+        ratio: 1.39
         class: log/flat
       - n1: 2
         n2: 3
-        ratio: 1.16
+        ratio: 1.15
         class: log/flat

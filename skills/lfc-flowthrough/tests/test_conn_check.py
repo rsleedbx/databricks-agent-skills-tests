@@ -21,6 +21,7 @@ skills.add()
 from lfc_flowthrough import apply as fa  # noqa: E402
 from lfc_flowthrough import conn_check as cc  # noqa: E402
 from lfc_flowthrough import harness as h  # noqa: E402
+from lfc_flowthrough import stage_check as sc  # noqa: E402
 
 # columns_sql's rows: schema, table, ordinal, name, type, scale, length, identity, computed, in pk, pk columns
 COLS = [("t1", "a", 1, "id", "bigint", 0, 8, 1, 0, 1, 1), ("t1", "a", 2, "n", "int", 0, 4, 0, 0, 0, 1),
@@ -138,7 +139,7 @@ class Source:
         return Rows([("db.t1", 10, self.silver_seen), ("db.t2", 10, self.silver_seen)] if x else [])
 
 
-RECORD = {"catalog": "cat", "silver": "silver", "database": "db", "absent": [],
+RECORD = {"catalog": "cat", "silver": "silver", "database": "db", "absent": [], "tables": ["a", "b"],
           "hot": [{"name": "hp", "flows": ["a", "b"], "source": "staging"}],
           "gateways": [{"name": "g1", "connection": "conn-p", "tenants": ["t1", "t2"]}]}
 
@@ -194,8 +195,13 @@ class Run(unittest.TestCase):
     def test_refusals(self):
         from lfc_log_silver import flowthrough_plan as fp
         self.assertEqual(cc.refusals(fp.plan(config())), [])
-        self.assertIn("1 tenant(s): n:1 needs two or more", cc.refusals(fp.plan(config(tenants=("t1",)))))
-        self.assertTrue(any("makes jobs" in x for x in cc.refusals(fp.plan(config(mode="merge")))))
+        self.assertIn("1 tenant(s): a hot-only deployment needs two or more (n:1)",
+                      cc.refusals(fp.plan(config(tenants=("t1",)))))
+        # merge (jobs) and hybrid run with one tenant or more; a route other than gateway is refused
+        self.assertEqual(cc.refusals(fp.plan(config(mode="merge"))), [])
+        self.assertEqual(cc.refusals(fp.plan(config(tenants=("t1",), mode="merge"))), [])
+        self.assertIn("transport integrated_cdc: the check runs the gateway route",
+                      cc.refusals(fp.plan(config(route="integrated_cdc"))))
         with self.assertRaisesRegex(ValueError, "rounds 2: 3 or more"):
             cc.ConnCheck(config(), None, None, None, rounds=2)
 
@@ -219,7 +225,7 @@ class Harness(unittest.TestCase):
     def test_plan_says_what_apply_makes_and_the_changes(self):
         rc, out = self.main(["plan", self.write(config()), "--source-sql", "ssh vm ./sq.sh p"])
         self.assertEqual(rc, 0, out)
-        self.assertIn("2 tenants on 1 real gateway(s), 4 rounds of changes", out)
+        self.assertIn("2 tenants on 1 real gateway(s), hot-only, 4 rounds of changes", out)
         self.assertIn("no job: every table is on AUTO CDC", out)
         self.assertIn("source writes: ssh ...", out)
         self.assertNotIn("refused", out)
@@ -246,6 +252,9 @@ class Harness(unittest.TestCase):
 
             def result(self):
                 return {"ok": True, "measured": {"latency_s": 40.0, "steady_rounds": 2}}
+
+            def times_text(self):
+                return "plan_ok 00:00:06 1006.0\n"
         with mock.patch.object(h, "workspace"), mock.patch("lfc_rest.Rest.of"), \
              mock.patch.object(h.Warehouse, "pick", return_value=mock.MagicMock(id="wh")):
             rc, out = self.main(["run", self.write(config()), "--source-sql", "x", "--yes", "--out-dir", self.d],
@@ -256,6 +265,77 @@ class Harness(unittest.TestCase):
             line = json.loads(f.read())
         self.assertEqual(line["hot"]["measured"]["latency_s"], 40.0)
         self.assertIn("caught up every round; steady latency 40.0s (2 round(s))", out)
+        self.assertTrue(os.path.exists(os.path.join(self.d, "gateway-n2.times")))   # <route>-n<tenants>.times
+
+    def test_plan_refuses_what_run_refuses(self):
+        # plan exits 2 (and says why) for a config run would refuse: one tenant on hot-only; and no gate
+        rc, out = self.main(["plan", self.write(config(tenants=("t1",))), "--source-sql", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("refused: 1 tenant(s): a hot-only deployment needs two or more", out)
+        rc, out = self.main(["plan", self.write(config(gate=False)), "--source-sql", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("refused: flowthrough_test.gate: missing (run refuses)", out)
+        with mock.patch.dict(os.environ, {"SRC_SQL": ""}):
+            rc, out = self.main(["plan", self.write(config())])
+        self.assertEqual(rc, 2)
+        self.assertIn("no source command", out)
+
+
+class MergeRun(unittest.TestCase):
+    """A merge deployment on fakes: the rounds (fr.run, fr.done) and apply's timings are stand-ins; the marks, the
+    order of land and silver, and the times file are what is checked."""
+
+    def record(self):
+        return {**RECORD, "hot": []}
+
+    def test_marks_follow_the_driver_and_apply_parts(self):
+        from lfc_flowthrough import rounds as fr
+        now = [1000.0]   # the clock moves as the stand-ins take their time: apply's parts, then each land and silver
+        src = Source()
+        c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1,
+                         out=lambda *_: None, clock=lambda: now[0], sleep=lambda s: None)
+        calls = []
+
+        def fake_run(w, session, d, what):
+            calls.append(what)
+            now[0] += {"land": 20.0, "silver": 5.0}.get(what, 0.0)
+            return {"missing": 0, "silver_s": 5.0} if what == "silver" else {}
+
+        def fake_apply(config, w, session, yes, out, hot_wait_s, timings):
+            for k, v in {"plan_check_s": 4.0, "schemas_s": 10.0, "change_log_s": 3.0, "gateways_up_s": 300.0,
+                         "code_s": 18.0, "jobs_s": 7.0}.items():
+                timings[k] = v
+                now[0] += v
+        pairs = fr.pairs(self.record(), ["t1", "t2"])
+        with mock.patch.object(fa, "apply", side_effect=fake_apply), \
+             mock.patch.object(fa, "remove", return_value=[]), \
+             mock.patch.object(fa, "mine", return_value=[{"kind": "deploy", "detail": {"deploy": self.record()}}]), \
+             mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
+             mock.patch.object(fa, "settings"), mock.patch.object(fa, "_plan_mod") as pm, \
+             mock.patch.object(cc, "refusals", return_value=[]), \
+             mock.patch.object(fr, "run", side_effect=fake_run), \
+             mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
+            pm.return_value.plan.return_value = mock.MagicMock(jobs=[{}], hot=[], tenants=["t1", "t2"])
+            got = c.run()
+        self.assertTrue(got["ok"], got)
+        # round 0 lands and snapshots, then silver; each change round lands, then silver (no hot polling)
+        self.assertEqual(calls, ["land", "snapshots", "silver", "land", "silver", "land", "silver", "land", "silver"])
+        m = c.marks
+        self.assertEqual(m["plan_ok"] - m["start"], 4.0)
+        self.assertEqual(m["schema_done"] - m["plan_ok"], 13.0)              # schemas_s + change_log_s
+        self.assertEqual(m["gateways_up"] - m["schema_done"], 300.0)
+        self.assertEqual(m["code_up"] - m["gateways_up"], 18.0)
+        self.assertEqual(m["applied"] - m["code_up"], 7.0)                   # jobs_s
+        self.assertLessEqual(m["check1"], m["churned"])
+        self.assertIn("removed", m)
+        stages = sc.load(sc.DEFAULT_EXPECT)["stages"]
+        seconds = sc.with_parts(sc.stage_seconds(sc.marks_of(c.times_text()), stages), stages, {})
+        self.assertEqual(seconds["apply_gateways"], 300.0)
+        self.assertEqual(seconds["apply_code"], 18.0)
+        self.assertEqual(seconds["land_1"], 20.0)
+        self.assertEqual(seconds["silver_2"], 5.0)                           # the silver after the change round's land
+        self.assertEqual(c.result()["pumps"][0]["silver_s"], 5.0)
+        self.assertEqual(len(c.result()["rounds"]), 4)
 
 
 if __name__ == "__main__":

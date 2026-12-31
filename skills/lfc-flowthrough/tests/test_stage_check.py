@@ -193,7 +193,7 @@ class Build(unittest.TestCase):
             (folder / "gateway-n2.times").write_text(TIMES.replace("removed 00:13:00 1740", "removed 00:14:00 1800"))
             (folder / "gateway-n2.apply.log").write_text('{"timings": {"code_s": 119.3, "schemas_s": 13.9}}\n')
             expect = Path(d) / "expect.yaml"
-            data = sc.load(sc.DEFAULT_EXPECT)
+            data = fresh()
             data["exclusions"] = [{"iteration": 1, "run": "gateway-n2", "stage": "churn", "reason": "test"}]
             sc.save(expect, data)
             first = sc.build(folder, expect, 1, 120, "2026-12-31")
@@ -211,7 +211,7 @@ class Build(unittest.TestCase):
             folder.mkdir()
             (folder / "gateway-n1.times").write_text(TIMES)
             expect = Path(d) / "expect.yaml"
-            base = sc.load(sc.DEFAULT_EXPECT)
+            base = fresh()
             base["exclusions"] = []   # this fixture has no silver marks: the real exclusions don't match it
             sc.save(expect, base)
             sc.build(folder, expect, 1, 120, "2026-12-31")
@@ -221,18 +221,55 @@ class Build(unittest.TestCase):
             self.assertTrue(data["expectations"][1]["estimated"])
 
 
+def fresh() -> dict:
+    """The real file's stage list, adjustments and slack with no measurements or expectations: a build starts from it."""
+    data = sc.load(sc.DEFAULT_EXPECT)
+    data.update({"measurements": [], "expectations": [], "growth": {}})
+    return data
+
+
+class Split(unittest.TestCase):
+    def test_split_apply_from_marks_or_from_the_apply_log_parts(self):
+        stages = sc.load(sc.DEFAULT_EXPECT)["stages"]
+        names = [s["name"] for s in stages]
+        self.assertEqual(names[1:5], ["apply_schema", "apply_gateways", "apply_code", "apply_jobs"])
+        marks = sc.marks_of("plan_ok 00:00:06 1006\nschema_done 00:00:20 1020\ngateways_up 00:03:00 1200\n"
+                            "code_up 00:03:10 1210\napplied 00:03:20 1220\n")
+        got = sc.with_parts(sc.stage_seconds(marks, stages), stages, {"schemas_s": 99.0})
+        self.assertEqual((got["apply_schema"], got["apply_gateways"], got["apply_code"], got["apply_jobs"]),
+                         (14, 180, 10, 10))
+        # a driver's times file: only plan_ok and applied; its apply log's parts give the split
+        marks = sc.marks_of("plan_ok 00:00:06 1006\napplied 00:03:46 1226\n")
+        got = sc.with_parts(sc.stage_seconds(marks, stages),
+                            stages, {"schemas_s": 13.0, "change_log_s": 3.0, "gateways_up_s": 200.0,
+                                     "code_s": 9.0, "jobs_s": 7.0})
+        self.assertEqual((got["apply_schema"], got["apply_gateways"], got["apply_code"], got["apply_jobs"]),
+                         (16.0, 200.0, 9.0, 7.0))
+        self.assertIsNone(sc.with_parts({}, stages, {"schemas_s": 1.0}).get("apply_gateways"))
+
+    def test_results_line_marks_read_as_a_times_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "results.jsonl"
+            p.write_text('{"route": "gateway", "n": 2, "marks": {"plan_ok": 1006.0, "applied": 1226.0}}\n')
+            marks = sc.marks_of(sc.read_marks(p))
+            self.assertEqual(marks, {"plan_ok": 1006.0, "applied": 1226.0})
+
+
 class RealFile(unittest.TestCase):
     def test_real_file_has_bands_for_gateway_rows(self):
         data = sc.load(sc.DEFAULT_EXPECT)
         self.assertEqual(data["route_status"]["debezium_zerobus"], "partial")
         exp = sc.latest_expectation(data)
-        self.assertEqual(exp["for_iteration"], 2)
+        self.assertEqual(exp["for_iteration"], 3)
         for n in ("n1", "n2", "n3"):
-            for st in ("apply", "snapshot", "churn", "silver_2", "total"):
+            for st in ("apply_schema", "apply_gateways", "apply_code", "apply_jobs", "snapshot", "churn", "silver_2", "total"):
                 cell = exp["cells"]["gateway"][n][st]
                 self.assertIsNotNone(cell["high"], (n, st))
                 self.assertLess(cell["low"], cell["high"])
-        self.assertIsNone(exp["cells"]["debezium_zerobus"]["n1"]["churn"]["high"])
+        # the iteration 2 prediction, kept and relabelled with the split stages, still has the partial route's no band
+        two = sc.latest_expectation(data, 2)
+        self.assertIsNone(two["cells"]["debezium_zerobus"]["n1"]["churn"]["high"])
+        self.assertIsNotNone(two["cells"]["gateway"]["n1"]["apply_gateways"]["high"])
 
 
 if __name__ == "__main__":

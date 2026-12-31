@@ -1,0 +1,46 @@
+# The end-to-end test of a merge-mode FlowThrough deployment on a real source (flowthrough_test source: connection):
+# N SQL Server tenants (one database, one schema each) on real gateways landing into one change log, the land and
+# silver jobs apply makes, and the rounds run in the test's process as the jobs run them: snapshots copied, silver,
+# digests checked against the source; then the test's own inserts, updates and deletes on the source, land, silver,
+# digests checked; then remove --delete. Here N = 2 (t001, t002): for N = 1 keep one tenant, for N = 3 add t003.
+#   python3 skills/lfc-flowthrough/scripts/flowthrough_test.py plan e2e-merge-connection.yaml --profile <PROFILE> --source-sql "<cmd>"
+#   python3 skills/lfc-flowthrough/scripts/flowthrough_test.py run  e2e-merge-connection.yaml --profile <PROFILE> --source-sql "<cmd>" --yes
+#   python3 skills/lfc-flowthrough/scripts/stage_check.py check <out-dir>/gateway-n2.times    # each stage against its band
+# <cmd> reads SQL on stdin and takes the database as its first argument (sqlcmd, or a wrapper that runs it); or set
+# SRC_SQL. The output folder is printed by run (results.jsonl, the stage marks as <route>-n<N>.times).
+name: flowthrough-e2e-merge
+catalog: <catalog>
+schema: <user>_ft_e2e_merge
+configuration:
+  flowthrough.transport: gateway
+  flowthrough.mode: merge
+  flowthrough.capture: ct
+  flowthrough.snapshot.read_from: primary
+  flowthrough.snapshot.reader: gateway
+ingestion_definition:
+  connection_name: <uc-connection>
+  connector_type: FLOWTHROUGH
+  source_type: SQLSERVER
+  objects:
+    - schema:
+        source_catalog: <database>
+        source_schema: t001
+        destination_catalog: <catalog>
+        destination_schema: <user>_ft_e2e_merge
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+    - schema:
+        source_catalog: <database>
+        source_schema: t002
+        destination_catalog: <catalog>
+        destination_schema: <user>_ft_e2e_merge
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+flowthrough_test:
+  gate:
+    prediction: "Silver equals the source after the snapshot and after each change round, with the land and silver jobs' work run per round."
+    decision: "Whether the merge route's stage times stay inside their bands before a larger N."
+    why_not_known: "The merge route on real gateways has no end-to-end run in the stage expectations yet."
+  source: connection
+  rounds: 3                      # 3 or more: round 3 is the first delete
+  warehouse: {id: <warehouse-id>}  # optional: without it the harness picks a running warehouse
+  keep: false                    # true: stop the deployment and keep its objects (no remove)
+  # results: /Volumes/<catalog>/<schema>/<volume>/ft-e2e/   # optional: results.jsonl uploaded there
