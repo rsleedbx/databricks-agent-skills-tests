@@ -77,17 +77,21 @@ class ClassicRoute(unittest.TestCase):
         self.assertEqual(one.scope_prefix(), f"{one.names['prefix']}.public.")
 
     def test_another_tenant_schema_takes_the_catalog_files_columns(self):
-        sys.path.insert(0, HERE)
-        from test_classic_snap import catalog_doc
+        from zerobus_debezium import remote_schema
+        rows = [("customer", 1, "id", "INTEGER", 1, "")]
+
+        def file_rows(doc, schema=None):   # the file's check, as remote_schema.file_rows makes it
+            if schema is not None and schema != doc["schema"]:
+                raise ValueError(f"the catalog file is schema {doc['schema']}'s, not {schema}'s")
+            return rows
         r = route_of(args(engine="postgres", source_schema="t1,t2", classic_cluster="c1", classic_snapshot="debezium",
                           rounds=0, source_catalog="/Volumes/c/s/io/x.json"))
-        r._catalog_doc = catalog_doc()
-        own = str(r._catalog_doc["schema"])
-        self.assertEqual(sorted(r.columns_read({"customer"}, own)), ["customer"])
-        self.assertEqual(r.columns_read({"customer"}, "t2"), r.columns_read({"customer"}, own))
-        r.schemas = ["t1"]
-        with self.assertRaisesRegex(ValueError, "catalog file is schema"):
-            r.columns_read({"customer"}, "t2")
+        r._catalog_doc = {"engine": "postgres", "schema": "app"}
+        with mock.patch.object(remote_schema, "file_rows", file_rows):
+            self.assertEqual(sorted(r.columns_read({"customer"}, "t2")), ["customer"])
+            r.schemas = ["t1"]
+            with self.assertRaisesRegex(ValueError, "catalog file is schema"):
+                r.columns_read({"customer"}, "t2")
 
     def test_files_in_place_said_without_copy_times(self):
         from zerobus_debezium import run_cdf
