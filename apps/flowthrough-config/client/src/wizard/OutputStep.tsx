@@ -14,11 +14,11 @@ import {
   TableRow,
   Textarea,
 } from '@databricks/appkit-ui/react';
-import { buildConfig, configYaml, starterNotebook } from '../../../shared/ftc/build';
+import { RUN_NOTEBOOK_URL, buildConfig, configYaml } from '../../../shared/ftc/build';
 import type { WizardState } from '../../../shared/ftc/build';
 import { configErrors } from '../../../shared/ftc/config';
 import { api } from './api';
-import type { PlanRun } from './api';
+import type { AppConfig, PlanRun } from './api';
 import { ExtraYaml } from './OpenSaved';
 import { configPath } from '../../../shared/ftc/saved';
 
@@ -76,7 +76,6 @@ export function OutputStep({
   const config = buildConfig(state);
   const errors = configErrors(config);
   const yaml = configYaml(config);
-  const notebook = starterNotebook(yaml);
   const here = savedPath(state.catalog, state.schema);
   const current = !!saved && saved.path === here && saved.yaml === yaml;
 
@@ -111,17 +110,6 @@ export function OutputStep({
       </div>
       {extra && <ExtraYaml yaml={extra} />}
       <SaveAndPlan yaml={yaml} valid={errors.length === 0} here={here} current={current} saved={saved} onSaved={onSaved} state={state} />
-      <div className="space-y-2">
-        <Label htmlFor="nb">Starter notebook</Label>
-        <Textarea id="nb" readOnly className="font-mono text-xs h-48" value={notebook} />
-        <CopyButton text={notebook} label="Copy notebook" />
-        <p className="text-xs text-muted-foreground">
-          Two cells: paste the part above &quot;# ---- new cell ----&quot; into the first cell and the rest into the
-          second. plan() checks the source and prints what it would create; deploy (apply) is internal for now. Or, after Save,
-          run skills/lfc-log-silver/notebooks/flowthrough_run with this catalog and schema: from a Git folder, or the
-          plan job&apos;s Run now with different settings (README: Run it).
-        </p>
-      </div>
     </div>
   );
 }
@@ -151,6 +139,14 @@ function SaveAndPlan({
   const [backup, setBackup] = useState('');
   const [runId, setRunId] = useState(0);
   const [run, setRun] = useState<PlanRun | null>(null);
+  // Where the app can't write the volume or start the job (a space without the files scope, no grant), the same
+  // steps by hand: these show after the first failure.
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [cfg, setCfg] = useState<AppConfig | null>(null);
+
+  useEffect(() => {
+    api.config().then(setCfg).catch(() => setCfg(null));
+  }, []);
 
   useEffect(() => {
     if (!runId) return;
@@ -180,7 +176,10 @@ function SaveAndPlan({
         setBackup(r.backup);
         onSaved({ path: r.path, yaml });
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => {
+        setError(e.message);
+        setSaveFailed(true);
+      })
       .finally(() => setBusy(''));
   };
   const plan = () => {
@@ -229,7 +228,111 @@ function SaveAndPlan({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
+      {saveFailed && !current && (
+        <ManualSave yaml={yaml} catalog={state.catalog} schema={state.schema} path={here} host={cfg?.host ?? ''} onDone={() => onSaved({ path: here, yaml })} />
+      )}
+      <RunElsewhere catalog={state.catalog} schema={state.schema} host={cfg?.host ?? ''} jobId={cfg?.planJobId ?? 0} />
       {run && <PlanResult run={run} />}
+    </div>
+  );
+}
+
+const ident = (...parts: string[]) => parts.map((p) => `\`${p.replace(/`/g, '``')}\``).join('.');
+
+/** Save by hand: the schema and volume as SQL, the file through Catalog Explorer's upload. */
+function ManualSave({
+  yaml,
+  catalog,
+  schema,
+  path,
+  host,
+  onDone,
+}: {
+  yaml: string;
+  catalog: string;
+  schema: string;
+  path: string;
+  host: string;
+  onDone: () => void;
+}) {
+  const sql = `CREATE SCHEMA IF NOT EXISTS ${ident(catalog, schema)};\nCREATE VOLUME IF NOT EXISTS ${ident(catalog, schema, 'flowthrough')};`;
+  const volumeUrl = host ? `${host}/explore/data/volumes/${encodeURIComponent(catalog)}/${encodeURIComponent(schema)}/flowthrough` : '';
+  return (
+    <Alert>
+      <AlertTitle>Save it yourself</AlertTitle>
+      <AlertDescription>
+        <ol className="list-decimal pl-4 space-y-2 text-sm">
+          <li>
+            <Button variant="outline" size="sm" onClick={() => download('flowthrough.yaml', yaml)}>
+              Download YAML
+            </Button>
+          </li>
+          <li>
+            If the schema or volume doesn&apos;t exist, run this in the SQL editor:
+            <Textarea aria-label="Schema and volume SQL" readOnly className="font-mono text-xs h-14 mt-1" value={sql} />
+            <CopyButton text={sql} label="Copy SQL" />
+          </li>
+          <li>
+            Upload the file as <span className="font-mono">{path}</span>:{' '}
+            {volumeUrl ? (
+              <a className="underline" href={volumeUrl} target="_blank" rel="noreferrer">
+                the volume in Catalog Explorer
+              </a>
+            ) : (
+              'Catalog Explorer → the schema → Volumes → flowthrough'
+            )}{' '}
+            → Upload to this volume.
+          </li>
+          <li>
+            <Button size="sm" onClick={onDone}>
+              I uploaded it
+            </Button>{' '}
+            (then Run plan reads it).
+          </li>
+        </ol>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/** The same plan without the Run plan button: one notebook for every run, given only the saved file's catalog and
+ *  schema (it reads /Volumes/<catalog>/<schema>/flowthrough/flowthrough.yaml), so nothing is copied into it. */
+function RunElsewhere({ catalog, schema, host, jobId }: { catalog: string; schema: string; host: string; jobId: number }) {
+  const params = `catalog = ${catalog}, schema = ${schema}`;
+  const cli = jobId
+    ? `databricks jobs run-now --json '{"job_id": ${jobId}, "job_parameters": {"catalog": "${catalog}", "schema": "${schema}"}}' -p <profile>`
+    : '';
+  return (
+    <div className="space-y-2 text-sm">
+      <Label>Or run it yourself (after Save)</Label>
+      <p className="text-xs text-muted-foreground">
+        Every run is the same notebook,{' '}
+        <a className="underline" href={RUN_NOTEBOOK_URL} target="_blank" rel="noreferrer">
+          flowthrough_run
+        </a>
+        ; only its parameters change: <span className="font-mono">{params}</span>.
+      </p>
+      <ul className="list-disc pl-4 text-xs space-y-1">
+        {jobId > 0 && host && (
+          <li>
+            <a className="underline" href={`${host}/jobs/${jobId}`} target="_blank" rel="noreferrer">
+              The plan job
+            </a>{' '}
+            → Run now&apos;s arrow → Run now with different settings → <span className="font-mono">{params}</span> → Run.
+          </li>
+        )}
+        <li>
+          A Git folder of the repo: open skills/lfc-log-silver/notebooks/flowthrough_run, fill the widgets{' '}
+          <span className="font-mono">{params}</span>, Run all.
+        </li>
+        {cli && <li>The CLI (copy):</li>}
+      </ul>
+      {cli && (
+        <div className="flex gap-2 items-start">
+          <Textarea aria-label="Plan CLI command" readOnly className="font-mono text-xs h-14" value={cli} />
+          <CopyButton text={cli} label="Copy command" />
+        </div>
+      )}
     </div>
   );
 }

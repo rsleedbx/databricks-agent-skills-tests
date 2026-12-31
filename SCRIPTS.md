@@ -55,6 +55,14 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `skills/lfc-downstream-history/scripts/sqlserver-scd2-history-snapshot.sh` keep an SCD type 2 destination table's versions across a full refresh (history-snapshot-scd2.py: AUTO CDC FROM SNAPSH...
 - `skills/lfc-downstream-history/scripts/sqlserver-scd2-refresh-probe.sh` what a reader of a Lakeflow Connect SCD type 2 destination can still read after a full refresh of it, to choose how a...
 
+## lfc-flowthrough
+
+- `skills/lfc-flowthrough/scripts/flowthrough_deploy.py` apply|status|run|stop|remove <flowthrough.yaml> --profile P: a FlowThrough deployment from this checkout alone (lfc_f...
+
+## lfc-gateway-control
+
+- `skills/lfc-gateway-control/scripts/gateway_run.py` <integrated CDC pipeline id> [--profile P] [--runs N] [--gap S] [--list] [--json]: run integrated CDC's gateway witho...
+
 ## lfc-kafka-freshness-test
 
 - `skills/lfc-kafka-freshness-test/scripts/connection.py` <name> [--profile P] (--source-json F | --bootstrap <host:port> --user <user> --password-file F) [--apply]:

@@ -143,7 +143,7 @@ The test space is large: where the source runs, the database and version, the in
 - [SCRIPTS.md](SCRIPTS.md): every script under `skills/` and `bin/`, one line each (path and usage), generated from the scripts' headers. Find a script there, then run it with no arguments for its usage instead of reading it.
 - The repo also tests the [databricks-agent-skills](https://github.com/databricks/databricks-agent-skills) with headless Claude Code sessions: does a prompt reach the right skill, does the skill ask before creating anything, and does what it builds work. See [docs/running-tests.md](docs/running-tests.md#guidance-tests).
 - UI walkthroughs of the Lakeflow Connect wizard, as masked screenshots: [ui-demos/](ui-demos/) ([lfc-ui-capture](skills/lfc-ui-capture/SKILL.md)).
-- A demo Databricks App with the same wizard steps that writes a FlowThrough config (YAML, [JSON Schema](apps/flowthrough-config/flowthrough.schema.json)) and a starter notebook, and stops itself when idle: [apps/flowthrough-config/](apps/flowthrough-config/).
+- A demo Databricks App with the same wizard steps that writes a FlowThrough config (YAML, [JSON Schema](apps/flowthrough-config/flowthrough.schema.json)) to a volume that one fixed run notebook reads, and stops itself when idle: [apps/flowthrough-config/](apps/flowthrough-config/).
 
 ## License
 

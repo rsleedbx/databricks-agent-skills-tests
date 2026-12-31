@@ -12,3 +12,6 @@ playwright-report/
 # Auto-generated types (endpoint-specific, varies per developer)
 shared/appkit-types/serving.d.ts
 
+
+# Written by scripts/deploy_space.py for an App Space deploy only, then removed.
+app.yaml

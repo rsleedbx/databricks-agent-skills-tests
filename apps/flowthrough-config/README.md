@@ -1,7 +1,7 @@
 # FlowThrough config app (demo)
 
 A Databricks App that walks through the same steps as the Lakeflow Connect ingestion wizard and writes a
-**FlowThrough config** (`flowthrough.yaml`) plus a starter notebook. It shows what a one-file setup could look like.
+**FlowThrough config** (`flowthrough.yaml`), saved to a volume that one fixed run notebook reads. It shows what a one-file setup could look like.
 The config has the shape of a Lakeflow pipeline create request (`name`, `catalog`, `schema`, `configuration`,
 `ingestion_definition` with `connector_type: FLOWTHROUGH`): a schema object a tenant, all into one destination schema
 (n:1), a table object a tenant for each hot table, and FlowThrough's own settings as `flowthrough.*` keys
@@ -19,7 +19,7 @@ run that checks the source read-only and prints what a deploy would create. Depl
 | 3. Destination | Catalog (the workspace default preselected) and an existing schema or a new name (suggested `flowthrough_<connection>`; shows "exists" or "will be created on Save", and warns when you can't create schemas in the catalog) | `config/queries/destinations.obo.sql`, `current_catalog()` and the catalog's grants in `information_schema`, as the user |
 | 4. FlowThrough options | Capture (CT, CDC, auto), where snapshots read, snapshot reader, transport, round, history, hot tier | form |
 | 5. Estimate | Gateways, primaries, round time, freshness, hot-tier latency, DBU an hour | coefficients from a Unity Catalog table (`estimate_table`); hidden when none is set |
-| 6. YAML | The config, checked against [flowthrough.schema.json](flowthrough.schema.json); copy, download or **Save**; **Run plan** on the saved file; the starter notebook | Save and the file read run as the user; Run plan is a job run (below) |
+| 6. YAML | The config, checked against [flowthrough.schema.json](flowthrough.schema.json); copy, download or **Save**; **Run plan** on the saved file, or the same run notebook by hand (its catalog and schema) | Save and the file read run as the user; Run plan is a job run (below) |
 
 Step 1 also has **Open a saved config**: the volumes named `flowthrough` you can read (one `information_schema.volumes`
 query), loaded back into every step. Fields the wizard has no place for are shown read-only, not dropped.
@@ -45,6 +45,27 @@ older deploy dropped that grant, `python3 scripts/grant_self_stop.py --profile <
 
 Viewers need `USE CONNECTION` on the source connections, `CAN_USE` on the warehouse, and `SELECT` on the estimate
 table if one is set.
+
+### In an App Space
+
+An app in an App Space (compute `LIQUID`) scales to zero and starts on the first request; spaces are a preview a
+workspace must be enrolled in, and only a workspace admin creates one. The space, not the app, sets the user scopes,
+and a space app can declare neither a SQL warehouse nor a config through the API, so `scripts/deploy_space.py`
+writes the command and env (the warehouse id as a value) to `app.yaml` for the deploy and removes it after:
+
+```bash
+cd apps/flowthrough-config
+python3 scripts/deploy_space.py -p <profile> --var app_space=<space> --var warehouse_id=<warehouse id> [--var estimate_table=<catalog.schema.table>]
+```
+
+No idle stop (`idle_minutes` 0) and the start job is paused. Where the space lacks a scope, that step falls back to a
+manual one:
+
+| Scope the space lacks | What the app shows instead |
+|---|---|
+| `catalog.connections:read` (or `unity-catalog`) | A field to type the connection's name, with its source type and primary or secondary |
+| `files` | Save it yourself: Download YAML, the schema and volume SQL, the volume's upload page, then "I uploaded it" |
+| `files` (Run plan reads the saved file as you first) | Run the plan yourself: the plan job's Run now with different settings (`yaml_path`), or the CLI command |
 
 ## Save, Open and Run plan
 
@@ -93,7 +114,7 @@ its checks as JSON.
 
 ## It stops itself when idle
 
-Apps built from code don't scale to zero, and a stopped app costs nothing. While a tab is open and visible, the page
+Outside an App Space an app built from code doesn't scale to zero, and a stopped app costs nothing. While a tab is open and visible, the page
 pings the server every minute; after `idle_minutes` (default 240) with no ping or request, the server calls the Apps
 API to stop the app. The bundle's job `<app_name>-start` starts it Mon-Fri at 08:00 (`start_timezone`, default
 America/Los_Angeles; a serverless Python task, `scripts/start_app.py`, run as the deployer). Start it by hand from the
@@ -111,8 +132,14 @@ One row a coefficient, read by the app as the user. Keys the estimate uses: `tab
 `tables_per_primary`, `gateways_per_landing_warehouse`, `landing_s_per_tenant`, `silver_round_fixed_s`,
 `silver_round_s_per_tenant`, `gateway_lag_p90_s`, `hot_latency_p50_s_per_flow`, `hot_latency_p90_s_per_flow`,
 `hot_latency_p50_floor_s`, `hot_latency_p90_floor_s` (the per-micro-batch floor; hot latency = max(floor, per flow x flows)),
-`warehouse_dbu_per_hour`, `gateway_dbu_per_hour`, `hot_pipeline_dbu_per_hour`. A missing key or NULL value shows as
+`warehouse_dbu_per_hour`, `gateway_dbu_per_hour`, `hot_pipeline_dbu_per_hour`, and the prices `gateway_usd_per_dbu`, `warehouse_usd_per_dbu`, `hot_pipeline_usd_per_dbu` (each component priced by its own). A missing key or NULL value shows as
 "not measured", never a guess (`shared/ftc/estimate.ts`).
+
+Warehouse sizes (`<size>` is `2xs`, `xs`, `s`, `m` or `l`): `warehouse_<size>_dbu_per_hour` and the round times
+`warehouse_<size>_landing_s_fixed`, `warehouse_<size>_landing_s_per_tenant`, `warehouse_<size>_silver_s_fixed`,
+`warehouse_<size>_silver_s_per_tenant`. Small falls back to the unsized keys above. The Estimate step recommends the
+smallest size with all five keys whose landing plus silver fits in the round interval, lets the user pick another,
+and lists the DBU an hour by component (gateways, landing warehouses, the silver warehouse, hot-tier pipelines).
 
 ```sql
 CREATE TABLE <catalog>.<schema>.estimate_coefficients (

@@ -9,6 +9,33 @@ export interface EstimateInput {
   hotTables: number; // source table names in the hot tier: one AUTO CDC flow each (n:1, all tenants in one flow)
   flowsPerPipeline: number;
   tablesPerGateway?: number; // overrides the coefficient when the user set it
+  warehouseSize?: WarehouseSize; // the landing and silver warehouses' size; unset: recommendWarehouseSize()
+}
+
+/** Serverless SQL warehouse sizes the estimate offers, smallest first. Each size's DBU/h and round times are
+ *  coefficient rows (warehouse_<size>_dbu_per_hour, warehouse_<size>_{landing,silver}_s_{fixed,per_tenant}); Small
+ *  also reads the older unsized keys, which were measured on Small. */
+export const WAREHOUSE_SIZES = [
+  { size: '2xs', label: '2X-Small' },
+  { size: 'xs', label: 'X-Small' },
+  { size: 's', label: 'Small' },
+  { size: 'm', label: 'Medium' },
+  { size: 'l', label: 'Large' },
+] as const;
+export type WarehouseSize = (typeof WAREHOUSE_SIZES)[number]['size'];
+export const DEFAULT_WAREHOUSE_SIZE: WarehouseSize = 's';
+export const sizeLabel = (size: WarehouseSize) => WAREHOUSE_SIZES.find((w) => w.size === size)?.label ?? size;
+
+/** One part of the DBU an hour: how many, each one's size and DBU/h while up, and the share of the hour it is up. */
+export interface ComponentLine {
+  key: 'gateways' | 'landing' | 'silver' | 'hot';
+  label: string;
+  count: number | null;
+  size: string; // a warehouse size label, or '' for gateways and pipelines
+  dbuEach: number | null;
+  share: number | null; // 1: up all hour; the silver warehouse: its busy share of the round interval
+  dbu: number | null;
+  usd: number | null; // dbu x the component's own price (gateway_usd_per_dbu, warehouse_usd_per_dbu, hot_pipeline_usd_per_dbu)
 }
 
 export interface EstimateLine {
@@ -32,8 +59,66 @@ export function hotLatency(flows: number, perFlowS: number | null, floorS: numbe
   return Math.max(floorS ?? 0, perFlowS * flows);
 }
 
+export function warehouseDbu(c: Coefficients, size: WarehouseSize): number | null {
+  return k(c, `warehouse_${size}_dbu_per_hour`) ?? (size === 's' ? k(c, 'warehouse_dbu_per_hour') : null);
+}
+
+/** Landing and silver seconds a round on a warehouse of this size; null when that size wasn't measured. */
+export function roundTimes(c: Coefficients, size: WarehouseSize, tenants: number): { landing: number | null; silver: number | null } {
+  const small = size === 's';
+  const lf = k(c, `warehouse_${size}_landing_s_fixed`) ?? (small ? 0 : null);
+  const lt = k(c, `warehouse_${size}_landing_s_per_tenant`) ?? (small ? k(c, 'landing_s_per_tenant') : null);
+  const sf = k(c, `warehouse_${size}_silver_s_fixed`) ?? (small ? k(c, 'silver_round_fixed_s') : null);
+  const st = k(c, `warehouse_${size}_silver_s_per_tenant`) ?? (small ? k(c, 'silver_round_s_per_tenant') : null);
+  return {
+    landing: lf !== null && lt !== null ? lf + lt * tenants : null,
+    silver: sf !== null && st !== null ? sf + st * tenants : null,
+  };
+}
+
+/** The smallest measured size whose round (landing + silver) fits in the round interval; Small when none is measured
+ *  or none fits. */
+export function recommendWarehouseSize(c: Coefficients, tenants: number, roundMinutes: number): WarehouseSize {
+  for (const { size } of WAREHOUSE_SIZES) {
+    const t = roundTimes(c, size, tenants);
+    if (t.landing !== null && t.silver !== null && warehouseDbu(c, size) !== null && t.landing + t.silver <= roundMinutes * 60)
+      return size;
+  }
+  return DEFAULT_WAREHOUSE_SIZE;
+}
+
+/** The DBU an hour by component; the estimate's total is their sum (null when any part is missing). */
+export function components(input: EstimateInput, c: Coefficients): ComponentLine[] {
+  const size = input.warehouseSize ?? recommendWarehouseSize(c, input.tenants, input.roundMinutes);
+  const tables = input.tenants * input.tablesPerTenant;
+  const perGateway = input.tablesPerGateway ?? k(c, 'tables_per_gateway');
+  const gateways = perGateway ? ceil(tables, perGateway) : null;
+  const gwPerWh = k(c, 'gateways_per_landing_warehouse');
+  const landingWarehouses = gateways !== null && gwPerWh ? ceil(gateways, gwPerWh) : null;
+  const { silver } = roundTimes(c, size, input.tenants);
+  const silverShare = silver !== null ? Math.min(1, silver / (input.roundMinutes * 60)) : null;
+  const pipelines = input.hotTables > 0 ? ceil(input.hotTables, input.flowsPerPipeline) : 0;
+  const whDbu = warehouseDbu(c, size);
+  const gwDbu = k(c, 'gateway_dbu_per_hour');
+  const hotDbu = k(c, 'hot_pipeline_dbu_per_hour');
+  const times = (n: number | null, each: number | null, share: number | null) =>
+    n !== null && each !== null && share !== null ? n * each * share : n === 0 ? 0 : null;
+  const priced = (line: Omit<ComponentLine, 'usd'>, price: number | null): ComponentLine => ({
+    ...line,
+    usd: line.dbu === 0 ? 0 : line.dbu !== null && price !== null ? line.dbu * price : null,
+  });
+  const whUsd = k(c, 'warehouse_usd_per_dbu');
+  return [
+    priced({ key: 'gateways', label: 'Gateways', count: gateways, size: '', dbuEach: gwDbu, share: 1, dbu: times(gateways, gwDbu, 1) }, k(c, 'gateway_usd_per_dbu')),
+    priced({ key: 'landing', label: 'Landing warehouses', count: landingWarehouses, size: sizeLabel(size), dbuEach: whDbu, share: 1, dbu: times(landingWarehouses, whDbu, 1) }, whUsd),
+    priced({ key: 'silver', label: 'Silver warehouse', count: 1, size: sizeLabel(size), dbuEach: whDbu, share: silverShare, dbu: times(1, whDbu, silverShare) }, whUsd),
+    priced({ key: 'hot', label: 'Hot-tier AUTO CDC pipelines', count: pipelines, size: '', dbuEach: hotDbu, share: 1, dbu: times(pipelines, hotDbu, 1) }, k(c, 'hot_pipeline_usd_per_dbu')),
+  ];
+}
+
 /** Each line is null when a coefficient it needs is missing. */
 export function estimate(input: EstimateInput, c: Coefficients): EstimateLine[] {
+  const size = input.warehouseSize ?? recommendWarehouseSize(c, input.tenants, input.roundMinutes);
   const tables = input.tenants * input.tablesPerTenant;
   const perGateway = input.tablesPerGateway ?? k(c, 'tables_per_gateway');
   const perPrimary = k(c, 'tables_per_primary');
@@ -42,11 +127,7 @@ export function estimate(input: EstimateInput, c: Coefficients): EstimateLine[] 
   const gwPerWh = k(c, 'gateways_per_landing_warehouse');
   const landingWarehouses = gateways !== null && gwPerWh ? ceil(gateways, gwPerWh) : null;
 
-  const landS = k(c, 'landing_s_per_tenant');
-  const fixS = k(c, 'silver_round_fixed_s');
-  const perTenantS = k(c, 'silver_round_s_per_tenant');
-  const landing = landS !== null ? landS * input.tenants : null;
-  const silver = fixS !== null && perTenantS !== null ? fixS + perTenantS * input.tenants : null;
+  const { landing, silver } = roundTimes(c, size, input.tenants);
   const round = landing !== null && silver !== null ? landing + silver : null;
   const lagP90 = k(c, 'gateway_lag_p90_s');
   // A change waits for the gateway, then up to one round interval, then the round itself.
@@ -57,16 +138,7 @@ export function estimate(input: EstimateInput, c: Coefficients): EstimateLine[] 
   const hotP50 = hotLatency(flows, k(c, 'hot_latency_p50_s_per_flow'), k(c, 'hot_latency_p50_floor_s'));
   const hotP90 = hotLatency(flows, k(c, 'hot_latency_p90_s_per_flow'), k(c, 'hot_latency_p90_floor_s'));
 
-  const whDbu = k(c, 'warehouse_dbu_per_hour');
-  const gwDbu = k(c, 'gateway_dbu_per_hour');
-  const hotDbu = k(c, 'hot_pipeline_dbu_per_hour');
-  const silverDuty = silver !== null ? Math.min(1, silver / (input.roundMinutes * 60)) : null;
-  const parts = [
-    gateways !== null && gwDbu !== null ? gateways * gwDbu : null,
-    landingWarehouses !== null && whDbu !== null ? landingWarehouses * whDbu : null,
-    silverDuty !== null && whDbu !== null ? silverDuty * whDbu : null,
-    pipelines === 0 ? 0 : hotDbu !== null ? pipelines * hotDbu : null,
-  ];
+  const parts = components(input, c).map((p) => p.dbu);
   const dbu = parts.every((p): p is number => p !== null) ? parts.reduce((a, b) => a + b, 0) : null;
 
   return [

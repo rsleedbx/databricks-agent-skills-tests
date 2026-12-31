@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { NOTEBOOK_CELL_BREAK, buildConfig, configYaml, starterNotebook } from './build';
+import { buildConfig, configYaml } from './build';
 import { CONNECTOR_TYPE_HINT, configErrors, configJsonSchema, configView } from './config';
-import { estimate, hotLatency } from './estimate';
+import { components, estimate, hotLatency, recommendWarehouseSize, roundTimes } from './estimate';
 import { summarizeTables } from './tables';
 import { toYaml } from './yaml';
 
@@ -96,22 +96,12 @@ describe('config', () => {
     expect(committed).toEqual(configJsonSchema());
   });
 
-  it('the starter notebook carries the YAML', () => {
+  it('the YAML carries the connection, connector type and tenants', () => {
     const yaml = configYaml(buildConfig(state));
     expect(yaml).toContain('connection_name: my-sqlserver');
     expect(yaml).toContain('connector_type: FLOWTHROUGH');
     expect(yaml).toContain('- schema:');
-    const nb = starterNotebook(yaml);
-    const [install, plan] = nb.split(NOTEBOOK_CELL_BREAK);
-    expect(install.startsWith('%pip install "lfc-packages @ ')).toBe(true);
-    expect(install).toContain('#subdirectory=skills/lfc-packages/scripts"');
-    expect(install).toContain('lfc_packages.install(["lfc-log-silver"], ref="main")');
-    expect(install).toContain('dbutils.library.restartPython()');
-    expect(plan).toContain('from lfc_log_silver import flowthrough_plan');
-    expect(nb).toContain('p = flowthrough_plan.plan("""');
-    expect(nb).toContain('""", session=spark, check=True)');
-    expect(nb).toContain('print(p.summary())');
-    expect(nb).toContain('source_schema: t003');
+    expect(yaml).toContain('source_schema: t003');
   });
 });
 
@@ -178,6 +168,46 @@ describe('estimate', () => {
     expect(hotLatency(30, 1.45, 13)).toBeCloseTo(43.5);
     expect(hotLatency(2, 1.45, null)).toBeCloseTo(2.9);
     expect(hotLatency(2, null, 13)).toBeNull();
+  });
+
+  it('Small reads the unsized keys; other sizes only their own', () => {
+    expect(roundTimes(c, 's', 100)).toEqual({ landing: 10, silver: 20 });
+    expect(roundTimes(c, '2xs', 100)).toEqual({ landing: null, silver: null });
+    expect(recommendWarehouseSize(c, 100, 10)).toBe('s');
+  });
+
+  it('recommends the smallest measured size whose round fits the interval', () => {
+    const sized = {
+      ...c,
+      warehouse_2xs_dbu_per_hour: 4,
+      warehouse_2xs_landing_s_fixed: 5,
+      warehouse_2xs_landing_s_per_tenant: 0.5,
+      warehouse_2xs_silver_s_fixed: 20,
+      warehouse_2xs_silver_s_per_tenant: 0.5,
+    };
+    expect(recommendWarehouseSize(sized, 2, 10)).toBe('2xs'); // 27 s
+    expect(recommendWarehouseSize(sized, 1000, 10)).toBe('s'); // 2X-Small: 1,025 s > 600 s
+    const parts = components({ tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 }, sized);
+    const landing = parts.find((p) => p.key === 'landing');
+    expect(landing?.size).toBe('2X-Small');
+    expect(landing?.dbu).toBe(4);
+    expect(parts.find((p) => p.key === 'silver')?.dbu).toBeCloseTo((21 / 600) * 4);
+    expect(parts.find((p) => p.key === 'hot')?.dbu).toBe(0);
+    const priced = components(
+      { tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 },
+      { ...sized, gateway_usd_per_dbu: 0.5, warehouse_usd_per_dbu: 1 },
+    );
+    expect(priced.find((p) => p.key === 'gateways')?.usd).toBeCloseTo(2.5);
+    expect(priced.find((p) => p.key === 'landing')?.usd).toBe(4);
+    expect(priced.find((p) => p.key === 'hot')?.usd).toBe(0);
+    const l = estimate({ tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 }, sized);
+    expect(at(l, 'dbu_per_hour')).toBeCloseTo(5 + 4 + (21 / 600) * 4);
+  });
+
+  it('a size picked by hand without DBU leaves the total unestimated', () => {
+    const l = estimate({ tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10, warehouseSize: 'm' }, c);
+    expect(at(l, 'dbu_per_hour')).toBeNull();
+    expect(at(l, 'round_s')).toBeNull();
   });
 
   it('a missing coefficient gives null, not a guess', () => {
