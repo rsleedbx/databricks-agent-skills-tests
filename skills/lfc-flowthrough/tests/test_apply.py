@@ -270,8 +270,9 @@ class Apply(unittest.TestCase):
         cfg = v1(method="view", hot=["a"])
         hot = fp.plan(cfg, epoch=1000)
         base = "/Workspace/Users/u@x/.flowthrough/src_conn_1000"
+        code = fa.code_folder(mock.MagicMock(me=lambda: {"userName": "u@x"}), fa.code_files())
         h = {**fa.record_of(hot)["hot"][0], "tables_json": f"{base}/hot/src_conn_hot_1000.json"}
-        same = {**fh.spec(fp.names(hot), h, base), "continuous": True, "id": "hid"}
+        same = {**fh.spec(fp.names(hot), h, code), "continuous": True, "id": "hid"}
         prod = mock.MagicMock()
         prod.return_value.start.return_value = {}
         prod.return_value.gateway_id = "gw-id"
@@ -312,7 +313,7 @@ class Apply(unittest.TestCase):
         self.assertEqual(kinds[:2], ["schema", "deploy"])                          # the epoch next to its table
         self.assertEqual(kinds[2:6], ["schema", "schema", "schema", "table"])     # each recorded before it's made
         self.assertEqual(kinds[6:10], ["gateway"] * 4)                            # each before it's started, then its id
-        self.assertEqual(kinds[10:13], ["folder", "folder", "deploy"])            # before and after the upload, then
+        self.assertEqual(kinds[10:13], ["code", "folder", "deploy"])              # the shared code, its own folder, then
         self.assertEqual(kinds[13:], ["job", "job"])                              # the ids filled in, before the jobs
         self.assertLess(s.statements.index(next(x for x in s.statements if "'src_conn_1000_staging' AS id" in x)),
                         s.statements.index("CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000_staging`"))
@@ -354,12 +355,126 @@ class Apply(unittest.TestCase):
         self.assertEqual(sum("'job' AS kind" in x and " false AS created" in x for x in merges), 2)
 
 
+class FakeWorkspace:
+    """The Workspace API on a dict: mkdirs, import (RAW), get-status; drop: paths whose next import drops the
+    connection once."""
+    def __init__(self, files=None, drop=()):
+        import threading
+        self.files, self.dirs, self.calls, self.drop = dict(files or {}), set(), [], set(drop)
+        self.lock = threading.Lock()
+
+    def me(self):
+        return {"userName": "u@x"}
+
+    def get(self, url, /, **q):
+        with self.lock:
+            self.calls.append(("get", q["path"]))
+        if q["path"] in self.files or q["path"] in self.dirs:
+            return {"path": q["path"]}
+        raise Exception("RESOURCE_DOES_NOT_EXIST: no such path")
+
+    def post(self, url, body=None, /, **q):
+        import base64
+        import posixpath
+        with self.lock:
+            self.calls.append((url.rsplit("/", 1)[-1], body["path"]))
+            if url.endswith("/mkdirs"):
+                d = body["path"]
+                while d not in ("", "/"):
+                    self.dirs.add(d)
+                    d = posixpath.dirname(d)
+                return {}
+            if body["path"] in self.drop:
+                self.drop.discard(body["path"])
+                raise ConnectionError("Connection aborted: RemoteDisconnected")
+            assert posixpath.dirname(body["path"]) in self.dirs, f"no folder for {body['path']}"
+            self.files[body["path"]] = base64.b64decode(body["content"])
+        return {}
+
+
+class CodeUpload(unittest.TestCase):
+    FILES: ClassVar[dict] = {"run.py": b"print(1)", "skills/a/scripts/m.py": b"x = 1", "skills/a/scripts/p/n.py": b"y",
+                             "skills/b/scripts/k.py": b"z"}
+
+    def imports(self, ws):
+        return [p for k, p in ws.calls if k == "import"]
+
+    def test_same_files_upload_once(self):
+        ws = FakeWorkspace()
+        base, n = fa.upload_code(ws, self.FILES, sleep=lambda _: None)
+        self.assertEqual((base, n), (f"/Workspace/Users/u@x/.flowthrough/code/{fa.code_hash(self.FILES)}", 4))
+        self.assertEqual(ws.files[f"{base}/run.py"], b"print(1)")
+        self.assertEqual(self.imports(ws)[-1], f"{base}/{fa.CODE_MARKER}")          # the marker last
+        self.assertEqual(json.loads(ws.files[f"{base}/{fa.CODE_MARKER}"]), {"hash": fa.code_hash(self.FILES), "files": 4})
+        mk = [p for k, p in ws.calls if k == "mkdirs"]
+        self.assertEqual(len(mk), len(set(mk)))                                      # each folder once, not a file
+        self.assertLess(len(mk), len(self.FILES))
+        ws.calls.clear()
+        self.assertEqual(fa.upload_code(ws, dict(self.FILES), sleep=lambda _: None), (base, 0))
+        self.assertEqual(ws.calls, [("get", f"{base}/{fa.CODE_MARKER}")])          # one call: nothing uploaded
+
+    def test_a_changed_file_is_a_new_folder(self):
+        ws = FakeWorkspace()
+        a, _ = fa.upload_code(ws, self.FILES, sleep=lambda _: None)
+        b, n = fa.upload_code(ws, {**self.FILES, "skills/a/scripts/m.py": b"x = 2"}, sleep=lambda _: None)
+        self.assertNotEqual(a, b)
+        self.assertEqual(n, 4)
+        self.assertEqual(ws.files[f"{a}/skills/a/scripts/m.py"], b"x = 1")          # the old version left for its users
+        self.assertNotEqual(fa.code_hash({"a": b"bc"}), fa.code_hash({"ab": b"c"}))  # path and bytes kept apart
+
+    def test_a_half_upload_is_redone(self):
+        base = f"/Workspace/Users/u@x/.flowthrough/code/{fa.code_hash(self.FILES)}"
+        ws = FakeWorkspace({f"{base}/run.py": b"print(1)"})                         # stopped before the marker
+        ws.dirs.add(base)
+        self.assertEqual(fa.upload_code(ws, self.FILES, sleep=lambda _: None), (base, 4))
+        self.assertIn(f"{base}/{fa.CODE_MARKER}", ws.files)
+
+    def test_parallel_and_a_dropped_connection_retried(self):
+        files = {f"skills/s{i % 7}/scripts/f{i}.py": bytes([i]) for i in range(60)}
+        base = f"/Workspace/Users/u@x/.flowthrough/code/{fa.code_hash(files)}"
+        ws = FakeWorkspace(drop={f"{base}/skills/s3/scripts/f10.py"})
+        waits = []
+        from concurrent import futures
+        seen = []
+        real = futures.ThreadPoolExecutor
+
+        def pool(max_workers):
+            seen.append(max_workers)
+            return real(max_workers=max_workers)
+        with mock.patch("concurrent.futures.ThreadPoolExecutor", side_effect=pool):
+            self.assertEqual(fa.upload_code(ws, files, workers=8, sleep=waits.append), (base, 60))
+        self.assertEqual(seen[0], 8)
+        self.assertEqual(waits, [2.0])                                              # one retry
+        self.assertEqual(self.imports(ws).count(f"{base}/skills/s3/scripts/f10.py"), 2)
+        self.assertEqual(sum(1 for p in ws.files if p.startswith(base)), 61)
+
+    def test_an_api_error_is_not_retried(self):
+        api = mock.MagicMock()
+        api.post.side_effect = Exception("PERMISSION_DENIED")
+        waits = []
+        with self.assertRaises(Exception):
+            fa.upload(api, "/Workspace/x", {"a.py": b"1"}, sleep=waits.append)
+        self.assertEqual((waits, api.post.call_count), ([], 1))
+
+    def test_jobs_and_hot_pipelines_run_from_the_code_folder(self):
+        if fp is None:
+            self.skipTest("the tests repo checkout has no flowthrough_plan")
+        code = "/Workspace/Users/u@x/.flowthrough/code/abc123"
+        t = fa.job_settings(a_plan(), "silver", code, False)["tasks"][0]["spark_python_task"]
+        self.assertEqual(t["python_file"], f"{code}/{fa.JOB_FILE}")
+        self.assertEqual(t["parameters"][t["parameters"].index("--src") + 1], code)
+        h = {"name": "hp", "flows": ["a"], "tables_json": "/Workspace/Users/u@x/.flowthrough/src_conn_1000/hot/hp.json"}
+        s = fh.spec(fp.names(a_plan()), h, code)
+        self.assertTrue(s["libraries"][0]["file"]["path"].startswith("/Users/u@x/.flowthrough/code/abc123/skills/"))
+        self.assertEqual(s["configuration"]["cdc.package"], f"{code}/skills/lfc-change-source")
+
+
 @unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
 class Remove(unittest.TestCase):
     ROWS = (("schema", "`cat`.`silver`", "silver", True, "{}"), ("schema", "`cat`.`pre`", "pre", False, "{}"),
             ("schema", "`cat`.`ctl`", "ctl", True, "{}"), ("gateway", "g1", "pid1", True, "{}"),
             ("folder", "/Workspace/f", "/Workspace/f", True, "{}"), ("job", "j1", "11", True, "{}"),
-            ("job", "other", "12", False, "{}"))
+            ("job", "other", "12", False, "{}"), ("code", "/Workspace/c/abc", "/Workspace/c/abc", False, "{}"))
 
     def test_dry_run_deletes_nothing_and_keeps_others_schemas(self):
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
@@ -376,6 +491,7 @@ class Remove(unittest.TestCase):
         self.assertTrue(steps[-1][1].startswith("`cat`.`silver`"))            # its table is in it: dropped last
         self.assertFalse(any("`pre`" in n for _, n in steps))                 # there before: kept
         self.assertFalse(any(n == "other" for _, n in steps))
+        self.assertFalse(any(n == "/Workspace/c/abc" for _, n in steps))       # shared code: another deployment's too
 
     def test_delete_runs_each_step(self):
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
@@ -427,7 +543,7 @@ class Remove(unittest.TestCase):
         self.assertEqual(order.cancel.call_args.args[1], 9)
         self.assertEqual(sorted(c.args[1] for c in order.stop.call_args_list), ["hid", "pid1"])
         dep = {"deploy": {"gateways": [], "hot": [], "tables": [], "log": "`c`.`s`.cdc_log"}}
-        rows = [("deploy", "src_conn_5", "src_conn_5", True, json.dumps({**dep, "epoch": 5})), ("gateway", "g1", "pid1", True, '{"tables": 10}'),
+        rows = [("deploy", "src_conn_5", "src_conn_5", True, json.dumps({**dep, "epoch": 5, "src": "/Workspace/c/abc"})), ("gateway", "g1", "pid1", True, '{"tables": 10}'),
                 ("job", "j", "7", True, "{}")]
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
         with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
@@ -436,6 +552,7 @@ class Remove(unittest.TestCase):
             got = fa.status(CONFIG, mock.MagicMock(), s)
         self.assertEqual(got["gateways"]["g1"]["state"], "IDLE")
         self.assertEqual(got["jobs"]["j"]["last"], "SUCCESS")
+        self.assertEqual(got["code"], "/Workspace/c/abc")                         # the code folder it runs from
 
     def test_another_configs_deployment_refused(self):
         rows = [("deploy", "other_conn_5", "other_conn_5", True, "{}"), ("job", "j", "1", True, "{}")]

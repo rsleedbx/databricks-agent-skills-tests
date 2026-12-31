@@ -10,7 +10,10 @@ asks, then creates what is missing, in order:
                up; the gateway snapshots each new table on its own). integrated_cdc: one integrated CDC pipeline each
                (lfc_gateway_control.integrated: its tenants' tables, one destination name a table, never written),
                its first validate-only update started; the land job starts the next one each round
-  code         this repo's packages the jobs import (lfc_flowthrough and lfc_log_silver among them), uploaded to the deployment's workspace folder
+  code         this repo's packages the jobs import (lfc_flowthrough and lfc_log_silver among them), in a code folder
+               shared by every deployment of the same files (~/.flowthrough/code/<content hash>, uploaded only when
+               its marker file is missing, the files in parallel); the deployment's own folder
+               (~/.flowthrough/<control>) holds only its files (the hot pipelines' table lists, Debezium's notebook)
   hot          the hot tier (table objects with flowthrough.method auto_cdc): one AUTO CDC pipeline a flows_per_pipeline tables (serverless, over the change log into the
                silver schema, one flow a table name across tenants), made triggered; its first round with a table list
                makes it continuous (hot.hot_sync)
@@ -317,12 +320,74 @@ def _path_exists(api, path: str) -> bool:
     return jobs.path_exists(api, path)
 
 
-def upload(api, base: str, files: dict) -> int:
+def _make_folder(api, path: str) -> str:
+    from lfc_change_source import jobs
+    return jobs.make_folder(api, path)
+
+
+CODE_MARKER = ".complete.json"   # written last: a code folder without it is a half upload, redone
+UPLOAD_WORKERS = 8
+UPLOAD_TRIES = 4
+
+
+def code_hash(files: dict) -> str:
+    """The code version: sha256 over each file's relative path and bytes, in path order (12 hex digits)."""
+    import hashlib
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(rel.encode() + b"\0" + hashlib.sha256(files[rel]).digest())
+    return h.hexdigest()[:12]
+
+
+def code_folder(api, files: dict) -> str:
+    """The shared code folder for these files: ~/.flowthrough/code/<code_hash>, the same for every deployment of the
+    same code."""
+    return f"/Workspace/Users/{api.me()['userName']}/.flowthrough/code/{code_hash(files)}"
+
+
+def _retried(fn, tries: int = UPLOAD_TRIES, wait_s: float = 2.0, sleep=time.sleep):
+    """fn() again after a dropped connection (lfc_rest.dropped), up to tries times; an API answer is raised at once.
+    For the uploads' POSTs, which Rest doesn't retry: mkdirs and an import with overwrite are safe to repeat."""
+    from lfc_rest import dropped
+    for i in range(tries):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            if not dropped(e) or i == tries - 1:
+                raise
+            sleep(wait_s * (i + 1))
+
+
+def upload(api, base: str, files: dict, workers: int = UPLOAD_WORKERS, sleep=time.sleep) -> int:
+    """files under base: each folder made once, then the files imported in parallel (workers at a time), each retried
+    after a dropped connection. The count uploaded."""
+    import posixpath
+    from concurrent.futures import ThreadPoolExecutor
     skills.add("lfc-change-source")
     from lfc_change_source import jobs
-    for rel, data in files.items():
-        jobs.upload_file(api, f"{base}/{rel}", data)
+    dirs = sorted({posixpath.dirname(f"{base}/{rel}") for rel in files})
+    for d in dirs:   # leaves only: mkdirs makes the parents
+        if not any(o != d and o.startswith(d + "/") for o in dirs):
+            _retried(lambda d=d: jobs.make_folder(api, d), sleep=sleep)
+
+    def one(item):
+        rel, data = item
+        _retried(lambda: jobs.import_file(api, f"{base}/{rel}", data), sleep=sleep)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        list(ex.map(one, sorted(files.items())))
     return len(files)
+
+
+def upload_code(api, files: dict, workers: int = UPLOAD_WORKERS, sleep=time.sleep) -> tuple:
+    """The shared code folder for files, uploaded only when its marker is missing (a half upload is redone; the
+    marker goes last): (folder, files uploaded: 0 when it was there)."""
+    base = code_folder(api, files)
+    if _path_exists(api, f"{base}/{CODE_MARKER}"):   # a GET: Rest retries a dropped connection itself
+        return base, 0
+    n = upload(api, base, files, workers, sleep)
+    marker = json.dumps({"hash": code_hash(files), "files": len(files)}).encode()
+    upload(api, base, {CODE_MARKER: marker}, 1, sleep)
+    return base, n
 
 
 def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
@@ -444,15 +509,17 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         out(f"gateway {gw['name']} {pr.gateway_id}: up, {len(tables)} tables")
     timings["gateways_up_s"] = round(time.time() - t, 1)
 
-    t = time.time()   # 4. the code, then the deploy row (the jobs read it)
+    t = time.time()   # 4. the code (shared, uploaded once a version), the deployment's own folder, the deploy row
+    code, nfiles = upload_code(api, code_files())
+    _record(session, cs, "code", code, code, False, {"uploaded": nfiles})   # shared: never this deployment's to delete
     base = folder(api, p)
     r = have.get(("folder", base))
     new = r["created"] if r else not _path_exists(api, base)
-    if not r:   # recorded before it's filled, as ours only when it wasn't there
+    if not r:   # ours only when it wasn't there; it holds this deployment's own files only
         _record(session, cs, "folder", base, base, new, {"files": 0})
-    nfiles = upload(api, base, code_files())
-    _record(session, cs, "folder", base, base, new, {"files": nfiles})
+        _make_folder(api, base)
     timings["code_s"] = round(time.time() - t, 1)
+    timings["code_uploaded"] = nfiles
 
     t = time.time()   # 4b. hot pipelines (AUTO CDC), each recorded before it's made
     from lfc_change_source import pipeline
@@ -463,18 +530,18 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         new = r["created"] if r else not ids
         if not r:
             _record(session, cs, "pipeline", h["name"], None, new, {"flows": h["flows"]})
-        h["id"] = hot.ensure(api, n, h, base, ids)
+        h["id"] = hot.ensure(api, n, h, code, ids)
         _record(session, cs, "pipeline", h["name"], h["id"], new, {"flows": h["flows"]})
         out(f"hot pipeline {h['name']} {h['id']}: {len(h['flows'])} flows ({', '.join(h['flows'])})")
     if d["hot"]:
         timings["hot_s"] = round(time.time() - t, 1)
     _record(session, cs, "deploy", n["control"], n["control"], True,
-            {"epoch": p.epoch, "deploy": d, "config": c, "src": base, "complete": True})
+            {"epoch": p.epoch, "deploy": d, "config": c, "src": code, "folder": base, "complete": True})
 
     t = time.time()   # 5. jobs
     from lfc_change_source import jobs
     for what in JOBS[gateway_route(p)]:
-        s = job_settings(p, what, base, scheduled)
+        s = job_settings(p, what, code, scheduled)
         jid, made = jobs.upsert_job(api, s)
         new = have[("job", s["name"])]["created"] if ("job", s["name"]) in have else made
         if new:
@@ -579,7 +646,7 @@ def status(config, w, session) -> dict:
     dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
     if not dep:
         return {"deployed": False}
-    d, out = dep["deploy"], {"deployed": True, "gateways": {}, "jobs": {}}
+    d, out = dep["deploy"], {"deployed": True, "code": dep.get("src"), "gateways": {}, "jobs": {}}
     for r in rows:
         if r["kind"] == "gateway":
             pl = pipeline.get(api, r["id"]) if r["id"] else {"state": "not started"}
@@ -654,9 +721,12 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
                       lambda: session.sql(f"DROP TABLE IF EXISTS {state_table(c)}").collect()))
     for kind, name, _ in steps:
         out(f"{'delete' if delete else 'would delete'} {kind} {name}")
-    kept = [f"{r['kind']} {r['name']}" for r in rows if not r["created"] and r["kind"] != "deploy"]
+    kept = [f"{r['kind']} {r['name']}" for r in rows if not r["created"] and r["kind"] not in ("deploy", "code")]
     if kept:
         out(f"kept (there before this deployment): {', '.join(kept)}")
+    shared = [r["name"] for r in rows if r["kind"] == "code"]
+    if shared:   # another deployment's jobs may run from it; a later deploy of the same code reuses it
+        out(f"kept (shared code folder): {', '.join(shared)}")
     if delete:
         for _, _, fn in steps:
             fn()

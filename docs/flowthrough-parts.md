@@ -23,7 +23,7 @@ the MERGE cells (c).
 | `lfc_flowthrough.apply` | `settings`, `gateway_route`, `schemas_of`, `record_of`, `refusals`, `debezium_of`, `debezium_settings`, `debezium_args`, `producer_name` | (a) spec |
 | | `job_settings` (the land and silver jobs) | (c) merge |
 | | `integrated_up`, `producer_folder`, `active_runs`, `start_debezium`, `stop_debezium` | (d) test: gateway control, Debezium Server on a cluster |
-| | `apply`, `status`, `stop`, `remove`, `run_work`, the deployment record (`manifest`, `mine`, `_record`, ...) | compose |
+| | `apply`, `status`, `stop`, `remove`, `run_work`, the shared code folder (`code_hash`, `code_folder`, `upload_code`, `upload`), the deployment record (`manifest`, `mine`, `_record`, ...) | compose |
 | `lfc_flowthrough.rounds` | `producer`, `land` (through `lfc_gateway_control`'s producer and task files) | (c) merge, using (d): listed in `parts-baseline.txt` |
 | `lfc_log_silver.flowthrough_plan` | `estimate` and the warehouse sizing | (c) merge content in an (a) module |
 

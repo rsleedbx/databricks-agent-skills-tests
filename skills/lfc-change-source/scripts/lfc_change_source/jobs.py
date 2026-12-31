@@ -126,24 +126,36 @@ def run_now(api, job_id: int, python_params: list | None = None) -> int:
     return api.post("/api/2.1/jobs/run-now", body)["run_id"]
 
 
+def make_folder(api, path: str) -> str:
+    """A workspace folder at path, its parents made too; one already there is fine. path."""
+    api.post("/api/2.0/workspace/mkdirs", {"path": path})
+    return path
+
+
 def upload_notebook(api, path: str, source: str) -> str:
     """A Python notebook's source (Databricks format) imported at path, the folder made. path."""
     import base64
     import posixpath
-    api.post("/api/2.0/workspace/mkdirs", {"path": posixpath.dirname(path)})
+    make_folder(api, posixpath.dirname(path))
     api.post("/api/2.0/workspace/import", {"path": path, "format": "SOURCE", "language": "PYTHON", "overwrite": True,
                                            "content": base64.b64encode(source.encode()).decode()})
     return path
 
 
-def upload_file(api, path: str, data: bytes) -> str:
-    """A workspace file (not a notebook: a job's python_file, a module it imports) at path, the folder made. path."""
+def import_file(api, path: str, data: bytes) -> str:
+    """A workspace file (not a notebook: a job's python_file, a module it imports) at path, replaced if there; its
+    folder must be there. path."""
     import base64
-    import posixpath
-    api.post("/api/2.0/workspace/mkdirs", {"path": posixpath.dirname(path)})
     api.post("/api/2.0/workspace/import", {"path": path, "format": "RAW", "overwrite": True,
                                            "content": base64.b64encode(data).decode()})
     return path
+
+
+def upload_file(api, path: str, data: bytes) -> str:
+    """A workspace file at path (import_file), the folder made. path."""
+    import posixpath
+    make_folder(api, posixpath.dirname(path))
+    return import_file(api, path, data)
 
 
 
