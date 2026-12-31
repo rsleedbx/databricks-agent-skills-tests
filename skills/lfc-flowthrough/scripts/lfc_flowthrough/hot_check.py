@@ -39,14 +39,14 @@ class HotCheck:
         self.error = None
         self.d = self.n = self.api = self.wh = self.base = None
         self.rows, self.pipelines, self.torn, self.last, self.lines = [], [], False, 0, []
-        self.skipped, self.started = [], False
+        self.skipped, self.started, self.synced, self.exists, self.round = [], False, set(), set(), 0
         self.made = {"pipeline": None, "schema": None, "folder": None}
 
     # -- vm's round hook
     def __call__(self, n: int, catalog: str, schema: str, v=None) -> str:
         if v is None:
             raise ValueError("HotCheck: a vm round hook with wants_vm (vm.main(argv, round_hook=check))")
-        self.last = v.s.synth_rounds
+        self.last, self.round = v.s.synth_rounds, n
         if self.error:
             raise RuntimeError(f"hot check stopped: {self.error}")
         if self.d is None:
@@ -56,9 +56,9 @@ class HotCheck:
                 self.error = f"setup: {type(x).__name__}: {str(x)[:300]}"
                 self.teardown_quietly()
                 raise
-        else:   # the list again: a member staged since (hot_sync restarts only on a changed list)
-            self.sync()
         try:
+            if n not in self.synced:   # the list again: a member staged since (hot_sync restarts only on a change)
+                self.sync()
             row = self.wait(v, n)
         except Exception as x:   # a round not checked is a round not caught up
             self.rows.append({"round": n, "caught_up": False, "error": f"{type(x).__name__}: {str(x)[:300]}"})
@@ -107,6 +107,7 @@ class HotCheck:
         """hot.hot_up: the pipeline's list from staging, started; the tables it left out kept (not compared), and
         whether it started (not while staging isn't readable: tried again next round). [x]"""
         got = hot.hot_up(self.api, self.wh, self.d)
+        self.synced.add(self.round)
         h = self.d["hot"][0]
         p = got["pipelines"].get(h["name"], {})
         self.skipped = [x["table"] for x in got["not_auto_cdc"]]
@@ -125,36 +126,52 @@ class HotCheck:
         return spec, zv.sources_of(v).digests(v, spec, tables, checksum)
 
     def hot_digests(self, v, spec: dict) -> tuple:
-        """(got, missing): the hot silver's {(table, source): (rows, digest)}, each table grouped by _source, and the
-        tables not made yet (their first update still running); any other query error raises. [x]"""
+        """(got, missing): the hot silver's {(table, source): (rows, digest)}, each table grouped by _source (the
+        tables seen made in one UNION ALL, the others one at a time until they are), and the tables not made yet
+        (their first update still running); any other query error raises. [x]"""
         from lfc_medallion import checksum
+
+        schema = self.made["schema"]
+
+        def q(t):
+            rel = f"{schema}.{hot._q(t)}"
+            return f"SELECT '{t}' AS tbl, g, n_rows, digest FROM ({checksum.query(spec[t], 'databricks', rel, by='_source')})"
         got, missing = {}, []
+        made = [t for t in spec if t in self.exists]
+        rows = list(v.q(" UNION ALL ".join(q(t) for t in made))) if made else []
         for t in spec:
-            rel = f"{self.made['schema']}.{hot._q(t)}"
+            if t in self.exists:
+                continue
             try:
-                for r in v.q(checksum.query(spec[t], "databricks", rel, by="_source")):
-                    got[(t, r[0])] = (int(r[1]), int(r[2] or 0))
+                rows += list(v.q(q(t)))
+                self.exists.add(t)
             except (RuntimeError, OSError, ValueError) as x:
                 if not any(w in str(x) for w in NOT_MADE):
                     raise
                 missing.append(t)
+        for r in rows:
+            got[(r[0], r[1])] = (int(r[2]), int(r[3] or 0))
         return got, missing
 
     def checkable(self, v) -> list:
         """The hot tables compared: a DIGEST engine, no time of day column (vm's rule), not left out by hot_up."""
         from zerobus_debezium import vm as zv
-        times = {t["name"] for t in zv.schema_tables(v) if any(c.get("type") in zv.TIMES for c in t["columns"])}
+        st = zv.schema_tables(v)
+        known = {t["name"] for t in st}
+        times = {t["name"] for t in st if any(c.get("type") in zv.TIMES for c in t["columns"])}
         return [t for t in self.d["hot"][0]["flows"]
-                if v.s.engine in zv.DIGEST and t not in times and t not in self.skipped]
+                if v.s.engine in zv.DIGEST and t in known and t not in times and t not in self.skipped]
 
     def wait(self, v, n: int) -> dict:
         """Round n's row: polled until the hot silver equals the expected state (no group missing, differing or
         extra), or wait_s: caught_up, latency_s (from the round's changes written, v.written_at[n]), first_poll_s
-        (when the first poll came, the same clock), wait_s (from this call), what differs at the end."""
+        (when the first poll came, the same clock), wait_s (from this call), what differs at the end, latency_from
+        (written, or the first poll when the round has no stamp)."""
         tables = self.checkable(v)
         spec, want = self.digests(v, tables)
         t0 = self.clock()
-        written = (getattr(v, "written_at", {}) or {}).get(n, t0)
+        stamp = (getattr(v, "written_at", {}) or {}).get(n)
+        written = t0 if stamp is None else stamp
         polls = 0
         while True:
             got, missing = self.hot_digests(v, spec)
@@ -167,7 +184,7 @@ class HotCheck:
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1),
                "first_poll_s": round(t0 - written, 1), "wait_s": round(now - t0, 1), "tables": len(tables),
-               "differs": diff[:10]}
+               "differs": diff[:10], "latency_from": "written" if stamp is not None else "first poll (no stamp)"}
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
     def teardown(self) -> list:

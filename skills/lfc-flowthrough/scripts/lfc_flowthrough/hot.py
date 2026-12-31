@@ -211,7 +211,8 @@ def _hot_state(session, d: dict) -> dict:
 def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dict:
     """Each hot pipeline on its tables' entries (lists: auto_cdc_tables', flattened; a staging pipeline's moved onto
     its gateways' staging, roots: staging_roots', read when not given): written, then (re)started when they changed:
-    {pipeline: {flows, started, refresh}}."""
+    {pipeline: {flows, started, refresh}}. A staging pipeline never started isn't started on an empty list (waiting:
+    no hot table staged yet)."""
     from lfc_change_source import jobs, pipeline
     from lfc_log_silver import silver as sv
     from lfc_rest import Rest
@@ -231,6 +232,9 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
                 continue
             if not mine_roots:   # no gateway at all: an entry without logs would read the change log instead
                 out[h["name"]] = {"flows": len(mine), "started": False, "waiting": "no gateway staging yet"}
+                continue
+            if not mine and h["name"] not in old:   # nothing staged yet: not started on an empty list
+                out[h["name"]] = {"flows": 0, "started": False, "waiting": "no hot table staged yet"}
                 continue
             mine = staging_logs(mine, mine_roots)
         was = old.get(h["name"])

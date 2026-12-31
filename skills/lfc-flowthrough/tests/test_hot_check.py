@@ -99,8 +99,9 @@ class Fakes:
         self.polls += 1
         if self.polls <= self.lag:
             raise RuntimeError("TABLE_OR_VIEW_NOT_FOUND")   # its first update still running
-        t = "a" if "`a`" in text else "b"
-        return [(s, *x) for (u, s), x in self.hot.items() if u == t]
+        import re
+        ts = re.findall(r"SELECT '(\w+)' AS tbl", text)
+        return [(u, s, *x) for (u, s), x in self.hot.items() if u in ts]
 
 
 class HotCheck(unittest.TestCase):
@@ -145,13 +146,15 @@ class HotCheck(unittest.TestCase):
         self.assertEqual(row["tables"], 2)   # c has a time of day column: not compared
         self.assertEqual((row["wait_s"], row["latency_s"], row["first_poll_s"]), (15.0, 25.0, 10.0))   # written 10 s before
         self.assertNotIn("bound", row)   # not there at the first poll: a measured catch-up
-        self.assertIn(("q", "Q `cat`.`run1_hot`.`a` _source"), self.log)   # grouped by member
+        qs = [x[1] for x in self.log if x[0] == "q"]
+        self.assertTrue(any("Q `cat`.`run1_hot`.`a` _source" in x for x in qs))   # grouped by member
         f.want[("a", "tpce.tpce2")] = (11, 6)   # round 2 changes a row the hot silver never shows
         c.wait_s = 60
         v.written_at[2] = self.clock.t
         c(2, "cat", "run1", v=v)
         self.assertFalse(c.rows[1]["caught_up"])
         self.assertEqual(c.rows[1]["differs"], ["a tpce.tpce2"])
+        self.assertIn("UNION ALL", [x[1] for x in self.log if x[0] == "q"][-1])   # both made: one query a poll
         self.assertFalse(c.result()["ok"])
 
     def test_close_stops_checks_idle_then_deletes_before_dropping(self):
@@ -299,6 +302,23 @@ class HotCheck(unittest.TestCase):
                 self.assertRaises(RuntimeError):
             c(1, "cat", "run1", v=v)
         self.assertFalse([x for x in self.log if x[0] in ("rm",) or (x[0] == "sql" and "DROP" in x[1])])
+
+    def test_a_failed_sync_is_the_rounds_row(self):
+        v = run(self.log, rounds=2)
+        Fakes(self, v, lag=0)
+        c = self.check()
+        c(1, "cat", "run1", v=v)
+        with mock.patch("lfc_flowthrough.hot.hot_up", side_effect=OSError("staging read failed")), \
+                self.assertRaises(OSError):
+            c(2, "cat", "run1", v=v)
+        self.assertEqual(c.rows[-1]["error"], "OSError: staging read failed")
+
+    def test_a_round_without_a_stamp_says_so(self):
+        v = run(self.log, rounds=1)
+        Fakes(self, v, lag=0)
+        c = self.check()
+        c(1, "cat", "run1", v=v)
+        self.assertEqual(c.rows[0]["latency_from"], "first poll (no stamp)")
 
     def test_without_the_run_it_refuses(self):
         with self.assertRaisesRegex(ValueError, "wants_vm"):

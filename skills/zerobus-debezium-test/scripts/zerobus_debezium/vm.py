@@ -2540,7 +2540,7 @@ def silver_rounds(v: Vm) -> None:
             fn(v)
             if name in HOOKED or (name.startswith("round-") and getattr(getattr(v, "round_hook", None), "wants_vm",
                                                                            False)):
-                hook(v, int(name.split("-")[1]))   # once a round (a synth run's later rounds can name round-3 too)
+                hook(v, int(name.split("-")[1]))
     with round_trace(v, "end"):
         source_check(v)   # the rounds' kept source digests against the sources read in full
         settle(v)   # the last gold check
@@ -2556,12 +2556,14 @@ def hook(v: Vm, n: int) -> None:
     follows every round (--synth-rounds' too) and gets the run itself (v=): lfc-flowthrough's hot check reads its
     gateways, warehouse and digests."""
     fn = getattr(v, "round_hook", None)
-    if getattr(v, "hooked", None) is None:
-        v.hooked = set()
-    hooked = v.hooked
-    if not fn or n in hooked:
+    if not fn:
         return
-    hooked.add(n)
+    if getattr(fn, "wants_vm", False):   # once a round (a synth run's later rounds can name round-3 again)
+        if getattr(v, "hooked", None) is None:
+            v.hooked = set()
+        if n in v.hooked:
+            return
+        v.hooked.add(n)
     try:
         kw = {"v": v} if getattr(fn, "wants_vm", False) else {}
         got = f"returned {fn(n, v.s.catalog, v.n.schema, **kw)!r}"

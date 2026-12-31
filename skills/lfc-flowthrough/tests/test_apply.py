@@ -647,6 +647,9 @@ class HotStaging(unittest.TestCase):
             got = fh.hot_sync(None, Recorder(), d, [entry], roots=[{"name": "gw1", "error": "no schema files"}])
             self.assertEqual(got["hp"]["waiting"], "staging not readable yet: gw1")   # its flows kept as they run
             st.assert_not_called()
+            got = fh.hot_sync(None, Recorder(), d, [], roots=ROOTS)   # staging read, no hot table in it yet
+            self.assertEqual(got["hp"], {"flows": 0, "started": False, "waiting": "no hot table staged yet"})
+            st.assert_not_called()                                               # not started on an empty list
 
     def test_roots_of_a_rounds_entries(self):
         ent = {("t1", "a"): ({"name": "gw1", "tenants": ["t1"]}, "/r1", schema_entry("u1a")),
