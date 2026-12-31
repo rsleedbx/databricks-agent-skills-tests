@@ -13,6 +13,8 @@ parts:
   hot:
     - lfc_flowthrough.hot
     - skills/lfc-log-silver/scripts/pipelines/auto_cdc_from_log.py
+    - lfc_staging_connector
+    - skills/lfc-staging-connector/scripts/pipelines/ingest.py
   merge:
     - lfc_log_silver.flowthrough
     - lfc_log_silver.flowthrough_run

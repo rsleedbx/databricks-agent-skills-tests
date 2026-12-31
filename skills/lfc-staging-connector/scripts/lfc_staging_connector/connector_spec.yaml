@@ -1,0 +1,48 @@
+# The connector's spec in the community framework's form (templates/connector_spec_template.yaml): the Unity Catalog
+# connection's parameters and the table options it lets through.
+display_name: Gateway staging (n:1)
+connection:
+  parameters:
+    - name: staging_roots
+      type: string
+      required: false
+      description: >
+        Comma-separated gateway staging folders
+        (/Volumes/<catalog>/<schema>/__databricks_ingestion_gateway_staging_data-<gateway id>/<gateway id>).
+        Give this or staging_schema.
+    - name: staging_schema
+      type: string
+      required: false
+      description: >
+        /Volumes/<catalog>/<schema>: every gateway staging volume in this schema is read.
+    - name: tenant_from
+      type: string
+      required: false
+      description: >
+        Which part of a source table's name is its tenant: schema (default), catalog, or catalog.schema.
+    - name: database
+      type: string
+      required: false
+      description: >
+        Only the tables of this source catalog (database).
+    - name: tenants
+      type: string
+      required: false
+      description: >
+        Comma-separated tenants to read (default: every tenant staged).
+    - name: tables
+      type: string
+      required: false
+      description: >
+        Comma-separated table names to offer (default: every table staged).
+    - name: tenant_column
+      type: string
+      required: false
+      description: >
+        The name of the added tenant column, the first primary key column (default tenant).
+    - name: cursor_column
+      type: string
+      required: false
+      description: >
+        The name of the added cursor column, the sequence AUTO CDC orders changes by (default _seq).
+external_options_allowlist: "max_records_per_batch"

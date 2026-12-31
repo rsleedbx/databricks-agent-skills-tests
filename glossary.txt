@@ -4,6 +4,7 @@
 source: the customer's database a pipeline reads: a server and a database on it (generic)
 connection: a Unity Catalog connection's name, through which a source is reached (generic)
 connection type: UC's type of a connection: POSTGRESQL, MYSQL, SQLSERVER, ORACLE, ... (not: engine)
+community connector: a source for the Lakeflow community connectors framework (databrickslabs/lakeflow-community-connectors): its LakeflowConnect interface, run by the framework's ingestion pipeline as AUTO CDC flows
 engine: the database software whose SQL we run: postgres, cockroachdb, yugabytedb, mysql, mariadb, sqlserver, oracle, db2, informix (generic) (not: kind)
 flavor: the engine behind a connection type that covers several (POSTGRESQL: postgres, cockroachdb or yugabytedb), read from the source's version()
 dialect: sqlglot's name for an engine's SQL (postgres, tsql, mysql, oracle): only to parse or render SQL (not: engine)
@@ -64,6 +65,7 @@ shared snapshot: one snapshot table a table holding every source's rows at T, ea
 synthetic source: N sources of one schema made by synth_sql on the warehouse, no database: each row a function of (source, table, key, version), its snapshot files and change events written in SQL (not: fake source, mock source)
 expected state: the rows a synthetic source's tables hold after a round, computed from the same function (what a check compares silver with instead of reading a source)
 staging: a Lakeflow Connect gateway's own folder in its own volume (<gateway id>/), one a gateway, every one of its tables': its schema files, snapshots and change files; the applier's task file in it (not: staging table)
+staging set: many gateways' staging read as one table per table name, every tenant's rows with a tenant column in the key (lfc_staging_connector.staging)
 change file: a gateway's file under its staging's cdc/, JSON lines of every table's changes: table id, cursor, operation, data by column id
 schema file: a gateway's metadata/table_schemas/<table id>/target_schema.<n>.json in its staging: the table's columns, their column ids and types, its keys
 events table: a synthetic run's change events, a row each: source, table, key, operation, version, position, round (synth_sql.EVENTS)

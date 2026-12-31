@@ -667,6 +667,9 @@ def main(argv: list[str]) -> int:
             [os.environ.get("PY", "python3"), "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_short.py"])
     s.check("pipeline-diagram.py on saved pipeline JSON (gateway on an AG, integrated, Kafka)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-pipeline-diagram/tests/test_pipeline_diagram.py"])
+    s.check("lfc_staging_connector staging: gateways' staging as one table a table name with a tenant column in the key, snapshot then changes after its position, offsets resumed, deletes, a table one tenant lacks, refusals (fixture folders)",
+            ["uv", "run", "-q", "--no-project", "--with", "pyarrow", "python", "-m", "unittest", "-q",
+             SK / "lfc-staging-connector/tests/test_staging.py"])
     s.check("lfc_medallion merge_route: one route per table across sources, last run's routes, the plan written, released and merged; merged_tables; the entry point (stubs)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-medallion/tests/test_route.py"])
     s.check("lfc_medallion paths and engine: the MERGE optimizer's k and engine by cost, a cold start, forced paths, the refit, the warehouse adapter's values",
