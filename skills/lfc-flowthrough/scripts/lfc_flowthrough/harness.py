@@ -31,8 +31,9 @@ tables a gateway; flowthrough_test gives the rest:
   before its cleanup) the pipeline stopped, checked idle and deleted, its silver schema and code folder dropped.
   A round not caught up fails the run.
 - source connection (real gateways, lfc_flowthrough.conn_check): the config itself deployed by apply (its gateways on
-  its connections, the hot pipelines on their staging, no job: every table on AUTO CDC, transport gateway, two
-  tenants or more), round 0 the snapshot in silver, then each round changes written on the source through
+  its connections; hot-only (every table on AUTO CDC, no job: two tenants or more), or merge and hybrid with the jobs
+  apply makes (one tenant or more), whose rounds run in this process); transport gateway; round 0 the snapshot in
+  silver, then each round changes written on the source through
   --source-sql (a command reading SQL on stdin, its database the first argument) or --source-contract (a source
   contract's sql_cmd), the expected state read through the UC connection, silver waited for; then stop (keep) or
   remove, and the check's rows deleted from the source. Its warehouse: {id}, or none (one picked); rounds 3 or more.
@@ -295,19 +296,50 @@ def gws_of(pts: list) -> int:
                default=0)
 
 
-def connection_plan_text(s, test: dict, p, source_cmd: str) -> str:
-    """What a source connection run does, nothing made: the gate, apply's plan, the rounds of changes, teardown."""
+def run_name(p, test: dict, jobs=None) -> str:
+    """The route a source connection run is named by (its times file, its results line): the config's transport, then
+    _hot (no jobs: hot-only) or _hybrid (jobs and hot pipelines), which have no stage expectations of their own; a
+    merge run is the plain transport, the route the stage expectations measure; then _<variant> for the label
+    flowthrough_test.variant gives (a login granted only the tenant schemas: scoped)."""
+    jobs = p.jobs if jobs is None else jobs   # the jobs apply recorded once run; the plan's before
+    kind = "_hot" if not jobs else "_hybrid" if p.hot else ""
+    return p.settings.route + kind + (f"_{test['variant']}" if test.get("variant") else "")
+
+
+def connection_refusals(test: dict, p, runner) -> list:
+    """Why flowthrough_test run would refuse a source connection config (the gate, the warehouse form, the plan's
+    refusals (conn_check.refusals), the rounds, the source command): plan prints these too and exits 2 for them, so
+    a plan that exits 0 is one run would start."""
+    from lfc_flowthrough import conn_check as cc
+    why = []
+    if gate_of(test) is None:
+        why.append("flowthrough_test.gate: missing (run refuses): " + GATE_FIX)
+    w = test.get("warehouse")
+    if isinstance(w, list) or (w and "id" not in w):
+        why.append("warehouse {id} or none (no sweep, no size)")
+    why += cc.refusals(p)
+    rounds = int(test.get("rounds", 4))
+    if rounds < cc.MIN_ROUNDS:
+        why.append(f"rounds {rounds}: {cc.MIN_ROUNDS} or more (round 3 is the first delete)")
+    if runner is None:
+        why.append("no source command: --source-sql, --source-contract or SRC_SQL (the source's SQL command)")
+    if test.get("variant") and not re.fullmatch(r"[a-z]+", str(test["variant"])):
+        why.append(f"flowthrough_test.variant {test['variant']!r}: lowercase letters only (a label, no names)")
+    return why
+
+
+def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> str:
+    """What a source connection run does, nothing made: the gate, the refusals, apply's plan, the rounds of changes,
+    teardown."""
     from lfc_flowthrough import conn_check as cc
     g = gate_of(test)
     lines = (["gate:", f"  prediction: {g['prediction']}", f"  decision: {g['decision']}",
               f"  why_not_known: {g['why_not_known']}"] if g else ["gate: missing; run refuses: " + GATE_FIX])
-    why = cc.refusals(p)
-    rounds = int(test.get("rounds", 4))
-    if rounds < cc.MIN_ROUNDS:
-        why.append(f"rounds {rounds}: {cc.MIN_ROUNDS} or more (round 3 is the first delete)")
     if why:
         lines += [f"refused: {w}" for w in why]
+    rounds = int(test.get("rounds", 4))
     lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.gateways)} real gateway(s), "
+              f"{'hot-only' if not p.jobs else 'with its jobs (land, silver run here per round)'}, "
               f"{rounds} rounds of changes after the snapshot, {'stopped and kept' if test.get('keep') else 'removed'}"
               " at the end", "", "apply makes (run --yes):", *("  " + x for x in p.summary().splitlines()), "",
               f"source writes: {(source_cmd.split() or ['(none: --source-sql, --source-contract or SRC_SQL)'])[0]} ... "
@@ -315,7 +347,8 @@ def connection_plan_text(s, test: dict, p, source_cmd: str) -> str:
               f"{cc.ID_GAP:,}, the round before's updated, one of two rounds before deleted)",
               "expected state: through the UC connection (remote_query), a count and digest a (tenant, table)",
               "teardown: apply remove --delete (hot pipelines stopped idle, then deleted; gateways; schemas), then "
-              "the check's rows deleted from the source"]
+              "the check's rows deleted from the source",
+              f"stage marks: {run_name(p, test)}-n{len(p.tenants)}.times"]
     if test.get("results"):
         lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
     return "\n".join(lines)
@@ -338,31 +371,27 @@ def source_runner(a):
 
 
 def connection_main(a, text: str, s, test: dict, check=None) -> int:
-    """flowthrough_test source connection: plan prints connection_plan_text; run (--yes) runs conn_check.ConnCheck
-    and writes its results line. check(text, w, session, runner, **kw): ConnCheck by default (tests pass a fake)."""
+    """flowthrough_test source connection: plan prints connection_plan_text with the refusals (exit 2 when there are
+    any, for plan and run alike); run (--yes) runs conn_check.ConnCheck and writes its results line and the run's
+    times file (<route>-n<N>.times, stage_check's marks). check(text, w, session, runner, **kw): ConnCheck by default
+    (tests pass a fake)."""
     from lfc_flowthrough import conn_check as cc
     from lfc_log_silver import flowthrough_plan as fp
     p = fp.plan(text)
     runner = source_runner(a)
-    print(connection_plan_text(s, test, p, runner.cmd if runner else ""))
+    why = connection_refusals(test, p, runner)
+    print(connection_plan_text(s, test, p, runner.cmd if runner else "", why))
+    if why:
+        return 2
     if a.cmd == "plan":
         return 0
-    w = test.get("warehouse")
-    if isinstance(w, list) or (w and "id" not in w):
-        print("source connection: warehouse {id} or none (no sweep, no size)", file=sys.stderr)
-        return 2
-    if cc.refusals(p) or int(test.get("rounds", 4)) < cc.MIN_ROUNDS:
-        return 2
-    if runner is None:
-        print("source connection: --source-sql, --source-contract or SRC_SQL (the source's SQL command)",
-              file=sys.stderr)
-        return 2
     if not a.yes:
         print("run: would deploy the config above; again with --yes", file=sys.stderr)
         return 2
     from lfc_rest import Rest
     ws = workspace(a.profile)
     api = Rest.of(ws)
+    w = test.get("warehouse")
     session = Warehouse(w["id"], api) if w else Warehouse.pick(api)
     out_dir = a.out_dir or tempfile.mkdtemp(prefix="ft-test-")
     os.makedirs(out_dir, exist_ok=True)
@@ -374,13 +403,22 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
         print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
         rc = 1
+    name = run_name(p, test, getattr(chk, "jobs", None))   # None (deploy never got that far): the plan's
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
-         "status": "run", "warehouse_id": getattr(session, "id", ""), "wall_s": round(time.time() - t),
-         "hot": chk.result()}
+         "route": name, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
+         "wall_s": round(time.time() - t), "hot": chk.result()}
+    r["marks"] = r["hot"].get("marks", {}) if r["hot"]["ok"] else {}   # a failed run's marks are not judged
     rc = rc or (0 if r["hot"]["ok"] else 1)
     m = r["hot"]["measured"]
     print(f"hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
           f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
+    times = os.path.join(out_dir, f"{name}-n{len(p.tenants)}.times")
+    if r["hot"]["ok"]:   # a run that failed has no stage marks to judge: its results line only
+        with open(times, "w") as f:
+            f.write(chk.times_text())
+        print(f"stage marks: {times}")
+    elif os.path.exists(times):   # a reused folder's earlier run is not this run's
+        os.remove(times)
     body = json.dumps(r, default=str) + "\n"
     local = os.path.join(out_dir, "results.jsonl")
     with open(local, "w") as f:

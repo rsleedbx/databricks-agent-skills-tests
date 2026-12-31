@@ -440,12 +440,15 @@ def _start(pr) -> tuple:
 
 
 def apply(config, w, session, yes: bool = False, scheduled: bool = False, coefficients=None, out=print,
-          ask=input, profile: str | None = None, package: str | None = None, hot_wait_s: float = 1800) -> list:
+          ask=input, profile: str | None = None, package: str | None = None, hot_wait_s: float = 1800,
+          timings: dict | None = None) -> list:
     """The config's plan checked, shown, confirmed (yes=True: no question), then made: the deployment's rows.
     profile: the laptop's CLI profile, for Debezium's start (run_in_ws signs in itself); package: its archive URL
     (default: the tests repo's commit, package_url). A deployment with no job (every table hot on the gateway route:
     flowthrough_plan.hot_only) ends with hot.hot_wait: its hot pipelines started on the gateways' staging once every
-    hot table is staged, up to hot_wait_s (what isn't staged by then: run_hot again)."""
+    hot table is staged, up to hot_wait_s (what isn't staged by then: run_hot again). timings: a dict filled with the
+    parts' seconds (plan_check_s, schemas_s, change_log_s, gateways_up_s, code_s, hot_s, jobs_s, ...), in the order
+    they're made; the same dict is printed as the last line."""
     fp = _plan_mod()
     from lfc_rest import Rest
     c = fp.load(config)   # the config as given: kept in the deploy row
@@ -474,7 +477,9 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
         raise Refused("not confirmed")
     n, d = _plan_mod().names(p), record_of(p)
-    timings = {"plan_check_s": round(time.time() - t0, 1)}
+    d["jobs"] = jobs_of(p)   # the jobs this deployment's record says it has (a check reads them, not a plan again)
+    timings = {} if timings is None else timings
+    timings["plan_check_s"] = round(time.time() - t0, 1)
 
     t = time.time()   # 1. schemas (the silver one first: the deployment's table lives there)
     every = schemas_of(p)   # snap: the gateway rounds' snapshot copies (rounds)

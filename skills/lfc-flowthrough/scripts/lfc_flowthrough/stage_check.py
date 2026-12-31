@@ -68,6 +68,37 @@ def stage_seconds(marks: dict, stages: list) -> dict:
     return out
 
 
+def with_parts(secs: dict, stages: list, parts: dict) -> dict:
+    """A stage with a `part` (a key or a list of them) that has no marks in this run takes the sum of those parts (apply's
+    timings: the split apply stages of a driver run, whose times file has only plan_ok and applied). A stage the marks
+    gave is kept; a run without the parts gives none."""
+    out = dict(secs)
+    for st in stages:
+        if "part" not in st or out.get(st["name"]) is not None:
+            continue
+        keys = st["part"] if isinstance(st["part"], list) else [st["part"]]
+        if all(parts.get(k) is not None for k in keys):
+            out[st["name"]] = round(sum(float(parts[k]) for k in keys), 1)
+    return out
+
+
+def last_result(path: Path) -> dict:
+    """A results.jsonl's last line (a JSON object): ValueError when it has none."""
+    lines = [x for x in path.read_text().splitlines() if x.strip().startswith("{")]
+    if not lines:
+        raise ValueError(f"{path.name}: no results line")
+    return json.loads(lines[-1])
+
+
+def read_marks(path: Path) -> str:
+    """A run's marks as times-file text: the file itself, or a results line's (`marks`, a .jsonl: its last line,
+    conn_check's marks written as <mark> <hh:mm:ss> <epoch> lines)."""
+    if path.suffix != ".jsonl":
+        return path.read_text()
+    marks = last_result(path).get("marks") or {}
+    return "".join(f"{k} x {float(v)}\n" for k, v in marks.items())
+
+
 def _json_lines(path: Path) -> list:
     """The JSON objects on a log's lines, last first."""
     out = []
@@ -127,7 +158,7 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
         present.add(f"{m.group('route')}-n{m.group('n')}")
         route, n, name = m.group("route"), int(m.group("n")), f"{m.group('route')}-n{m.group('n')}"
         try:
-            secs = stage_seconds(marks_of(f.read_text()), stages)
+            secs = with_parts(stage_seconds(marks_of(f.read_text()), stages), stages, parts_of(folder, name))
             if route in partial:
                 secs.pop("total", None)
         except ValueError as e:
@@ -305,6 +336,16 @@ def save(path, data: dict) -> None:
         f.write(body)
 
 
+def filled(meas: dict, stages: list) -> dict:
+    """A measurement with each cell's split stages taken from its parts (with_parts): what an older measurement gives
+    under the stage list as it is now. The stored measurement is not changed."""
+    runs = {}
+    for name, c in meas["runs"].items():   # an excluded stage stays out (it has no value to fill)
+        left = [s for s in stages if s["name"] not in c.get("excluded", {})]
+        runs[name] = {**c, "stages": with_parts(c["stages"], left, c.get("parts", {}))}
+    return {**meas, "runs": runs}
+
+
 def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     """Measure folder as iteration `iteration` (the latest measured one, or a newer one), replacing any earlier measurement
     of it, and regenerate the bands (for the iteration after the latest measured one), growth ratios and measurements.
@@ -324,14 +365,15 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     latest = meas[-1]
     measured = {m["iteration"] for m in meas}
     kept = [e for e in data.get("expectations", []) if e["for_iteration"] <= latest["iteration"]]
-    for e in kept:
+    for e in kept:   # a prediction is kept as it was made; measured_in says which iteration measured it
         if e["for_iteration"] in measured:
             e["measured_in"] = e["for_iteration"]
     nxt = latest["iteration"] + 1
     adj = [a for a in data.get("adjustments", []) if a.get("for_iteration") == nxt]
     cl = next((a["change_load_s"] for a in adj if "change_load_s" in a), None)
     kept.append({"for_iteration": nxt, "based_on": latest["iteration"], "estimated": True, "change_load_s": cl,
-                 "cells": expectations(latest, stages, adj, data.get("slack", SLACK), data.get("route_status", {}), nxt)})
+                 "cells": expectations(filled(latest, stages), stages, adj, data.get("slack", SLACK),
+                                       data.get("route_status", {}), nxt)})
     kept.sort(key=lambda e: e["for_iteration"])
     data["measurements"] = meas
     data["expectations"] = kept
@@ -342,10 +384,16 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
 
 # --- reading the bands -------------------------------------------------------------------------------------------
 
-def latest_expectation(data: dict, iteration: int | None = None) -> dict:
+def latest_expectation(data: dict, iteration: int | None = None, route: str | None = None, n: int | None = None) -> dict:
+    """The expectations of an iteration; none given: the newest one that has the route and N (a later iteration may
+    measure fewer routes), else the newest one."""
     exps = sorted(data.get("expectations", []), key=lambda e: e["for_iteration"])
     if not exps:
         raise SystemExit("no expectations in the file: run build first")
+    if iteration is None and route is not None:
+        has = [e for e in exps if f"n{n}" in e["cells"].get(route, {})]
+        if has:
+            return has[-1]
     if iteration is None:
         return exps[-1]
     found = next((e for e in exps if e["for_iteration"] == iteration), None)
@@ -360,7 +408,7 @@ def check_rows(seconds: dict, cells: dict, route: str, n: int, stages: list) -> 
     OVER (above the high end), no band, or - (not measured in this run)."""
     cell = cells.get(route, {}).get(f"n{n}", {})
     rows = []
-    for st in [s["name"] for s in stages]:
+    for st in [s["name"] for s in stages if s["name"] != "total"] + ["total"]:
         v = seconds.get(st)
         e = cell.get(st)
         if v is None and e is None:
@@ -374,6 +422,27 @@ def check_rows(seconds: dict, cells: dict, route: str, n: int, stages: list) -> 
             status = "OVER" if v > high else "under" if v < low else "ok"
         rows.append({"stage": st, "seconds": v, "low": low, "high": high, "status": status,
                      "basis": (e or {}).get("basis")})
+    # the total's band is the sum of the bands of the stages this run has (a run that makes no land_2 has none for it)
+    total = rows[-1] if rows and rows[-1]["stage"] == "total" else None
+    optional = {s["name"] for s in stages if s.get("optional")}   # a stage this route doesn't run (no time in the total)
+    if total and total["seconds"] is not None:
+        # an optional stage with time but no band (extra_rounds: a conn_check run's extra change rounds) is not in
+        # the band sum, so its seconds come off the total before it is judged
+        unbanded = [r for r in rows[:-1] if r["seconds"] is not None and r["high"] is None and r["stage"] in optional]
+        left_out = {r["stage"] for r in unbanded}
+        judged = total["seconds"] - sum(r["seconds"] for r in unbanded)
+        have = [r for r in rows[:-1] if r["seconds"] is not None and r["stage"] not in left_out]
+        missing = [r["stage"] for r in rows[:-1] if r["seconds"] is None and r["stage"] not in optional
+                   and (cell.get(r["stage"]) or {}).get("high") is not None]   # a band with no time in this run
+        if have and not missing and all(r["high"] is not None for r in have):
+            total["low"], total["high"] = sum(r["low"] for r in have), sum(r["high"] for r in have)
+            total["status"] = "OVER" if judged > total["high"] else "under" if judged < total["low"] else "ok"
+            total["basis"] = f"sum of the bands of the {len(have)} stage(s) this run has"
+            if left_out:
+                total["basis"] += f"; {', '.join(sorted(left_out))} left out (no band)"
+        else:   # a stage of this run has no band (or a stage with a band has no time): the total isn't judged
+            total.update(low=None, high=None, status="no band",
+                         basis="a stage of this run has no band, or a stage with a band has no time")
     return rows
 
 
@@ -411,7 +480,7 @@ def main(argv: list | None = None) -> int:
     b.add_argument("--date", default=dt.date.today().isoformat())
     b.add_argument("--expect", default=str(DEFAULT_EXPECT))
     c = sub.add_parser("check", help="one run's stages against the expected band (the latest expectations)")
-    c.add_argument("times", help="a <route>-n<N>.times file")
+    c.add_argument("times", help="a <route>-n<N>.times file, or a results.jsonl (its last line's marks)")
     c.add_argument("--route")
     c.add_argument("--n", type=int)
     c.add_argument("--iteration", type=int, help="the expectations for this iteration (default: the latest)")
@@ -432,14 +501,20 @@ def main(argv: list | None = None) -> int:
     m = RUN_FILE.match(Path(a.times).name)
     route = a.route if a.route is not None else (m.group("route") if m else None)
     n = a.n if a.n is not None else (int(m.group("n")) if m else None)
-    if route is None or n is None:
-        p.error("the file name must be <route>-n<N>.times, or give --route and --n")
+    src = Path(a.times)
     try:
-        seconds = stage_seconds(marks_of(Path(a.times).read_text()), data["stages"])
+        if src.suffix == ".jsonl" and (route is None or n is None):   # a results line names its route and N
+            last = last_result(src)
+            route, n = route or last.get("route"), n or last.get("n")
+        if route is None or n is None:
+            p.error("the file name must be <route>-n<N>.times, or give --route and --n")
+        # the apply log beside the marks (a driver's run): the split apply stages it gives, when they have no marks
+        parts = parts_of(src.resolve().parent, f"{route}-n{n}")
+        seconds = with_parts(stage_seconds(marks_of(read_marks(src)), data["stages"]), data["stages"], parts)
     except (OSError, ValueError) as e:
         print(f"{a.times}: {e}")
         return 2
-    exp = latest_expectation(data, a.iteration)
+    exp = latest_expectation(data, a.iteration, route, n)
     if route not in exp["cells"] or f"n{n}" not in exp["cells"][route]:
         print(f"no expectation for {route} n{n} in iteration {exp['for_iteration']}: nothing to compare")
         return 2

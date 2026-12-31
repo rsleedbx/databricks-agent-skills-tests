@@ -232,8 +232,8 @@ class Harness(unittest.TestCase):
         api = Api()
         p = self.write("  source: connection\n  warehouse: {id: w1}")   # mode merge, tables "*": jobs
         rc, out = self.main(["plan", p, "--profile", "P"], api)
-        self.assertEqual(rc, 0)                                                  # plan says why run refuses
-        self.assertIn("refused: the plan makes jobs", out)
+        self.assertEqual(rc, 2)                                                  # plan refuses what run refuses
+        self.assertIn("refused: flowthrough_test.gate: missing (run refuses)", out)
         rc, out = self.main(["run", p, "--profile", "P"], api)
         self.assertEqual(rc, 2)
         self.assertIn("flowthrough_test.gate: required to run", out)

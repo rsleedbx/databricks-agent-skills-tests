@@ -1,7 +1,9 @@
 """lfc_flowthrough.conn_check: flowthrough_test's check on a real source (source: connection), part (d) test
 (docs/flowthrough-parts.md). The config is deployed as it is (lfc_flowthrough.apply: real gateways on its
-connections, its hot pipelines reading their staging, no job), then each round writes changes on the source and waits
-until the hot silver equals the source, then the deployment is stopped and removed.
+connections; hot-only: its hot pipelines reading their staging, no job; merge or hybrid: the land and silver jobs,
+whose rounds this check runs in its process, as the jobs do: land and snapshots, silver, the digest check, then each
+change round: land, silver, the digest check). Each round writes changes on the source and waits until silver equals
+the source; the stage marks (MARKS) of the run are kept; then the deployment is stopped and removed.
 
     check = ConnCheck(config_text, w, session, runner, rounds=4)
     check.run()                     # apply, round 0 (the snapshot), rounds 1..rounds, teardown
@@ -30,10 +32,18 @@ import statistics
 import time
 
 from . import hot
+from . import rounds as fr
 
 CHANGE_ROWS = 3   # rows a (tenant, table) inserted each round
 ID_GAP = 1_000_000   # the check's ids start this far above the largest key there before
 MIN_ROUNDS = 3   # round 3 is the first with a delete
+# the stage marks a run writes (stage_check's stage-expectations.yaml names them), in the order a run makes them
+MARKS = ("start", "plan_ok", "schema_done", "gateways_up", "code_up", "applied", "snapshot_landed", "silver1", "check1",
+         "churned", "landed_c1", "silver2", "check2", "rounds_end", "removed")
+# apply's timings (its parts, seconds) -> the marks after each, in the order apply makes them. applied is apply's
+# real end (the clock when it returns): the hot pipelines' start and wait and the jobs fall between code_up and it.
+APPLY_MARKS = (("plan_ok", ("plan_check_s",)), ("schema_done", ("schemas_s", "change_log_s")),
+               ("gateways_up", ("gateways_up_s",)), ("code_up", ("code_s",)))
 CHUNK = 40   # (tenant, table) pairs a remote_query UNION ALL
 NOT_MADE = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 FAILED = "lfc-change-failed "   # a table's changes that failed print this (its TRY/CATCH), then the error
@@ -175,24 +185,50 @@ class ConnCheck:
         self.base: dict = {}     # (tenant, table) -> the largest key there before + ID_GAP
         self.rows, self.changes, self.lines, self.error = [], [], [], None
         self.applied = self.written = self.torn = False
-        self.exists: set = set()
+        self.jobs: list | None = None   # apply's jobs (land, silver), the plan's until apply recorded them; None before
+        self.marks: dict = {}    # stage marks (MARKS): each one's epoch, the first time it's set
+        self.timings: dict = {}  # apply's parts, seconds (apply's timings dict)
+        self.pumps: list = []    # each silver round here: its mark and seconds
+        self.gone = False        # apply.remove ran (the removed mark)
+        self.down = False        # apply.stop ran (keep)
+        self.dirty = False       # the check's rows were not all deleted from the source
+
+    def mark(self, name: str, at: float | None = None) -> None:
+        """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
+        if name not in self.marks:
+            self.marks[name] = self.clock() if at is None else at
 
     # -- the deployment
     def deploy(self) -> None:
-        """apply(yes=True): the gateways up, the hot pipelines started on their staging (hot.hot_wait), the record
-        read back. Refused unless every table is hot (no job) on the gateway route with two tenants or more. [x]"""
+        """apply(yes=True): the gateways up, the jobs made (merge and hybrid), the hot pipelines started on their staging
+        (hot.hot_wait, hot-only), the record read back. Refused unless the plan is one refusals() allows. [x]"""
         from . import apply
         c = apply.settings(self.config)
         p = apply._plan_mod().plan(apply._plan_mod().load(self.config))
         why = refusals(p)
         if why:
             raise ValueError("ConnCheck: " + "; ".join(why))
+        self.jobs = apply.jobs_of(p)   # the plan's; the record's once apply has made them (a deployment with them runs its rounds here)
         self.applied = True   # from here a teardown removes what apply recorded, even after a failure
-        apply.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s)
-        dep = next((r["detail"] for r in apply.mine(self.session, c) if r["kind"] == "deploy"), None)
+        t0 = self.clock()
+        try:
+            apply.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s,
+                        timings=self.timings)
+        finally:   # the parts apply got through: marks, a failed apply's too
+            at = t0
+            for name, keys in APPLY_MARKS:
+                if any(k not in self.timings for k in keys):
+                    break
+                at += sum(float(self.timings[k]) for k in keys)
+                self.mark(name, at)
+        self.mark("applied")
+        rows = apply.mine(self.session, c)
+        dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
         if not dep or dep.get("complete") is False:
             raise RuntimeError("ConnCheck: apply recorded no complete deployment")
         self.d = dep["deploy"]
+        if "jobs" in self.d:   # what apply recorded for this deployment (land and silver when it has jobs)
+            self.jobs = list(self.d["jobs"])
 
     def connection_of(self, tenant: str) -> str:
         return next(g["connection"] for g in self.d["gateways"] if tenant in g["tenants"])
@@ -210,13 +246,16 @@ class ConnCheck:
         return out
 
     def read_layout(self) -> None:
-        """Each hot (tenant, table)'s columns, key and identity (columns_sql through its connection), and its id
-        range's base (its largest key + ID_GAP). [x]"""
-        flows = sorted(hot.hot_tables(self.d))
+        """Each (tenant, table)'s columns, key and identity (columns_sql through its connection), and its id range's
+        base (its largest key + ID_GAP). [x]"""
+        flows = sorted(self.d["tables"])
         absent = {tuple(k) for k in self.d.get("absent") or []}
+        tenant_of = {t.lower(): t for g in self.d["gateways"] for t in g["tenants"]}   # the config's spelling, always:
+        table_of = {x.lower(): x for x in flows}                                     # the silver tables are named so
+        fix = lambda k: (tenant_of.get(k[0].lower(), k[0]), table_of.get(k[1].lower(), k[1]))   # noqa: E731
         for conn, tenants in self.by_connection().items():
             got = layout(self.remote(conn, columns_sql(tenants, flows)))
-            self.tables.update({k: v for k, v in got.items() if k not in absent})
+            self.tables.update({fix(k): v for k, v in got.items() if fix(k) not in absent})
         keyed = sorted(k for k, x in self.tables.items() if x["key"])
         for conn, tenants in self.by_connection().items():
             mine = [k for k in keyed if k[0] in tenants]
@@ -224,7 +263,41 @@ class ConnCheck:
                 q = " UNION ALL ".join(f"SELECT N'{t}' AS s, N'{x}' AS t, ISNULL(MAX(CAST({_q(self.tables[(t, x)]['key'])} "
                                        f"AS bigint)), 0) AS m FROM {_q(t)}.{_q(x)}" for t, x in mine[i:i + CHUNK])
                 for s, t, m in self.remote(conn, q):
-                    self.base[(s, t)] = int(m) + ID_GAP
+                    self.base[fix((s, t))] = int(m) + ID_GAP
+
+    # -- the deployment's rounds (merge and hybrid: the jobs' work, run here as the driver runs it)
+    def land(self, mark: str | None = None) -> None:
+        """Each gateway's change files into the change log (rounds.land)."""
+        fr.run(self.w, self.session, self.d, "land")
+        if mark:
+            self.mark(mark)
+
+    def snapshot_all(self) -> None:
+        """Land and copy the staged snapshots, round after round, until every (tenant, table) is copied: the
+        snapshot_landed mark. Refused after snapshot_wait_s. [x]"""
+        tenants = [t for g in self.d["gateways"] for t in g["tenants"]]
+        want = set(fr.pairs(self.d, tenants))
+        t0 = self.clock()
+        while True:
+            self.land()
+            fr.run(self.w, self.session, self.d, "snapshots")
+            missing = sorted(want - set(fr.done(self.session, self.d)))
+            if not missing:
+                break
+            if self.clock() - t0 > self.snapshot_wait_s:
+                raise RuntimeError(f"snapshots not copied after {self.snapshot_wait_s:.0f} s: "
+                                   f"{', '.join(f'{t}.{x}' for t, x in missing[:5])}")
+            self.sleep(self.every_s)
+        self.mark("snapshot_landed")
+
+    def silver(self, mark: str, n: int | None = None) -> None:
+        """One silver round over the deployment's tables (rounds.silver: snapshots first); the mark when it ends (its
+        first time only). n: the change round it belongs to (None: a catch-up pass in wait())."""
+        got = fr.run(self.w, self.session, self.d, "silver")
+        if got.get("missing"):
+            raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
+        self.mark(mark)
+        self.pumps.append({"round": n, "mark": mark, "silver_s": got.get("silver_s"), "moves": got.get("moves")})
 
     # -- digests
     def source_digests(self) -> dict:
@@ -263,8 +336,11 @@ class ConnCheck:
                 got[(str(g).split(".", 1)[-1], x)] = (int(n), int(dg or 0))
         return got, missing
 
-    def wait(self, n: int, written: float, want: dict, wait_s: float) -> dict:
-        """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s."""
+    def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2") -> dict:
+        """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. A
+        deployment with jobs runs its land and silver again between polls (a gateway's changes not staged yet land on
+        the next pass; a catch-up pass counts in the check stage, as the lag it is); one with hot pipelines waits for
+        them to catch up."""
         t0, polls = self.clock(), 0
         while True:
             got, missing = self.silver_digests()
@@ -273,7 +349,12 @@ class ConnCheck:
                           + [f"{x} (not made)" for x in missing])
             if not diff or self.clock() - t0 > wait_s:
                 break
-            self.sleep(self.every_s)
+            if self.jobs:
+                self.sleep(self.every_s)
+                self.land()
+                self.silver(silver_mark)   # a catch-up pass: its round is None in pumps
+            else:
+                self.sleep(self.every_s)
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10]}
@@ -298,14 +379,29 @@ class ConnCheck:
 
     def run(self) -> dict:
         """apply, round 0 (the snapshot in silver), rounds 1..rounds (changes, then silver caught up), teardown (also
-        after a failure). result()."""
+        after a failure). A merge or hybrid deployment lands and runs its silver round itself at each step, so the
+        stage marks (MARKS) follow the driver's: the first change round's marks are kept. result()."""
+        self.mark("start", self.clock())
         try:
             self.deploy()
             self.read_layout()
             if not self.tables:
-                raise ValueError("ConnCheck: none of the hot tables is in the tenants' schemas on the source")
+                raise ValueError("ConnCheck: none of the tables is in the tenants' schemas on the source")
+            tenants = [t for g in self.d["gateways"] for t in g["tenants"]]
+            have = {(t.lower(), x.lower()) for t, x in self.tables}   # SQL Server names: case-insensitive
+            gone = sorted(k for k in fr.pairs(self.d, tenants) if (k[0].lower(), k[1].lower()) not in have)
+            if gone:
+                raise RuntimeError("the deployment's tables the source doesn't have: "
+                                   + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
+            t_snap = self.clock()
+            if self.jobs:
+                self.snapshot_all()
+                self.silver("silver1", 0)
             want = self.source_digests()
-            self.rows.append(self.wait(0, self.clock(), want, self.snapshot_wait_s))
+            left = max(0.0, self.snapshot_wait_s - (self.clock() - t_snap))   # one budget for round 0, not two
+            self.rows.append(self.wait(0, self.clock(), want, left, "silver1"))
+            if self.rows[-1]["caught_up"]:
+                self.mark("check1")
             self.out(f"round 0 (snapshot): {'caught up' if self.rows[-1]['caught_up'] else 'NOT caught up'}")
             if not self.rows[-1]["caught_up"]:
                 raise RuntimeError(f"snapshot not in silver after {self.snapshot_wait_s:.0f} s: "
@@ -314,13 +410,19 @@ class ConnCheck:
                 ch = self.write(r)
                 written = self.clock()
                 new = self.source_digests()
+                self.mark("churned")   # after the writes and their digest read: land_1 is the land alone
                 moved = sum(new.get(k) != want.get(k) for k in set(new) | set(want))
                 ch["pairs_changed"] = moved
                 if not moved:
                     raise RuntimeError(f"round {r}: the source didn't change ({ch['failed_count']} table(s) failed)")
                 want = new
+                if self.jobs:
+                    self.land("landed_c1")
+                    self.silver("silver2", r)
                 self.rows.append(self.wait(r, written, want, self.wait_s))
                 row = self.rows[-1]
+                if row["caught_up"]:
+                    self.mark("check2")
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
                 if not row["caught_up"]:
@@ -330,6 +432,7 @@ class ConnCheck:
             self.error = f"{type(e).__name__}: {str(e)[:300]}"
             raise
         finally:
+            self.mark("rounds_end")   # the rounds' end, a failed one's too: the remove stage starts here
             for line in self.teardown():
                 self.out(f"teardown: {line}")
         return self.result()
@@ -347,8 +450,11 @@ class ConnCheck:
             try:
                 if self.keep:
                     apply.stop(self.config, self.w, self.session, out=out.append)
+                    self.down = True
                 else:
                     apply.remove(self.config, self.w, self.session, delete=True, out=out.append)
+                    self.gone = True
+                    self.mark("removed")   # before the source's rows go: the remove stage is apply's own
             except Exception as e:  # noqa: BLE001 -- said; the source's rows still go
                 out.append(f"{'stop' if self.keep else 'remove'} failed: {type(e).__name__}: {str(e)[:300]}")
         if self.written:
@@ -362,38 +468,50 @@ class ConnCheck:
                     self.runner("SET NOCOUNT ON; " + "\n".join(stmts), self.d["database"])
                     out.append(f"deleted the check's rows from {len(stmts)} table(s) of {t} on the source")
                 except Exception as e:  # noqa: BLE001
+                    self.dirty = True
                     out.append(f"source rows of {t} not deleted: {type(e).__name__}: {str(e)[:300]}")
         self.lines += out
         return out
 
+    def times_text(self) -> str:
+        """The marks as a times file (stage_check's reading: <mark> <hh:mm:ss> <epoch>), in MARKS order."""
+        return "".join(f"{k} {time.strftime('%H:%M:%S', time.gmtime(self.marks[k]))} {self.marks[k]:.1f}\n"
+                       for k in MARKS if k in self.marks)
+
     def result(self) -> dict:
         """The check for a results line: every round's row (round 0 the snapshot, round 1 warm, the rest steady),
         the steady rounds' median latency, ok (every round checked and caught up), the changes, what wasn't compared
-        or changed, the teardown."""
+        or changed, the teardown, the stage marks and the silver rounds' seconds (merge and hybrid)."""
         by = {r["round"]: r for r in self.rows}
         steady = [r["latency_s"] for k, r in by.items() if k >= 2 and r["caught_up"]]
         every = all(k in by for k in range(0, self.rounds + 1))
         return {"rounds": self.rows, "build": by.get(0), "warm": by.get(1),
                 "measured": {"latency_s": round(statistics.median(steady), 1) if steady else None,
                              "steady_rounds": len(steady)},
-                "ok": not self.error and every and all(r["caught_up"] for r in self.rows),
+                "ok": not self.error and every and all(r["caught_up"] for r in self.rows)
+                and (self.down if self.keep else self.gone) and not self.dirty,   # a failed stop, remove or cleanup is not clean
                 "changes": self.changes,
                 "not_compared": {f"{t}.{x}": v["skipped"] for (t, x), v in sorted(self.tables.items()) if v["skipped"]},
                 "not_changed": sorted(f"{t}.{x}" for (t, x), v in self.tables.items() if not v["key"]),
-                "teardown": list(self.lines), **({"error": self.error} if self.error else {})}
+                "teardown": list(self.lines), "marks": dict(self.marks), "pumps": list(self.pumps),
+                "jobs": list(self.jobs or []), **({"error": self.error} if self.error else {})}
 
 
 def refusals(p) -> list:
-    """Why a config's plan can't run the check: not SQL Server, fewer than two tenants, or a job (a table on MERGE
-    rounds, another route, tables not listed by name)."""
+    """Why a config's plan can't run the check: not SQL Server, not the gateway route, no tenant, or a hot-only plan
+    with fewer than two tenants (n:1). A plan with jobs (merge, hybrid) runs with one tenant or more. [x]"""
     out = []
     if (p.settings.type or "").lower() not in ("", "sqlserver"):
         out.append(f"source {p.settings.type}: the check writes SQL Server only so far")
-    if len(p.tenants) < 2:
-        out.append(f"{len(p.tenants)} tenant(s): n:1 needs two or more")
-    if p.jobs or not p.hot:
-        out.append("the plan makes jobs: the check is for a hot-only deployment (mode auto_cdc, transport gateway, "
-                   "tables by exact name)")
+    if p.settings.route != "gateway":
+        out.append(f"transport {p.settings.route}: the check runs the gateway route")
+    if not p.tenants:
+        out.append("no tenants")
+    hot_only = bool(p.hot) and not p.jobs
+    if hot_only and len(p.tenants) < 2:
+        out.append(f"{len(p.tenants)} tenant(s): a hot-only deployment needs two or more (n:1)")
+    if not p.jobs and not p.hot:
+        out.append("no jobs and no hot pipelines: nothing to test")
     return out
 
 

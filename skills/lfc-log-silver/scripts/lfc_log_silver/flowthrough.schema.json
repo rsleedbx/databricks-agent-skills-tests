@@ -119,6 +119,11 @@
           ],
           "additionalProperties": false
         },
+        "variant": {
+          "description": "A label (lowercase letters) for the run's stage marks and results route: a login granted only the tenant schemas is variant scoped, so its stages are judged against its own bands. No names.",
+          "type": "string",
+          "pattern": "^[a-z]+$"
+        },
         "source": {
           "description": "synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.",
           "type": "string",
