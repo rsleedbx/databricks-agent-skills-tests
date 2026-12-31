@@ -111,6 +111,26 @@ class Warehouse:
         best = sorted(whs, key=lambda w: (w.get("state") != "RUNNING", not w.get("enable_serverless_compute")))[0]
         return cls(best["id"], workspace, poll_s)
 
+    SIZES = {"2xs": "2X-Small", "xs": "X-Small", "s": "Small", "m": "Medium", "l": "Large"}
+
+    @staticmethod
+    def find(api, name: str) -> str | None:
+        """The id of the workspace's SQL warehouse of this name, or None."""
+        return next((w["id"] for w in api.get("/api/2.0/sql/warehouses").get("warehouses") or [] if w["name"] == name),
+                    None)
+
+    @classmethod
+    def make(cls, api, name: str, size: str, remove_after: str, purpose: str) -> str:
+        """A serverless SQL warehouse of a size (SIZES' key), one cluster, auto stop 5 minutes, tagged RemoveAfter and
+        purpose, CAN_VIEW for users: its id."""
+        w = api.post("/api/2.0/sql/warehouses", {
+            "name": name, "cluster_size": cls.SIZES[size], "min_num_clusters": 1, "max_num_clusters": 1,
+            "auto_stop_mins": 5, "enable_serverless_compute": True, "warehouse_type": "PRO",
+            "tags": {"custom_tags": [{"key": "RemoveAfter", "value": remove_after}, {"key": "purpose", "value": purpose}]}})
+        api.patch(f"/api/2.0/permissions/warehouses/{w['id']}",
+                  {"access_control_list": [{"group_name": "users", "permission_level": "CAN_VIEW"}]})
+        return w["id"]
+
     def state(self) -> str:
         """The warehouse's state (RUNNING, STOPPED, STARTING, ...): a stopped one costs its start first."""
         return self.api.get(f"/api/2.0/sql/warehouses/{self.id}").get("state") or ""

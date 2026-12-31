@@ -10,11 +10,13 @@ import { TablesStep } from './wizard/TablesStep';
 import { DestinationStep } from './wizard/DestinationStep';
 import { OptionsStep } from './wizard/OptionsStep';
 import { EstimateStep } from './wizard/EstimateStep';
+import { GatewaysStep } from './wizard/GatewaysStep';
+import { TestStep } from './wizard/TestStep';
 import { OutputStep } from './wizard/OutputStep';
 import type { SavedFile } from './wizard/OutputStep';
 import { OpenSaved } from './wizard/OpenSaved';
 
-const STEPS = ['Source', 'Tables', 'Destination', 'FlowThrough options', 'Estimate', 'YAML'] as const;
+const STEPS = ['Source', 'Tables', 'Destination', 'FlowThrough options', 'Gateways', 'Estimate', 'Test', 'YAML'] as const;
 
 // Keep the app awake only while someone is looking at it (the server stops itself after IDLE_MINUTES).
 function useHeartbeat() {
@@ -53,7 +55,9 @@ function App() {
     (name === 'Tables' && state.schemas.length > 0 && (state.tables === '*' || state.tables.length > 0)) ||
     (name === 'Destination' && !!state.catalog && !!state.schema) ||
     name === 'FlowThrough options' ||
-    name === 'Estimate';
+    name === 'Gateways' ||
+    name === 'Estimate' ||
+    name === 'Test';
 
   return (
     <div className="min-h-screen bg-background">
@@ -94,7 +98,9 @@ function App() {
             {name === 'Tables' && <TablesStep key={`${state.connection}:${opened}`} state={state} patch={patch} />}
             {name === 'Destination' && <DestinationStep state={state} patch={patch} />}
             {name === 'FlowThrough options' && <OptionsStep state={state} patch={patch} />}
+            {name === 'Gateways' && <GatewaysStep state={state} patch={patch} />}
             {name === 'Estimate' && <EstimateStep state={state} />}
+            {name === 'Test' && <TestStep key={opened} state={state} patch={patch} />}
             {name === 'YAML' && <OutputStep state={state} saved={saved} extra={extra} onSaved={setSaved} />}
           </CardContent>
         </Card>

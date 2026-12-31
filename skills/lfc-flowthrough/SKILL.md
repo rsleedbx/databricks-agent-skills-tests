@@ -55,6 +55,23 @@ A round: land, copy each (tenant, table) snapshot the gateway staged once (`snap
 every tenant (`silver`: lfc-log-silver's `flowthrough.step` with the bulk method pinned, and each hot pipeline's table
 list).
 
+## Named gateways and the test section
+
+`flowthrough_gateways` gives gateways their own connection (an AG primary, a readable secondary, another server); a
+tenant picks one with `table_configuration.flowthrough.gateway` and apply makes those gateways on that connection.
+`flowthrough_test` says how to test the config; `flowthrough_test.py` runs it on the
+[zerobus-debezium-test](../zerobus-debezium-test/SKILL.md) harness, one run a warehouse (a list is a sweep), and writes
+each round's landing and silver seconds and checks to `results.jsonl`:
+
+```bash
+T=skills/lfc-flowthrough/scripts/flowthrough_test.py
+$PY $T plan flowthrough.yaml --profile <PROFILE>        # each run's warehouse and harness flags; makes nothing
+$PY $T run flowthrough.yaml --profile <PROFILE> --yes   # --yes: make the {size} warehouses plan said were missing
+```
+
+Only `source: synth` is mapped so far. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
+(serverless, RemoveAfter tag, CAN_VIEW for users) and removed after the sweep unless `keep`.
+
 ## Checks
 
 `python3 -m unittest discover -s skills/lfc-flowthrough/tests` (offline: fake sessions and APIs; what apply refuses,

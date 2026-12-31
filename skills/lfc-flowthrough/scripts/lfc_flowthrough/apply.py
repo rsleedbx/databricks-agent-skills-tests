@@ -180,7 +180,9 @@ def debezium_settings(p) -> dict:
 
 
 def record_of(p) -> dict:
-    """The deployment's record (rounds' input); gateway ids are filled in as they're made."""
+    """The deployment's record (rounds' input); gateway ids are filled in as they're made. Each gateway carries its
+    own connection (a flowthrough_gateways entry's, else the config's). Its read_from is recorded for status only: the
+    connection's applicationIntent is what sends snapshot reads to the secondary, and plan checks it a connection."""
     s, n = p.settings, names(p)
     return {"catalog": n["catalog"], "control": n["control"], "staging": n["staging"], "silver": n["silver"],
             "log": n["log"], "database": s.database, "source_type": s.type,
@@ -188,8 +190,8 @@ def record_of(p) -> dict:
             "round_minutes": s.round_minutes, "route": s.route,
             "volume": n["volume"], "method": s.bulk_method,
             "hot": [{"name": h.name, "id": None, "flows": list(h.flows), "tables_json": None} for h in p.hot],
-            "gateways": [{"name": g.name, "id": None, "connection": s.connection,
-                          "tenants": list(g.tenants)} for g in p.gateways]}
+            "gateways": [{"name": g.name, "id": None, "connection": g.connection or s.connection,
+                          "read_from": g.read_from, "tenants": list(g.tenants)} for g in p.gateways]}
 
 
 def state_table(config) -> str:

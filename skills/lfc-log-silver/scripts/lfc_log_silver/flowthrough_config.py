@@ -16,6 +16,11 @@ connector_type FLOWTHROUGH:
         - table: {source_catalog, source_schema, source_table, ..., table_configuration: {trigger_interval: 5s,
                                                                          flowthrough.method: auto_cdc}}
 
+Gateways of their own (optional): flowthrough_gateways: [{name, connection_name, snapshot_read_from,
+tables_per_gateway}], and a schema object's table_configuration flowthrough.gateway: <name> puts that tenant on it.
+Tenants without one are split over gateways on ingestion_definition.connection_name, as before. flowthrough_test
+(optional) describes a test run of the config (flowthrough_test.py in lfc-flowthrough); production ignores it.
+
 A schema object is a tenant; every tenant goes to one destination schema (n:1, the silver schema). A table object
 with flowthrough.method auto_cdc (or a trigger_interval) puts that table in the hot tier; one a tenant, and plan()
 folds them into one flow a table name.
@@ -32,7 +37,7 @@ from dataclasses import dataclass, field
 SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flowthrough.schema.json")
 CONNECTOR_TYPE = "FLOWTHROUGH"
 HOT_METHOD = "auto_cdc"
-USED_TABLE_CONFIGURATION = ("scd_type", "flowthrough.method")   # at ingestion and schema level; the rest kept, warned
+USED_TABLE_CONFIGURATION = ("scd_type", "flowthrough.method", "flowthrough.gateway")   # at ingestion and schema level; the rest kept, warned
 # A UC connection's type -> its IngestionSourceType (a JDBC connection says nothing: set source_type)
 SOURCE_TYPE_OF_CONNECTION = {"SQLSERVER": "SQLSERVER", "POSTGRESQL": "POSTGRESQL", "MYSQL": "MYSQL", "ORACLE": "ORACLE"}
 CONNECTOR_TYPE_HINT = ("add ingestion_definition.connector_type: FLOWTHROUGH (it marks a FlowThrough config; the "
@@ -75,6 +80,16 @@ class HotTable:
 
 
 @dataclass
+class GatewaySpec:
+    """A flowthrough_gateways entry: a gateway of its own on its connection; the tenants naming it are its."""
+    name: str
+    connection: str
+    read_from: str                   # primary | secondary: where its snapshots read
+    tables_per_gateway: int | None = None
+    tenants: list = field(default_factory=list)
+
+
+@dataclass
 class Settings:
     """A flowthrough config read flat, defaults filled in."""
     name: str
@@ -111,6 +126,8 @@ class Settings:
     capture_given: bool = False
     continuous: bool = False
     pipeline: dict = field(default_factory=dict)     # the other top-level pipeline fields, passed through
+    gateways: list = field(default_factory=list)     # [GatewaySpec]: flowthrough_gateways, each with its tenants
+    test: dict | None = None                         # flowthrough_test as given (validated); production ignores it
 
     def with_source_type(self, source_type: str) -> None:
         """The source type known (given, or the connection's): type and the capture default filled in."""
@@ -238,8 +255,44 @@ def rules(c: dict) -> list:
         if (t["source_catalog"], t["source_schema"]) not in tenants:
             out.append(f"ingestion_definition.objects.{i}.table: {t['source_catalog']}.{t['source_schema']} is not a "
                        "tenant (no schema object)")
+    out += gateway_rules(c)
     if (c.get("configuration") or {}).get("flowthrough.source.engine") and idef.get("source_type", "POSTGRESQL") != "POSTGRESQL":
         out.append("configuration.flowthrough.source.engine: cockroachdb goes with source_type POSTGRESQL")
+    return out
+
+
+def gateway_rules(c: dict) -> list:
+    """flowthrough_gateways and flowthrough.gateway, each `path: message`: a gateway name once, every named gateway
+    known, the key on schema objects only, on a route a gateway stages; flowthrough_test's source and synth agree
+    (the ft-config app's gatewayRules)."""
+    out = []
+    gws = c.get("flowthrough_gateways") or []
+    names = [g["name"] for g in gws]
+    dup = sorted(n for n, k in collections.Counter(names).items() if k > 1)
+    if dup:
+        out.append(f"flowthrough_gateways: a gateway name once; more than one {', '.join(dup)}")
+    idef = c["ingestion_definition"]
+    if "flowthrough.gateway" in (idef.get("table_configuration") or {}):
+        out.append("ingestion_definition.table_configuration.flowthrough.gateway: set it on schema objects (a tenant each)")
+    named = False
+    for i, o in enumerate(idef["objects"]):
+        if "table" in o and "flowthrough.gateway" in (o["table"].get("table_configuration") or {}):
+            out.append(f"ingestion_definition.objects.{i}.table.table_configuration.flowthrough.gateway: set it on the "
+                       "tenant's schema object")
+        g = (o.get("schema", {}).get("table_configuration") or {}).get("flowthrough.gateway")
+        if g is not None:
+            named = True
+            if g not in names:
+                out.append(f"ingestion_definition.objects.{i}.schema.table_configuration.flowthrough.gateway: {g} is "
+                           "not in flowthrough_gateways")
+    route = (c.get("configuration") or {}).get("flowthrough.transport", "gateway")
+    if (gws or named) and route not in STAGED:
+        out.append(f"flowthrough_gateways: gateways of their own need transport gateway or integrated_cdc (got {route})")
+    t = c.get("flowthrough_test")
+    if t is not None and t.get("source", "synth") == "synth" and not t.get("synth"):
+        out.append("flowthrough_test.synth: required for source synth")
+    if t is not None and t.get("source") == "connection" and t.get("synth"):
+        out.append("flowthrough_test.synth: only for source synth")
     return out
 
 
@@ -291,6 +344,14 @@ def settings(config) -> Settings:
     unused += [f"ingestion_definition.objects.{i}.schema.table_configuration.{k}" for i, sc in _schemas(c)
                for k in sc.get("table_configuration") or {} if k not in USED_TABLE_CONFIGURATION]
     catalog, sv = _dest(c, first)
+    read_from = conf.get("flowthrough.snapshot.read_from", "primary")
+    gateways = [GatewaySpec(g["name"], g["connection_name"], g.get("snapshot_read_from", read_from),
+                            g.get("tables_per_gateway")) for g in c.get("flowthrough_gateways") or []]
+    by_name = {g.name: g for g in gateways}
+    for _, sc in _schemas(c):
+        g = (sc.get("table_configuration") or {}).get("flowthrough.gateway")
+        if g and sc["source_schema"] not in by_name[g].tenants:
+            by_name[g].tenants.append(sc["source_schema"])
     pipeline_keys = ("serverless", "development", "channel", "tags", "budget_policy_id")
     return Settings(
         name=c["name"], connection=idef["connection_name"], source_type=stype,
@@ -300,7 +361,7 @@ def settings(config) -> Settings:
         catalog=catalog, schema=sv, history=_tc(c, first, "scd_type", "SCD_TYPE_1") == "SCD_TYPE_2",
         capture=conf.get("flowthrough.capture") or (None if stype is None else "ct" if stype == "SQLSERVER" else "cdc"),
         capture_given="flowthrough.capture" in conf,
-        read_from=conf.get("flowthrough.snapshot.read_from", "primary"),
+        read_from=read_from,
         snapshot=conf.get("flowthrough.snapshot.reader", "qbc"),
         route=transport(c),
         tables_per_gateway=_int(conf.get("flowthrough.gateway.tables_per_gateway")),
@@ -314,7 +375,7 @@ def settings(config) -> Settings:
         debezium={k[len(DEBEZIUM_PREFIX):]: v for k, v in conf.items() if k.startswith(DEBEZIUM_PREFIX)},
         configuration=dict(conf),
         table_overrides=overrides, unused=unused, continuous=bool(c.get("continuous", False)),
-        pipeline={k: c[k] for k in pipeline_keys if k in c})
+        pipeline={k: c[k] for k in pipeline_keys if k in c}, gateways=gateways, test=c.get("flowthrough_test"))
 
 
 def _configuration(config) -> dict:

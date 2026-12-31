@@ -89,6 +89,53 @@ export const tableConfiguration = z
       .optional()
       .describe('How silver keeps the table: merge_round (default), merge_changed, view; auto_cdc (the hot tier) on table objects.'),
     'flowthrough.target_freshness': duration.optional().describe('Hot tier: SDP target freshness (Beta) instead of a trigger interval.'),
+    'flowthrough.gateway': identifier
+      .optional()
+      .describe("A schema object (a tenant): the flowthrough_gateways entry whose gateway reads it. Unset: the tenants are split over gateways on ingestion_definition's connection by tables_per_gateway."),
+  })
+  .strict();
+
+export const WAREHOUSE_SIZES = ['2xs', 'xs', 's', 'm', 'l'] as const;
+export const TEST_SOURCES = ['synth', 'connection'] as const;
+export const TEST_CAPTURES = ['ct', 'cdc'] as const;
+const whole = z.number().int().positive();
+
+/** A gateway of its own: its connection (an AG primary, a readable secondary, another server) and where its
+ *  snapshots read. The tenants that name it (flowthrough.gateway) are its; plan() splits them by tables_per_gateway. */
+export const gatewaySpec = z
+  .object({
+    name: identifier.describe('The gateway\'s name in this config (the gateway pipeline is named <base>_gw_<name>_<epoch>).'),
+    connection_name: name.describe('Unity Catalog connection this gateway reads.'),
+    snapshot_read_from: z.enum(READ_FROM).optional().describe('Where its snapshots read (default: configuration flowthrough.snapshot.read_from).'),
+    tables_per_gateway: whole.optional().describe('Tables one gateway on this connection polls; more tenants make more gateways (default: the config-wide value).'),
+  })
+  .strict();
+
+const warehouseChoice = z.union([
+  z.object({ size: z.enum(WAREHOUSE_SIZES).describe('A serverless SQL warehouse of this size: found by name, made when missing (the runner says so first).') }).strict(),
+  z.object({ id: name.describe('An existing SQL warehouse.') }).strict(),
+]);
+
+/** A test of this config: where the source rows come from, the warehouse (or a sweep of them, run one after
+ *  another), the rounds, and what happens after. Production plan() checks ignore it; it is validated. */
+export const testSpec = z
+  .object({
+    source: z.enum(TEST_SOURCES).optional().describe('synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.'),
+    synth: z
+      .object({
+        shape: name.describe('The synth shape: a TSV file (table, like, rows, row_bytes, pad, creates, snapshot_updates, recent_updates), a local path or a /Volumes/ path.'),
+        model: identifier.optional().describe('The model whose tables the shape\'s like column names (default tpce).'),
+        master: name.describe('The synth master schema (catalog.schema) the tenants are copied from.'),
+        tenants: whole.describe('Synthetic tenants.'),
+        capture: z.enum(TEST_CAPTURES).optional().describe('ct (default) or cdc change files.'),
+        gateways: whole.optional().describe('Synthetic gateways the tenants are split over (default: by tables_per_gateway).'),
+      })
+      .strict()
+      .optional(),
+    warehouse: z.union([warehouseChoice, z.array(warehouseChoice).min(1)]).optional().describe('One warehouse, or a list: a sweep, one after another on the same data.'),
+    rounds: z.number().int().min(2).optional().describe('Rounds a warehouse: the first warms, the rest are measured (default 4).'),
+    keep: z.boolean().optional().describe('Keep what the test made (default false: removed after the run, results kept).'),
+    results: z.string().regex(/^\/Volumes\//, 'a /Volumes/ path').optional().describe('A /Volumes/ folder the per-round results are uploaded to (results-<time>.jsonl); they are always written locally too.'),
   })
   .strict();
 
@@ -132,6 +179,8 @@ export const flowthroughConfig = z
     channel: z.string().optional(),
     tags: z.record(z.string(), z.string()).optional(),
     budget_policy_id: z.string().optional(),
+    flowthrough_gateways: z.array(gatewaySpec).min(1).optional().describe('Gateways of their own, each on its connection; a schema object names one with flowthrough.gateway.'),
+    flowthrough_test: testSpec.optional(),
     configuration: z.object(configurationShape).catchall(z.string()).optional(),
     ingestion_definition: z
       .object({
@@ -151,6 +200,8 @@ export type FlowthroughConfig = z.infer<typeof flowthroughConfig>;
 export type TableConfiguration = z.infer<typeof tableConfiguration>;
 export type SchemaObject = z.infer<typeof schemaSpec>;
 export type TableObject = z.infer<typeof tableSpec>;
+export type GatewaySpec = z.infer<typeof gatewaySpec>;
+export type TestSpec = z.infer<typeof testSpec>;
 
 /** The rules a JSON Schema can't hold; the same as lfc_log_silver.flowthrough_config.rules(). */
 export function configRules(c: FlowthroughConfig): string[] {
@@ -187,8 +238,39 @@ export function configRules(c: FlowthroughConfig): string[] {
     if (tenantDest && dest(t.destination_catalog, t.destination_schema) !== tenantDest) out.push(`ingestion_definition.objects.${i}.table: its destination is not the tenants' ${tenantDest}`);
     if (!schemas.some(({ s }) => s.source_catalog === t.source_catalog && s.source_schema === t.source_schema)) out.push(`ingestion_definition.objects.${i}.table: ${t.source_catalog}.${t.source_schema} is not a tenant (no schema object)`);
   });
+  out.push(...gatewayRules(c));
   const engine = c.configuration?.['flowthrough.source.engine'];
   if (engine && (c.ingestion_definition.source_type ?? 'POSTGRESQL') !== 'POSTGRESQL') out.push('configuration.flowthrough.source.engine: cockroachdb goes with source_type POSTGRESQL');
+  return out;
+}
+
+const STAGED_ROUTES: readonly string[] = ['gateway', 'integrated_cdc'];
+
+/** flowthrough_gateways and flowthrough.gateway: names once, every named gateway known, the key only on schema
+ *  objects, and only on a route a gateway stages (lfc_log_silver.flowthrough_config.gateway_rules). */
+export function gatewayRules(c: FlowthroughConfig): string[] {
+  const out: string[] = [];
+  const gws = c.flowthrough_gateways ?? [];
+  const names = gws.map((g) => g.name);
+  const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))].sort();
+  if (dup.length) out.push(`flowthrough_gateways: a gateway name once; more than one ${dup.join(', ')}`);
+  if (c.ingestion_definition.table_configuration?.['flowthrough.gateway'] !== undefined)
+    out.push('ingestion_definition.table_configuration.flowthrough.gateway: set it on schema objects (a tenant each)');
+  const named = c.ingestion_definition.objects.some((o) => 'schema' in o && o.schema.table_configuration?.['flowthrough.gateway'] !== undefined);
+  c.ingestion_definition.objects.forEach((o, i) => {
+    if ('table' in o && o.table.table_configuration?.['flowthrough.gateway'] !== undefined)
+      out.push(`ingestion_definition.objects.${i}.table.table_configuration.flowthrough.gateway: set it on the tenant's schema object`);
+    if (!('schema' in o)) return;
+    const g = o.schema.table_configuration?.['flowthrough.gateway'];
+    if (g !== undefined && !names.includes(g))
+      out.push(`ingestion_definition.objects.${i}.schema.table_configuration.flowthrough.gateway: ${g} is not in flowthrough_gateways`);
+  });
+  const route = c.configuration?.['flowthrough.transport'] ?? 'gateway';
+  if ((gws.length || named) && !STAGED_ROUTES.includes(route))
+    out.push(`flowthrough_gateways: gateways of their own need transport gateway or integrated_cdc (got ${route})`);
+  const t = c.flowthrough_test;
+  if (t && (t.source ?? 'synth') === 'synth' && !t.synth) out.push('flowthrough_test.synth: required for source synth');
+  if (t && t.source === 'connection' && t.synth) out.push('flowthrough_test.synth: only for source synth');
   return out;
 }
 
@@ -218,6 +300,9 @@ export interface ConfigView {
   targetFreshness?: string;
   flowsPerPipeline: number;
   maxDbuPerHour?: number;
+  gateways: GatewaySpec[]; // flowthrough_gateways ([]: none)
+  tenantGateway: Record<string, string>; // tenant -> its schema object's flowthrough.gateway
+  test?: TestSpec; // flowthrough_test
 }
 
 /** A table object in the hot tier: flowthrough.method auto_cdc, or a trigger interval / target freshness and no
@@ -270,6 +355,11 @@ export function configView(c: FlowthroughConfig): ConfigView {
       num(conf['flowthrough.hot.max_flows_per_pipeline']) ?? MAX_FLOWS_PER_PIPELINE,
     ),
     maxDbuPerHour: num(conf['flowthrough.max_dbu_per_hour']),
+    gateways: c.flowthrough_gateways ?? [],
+    tenantGateway: Object.fromEntries(
+      schemas.flatMap((s) => (s.table_configuration?.['flowthrough.gateway'] ? [[s.source_schema, s.table_configuration['flowthrough.gateway']]] : [])),
+    ),
+    test: c.flowthrough_test,
   };
 }
 

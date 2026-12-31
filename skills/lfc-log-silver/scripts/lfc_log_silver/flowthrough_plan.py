@@ -75,6 +75,9 @@ class Gateway:
     name: str
     tenants: list
     tables: int
+    connection: str = ""             # the connection it reads; "" in an older record: the config's connection
+    read_from: str = "primary"       # where its snapshots read
+    spec: str = ""                   # its flowthrough_gateways name; "" for the config's own connection
 
 
 @dataclass
@@ -127,7 +130,9 @@ class Plan:
         out.append(f"Transport: {s.route}")
         for g in self.gateways:
             span = g.tenants[0] if len(g.tenants) == 1 else f"{g.tenants[0]}..{g.tenants[-1]}"
-            out.append(f"  gateway {g.name}: {len(g.tenants)} tenants ({span}), {g.tables} source tables")
+            on = f" on {g.connection}" + (f" (snapshots from the {g.read_from})" if g.read_from != s.read_from else "") \
+                if g.connection and g.connection != s.connection else ""
+            out.append(f"  gateway {g.name}{on}: {len(g.tenants)} tenants ({span}), {g.tables} source tables")
         out.append(f"Change log: {self.change_log}")
         out.append("Schemas: " + ", ".join(self.schemas))
         for j in self.jobs:
@@ -175,6 +180,25 @@ def split_gateways(tenants: list, tables_per_tenant: int, per_gateway: int) -> l
         return []
     per = max(1, per_gateway // max(1, tables_per_tenant))
     return [tenants[k:k + per] for k in range(0, len(tenants), per)]
+
+
+def gateways_of(s: Settings, tenants: list, tables: list, per_gw: int, base: str, epoch: int) -> list:
+    """The gateways: the tenants that name no gateway split on the config's connection (`<base>_gw_<epoch>`, as
+    before), then each flowthrough_gateways entry's tenants split by its own tables_per_gateway (else per_gw), named
+    `<base>_gw_<name>_<epoch>` (more than one: `<base>_gw_<name><i>_<epoch>`). [] until the tables are known."""
+    if not tables:
+        return []
+    named = {t for g in s.gateways for t in g.tenants}
+    own = [t for t in tenants if t not in named]
+    groups = split_gateways(own, len(tables), per_gw)
+    out = [Gateway(_named(base, epoch, "gw", i, len(groups)), g, len(g) * len(tables), s.connection, s.read_from)
+           for i, g in enumerate(groups)]
+    for spec in s.gateways:
+        mine = [t for t in tenants if t in spec.tenants]
+        parts = split_gateways(mine, len(tables), spec.tables_per_gateway or per_gw)
+        out += [Gateway(_named(base, epoch, f"gw_{spec.name}", i, len(parts)), g, len(g) * len(tables), spec.connection,
+                        spec.read_from, spec.name) for i, g in enumerate(parts)]
+    return out
 
 
 def coefficients_of(coefficients, session=None, statements: list | None = None) -> dict:
@@ -286,18 +310,25 @@ def tables_query(source_type: str, schemas: list):
     return None
 
 
-def _check(p: Plan, session) -> None:
-    """Read-only checks: the connection and its type (and ApplicationIntent for secondary snapshots), every tenant's
-    tables (one remote_query), and the silver catalog. Fills p.checks, and p.tables when the config says "*"."""
+def connection_groups(s: Settings) -> list:
+    """(connection, snapshots read from, tenants) a connection: the config's own connection with the tenants that name
+    no gateway, then each flowthrough_gateways entry with its tenants (one with none is still listed)."""
+    named = {t for g in s.gateways for t in g.tenants}
+    own = [t for t in s.tenants if t not in named]
+    out = [(s.connection, s.read_from, own)] if own or not s.gateways else []
+    return out + [(g.connection, g.read_from, list(g.tenants)) for g in s.gateways]
+
+
+def _connection_check(p: Plan, session, conn: str, read_from: str, first: bool) -> bool:
+    """One connection: it exists, its type is the source's (the first one may say the source type), and
+    applicationIntent=ReadOnly when its snapshots read a secondary. False when it can't be read."""
     s, st = p.settings, p.statements
-    if _classic_check(p, session):
-        _catalog_check(p, session)
-        return
+    who = f" {conn}" if s.gateways else ""   # one connection: the messages as before
     try:
-        info = {r[0]: r[1] for r in _sql(session, f"DESCRIBE CONNECTION {_ident(s.connection)}", st, None).collect()}
-        p.checks.append(("PASS", f"connection {s.connection} exists"))
+        info = {r[0]: r[1] for r in _sql(session, f"DESCRIBE CONNECTION {_ident(conn)}", st, None).collect()}
+        p.checks.append(("PASS", f"connection {conn} exists"))
         got = (info.get("Type") or "").upper()
-        if s.source_type is None:   # source_type left out: the connection's type says it
+        if s.source_type is None and first:   # source_type left out: the connection's type says it
             known = SOURCE_TYPE_OF_CONNECTION.get(got)
             if known is None:
                 p.checks.append(("FAIL", (f"connection type {got or '?'} doesn't say the source: set "
@@ -305,32 +336,49 @@ def _check(p: Plan, session) -> None:
             else:
                 s.with_source_type(known)
                 p.checks.append(("PASS", f"connection type {got}: source_type {known} (from the connection)"))
-        else:
+        elif s.type:
             want = CONNECTION_TYPE[s.type]
             p.checks.append(("PASS" if got == want else "FAIL",
-                             f"connection type {got or '?'} (want {want})" +
+                             f"connection{who} type {got or '?'} (want {want})" +
                              ("" if got == want else f": source_type {s.source_type} and the connection disagree")))
-        if s.read_from == "secondary":
+        if read_from == "secondary":
             ok = "applicationintent -> readonly" in (info.get("Options") or "").lower()
             p.checks.append(("PASS" if ok else "FAIL",
-                             "connection option applicationIntent=ReadOnly (secondary snapshots)"))
+                             f"connection{who} option applicationIntent=ReadOnly (secondary snapshots)"))
+        return True
     except Exception as e:  # noqa: BLE001 - a check reports, it doesn't stop the plan
-        p.checks.append(("FAIL", f"connection {s.connection}: {str(e).splitlines()[0][:160]}"))
+        p.checks.append(("FAIL", f"connection {conn}: {str(e).splitlines()[0][:160]}"))
+        return False
+
+
+def _check(p: Plan, session) -> None:
+    """Read-only checks: each connection and its type (and ApplicationIntent for secondary snapshots), every tenant's
+    tables (one remote_query a connection, over its tenants), and the silver catalog. Fills p.checks, and p.tables
+    when the config says "*"."""
+    s, st = p.settings, p.statements
+    if _classic_check(p, session):
+        _catalog_check(p, session)
         return
-    q = tables_query(s.type, p.tenants) if s.type else None
-    if q is None and not s.type:
-        pass   # the source type isn't known: the tables can't be read (the FAIL above says why)
-    elif q is None:
-        p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
-    else:
+    groups = connection_groups(s)
+    ok = [_connection_check(p, session, conn, rf, i == 0) for i, (conn, rf, _) in enumerate(groups)]
+    if not ok[0]:
+        return
+    rows, read = [], False
+    for (conn, _, tenants), good in zip(groups, ok):
+        q = tables_query(s.type, tenants) if s.type and good and tenants else None
+        if not s.type or not good or not tenants:
+            continue   # the source type isn't known, or the connection can't be read (a FAIL says why)
+        if q is None:
+            p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
+            break
         try:
-            rows = _sql(session, "SELECT * FROM remote_query(:conn, database => :db, query => :q)", st,
-                        {"conn": s.connection, "db": s.database, "q": q}).collect()
+            rows += [tuple(r) for r in _sql(session, "SELECT * FROM remote_query(:conn, database => :db, query => :q)",
+                                            st, {"conn": conn, "db": s.database, "q": q}).collect()]
+            read = True
         except Exception as e:  # noqa: BLE001
-            p.checks.append(("FAIL", f"source catalog read: {str(e).splitlines()[0][:160]}"))
-            rows = None
-        if rows is not None:
-            _table_checks(p, [tuple(r) for r in rows])
+            p.checks.append(("FAIL", f"source catalog read on {conn}: {str(e).splitlines()[0][:160]}"))
+    if read:
+        _table_checks(p, rows)
     _catalog_check(p, session)
 
 
@@ -468,8 +516,7 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
 
     if s.route in STAGED:
         p.schemas.insert(1, f"{catalog}.{_ident(f'{b}_{e}_staging')}")
-        groups = split_gateways(p.tenants, len(p.tables), per_gw) if p.tables else []
-        p.gateways = [Gateway(_named(b, e, "gw", i, len(groups)), g, len(g) * len(p.tables)) for i, g in enumerate(groups)]
+        p.gateways = gateways_of(s, p.tenants, p.tables, per_gw, b, e)
         if not p.tables:
             p.warnings.append('tables "*": gateways are split once --check has read the tables')
         p.jobs.append({"name": f"{b}_land_{e}", "does": f"land each gateway's change files into {p.change_log}"
@@ -543,9 +590,16 @@ def _grants(p: Plan) -> None:
     else:
         p.grants.append(("source", f"SELECT on every tenant's tables for {who}"))
     if not on_classic:   # a classic-cluster source: Debezium reads it as localhost, no connection
-        p.grants.append(("Unity Catalog", f"USE CONNECTION on {s.connection}"))
+        for conn, _, tenants in connection_groups(s):
+            whose = "" if not s.gateways else f" ({len(tenants)} tenants)"
+            p.grants.append(("Unity Catalog", f"USE CONNECTION on {conn}{whose}"))
     p.grants.append(("Unity Catalog", f"USE CATALOG and CREATE SCHEMA on {s.catalog}"))
     p.grants.append(("workspace", "CAN_VIEW for users on every gateway, pipeline and job it creates"))
+
+
+def _secondary_connections(s) -> list:
+    """The connections whose snapshots are read from the secondary (the config's, a named gateway's)."""
+    return [c for c, rf, _ in connection_groups(s) if rf == "secondary"]
 
 
 def _prerequisites(p: Plan) -> None:
@@ -557,8 +611,10 @@ def _prerequisites(p: Plan) -> None:
     if s.type == "postgresql":
         p.prerequisites.append("wal_level = logical; a publication and a replication slot for "
                                + ("Debezium" if s.route == "debezium_zerobus" else "the gateway"))
-    if s.read_from == "secondary":
-        p.prerequisites.append("snapshots from the secondary: applicationIntent=ReadOnly on the connection, an AG "
+    secondary = _secondary_connections(s)
+    if secondary:
+        on = f" ({', '.join(secondary)})" if s.gateways else ""
+        p.prerequisites.append(f"snapshots from the secondary: applicationIntent=ReadOnly on the connection{on}, an AG "
                                "listener with read-only routing (change capture still reads the primary)")
     if s.route == "debezium_zerobus":
         p.prerequisites.append("Debezium's own source setup for the engine (its connector's prerequisites)")
@@ -583,7 +639,7 @@ def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     if s.type == "sqlserver" and s.capture == "cdc" and p.table_count > per_gw:
         p.warnings.append("SQL Server CDC with many busy tables: the capture job builds a plan for every changed "
                           "table, and many can fill the plan cache and hold the log; change tracking avoids it")
-    if s.read_from == "secondary" and s.snapshot == "gateway":
+    if _secondary_connections(s) and s.snapshot == "gateway":
         p.warnings.append("snapshot gateway (the older reader) ignores applicationIntent and reads the primary: use "
                           "qbc or flowthrough for secondary snapshots")
     if s.route != "debezium_zerobus" and s.debezium:

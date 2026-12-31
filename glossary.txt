@@ -127,6 +127,9 @@ argv: a script's command-line arguments (generic)
 claim: one PASS, FAIL or OBSERVED line a test run makes about what it checked (zerobus_debezium vm, the routes)
 flowthrough config: the FlowThrough YAML v1 (flowthrough.schema.json): a Lakeflow pipeline create request with connector_type FLOWTHROUGH; schema objects (tenants), table objects (hot tables), flowthrough.* settings; the ft-config app writes it, flowthrough_config reads it
 flowthrough settings: a flowthrough config read flat (flowthrough_config.Settings): connection, source engine, tenants, tables, silver schema, capture, route, round minutes, hot tables, defaults filled in
+named gateway: a flowthrough config's flowthrough_gateways entry: a name, its own connection, where its snapshots are read (primary or secondary), tables a gateway; tenants pick it with flowthrough.gateway, the rest stay on the config's connection
+connection group: a connection, where its snapshots are read, and the tenants read through it (the config's own, then each named gateway's)
+flowthrough test: a flowthrough config's flowthrough_test section: the source (synth or connection), synth shape and master, warehouses (one or a sweep), rounds, keep, results; production ignores it
 tenant: one source schema of a flowthrough config (a schema object), the same tables in each (one member of every table group)
 setup plan: what a flowthrough config would create, nothing created: gateways and their tenants, jobs, hot pipelines, schemas, the change log, grants, source prerequisites, warnings, checks and an estimate (not: plan, which is routing's per table)
 pipeline-wide setting: a flowthrough config's configuration map entry, a string key flowthrough.<...> and a string value, as a Lakeflow pipeline's configuration (flowthrough.transport, flowthrough.debezium.cluster, ...); a secret is named by scope, never given

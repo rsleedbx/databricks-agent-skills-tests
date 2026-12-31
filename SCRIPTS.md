@@ -58,6 +58,7 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 ## lfc-flowthrough
 
 - `skills/lfc-flowthrough/scripts/flowthrough_deploy.py` apply|status|run|stop|remove <flowthrough.yaml> --profile P: a FlowThrough deployment from this checkout alone (lfc_f...
+- `skills/lfc-flowthrough/scripts/flowthrough_test.py` plan|run <flowthrough.yaml> --profile P [--yes] [--out-dir D]: the config's flowthrough_test section run on the zerob...
 
 ## lfc-gateway-control
 

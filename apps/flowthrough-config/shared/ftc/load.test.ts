@@ -67,3 +67,45 @@ describe('saved config round trip', () => {
     expect(configYaml(buildConfig(back))).toBe(configYaml(hot));
   });
 });
+
+describe('named gateways and the test section', () => {
+  const gw: WizardState = {
+    ...base, connection: 'ag-primary', database: 'appdb', schemas: ['t001', 't002', 't003'], tables: ['orders'],
+    catalog: 'main', schema: 'silver',
+    gateways: [{ name: 'sec1', connection_name: 'ag-secondary', snapshot_read_from: 'secondary', tables_per_gateway: 100 }],
+    tenantGateway: { t002: 'sec1', t003: 'sec1' },
+    test: { source: 'synth', synth: { shape: '/Volumes/c/s/v/shape.tsv', master: 'c.masters', tenants: 500, gateways: 2 },
+            warehouse: [{ size: '2xs' }, { size: 'xs' }, { size: 's' }], rounds: 4 },
+  };
+  it('writes flowthrough_gateways, each tenant\'s flowthrough.gateway and flowthrough_test, valid, and reads them back', () => {
+    const c = buildConfig(gw);
+    expect(configErrors(c)).toEqual([]);
+    expect(c.flowthrough_gateways).toEqual(gw.gateways);
+    const on = c.ingestion_definition.objects.flatMap((o) => ('schema' in o ? [[o.schema.source_schema, o.schema.table_configuration?.['flowthrough.gateway']]] : []));
+    expect(on).toEqual([['t001', undefined], ['t002', 'sec1'], ['t003', 'sec1']]);
+    const yaml = configYaml(c);
+    const parsed = parseConfigYaml(yaml);
+    expect(parsed.errors).toEqual([]);
+    const back = stateFromConfig(parsed.config!, base);
+    expect(configYaml(buildConfig(back))).toBe(yaml);
+    expect(unmapped(parsed.config!, back)).toBe('');
+    expect(back.tenantGateway).toEqual(gw.tenantGateway);
+  });
+  it('leaves gateways out off a staged route, and a tenant on a removed gateway on the config\'s connection', () => {
+    expect(buildConfig({ ...gw, route: 'debezium_zerobus' }).flowthrough_gateways).toBeUndefined();
+    const c = buildConfig({ ...gw, tenantGateway: { t001: 'gone' } });
+    expect(c.ingestion_definition.objects.every((o) => !('schema' in o) || !o.schema.table_configuration)).toBe(true);
+  });
+  it('flags an unknown gateway, a gateway off a staged route and a test without synth', () => {
+    const c = buildConfig(gw);
+    const bad = structuredClone(c);
+    bad.flowthrough_gateways = [{ name: 'other', connection_name: 'x' }];
+    expect(configErrors(bad).join('\n')).toContain('flowthrough.gateway: sec1 is not in flowthrough_gateways');
+    const off = structuredClone(c);
+    off.configuration = { ...off.configuration, 'flowthrough.transport': 'debezium_zerobus' };
+    expect(configErrors(off).join('\n')).toContain('need transport gateway or integrated_cdc');
+    const t = structuredClone(c);
+    t.flowthrough_test = { source: 'synth' };
+    expect(configErrors(t).join('\n')).toContain('flowthrough_test.synth: required for source synth');
+  });
+});

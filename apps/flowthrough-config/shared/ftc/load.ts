@@ -33,6 +33,9 @@ export function stateFromConfig(c: FlowthroughConfig, base: WizardState): Wizard
     flowsPerPipeline: v.flowsPerPipeline,
     targetFreshness: v.targetFreshness,
     maxDbuPerHour: v.maxDbuPerHour,
+    gateways: v.gateways.length ? v.gateways : undefined,
+    tenantGateway: Object.keys(v.tenantGateway).length ? v.tenantGateway : undefined,
+    test: v.test,
   };
 }
 

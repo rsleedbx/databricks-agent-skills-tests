@@ -46,6 +46,210 @@
     "budget_policy_id": {
       "type": "string"
     },
+    "flowthrough_gateways": {
+      "description": "Gateways of their own, each on its connection; a schema object names one with flowthrough.gateway.",
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+            "description": "The gateway's name in this config (the gateway pipeline is named <base>_gw_<name>_<epoch>)."
+          },
+          "connection_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Unity Catalog connection this gateway reads."
+          },
+          "snapshot_read_from": {
+            "description": "Where its snapshots read (default: configuration flowthrough.snapshot.read_from).",
+            "type": "string",
+            "enum": [
+              "primary",
+              "secondary"
+            ]
+          },
+          "tables_per_gateway": {
+            "description": "Tables one gateway on this connection polls; more tenants make more gateways (default: the config-wide value).",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "name",
+          "connection_name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "flowthrough_test": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.",
+          "type": "string",
+          "enum": [
+            "synth",
+            "connection"
+          ]
+        },
+        "synth": {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "The synth shape: a TSV file (table, like, rows, row_bytes, pad, creates, snapshot_updates, recent_updates), a local path or a /Volumes/ path."
+            },
+            "model": {
+              "description": "The model whose tables the shape's like column names (default tpce).",
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+            },
+            "master": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "The synth master schema (catalog.schema) the tenants are copied from."
+            },
+            "tenants": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "Synthetic tenants."
+            },
+            "capture": {
+              "description": "ct (default) or cdc change files.",
+              "type": "string",
+              "enum": [
+                "ct",
+                "cdc"
+              ]
+            },
+            "gateways": {
+              "description": "Synthetic gateways the tenants are split over (default: by tables_per_gateway).",
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "shape",
+            "master",
+            "tenants"
+          ],
+          "additionalProperties": false
+        },
+        "warehouse": {
+          "description": "One warehouse, or a list: a sweep, one after another on the same data.",
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "type": "string",
+                      "enum": [
+                        "2xs",
+                        "xs",
+                        "s",
+                        "m",
+                        "l"
+                      ],
+                      "description": "A serverless SQL warehouse of this size: found by name, made when missing (the runner says so first)."
+                    }
+                  },
+                  "required": [
+                    "size"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255,
+                      "description": "An existing SQL warehouse."
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "size": {
+                        "type": "string",
+                        "enum": [
+                          "2xs",
+                          "xs",
+                          "s",
+                          "m",
+                          "l"
+                        ],
+                        "description": "A serverless SQL warehouse of this size: found by name, made when missing (the runner says so first)."
+                      }
+                    },
+                    "required": [
+                      "size"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "An existing SQL warehouse."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "rounds": {
+          "description": "Rounds a warehouse: the first warms, the rest are measured (default 4).",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 9007199254740991
+        },
+        "keep": {
+          "description": "Keep what the test made (default false: removed after the run, results kept).",
+          "type": "boolean"
+        },
+        "results": {
+          "description": "A /Volumes/ folder the per-round results are uploaded to (results-<time>.jsonl); they are always written locally too.",
+          "type": "string",
+          "pattern": "^\\/Volumes\\/"
+        }
+      },
+      "additionalProperties": false
+    },
     "configuration": {
       "type": "object",
       "properties": {
@@ -272,6 +476,11 @@
               "description": "Hot tier: SDP target freshness (Beta) instead of a trigger interval.",
               "type": "string",
               "pattern": "^\\d+[smh]$"
+            },
+            "flowthrough.gateway": {
+              "description": "A schema object (a tenant): the flowthrough_gateways entry whose gateway reads it. Unset: the tenants are split over gateways on ingestion_definition's connection by tables_per_gateway.",
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
             }
           },
           "additionalProperties": false
@@ -461,6 +670,11 @@
                             "description": "Hot tier: SDP target freshness (Beta) instead of a trigger interval.",
                             "type": "string",
                             "pattern": "^\\d+[smh]$"
+                          },
+                          "flowthrough.gateway": {
+                            "description": "A schema object (a tenant): the flowthrough_gateways entry whose gateway reads it. Unset: the tenants are split over gateways on ingestion_definition's connection by tables_per_gateway.",
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
                           }
                         },
                         "additionalProperties": false
@@ -592,6 +806,11 @@
                             "description": "Hot tier: SDP target freshness (Beta) instead of a trigger interval.",
                             "type": "string",
                             "pattern": "^\\d+[smh]$"
+                          },
+                          "flowthrough.gateway": {
+                            "description": "A schema object (a tenant): the flowthrough_gateways entry whose gateway reads it. Unset: the tenants are split over gateways on ingestion_definition's connection by tables_per_gateway.",
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
                           }
                         },
                         "additionalProperties": false
