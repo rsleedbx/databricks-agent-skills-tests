@@ -386,11 +386,12 @@ def _check(p: Plan, session) -> None:
     ok = [_connection_check(p, session, conn, rf, i == 0) for i, (conn, rf, _) in enumerate(groups)]
     if not ok[0]:
         return
-    rows, read = [], False
+    rows, read, unread = [], False, []
     for (conn, _, tenants), good in zip(groups, ok):
         q = tables_query(s.type, tenants) if s.type and good and tenants else None
         if not s.type or not good or not tenants:
-            continue   # the source type isn't known, or the connection can't be read (a FAIL says why)
+            unread += tenants   # the source type isn't known, or the connection can't be read (a FAIL says why)
+            continue
         if q is None:
             p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
             break
@@ -399,9 +400,10 @@ def _check(p: Plan, session) -> None:
                                             st, {"conn": conn, "db": s.database, "q": q}).collect()]
             read = True
         except Exception as e:  # noqa: BLE001
+            unread += tenants
             p.checks.append(("FAIL", f"source catalog read on {conn}: {str(e).splitlines()[0][:160]}"))
     if read:
-        _table_checks(p, rows)
+        _table_checks(p, rows, unread)
     _catalog_check(p, session)
 
 
@@ -473,7 +475,9 @@ def _catalog_check(p: Plan, session) -> None:
                                   f"group may still allow it): ask for GRANT USE CATALOG, CREATE SCHEMA ON CATALOG {cat}")))
 
 
-def _table_checks(p: Plan, rows: list) -> None:
+def _table_checks(p: Plan, rows: list, unread: list = ()) -> None:
+    """The tables found, keys, capture and grants from the catalog rows; unread: tenants whose tables weren't read (a
+    FAIL says why), so which tenants lack a table isn't known and no presence is kept."""
     capture = p.settings.capture
     by = {}
     for schema_name, table, has_pk, ct, cdc, can in (r[:6] for r in rows):
@@ -485,7 +489,10 @@ def _table_checks(p: Plan, rows: list) -> None:
         p.tables = sorted({t for s, t in by if (st.mode or s == p.tenants[0]) and s in p.tenants and
                            t not in st.exclude_names and not any(r.fullmatch(t) for r in out_rx) and
                            (not rx or t in st.include_names or any(r.fullmatch(t) for r in rx))})
-    if st.mode:   # a table only some tenants have is a mode's case, not a failure; one no tenant has fails
+    if st.mode and unread:
+        p.checks.append(("NOTE", f"{len(unread)} tenants' tables not read: which tenants have each table isn't known, "
+                                 "so every table counts as in every tenant"))
+    elif st.mode:   # a table only some tenants have is a mode's case, not a failure; one no tenant has fails
         p.presence = {t: have for t in p.tables
                       if len(have := [s for s in p.tenants if (s, t) in by]) < len(p.tenants)}
         none = [t for t, have in p.presence.items() if not have]

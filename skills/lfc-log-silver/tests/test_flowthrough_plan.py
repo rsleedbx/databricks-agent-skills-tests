@@ -601,6 +601,27 @@ class Modes(unittest.TestCase):
         self.assertIsNone(p.methods[0].tenants)
         self.assertTrue(any("every listed table counts as in every tenant" in w for w in p.warnings))
 
+    def test_tenants_not_read_keep_no_presence(self):
+        """A connection group whose catalog read fails: its tenants aren't taken as lacking every table."""
+        c = cfg(hot=(), tables="*", mode="hybrid")
+        c["flowthrough_gateways"] = [{"name": "east", "connection_name": "east-conn"}]
+        c["ingestion_definition"]["objects"][2]["schema"]["table_configuration"] = {"flowthrough.gateway": "east"}
+
+        class OneFails(Rec):
+            def sql(self, text, args=None):
+                if "remote_query" in text and (args or {}).get("conn") == "east-conn":
+                    self.seen.append((text, args))
+                    raise RuntimeError("cannot reach east-conn")
+                return super().sql(text, args)
+        rows = [r for r in Check.ROWS if r[0] != "t003"]
+        sess = OneFails([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                         (r"remote_query", rows), (r"^SHOW SCHEMAS", [("silver",)])])
+        p = fp.plan(c, sess, check=True, epoch=1)
+        self.assertTrue(any(st == "FAIL" and "east-conn" in w for st, w in p.checks), p.checks)
+        self.assertEqual(p.presence, {})
+        self.assertTrue(any(st == "NOTE" and "1 tenants' tables not read" in w for st, w in p.checks))
+        self.assertEqual({m.method for m in p.methods}, {"auto_cdc"})
+
     def test_a_mode_outside_the_three_is_refused(self):
         with self.assertRaises(fc.ConfigError) as e:
             fc.settings(cfg(mode="hot"))
