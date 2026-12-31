@@ -76,6 +76,19 @@ class ClassicRoute(unittest.TestCase):
         self.assertEqual((one.schemas, one.schema), (["public"], "public"))
         self.assertEqual(one.scope_prefix(), f"{one.names['prefix']}.public.")
 
+    def test_another_tenant_schema_takes_the_catalog_files_columns(self):
+        sys.path.insert(0, HERE)
+        from test_classic_snap import catalog_doc
+        r = route_of(args(engine="postgres", source_schema="t1,t2", classic_cluster="c1", classic_snapshot="debezium",
+                          rounds=0, source_catalog="/Volumes/c/s/io/x.json"))
+        r._catalog_doc = catalog_doc()
+        own = str(r._catalog_doc["schema"])
+        self.assertEqual(sorted(r.columns_read({"customer"}, own)), ["customer"])
+        self.assertEqual(r.columns_read({"customer"}, "t2"), r.columns_read({"customer"}, own))
+        r.schemas = ["t1"]
+        with self.assertRaisesRegex(ValueError, "catalog file is schema"):
+            r.columns_read({"customer"}, "t2")
+
     def test_files_in_place_said_without_copy_times(self):
         from zerobus_debezium import run_cdf
         st = {"files": 7, "bytes": 1_700_000, "get_s": 0.0, "put_s": 0.0, "get_mb_s": None, "put_mb_s": None}

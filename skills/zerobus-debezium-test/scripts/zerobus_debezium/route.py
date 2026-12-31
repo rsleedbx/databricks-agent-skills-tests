@@ -481,8 +481,9 @@ class Route:
         """{table: [{"name", "type", "pk", "default"}]} of the source's schema (default: the first): from --source-catalog's
         file, else through the connection (remote_schema); None through a TYPE JDBC one (it can't run remote_query)."""
         a, doc, sc = self.a, self.catalog_file(), schema or self.schema
-        if doc is not None:
-            return remote_schema.columns_of(remote_schema.file_rows(doc, sc), tables)
+        if doc is not None:   # another tenant's schema than the file's: its tables share the file's columns
+            shared = len(self.schemas) > 1 and str(doc["schema"]) != sc
+            return remote_schema.columns_of(remote_schema.file_rows(doc, None if shared else sc), tables)
         if self.how == "jdbc":
             return None
         return remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, sc,
