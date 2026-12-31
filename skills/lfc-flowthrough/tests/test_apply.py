@@ -1140,6 +1140,15 @@ class Debezium(unittest.TestCase):
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
         self.assertTrue(any("slot: needs cluster" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
 
+    def test_an_outside_source_needs_its_catalog_file(self):   # the silver's contract is written from it
+        conf = {"flowthrough.debezium.host": "sql.example", "flowthrough.debezium.port": "1433",
+                "flowthrough.debezium.user": "lfc", "flowthrough.debezium.password_key": "src-pw",
+                "flowthrough.debezium.zerobus.client_id": "00000000-0000-0000-0000-000000000000",
+                "flowthrough.debezium.zerobus.secret_scope": "my_scope"}
+        self.assertTrue(any("source_catalog" in w for w in fa.refusals(fp.plan(dbz(conf=conf), epoch=1000))))
+        conf["flowthrough.debezium.source_catalog"] = "/Volumes/cat/io/lfc.t1.json"
+        self.assertFalse(any("source_catalog" in w for w in fa.refusals(fp.plan(dbz(conf=conf), epoch=1000))))
+
     def test_several_tenants_need_the_classic_snapshot(self):
         two = fp.plan(dbz(tenants=("t1", "t2")), epoch=1000)
         with mock.patch.object(fa, "debezium_of", return_value={"snapshot": "qbc"}):

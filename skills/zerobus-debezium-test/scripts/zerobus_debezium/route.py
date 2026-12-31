@@ -352,25 +352,26 @@ class Route:
             for (t, c), p in got.items():
                 if t in self.tables:
                     self.table_precision.setdefault(t, {})[c.lower()] = p
-        slot = self.slot()
         if getattr(a, "password_key", ""):   # an outside source: the connection's login (its password is a key in the scope)
             opts = (uc.connection(self.api, a.connection) or {}).get("options") or {}
             conn = {"host": a.host or opts.get("host"), "port": int(a.port or opts.get("port") or 0),
                     "user": a.user or opts.get("user"), "password": ""}
             if not (conn["host"] and conn["port"] and conn["user"]):
                 raise SystemExit(f"--connection {a.connection}: no host, port or user in its options (give --host --port --user)")
-        elif a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
-            conn = {"host": a.host, "port": a.port, "user": a.user, "password": login_password(a, slot)}
-        else:
-            info = slot.up(a.engine, over_limit=True)   # running already: up only gives its login
-            conn = {"host": info["host"], "port": info["port"], "user": info["user"], "password": info.pop("password")}
+        else:   # the source's slot database (a classic cluster's, or --slot-host's VM) gives or checks the login
+            slot = self.slot()
+            if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
+                conn = {"host": a.host, "port": a.port, "user": a.user, "password": login_password(a, slot)}
+            else:
+                info = slot.up(a.engine, over_limit=True)   # running already: up only gives its login
+                conn = {"host": info["host"], "port": info["port"], "user": info["user"], "password": info.pop("password")}
         for k, v in (("database", a.database), ("service", a.service), ("owner", self.schema),
                      ("publication", a.publication)):
             if v:
                 conn[k] = v
         if a.capture:
-            slot.setup([s for sc in self.schemas for s in e.capture(conn, sc, self.tables, restart=a.restart_ok)],
-                       admin_key=a.admin_key, owner=a.owner)
+            self.slot().setup([s for sc in self.schemas for s in e.capture(conn, sc, self.tables, restart=a.restart_ok)],
+                              admin_key=a.admin_key, owner=a.owner)
             self.claim("capture", True, "change capture on " + ", ".join(f"{sc}.{','.join(self.tables)}"
                                                                          for sc in self.schemas))
         login = dict(conn, user="c##dbzuser") if a.engine == "oracle" and not a.user else conn   # LogMiner's user

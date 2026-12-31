@@ -315,6 +315,9 @@ def refusals(p) -> list:
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
+        if dbz and not dbz.get("cluster") and not dbz.get("source_catalog"):   # the silver's contract: from the catalog file
+            out.append("flowthrough.debezium.source_catalog: an outside source needs its catalog file, a /Volumes/ path "
+                       "(the silver's contract is written from it)")
         if dbz and len(p.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
             if dbz["snapshot"] != "debezium":
                 out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "

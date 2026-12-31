@@ -473,8 +473,8 @@ def debezium(config) -> dict:
     if got["cluster"] and any(got[k] for k in ("host", "port", "user", "password_key")):
         errs.append(f"configuration.{DEBEZIUM_PREFIX}cluster: one placement of the source: cluster (test and debug) or "
                     "host, port, user and password_key (outside)")
-    if not got["cluster"] and not got["password_key"] and (got["host"] or got["port"] or got["user"]):
-        errs.append(f"configuration.{DEBEZIUM_PREFIX}password_key: required with host (the source login's secret)")
+    if not got["cluster"] and not got["password_key"]:   # an outside source's login: its password is a key in the scope
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}password_key: required without cluster (the source login's secret)")
     if got["host"] and not (got["port"] and got["user"]):
         errs.append(f"configuration.{DEBEZIUM_PREFIX}host: needs port and user")
     if not got["host"] and (got["port"] or got["user"]):

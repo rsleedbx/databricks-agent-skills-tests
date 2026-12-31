@@ -421,7 +421,7 @@ class Configuration(unittest.TestCase):
               "flowthrough.debezium.host": "h", "flowthrough.debezium.port": "1", "flowthrough.debezium.user": "u",
               "flowthrough.debezium.password_key": "p"}, "one placement"),
             ({"flowthrough.debezium.host": "h", "flowthrough.debezium.port": "1", "flowthrough.debezium.user": "u"},
-             "password_key: required with host"),
+             "password_key: required without cluster"),
             ({"flowthrough.debezium.host": "h", "flowthrough.debezium.password_key": "p"}, "host: needs port and user"),
             ({"flowthrough.debezium.port": "1", "flowthrough.debezium.password_key": "p"}, "host: the address of port"),
             ({"flowthrough.debezium.host": "h", "flowthrough.debezium.port": "x", "flowthrough.debezium.user": "u",
