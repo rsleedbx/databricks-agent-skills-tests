@@ -26,14 +26,34 @@ IN_PLACE = {("integer", "long"), ("integer", "decimal"), ("long", "decimal"), ("
             ("integer", "double"), ("date", "timestamp")}
 
 
+# a column default kept only when it's a literal (quoted, or a number), its cast cut off: PostgreSQL's '...'::text and
+# 0::integer (the SQL that reads a catalog says the same); a function or an expression (SQL Server's (sysutcdatetime())
+# and ((0))) is not a literal and is left out
+LITERAL_DEFAULT = (r"^-?[0-9.]+(:::?[A-Za-z ]+)?$", r":::?[A-Za-z ]+$")
+
+
+def literal_default(default) -> str:
+    """A column default kept only when it's a literal (quoted, or a number), its cast cut off; else '' (one rule for every
+    source's defaults: the connection's catalog and a catalog file alike)."""
+    num, cast = LITERAL_DEFAULT
+    default = "" if default is None else str(default)
+    if default and (default.startswith("'") or re.search(num, default)):
+        return re.sub(cast, "", default)
+    return ""
+
+
 def ctype(c):
     """A column's canonical type, its alias resolved."""
     return ALIAS.get(c["type"], c["type"])
 
 
-def spark_type(c):
-    """statschema's canonical type -> a Databricks SQL type (char, string, time and the rest: STRING)."""
+def spark_type(c, engine: str = ""):
+    """statschema's canonical type -> a Databricks SQL type (char, string, time and the rest: STRING). engine: the source's
+    (its lowercase name): SQL Server's datetime2 is a TIMESTAMP (the Lakeflow Connect gateway's silver type), other
+    engines' timestamps are TIMESTAMP_NTZ."""
     t = ctype(c)
+    if t == "timestamp" and engine.lower() == "sqlserver":
+        return "TIMESTAMP"
     if t == "decimal":
         return f"DECIMAL({c.get('precision') or 38},{c.get('scale') or 0})"
     if t == "integer" and c.get("bits") in (8, 16):

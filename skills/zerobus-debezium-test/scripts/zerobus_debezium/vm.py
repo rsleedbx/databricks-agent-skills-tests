@@ -140,7 +140,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..")
 SKILLS = os.path.join(SCRIPTS, "..", "..")
 for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema",
-            "lfc-routing", "lfc-log-silver"):
+            "lfc-routing", "lfc-log-silver", "lfc-medallion"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
 from lfc_change_source import comments, debezium, land, pipeline, tracing  # noqa: E402

@@ -23,7 +23,7 @@ PG_TYPES = {"bigint": "BIGINT", "integer": "INT", "smallint": "SMALLINT", "boole
             "timestamp with time zone": "TIMESTAMP", "time without time zone": "TIME", "time with time zone": "TIMETZ",
             "character": "CHAR"}
 # a column default kept only when it's a literal (quoted, or a number), its cast cut off
-LITERAL_DEFAULT = (r"^-?[0-9.]+(:::?[A-Za-z ]+)?$", r":::?[A-Za-z ]+$")
+from lfc_medallion.coltypes import LITERAL_DEFAULT, literal_default as literal   # one rule: a default kept when literal
 # a source's columns from its information_schema: table, ordinal, column, data_type, precision, scale, 1 in the key,
 # default (run through the UC connection, or on the host with SCHEMA_VIA=volume)
 FETCH_INNER = """SELECT c.table_name, c.ordinal_position, c.column_name, {dtype} AS data_type, c.numeric_precision,
@@ -299,17 +299,6 @@ def pg_type(data_type: str, precision, scale) -> str:
     if data_type == "numeric":   # unconstrained (no precision): STRING, as no DECIMAL holds every value
         return f"DECIMAL({precision},{scale or 0})" if precision is not None else "STRING"
     return PG_TYPES.get(data_type, "STRING")
-
-
-def literal(default) -> str:
-    """A column default kept only when it's a literal (quoted, or a number), its cast cut off; else '' (FETCH's
-    DEFAULT_LITERAL)."""
-    import re
-    num, cast = LITERAL_DEFAULT
-    default = "" if default is None else str(default)
-    if default and (default.startswith("'") or re.search(num, default)):
-        return re.sub(cast, "", default)
-    return ""
 
 
 # SQL Server's information_schema type names as PostgreSQL's (DTYPE's CASE, for a catalog file's rows)

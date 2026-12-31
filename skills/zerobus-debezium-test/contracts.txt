@@ -231,6 +231,7 @@ zerobus_debezium.vm.log_producer: the change log's producer column when several 
 zerobus_debezium.remote_schema.mysql_type: a MySQL column's declared type as the Databricks type a connection's schema query gives it | declared type -> Databricks type
 zerobus_debezium.remote_schema.file_type: a source catalog file column's Databricks type, by the engine's dialect | engine, data type, precision, scale -> Databricks type
 zerobus_debezium.run_in_ws.existing_cluster: a running classic cluster's id from its name or id | name -> cluster id [x]
+zerobus_debezium.run_in_ws.stop_producer_runs: a producer's one-time runs (named debezium-<name>-<time>) get a STOP file, are cancelled, and the active-only list is checked for them | api, producer name, folder -> (stopped, detail)
 zerobus_debezium.run_in_ws.classic_snapshot: the snapshot FlowThrough starts from for a source on a classic cluster, Debezium's own or spark.read.jdbc to localhost | arguments, login -> snapshot callable
 zerobus_debezium.classic_snap.ddl: a table's stored columns as a CREATE TABLE column list | columns -> SQL
 zerobus_debezium.classic_snap.contract: the producer contract for a log-alone snapshot in the route's Volume, _schema/schema.yaml from the source catalog file and _sources.yaml with each destination prefix, another producer's entries kept | route, destinations [x] -> Volume path

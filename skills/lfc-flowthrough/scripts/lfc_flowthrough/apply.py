@@ -139,17 +139,27 @@ def producer_name(p) -> str:
 
 
 def debezium_args(p, notebook: str, package: str, profile: str | None = None) -> list:
-    """run_in_ws's arguments for this deployment's Debezium Server: the source on the classic cluster's driver,
-    Debezium on the same cluster, its log the deployment's change log and its contract in the deployment's Volume,
-    capture on, its own snapshot, no silver rounds of its own (the silver job runs them), left running."""
+    """run_in_ws's arguments for this deployment's Debezium Server, its log the deployment's change log and its contract
+    in the deployment's Volume, its own snapshot (the log's read events), no silver of its own (the silver job runs the
+    rounds), left running. The source: test and debug, cluster (the classic cluster's driver, Debezium there too, capture
+    on); else outside: the connection's login (host, port, user given or the connection's), its password a key in the
+    scope, Debezium on server_cluster or serverless, the customer's own capture."""
     s, n, d = p.settings, _plan_mod().names(p), debezium_of(p.settings)
     out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", _plan_mod().DBZ_VOLUME,
            "--engine", snapshot_engine(s.type), "--slot-name", producer_name(p),
            "--database", s.database, "--source-schema", ",".join(p.tenants), "--tables", ",".join(p.tables),
-           "--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
            "--classic-snapshot", d["snapshot"], "--notebook", notebook, "--package", package,
            "--zb-client-id", d["zerobus.client_id"], "--scope", d["zerobus.secret_scope"],
-           "--capture", "--rounds", "0", "--keep-running", "--no-dashboard"]
+           "--rounds", "0", "--keep-running", "--no-dashboard", "--under-flowthrough"]
+    if d["cluster"]:   # test and debug: the source on the classic cluster's driver, Debezium Server on the same cluster
+        out += ["--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
+                "--capture"]
+    else:   # outside: the connection's login (host, port, user given, else the connection's), no capture here
+        out += ["--connection", s.connection, "--password-key", d["password_key"]]
+        if d["host"]:
+            out += ["--host", d["host"], "--port", d["port"], "--user", d["user"]]
+        if d["server_cluster"]:
+            out += ["--debezium-cluster", d["server_cluster"]]
     if d["source_catalog"]:
         out += ["--source-catalog", d["source_catalog"]]
     return out + (["--profile", profile] if profile else [])
@@ -305,6 +315,9 @@ def refusals(p) -> list:
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
+        if dbz and not dbz.get("cluster") and not dbz.get("source_catalog"):   # the silver's contract: from the catalog file
+            out.append("flowthrough.debezium.source_catalog: an outside source needs its catalog file, a /Volumes/ path "
+                       "(the silver's contract is written from it)")
         if dbz and len(p.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
             if dbz["snapshot"] != "debezium":
                 out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "
@@ -470,6 +483,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         raise Refused("; ".join(why))
     cs = p.settings   # read once; the deployment table's calls below take it
     dbz = debezium_of(cs) if cs.route == "debezium_zerobus" else None
+    route = cs.route
     if dbz and not package:
         package = package_url()
     other = others(rows, p.base, p.epoch)
@@ -510,9 +524,9 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
 
     t = time.time()   # 2. the change log
     from lfc_change_source import land
-    if dbz:   # Debezium's Zerobus sink writes its envelope's columns, its principal granted on the table
-        from lfc_change_source.producer import zerobus_log_sql
-        for st in zerobus_log_sql(n["log"], dbz["zerobus.client_id"]):
+    if route == "debezium_zerobus":   # the shape by transport: Debezium's Zerobus sink writes its envelope's columns
+        from lfc_change_source.producer import zerobus_log_sql   # (and its principal's grant, when the config names it)
+        for st in zerobus_log_sql(n["log"], dbz["zerobus.client_id"] if dbz else None):
             session.sql(st).collect()
     else:
         land.ensure_log(session, n["log"])
@@ -676,32 +690,21 @@ def producer_folder(p) -> str:
     return f"{_plan_mod().names(p)['volume']}/dbz-{snapshot_engine(p.settings.type)}-{producer_name(p)}"
 
 
-def active_runs(api, prefix: str) -> list:
-    """The one-time runs still active whose name starts with prefix (Debezium's: debezium-<name>-<time>)."""
-    from lfc_change_source import jobs
-    runs = jobs.runs(api, active_only="true", run_type="SUBMIT_RUN")
-    return [r for r in runs if (r.get("run_name") or "").startswith(prefix)]
-
-
 def start_debezium(api, session, c, p, base: str, package: str, profile, have: dict, out) -> dict:
     """Debezium Server started through run_in_ws (left running), unless a run of it is active already; recorded
     as a producer row before it starts, with the snapshot schema it makes. {"debezium": "started" or "running"}."""
     from lfc_change_source import jobs
     n, folder_ = _plan_mod().names(p), producer_folder(p)
     name = folder_.rsplit("/", 1)[1]
-    running = active_runs(api, f"debezium-{name}-")
+    running = jobs.active_runs(api, f"debezium-{name}-")
     if running:
         out(f"Debezium Server {name}: running already ({running[0].get('run_page_url')})")
         return {"debezium": "running"}
     ws = base[len("/Workspace"):] if base.startswith("/Workspace/") else base
     with open(os.path.join(skills.tests_repo(), NOTEBOOK)) as fh:
         nb = jobs.upload_notebook(api, f"{ws}/debezium-server-zerobus", fh.read())
-    tag = f"dbz_{producer_name(p).replace('-', '_')}"
     _record(session, c, "producer", name, folder_, True,
             {"folder": folder_, "package": package, "notebook": nb, "secret": f"{producer_name(p)}-dbz-password"})
-    for part in ("snap", "silver"):   # run_in_ws's: empty snapshot tables (Debezium's own snapshot), its own silver
-        _record(session, c, "schema", f"{_q(n['catalog'])}.{_q(n['control'] + '_' + part + '_' + tag)}",
-                f"{n['control']}_{part}_{tag}", True)
     skills.add("zerobus-debezium-test")
     from zerobus_debezium import run_in_ws
     rc = run_in_ws.main(debezium_args(p, nb, package, profile))
@@ -715,7 +718,7 @@ def stop_debezium(api, row: dict, wait_s: int = 300, out=print) -> str:
     """Its STOP file (Debezium flushes its offsets and ends), then its run's end awaited: the run's result."""
     from lfc_change_source import jobs
     folder_, name = row["id"], row["name"]
-    runs = active_runs(api, f"debezium-{name}-")
+    runs = jobs.active_runs(api, f"debezium-{name}-")
     if not runs:
         return "not running"
     api.upload(f"{folder_}/STOP", b"stop")
@@ -748,7 +751,7 @@ def status(config, w, session) -> dict:
             out.setdefault("hot", {})[r["name"]] = {"id": r["id"], "state": pl.get("state"),
                                                     "flows": r["detail"].get("flows")}
         elif r["kind"] == "producer":
-            run = active_runs(api, f"debezium-{r['name']}-")
+            run = jobs.active_runs(api, f"debezium-{r['name']}-")
             out.setdefault("debezium", {})[r["name"]] = {"running": bool(run), "folder": r["id"],
                                                          "run": run[0].get("run_page_url") if run else None}
         elif r["kind"] == "job":

@@ -11,7 +11,12 @@ gateway's live tests do, not against the source.
         --package <zerobus_debezium wheel> --zb-client-id <application id> --scope <scope> [--capture] [--restart-ok] \\
         [--verify] [--dashboard]
     python -m zerobus_debezium.run_in_ws --cleanup --profile <p> [--catalog <c>] --schema <s> --engine mysql \\
-        --slot-name mysql --scope <scope> [--snap <method>]   # remove what that producer made
+        --slot-name mysql --scope <scope> [--snap <method>]   # remove what that producer made (its runs too)
+
+An outside source (no --slot-host): --connection (its UC connection, the schemas are read through it) and --password-key
+(the source login's password, a key in --scope already: not put there, not removed); --host, --port and --user default to
+the connection's options. --debezium-cluster runs Debezium Server on a running cluster, else serverless. --under-flowthrough
+(apply's producer path): FlowThrough's silver job reads the log and the contract, so no silver view, no snapshot tables.
 
 --source-schema is one schema or a comma-separated list: each schema's tables are captured and streamed. Several need
 --classic-snapshot (debezium or jdbc) and --rounds 0 (fan-in builds the silver); Oracle's database schema is the first one.
@@ -59,14 +64,32 @@ def classic_snapshot(r, a, login: dict):
     """rounds' snapshot for --classic-snapshot (None: the connection's, --snap)."""
     if not a.classic_snapshot:
         return None
-    if not a.classic_cluster:
-        raise SystemExit("--classic-snapshot: with --classic-cluster")
     from zerobus_debezium import classic_snap
-    if a.classic_snapshot == "debezium":
+    if a.classic_snapshot == "debezium":   # Debezium's own snapshot: through the log, no cluster needed
         return classic_snap.log_snapshot(r)
+    if not a.classic_cluster:
+        raise SystemExit("--classic-snapshot jdbc: with --classic-cluster (spark.read.jdbc runs there)")
     # lfc_user's password file on the driver (lfc_classic.engines); CockroachDB's insecure node: none
     pw_file = "" if a.engine == "cockroachdb" else f"/local_disk0/lfc/{a.engine}/lfc_user.pw"
     return classic_snap.jdbc_snapshot(r, existing_cluster(r.api, a.classic_cluster), login, pw_file, a.database)
+
+
+def stop_producer_runs(api, name: str, folder: str) -> tuple:
+    """--cleanup's stop: this producer's runs (a one-time run per start, named debezium-<name>-<time>) get a STOP file, then
+    are cancelled; then the active-only list is checked for them. (name, folder) -> (stopped, detail)."""
+    active = lambda: jobs.active_runs(api, f"debezium-{name}-")  # noqa: E731
+    try:
+        todo = active()
+        if not todo:
+            return True, "no active run of this producer"
+        api.upload(f"{folder}/STOP", b"stop")   # the notebook's loop ends and Debezium flushes its offsets
+        for x in todo:
+            jobs.cancel(api, x["run_id"])
+        left = active()
+        return (not left), ("cancelled " + ", ".join(str(x["run_id"]) for x in todo)
+                            + ("" if not left else f"; still active: {[x['run_id'] for x in left]}"))
+    except Exception as x:  # noqa: BLE001 -- reported as a failed claim; cleanup goes on
+        return False, f"{type(x).__name__}: {str(x)[:300]}"
 
 
 def main(argv=None) -> int:
@@ -80,6 +103,10 @@ def main(argv=None) -> int:
                                         "(e.g. Standard_D4ds_v5); default: serverless")
     ap.add_argument("--debezium-cluster", default="", help="run Debezium Server on this running cluster (a name or "
                     "id), e.g. --classic-cluster's, where the source's database is localhost. Test and debug only, not production: lfc-source-classic's SKILL.md.")
+    ap.add_argument("--password-key", default="", help="the source login's password: a key in --scope already (not put "
+                    "there from the slot's login, and not removed by --cleanup)")
+    ap.add_argument("--under-flowthrough", action="store_true", help="the producer of a FlowThrough deployment: its silver "
+                    "job is the applier, so no silver view, no snapshot tables here (the contract still is written)")
     ap.add_argument("--classic-snapshot", choices=("debezium", "jdbc"), help="with --classic-cluster: the snapshot "
                     "FlowThrough starts from: debezium, Debezium's own (snapshot.mode=initial, its read events in the "
                     "log); jdbc, spark.read.jdbc to localhost on that cluster. Test and debug only, not production: lfc-source-classic's SKILL.md.")
@@ -90,16 +117,20 @@ def main(argv=None) -> int:
     r = route.Route(a, "dbz", "run_in_ws")
     n = r.names
     if a.cleanup:
-        return r.cleanup(folders=[n["folder"]], secrets=[(a.scope, n["pw_key"])])
+        stopped = stop_producer_runs(r.api, n["name"], n["folder"])
+        r.claim("stop", stopped[0], stopped[1])
+        return r.cleanup(folders=[n["folder"]], secrets=[] if a.password_key else [(a.scope, n["pw_key"])])
     conn, login = r.prepare()
-    destination.put_secret(r.api, a.scope, n["pw_key"], login["password"])
+    pw_key = a.password_key or n["pw_key"]
+    if not a.password_key:   # the source login's password goes to the scope (an outside source's is there already)
+        destination.put_secret(r.api, a.scope, pw_key, login["password"])
     log = r.change_log(a.zb_client_id)
     r.wh.sql(f"CREATE VOLUME IF NOT EXISTS {destination.q(r.catalog, a.schema, a.volume)}")   # once, before the producer
     r.configure()
     opts = {**({"diff": True} if a.engine == "cockroachdb" and r.before else {}),
             **({"snapshot_mode": "initial"} if a.classic_snapshot == "debezium" else {})}
     params = workspace.producer_params(
-        a.engine, a.package, r.catalog, a.schema, a.volume, login, a.service or a.database, a.scope, n["pw_key"],
+        a.engine, a.package, r.catalog, a.schema, a.volume, login, a.service or a.database, a.scope, pw_key,
         a.zb_client_id, n["tag"], a.publication or "dbz_publication", 7200,
         db_schema=r.schema if a.engine == "oracle" else "",
         tables=r.e.include_schemas(r.schemas, r.tables, a.database),

@@ -98,6 +98,11 @@ def runs(api, limit: int | None = None, **filters) -> list:
     return list(api.pages("/api/2.2/jobs/runs/list", "runs", limit, **filters))
 
 
+def active_runs(api, prefix: str) -> list:
+    """The one-time runs still active whose name starts with prefix (Debezium's: debezium-<name>-<time>)."""
+    return [r for r in runs(api, active_only="true", run_type="SUBMIT_RUN") if (r.get("run_name") or "").startswith(prefix)]
+
+
 def delete_job(api, job_id: int) -> None:
     api.post("/api/2.1/jobs/delete", {"job_id": int(job_id)})
 
