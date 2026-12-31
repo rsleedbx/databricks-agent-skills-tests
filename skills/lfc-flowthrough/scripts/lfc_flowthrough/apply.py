@@ -13,7 +13,7 @@ asks, then creates what is missing, in order:
   code         this repo's packages the jobs import (lfc_flowthrough and lfc_log_silver among them), uploaded to the deployment's workspace folder
   hot          the hot tier (table objects with flowthrough.method auto_cdc): one AUTO CDC pipeline a flows_per_pipeline tables (serverless, over the change log into the
                silver schema, one flow a table name across tenants), made triggered; its first round with a table list
-               makes it continuous (rounds.hot_sync)
+               makes it continuous (hot.hot_sync)
   jobs         <base>_land_<epoch> and <base>_silver_<epoch> (serverless; on the round schedule only with scheduled=True)
 
 Every pipeline and job gets CAN_VIEW for workspace users. What it made is kept in <catalog>.<silver>._flowthrough_deploy,
@@ -43,6 +43,7 @@ import sys
 import time
 
 from . import _skills as skills
+from . import hot
 
 STATE = "_flowthrough_deploy"
 STATE_COMMENT = ("lfc_flowthrough apply: every resource one FlowThrough deployment made (one row each, "
@@ -350,20 +351,6 @@ def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
     return s
 
 
-def hot_spec(p, h: dict, base: str) -> dict:
-    """A hot pipeline: serverless AUTO CDC (lfc-log-silver pipelines/auto_cdc_from_log.py) over the change log into
-    the silver schema, its table list (h["tables_json"]) written by each round. Made triggered, so it doesn't start
-    on an empty list; the first round with its list makes it continuous (rounds.hot_sync)."""
-    n = names(p)
-    ws = base[len("/Workspace"):] if base.startswith("/Workspace/") else base
-    return {"name": h["name"], "catalog": n["catalog"], "schema": n["silver"], "serverless": True,
-            "continuous": False, "development": False, "channel": "CURRENT",
-            "libraries": [{"file": {"path": f"{ws}/skills/lfc-log-silver/pipelines/auto_cdc_from_log.py"}}],
-            "configuration": {"cdc.logs": n["log"].replace("`", ""), "cdc.tables": h["tables_json"],
-                              "cdc.package": f"{base}/skills/lfc-change-source"},
-            "tags": {"flowthrough": n["control"]}}
-
-
 def grant_job_view(api, job_id) -> None:
     from lfc_rest.compute import grant
     grant(api, "jobs", job_id, "CAN_VIEW", "users")
@@ -485,15 +472,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         new = r["created"] if r else not ids
         if not r:
             _record(session, cs, "pipeline", h["name"], None, new, {"flows": h["flows"]})
-        spec = hot_spec(p, h, base)
-        if ids:   # kept as it runs: continuous once a round gave it a list
-            cur = pipeline.spec(api, ids[0])
-            spec["continuous"] = bool(cur.get("continuous"))
-            if any(cur.get(k) != v for k, v in spec.items()):   # a PUT of a continuous spec starts it: only a change
-                pipeline.edit(api, ids[0], spec)
-            h["id"] = ids[0]
-        else:
-            h["id"] = pipeline.create(api, spec)   # CAN_VIEW for users with it
+        h["id"] = hot.ensure(api, names(p), h, base, ids)
         _record(session, cs, "pipeline", h["name"], h["id"], new, {"flows": h["flows"]})
         out(f"hot pipeline {h['name']} {h['id']}: {len(h['flows'])} flows ({', '.join(h['flows'])})")
     if d["hot"]:

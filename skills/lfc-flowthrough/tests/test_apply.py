@@ -17,6 +17,7 @@ from lfc_flowthrough import _skills as skills
 
 skills.add()
 from lfc_flowthrough import apply as fa
+from lfc_flowthrough import hot as fh
 from lfc_flowthrough import rounds as fr
 try:
     from lfc_log_silver import flowthrough_plan as fp
@@ -137,7 +138,7 @@ class Jobs(unittest.TestCase):
 
     def test_hot_spec_triggered_until_its_list(self):
         h = {"name": "hp", "flows": ["a"], "tables_json": "/Workspace/x/hot/hp.json"}
-        s = fa.hot_spec(a_plan(), h, "/Workspace/x")
+        s = fh.spec(fa.names(a_plan()), h, "/Workspace/x")
         self.assertFalse(s["continuous"])
         self.assertTrue(s["serverless"])
         self.assertEqual(s["schema"], "silver")
@@ -270,7 +271,7 @@ class Apply(unittest.TestCase):
         hot = fp.plan(cfg, epoch=1000)
         base = "/Workspace/Users/u@x/.flowthrough/src_conn_1000"
         h = {**fa.record_of(hot)["hot"][0], "tables_json": f"{base}/hot/src_conn_hot_1000.json"}
-        same = {**fa.hot_spec(hot, h, base), "continuous": True, "id": "hid"}
+        same = {**fh.spec(fa.names(hot), h, base), "continuous": True, "id": "hid"}
         prod = mock.MagicMock()
         prod.return_value.start.return_value = {}
         prod.return_value.gateway_id = "gw-id"
@@ -519,14 +520,14 @@ class Round(unittest.TestCase):
              mock.patch("lfc_change_source.pipeline.newest_update", return_value=None), \
              mock.patch("lfc_change_source.pipeline.start_update") as st:
             s = Recorder([(r"SELECT name, max_by", [("hp", '[{"target": "b"}]')])])
-            got = fr.hot_sync(None, s, d, [entry, {"target": "a"}])
+            got = fh.hot_sync(None, s, d, [entry, {"target": "a"}])
             self.assertTrue(got["hp"]["started"])
             self.assertEqual(got["hp"]["refresh"], ["b"])                           # its entry changed: rebuilt
             self.assertTrue(ed.call_args.args[2]["continuous"])
             self.assertIn(b'"target": "b"', up.call_args.args[2])
             st.assert_called_once()
             s = Recorder([(r"SELECT name, max_by", [("hp", '[{"target": "b", "keys": ["_source", "id"], "logs": ["l"]}]')])])
-            got = fr.hot_sync(None, s, d, [entry])
+            got = fh.hot_sync(None, s, d, [entry])
             self.assertFalse(got["hp"]["started"])                                  # the same list: left as it is
             st.assert_called_once()
 
