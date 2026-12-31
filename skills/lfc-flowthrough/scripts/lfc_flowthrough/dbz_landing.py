@@ -17,15 +17,20 @@ def inputs(w, session, d: dict) -> tuple:
     st = DBZ_TYPE[d.get("source_type", "sqlserver")]
     srcs = fanin.dbz_sources(w, {"parts": {"volume": d["volume"], "source_type": st},
                                  "log": quoted(d["log"].replace("`", ""))})
+    if any(s["edges"] for s in srcs):   # fan-in applies these; this round doesn't yet
+        raise ValueError("debezium_zerobus: a source with foreign keys that have ON DELETE actions (MySQL) isn't applied "
+                         "by FlowThrough's round yet")
     members, extra = {}, {}
     for s in srcs:
         for t, cdc in s["sources"].items():
             members.setdefault(t, {})[s["label"]] = cdc
-        for t, e in s["extra"].items():
+        for t, e in s["extra"].items():   # the position always; the snapshot table when the Volume has one
+            ex = extra.setdefault(t, {"snapshot_table": {}, "position": {}})
+            ex["position"][s["label"]] = e["position"]
             if e["snapshot_table"]:
-                ex = extra.setdefault(t, {"snapshot_table": {}, "position": {}})
-                ex["snapshot_table"][s["label"]], ex["position"][s["label"]] = e["snapshot_table"], e["position"]
-    return members, extra, newest(session, d["log"], fanin.DBZ_SEQ[st])
+                ex["snapshot_table"][s["label"]] = e["snapshot_table"]
+    labels = {s["label"] for s in srcs}
+    return members, extra, {m: p for m, p in newest(session, d["log"], fanin.DBZ_SEQ[st]).items() if m in labels}
 
 
 def newest(session, log: str, seq: str) -> dict:
@@ -35,13 +40,16 @@ def newest(session, log: str, seq: str) -> dict:
     from lfc_change_source.contract import Position
     rows = session.sql(
         "SELECT substring(destination, 1, length(destination) - length(substring_index(destination, '.', -1)) - 1) AS m, "
-        f"max({SEQUENCES[seq]}) FROM {log} GROUP BY 1").collect()
+        f"max({SEQUENCES[seq]}) FROM {log} WHERE operation <> 'resolved' GROUP BY 1").collect()
     return {r[0]: Position(seq, str(r[1])) for r in rows if r[1] is not None}
 
 
 def silver(w, session, d: dict) -> dict:
-    """One round over debezium_zerobus's landing: inputs, then the applier's round."""
-    from .applier import apply_round
+    """One round over debezium_zerobus's landing: inputs, then the applier's round. An AUTO CDC cell isn't run here
+    (no continuous pipeline), so a table on one is refused."""
+    from .applier import apply_round, chosen
+    if "auto_cdc" in chosen(d).values():
+        raise ValueError("debezium_zerobus: an AUTO CDC table (flowthrough.method auto_cdc) has no pipeline in this round")
     members, extra, to = inputs(w, session, d)
     ran = apply_round(session, d, members, extra, to)
     return {"silver_s": ran["silver_s"], "routes": ran.get("routes"), "moves": len(ran.get("moves") or [])}

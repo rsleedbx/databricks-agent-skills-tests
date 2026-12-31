@@ -1172,6 +1172,7 @@ class OneApplier(unittest.TestCase):
         from lfc_flowthrough import dbz_landing
         srcs = [{"label": f"dbz_pg.{t}", "sources": {"a": CdcLog(f"dbz_pg.{t}", "cat.ctl.cdc_log", "a", f"dbz_pg.{t}.a",
                                                                  ["id"], {"id": "INT"}, seq="lsn")},
+                 "edges": {},
                  "extra": {"a": {"snapshot_table": f"`cat`.`ctl_snap`.`{t}__a`", "position": Position("lsn", "100")}}}
                 for t in self.TENANTS]
         rows = [(f"dbz_pg.{t}", "250") for t in self.TENANTS]

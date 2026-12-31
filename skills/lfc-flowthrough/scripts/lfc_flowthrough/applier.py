@@ -51,12 +51,21 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     return name
 
 
+def _one_source(x: str, mem: dict):
+    """A table's members as one log source: the group (GroupLog.of, a column _source), or a keyless table of one
+    member read as its own (what fan-in built); a keyless table of several members can't be grouped."""
+    from lfc_change_source.group_log import GroupLog
+    only = next(iter(mem.values())) if len(mem) == 1 else None
+    if only is not None and not only.keys:
+        return only
+    return GroupLog.of(mem)
+
+
 def apply_round(session, d: dict, members: dict, extra: dict, to: dict) -> dict:
     """The one FlowThrough silver round, whichever route landed the changes. members: {table: {member: its change log
     reader}} (lfc_change_source's CdcLog or GatewayLog); extra: {table: {"snapshot_table": {member: table}, "position":
     {member: Position}}}, a member with no snapshot table built from the log alone; to: {member: Position}, each
     member's newest landed. Returns flowthrough.step's result with silver_s."""
-    from lfc_change_source.group_log import GroupLog
     from lfc_log_silver import flowthrough
     from zerobus_debezium import snaps as zsnaps
     hot, srcs, ex_all = hot_tables(d), {}, {}
@@ -65,7 +74,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict) -> dict:
         if x in hot and ex["snapshot_table"]:   # its AUTO CDC flow streams one snapshot table, every member's rows
             one = group_snapshot(session, d, x, ex["snapshot_table"])
             ex = {"snapshot_table": {m: one for m in ex["snapshot_table"]}, "position": ex["position"]}
-        srcs[x], ex_all[x] = GroupLog.of(mem), ex
+        srcs[x], ex_all[x] = _one_source(x, mem), ex
     to = dict(to)
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
         for m, p in ex["position"].items():
