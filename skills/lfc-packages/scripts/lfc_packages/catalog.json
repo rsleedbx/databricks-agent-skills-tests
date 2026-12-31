@@ -9,6 +9,7 @@
     "lfc_change_source"
    ],
    "uses": [
+    "lfc-pipeline-watch",
     "lfc-rest"
    ],
    "requires": [],

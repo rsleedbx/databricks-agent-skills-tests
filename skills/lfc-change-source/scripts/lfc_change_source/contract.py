@@ -27,6 +27,12 @@ OP, SEQ = "_op", "_seq"     # the standard change columns
 UPSERT, DELETE = "upsert", "delete"
 
 
+def order_sql(value: str, op: str, delete: str) -> str:
+    """The _seq column of a change: `value` (the position) with the op's delete literal ordered before any other op at
+    one position (0 for a delete, 1 otherwise), so a DELETE and an INSERT at one position apply delete first."""
+    return f"named_struct('v', {value}, 'o', CASE {op} WHEN {delete} THEN 0 ELSE 1 END) AS {SEQ}"
+
+
 class Position(NamedTuple):
     kind: str     # delta_version | lsn | hlc | cdc_seq | ...
     value: str

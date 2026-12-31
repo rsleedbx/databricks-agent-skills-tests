@@ -126,9 +126,9 @@ def setup_lines(engine: str, mech: str, setup: str, tables: list[str], schema: s
                 out.append(sqlserver.fix_permissions_sql(login, f"SCHEMAS:{schema}"))
         if mech == "cdc":
             if setup == "none":
-                out.append("EXEC sys.sp_cdc_enable_db;")
+                out.append(sqlserver.cdc_enable_db_sql())
                 for t in tables:
-                    out.append(f"EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'{t}', @role_name = NULL;")
+                    out.append(sqlserver.cdc_enable_table_sql(schema, t))
                 out.append(f"GRANT SELECT ON SCHEMA::{schema} TO [{login}];")
             else:
                 out.append(sqlserver.setup_sql("cdc", listed.split(","), login))

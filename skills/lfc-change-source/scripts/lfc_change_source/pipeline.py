@@ -109,9 +109,10 @@ def all_updates(api, pid: str, limit: int | None = None):
 def update_errors(api, pid: str, update_id: str, limit: int = 20) -> list:
     """The update's ERROR events, newest first (of the pipeline's newest `limit`): each message and its first
     exception's ("Update ... is FAILED." says what, the exception why)."""
+    from lfc_watch.core import iter_events   # the one reader of the events API (lfc-pipeline-watch)
     return [" ".join(x for x in (e.get("message", ""), ((e.get("error") or {}).get("exceptions") or [{}])[0]
                                  .get("message", "")) if x)
-            for e in api.pages(f"/api/2.0/pipelines/{pid}/events", "events", limit, filter="level='ERROR'")
+            for e in iter_events(api, pid, "level='ERROR'", limit)
             if (e.get("origin") or {}).get("update_id") == update_id]
 
 

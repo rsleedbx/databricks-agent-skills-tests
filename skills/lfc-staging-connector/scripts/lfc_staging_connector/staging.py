@@ -30,6 +30,7 @@ import os
 import re
 from dataclasses import dataclass
 
+from lfc_change_source import gateway_staging as gs
 from lfc_change_source.gateway_staging import parse_schema
 from lfc_medallion.coltypes import widest
 
@@ -209,15 +210,14 @@ class StagingSet:
         folder) and where its changes start (startCursor; else the largest __sequence in its files, else ""). A
         snapshot folder without a finished token may still be being written, so it isn't read. A finished token
         whose folder holds no data file is an empty snapshot."""
-        tok = os.path.join(m.root, "metadata", "snapshot", "table_tokens", f"{m.entry['id']}.json")
+        tok = gs.token_path(m.root, m.entry["id"])   # the layout and the FINISHED rule: gateway_staging's
         if not os.path.isfile(tok):
             return None
         with open(tok) as fh:
-            t = json.load(fh)
-        if t.get("state") != "FINISHED" or t.get("jobRequestTimestamp") is None:
+            done = gs.finished_snapshot(json.load(fh), m.root, m.entry["id"])
+        if done is None:
             return None
-        folder = os.path.join(m.root, "snapshot", m.entry["id"], str(t["jobRequestTimestamp"]))
-        pos = (t.get("startCursor") or {}).get("sequence") or ""
+        folder, pos = done
         if not pos and os.path.isdir(folder):
             pos = max((r.get("__sequence") or "" for r in self._parquet_rows(folder, ["__sequence"])), default="")
         if not pos:

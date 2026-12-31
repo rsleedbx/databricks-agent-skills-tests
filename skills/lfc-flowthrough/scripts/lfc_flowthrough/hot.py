@@ -132,12 +132,13 @@ def staging_snapshot(columns: dict, members: list) -> dict:
     group's {name: SQL type} (GroupLog.columns: every member's); members [(member, root, schema entry, newest snapshot
     folder)], each member's newest snapshot's files, a column its schema file lacks NULL, each row at its own cursor
     (__sequence, text as the change flow's cursor; empty for change tracking: before every change)."""
+    from lfc_change_source import gateway_staging as gs   # the snapshot folder's layout: the one owner's
     from lfc_change_source.group_log import SOURCE
     own = [c for c in columns if c != SOURCE]
     parts = []
     for m, root, e, at in members:
         ids = {c: cid for c, _, cid in e["columns"]}
-        parts.append({"path": f"{root}/snapshot/{e['id']}/{at}/", "source": m,
+        parts.append({"path": gs.snapshot_folder(root, e["id"], at) + "/", "source": m,
                       "columns": [[ids.get(c), c] for c in own]})
     return {"staging": parts, "columns": [SOURCE, *own],
             "exprs": [f"CAST({_q(SOURCE)} AS STRING) AS {_q(SOURCE)}"] + [f"CAST({_q(c)} AS {columns[c]}) AS {_q(c)}"

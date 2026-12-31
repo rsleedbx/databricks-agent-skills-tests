@@ -160,3 +160,21 @@ def schema_grants_sql(user: str, schemas: list) -> str:
 def cleanup_cdc_sql() -> str:
     """EXEC of the utility's CDC cleanup (change tracking tables in the database are affected too)."""
     return f"EXEC dbo.{PROCS['cdc']} @Mode = 'CLEANUP';"
+
+
+def cdc_enable_db_sql(guard: bool = False) -> str:
+    """EXEC of sys.sp_cdc_enable_db (guard: only while the database isn't CDC-enabled yet)."""
+    stmt = "EXEC sys.sp_cdc_enable_db;"
+    return f"IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 {stmt}" if guard else stmt
+
+
+def cdc_enable_table_sql(schema: str, table: str, capture_instance: str = "", guard: bool = False) -> str:
+    """EXEC of sys.sp_cdc_enable_table for one table (no net changes: a keyless table can be captured). capture_instance:
+    a named instance (a second one on the table). guard: only while the table has no capture instance yet."""
+    stmt = (f"EXEC sys.sp_cdc_enable_table @source_schema = N'{_name(schema)}', @source_name = N'{_name(table)}', "
+            "@role_name = NULL, @supports_net_changes = 0" + (f", @capture_instance = N'{_name(capture_instance)}'"
+                                                              if capture_instance else "") + ";")
+    if guard:
+        return (f"IF NOT EXISTS (SELECT 1 FROM cdc.change_tables WHERE source_object_id = OBJECT_ID('{schema}.{table}'))"
+                f"\n  {stmt}")
+    return stmt

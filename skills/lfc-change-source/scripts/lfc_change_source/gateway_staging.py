@@ -30,10 +30,40 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, quote
+from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, order_sql, quote
 
 KIND = "cursor"
 TYPES = {"INTEGER": "INT", "LONG": "BIGINT", "SHORT": "SMALLINT", "BYTE": "TINYINT"}
+CHECKPOINT = "qbc_checkpoint"   # a snapshot folder's Spark checkpoint: not snapshot data (no __sequence), never read
+NOT_CHECKPOINT = f"_metadata.file_path NOT LIKE '%/{CHECKPOINT}/%'"
+
+
+def snapshot_folder(root: str, table_id: str, at: str) -> str:
+    """A table's snapshot folder for <snapshot time> `at` (no trailing slash)."""
+    return f"{root}/snapshot/{table_id}/{at}"
+
+
+def token_path(root: str, table_id: str) -> str:
+    """A table's snapshot token: the gateway's state for its snapshot (metadata/snapshot/table_tokens/<table id>.json)."""
+    return f"{root}/metadata/snapshot/table_tokens/{table_id}.json"
+
+
+def finished_snapshot(token: dict, root: str, table_id: str):
+    """(folder, start position text) of a table's finished snapshot, from its token (token_path's JSON), or None while
+    it isn't FINISHED (a snapshot folder without a finished token may still be written: it isn't read). The folder is
+    <jobRequestTimestamp>; the position is the token's startCursor.sequence, "" when it has none (the caller then reads
+    the rows' __sequence, or refuses)."""
+    if token.get("state") != "FINISHED" or token.get("jobRequestTimestamp") is None:
+        return None
+    return (snapshot_folder(root, table_id, str(token["jobRequestTimestamp"])),
+            (token.get("startCursor") or {}).get("sequence") or "")
+
+
+def snapshot_files(root: str, table_id: str, at: str = "") -> str:
+    """read_files(...) of a table's snapshot parquet: the folder `at` when known, else every snapshot folder of the table
+    (its WHERE then takes NOT_CHECKPOINT: a checkpoint's files are not snapshot data)."""
+    path = f"{snapshot_folder(root, table_id, at)}/" if at else f"{root}/snapshot/{table_id}/"
+    return f"read_files('{path}', format => 'parquet', pathGlobFilter => '*.parquet')"
 
 
 def sql_type(t: str) -> str:
@@ -132,29 +162,31 @@ class Staging:
     def snapshot_sql(self, at: Position | None = None) -> str:
         """The table's newest snapshot (its rows carry the cursor it was taken at: snapshot_position)."""
         cols = ", ".join(f"{quote(cid)}::{t} AS {quote(c)}" for c, t, cid in self.entry["columns"])
+        tid = self.entry["id"]
         if self.folder:   # the newest folder known: one read of it
-            return (f"SELECT {cols}, '{UPSERT}' AS {OP} FROM read_files('{self.root}/snapshot/{self.entry['id']}/"
-                    f"{self.folder}/', format => 'parquet', pathGlobFilter => '*.parquet')")
-        return (f"SELECT {cols}, '{UPSERT}' AS {OP} FROM read_files('{self.root}/snapshot/{self.entry['id']}/', "
-                "format => 'parquet', pathGlobFilter => '*.parquet') WHERE _metadata.file_path LIKE concat('%/', (SELECT max(regexp_extract("
-                f"_metadata.file_path, '/snapshot/{self.entry['id']}/([0-9]+)/', 1)) FROM read_files("
-                f"'{self.root}/snapshot/{self.entry['id']}/', format => 'parquet', pathGlobFilter => '*.parquet')), '/%')")
+            return f"SELECT {cols}, '{UPSERT}' AS {OP} FROM {snapshot_files(self.root, tid, self.folder)}"
+        newest = (f"SELECT max(regexp_extract(_metadata.file_path, '/snapshot/{tid}/([0-9]+)/', 1)) "
+                  f"FROM {snapshot_files(self.root, tid)} WHERE {NOT_CHECKPOINT}")
+        return (f"SELECT {cols}, '{UPSERT}' AS {OP} FROM {snapshot_files(self.root, tid)} WHERE {NOT_CHECKPOINT} "
+                f"AND _metadata.file_path LIKE concat('%/', ({newest}), '/%')")
 
     def snapshot_position(self, session) -> Position:
-        """The cursor the newest snapshot was taken at: the changes after it start there."""
-        at = f"{self.folder}/" if self.folder else ""
-        rows = session.sql(f"SELECT max(__sequence) FROM read_files('{self.root}/snapshot/{self.entry['id']}/{at}', "
-                           "format => 'parquet', pathGlobFilter => '*.parquet')").collect()
+        """The cursor the newest snapshot was taken at: the changes after it start there (the newest folder's, or every
+        snapshot folder's when none is known: checkpoints left out either way)."""
+        tid = self.entry["id"]
+        where = "" if self.folder else f" WHERE {NOT_CHECKPOINT}"
+        rows = session.sql(f"SELECT max(__sequence) FROM {snapshot_files(self.root, tid, self.folder)}{where}").collect()
         return Position(KIND, str(rows[0][0]))
 
     def changes_sql(self, after: Position | None, to: Position | None) -> str:
         """The table's changes after `after` up to `to` (None: from the first, to the latest); _seq: the cursor, then
         a delete before an insert at one cursor (an update of a keyless table is a DELETE and an INSERT)."""
         lo, hi = self._seq(after), self._seq(to)
+        delete_op = "'DELETE'"   # the change file's operation literal
         where = [f"table_id.uoid = '{self.entry['id']}'"] + ([f"cursor.sequence > '{lo}'"] if lo else []) + \
                 ([f"cursor.sequence <= '{hi}'"] if hi else [])
         return (f"SELECT {self._cols()}, CASE operation WHEN 'DELETE' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
-                f"named_struct('v', cursor.sequence, 'o', CASE operation WHEN 'DELETE' THEN 0 ELSE 1 END) AS {SEQ} "
+                f"{order_sql('cursor.sequence', 'operation', delete_op)} "
                 f"FROM read_files('{self.root}/cdc/', format => 'json') WHERE {' AND '.join(where)}")
 
     def watermark(self, session, kind: str | None = None) -> Position:
