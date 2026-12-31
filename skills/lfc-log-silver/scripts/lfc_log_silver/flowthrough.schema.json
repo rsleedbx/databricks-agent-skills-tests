@@ -328,6 +328,15 @@
     "configuration": {
       "type": "object",
       "properties": {
+        "flowthrough.mode": {
+          "description": "Every table's method: auto_cdc, every table on AUTO CDC; merge, every table on the bulk method (MERGE rounds); hybrid, a table every tenant has on AUTO CDC and the rest on the bulk method. A table object's own flowthrough.method or trigger_interval overrides it. Unset: the bulk method, AUTO CDC only for hot table objects.",
+          "type": "string",
+          "enum": [
+            "auto_cdc",
+            "merge",
+            "hybrid"
+          ]
+        },
         "flowthrough.capture": {
           "description": "ct: change tracking (SQL Server); cdc: change data capture; auto: CT for keyed tables, CDC for the rest. Default ct on SQLSERVER, cdc otherwise.",
           "type": "string",

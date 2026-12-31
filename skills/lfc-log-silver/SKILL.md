@@ -148,6 +148,7 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
   catalog: main
   schema: silver                    # the silver schema: every tenant's destination (n:1)
   configuration:                    # pipeline-wide, string values
+    flowthrough.mode: hybrid        # auto_cdc | merge | hybrid (unset: merge, hot table objects on AUTO CDC)
     flowthrough.capture: ct         # ct | cdc | auto (default ct on SQLSERVER, else cdc)
     flowthrough.snapshot.read_from: primary   # primary | secondary
     flowthrough.snapshot.reader: qbc          # qbc | flowthrough | gateway
@@ -170,6 +171,9 @@ lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "
           destination_table: trade
           table_configuration: {trigger_interval: 5s, flowthrough.method: auto_cdc}
   ```
+
+  `flowthrough.mode` sets each table's method unless a table object overrides it; plan lists each one and why
+  ([the three modes](../../docs/design-lfc-n1.md#the-three-modes)).
 
   More `configuration` keys: `flowthrough.gateway.tables_per_gateway`, `flowthrough.tenant_column` (`_source`),
   `flowthrough.hot.flows_per_pipeline` (10), `flowthrough.hot.max_flows_per_pipeline` (24: below 25 tables a

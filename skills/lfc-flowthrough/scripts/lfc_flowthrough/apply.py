@@ -189,6 +189,8 @@ def record_of(p) -> dict:
             "history": s.history, "tables": list(p.tables),
             "round_minutes": s.round_minutes, "route": s.route,
             "volume": n["volume"], "method": s.bulk_method,
+            "methods": {m.table: m.method for m in p.methods if m.method not in ("auto_cdc", s.bulk_method)},
+            "absent": [[t, x] for x, have in p.presence.items() for t in p.tenants if t not in have],
             "hot": [{"name": h.name, "id": None, "flows": list(h.flows), "tables_json": None} for h in p.hot],
             "gateways": [{"name": g.name, "id": None, "connection": g.connection or s.connection,
                           "read_from": g.read_from, "tenants": list(g.tenants)} for g in p.gateways]}

@@ -18,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from '@databricks/appkit-ui/react';
+import { hotOf } from '../../../shared/ftc/build';
 import type { WizardState } from '../../../shared/ftc/build';
 import { WAREHOUSE_SIZES, components, estimate, recommendWarehouseSize, sizeLabel } from '../../../shared/ftc/estimate';
 import type { ComponentLine, WarehouseSize } from '../../../shared/ftc/estimate';
@@ -52,7 +53,7 @@ export function EstimateStep({ state }: { state: WizardState }) {
     tenants,
     tablesPerTenant,
     roundMinutes: state.roundMinutes,
-    hotTables: state.hotTables.length,
+    hotTables: hotOf(state).length,
     flowsPerPipeline: Math.min(state.flowsPerPipeline, MAX_FLOWS_PER_PIPELINE), // plan's split: the default cap
     tablesPerGateway: state.tablesPerGateway,
     warehouseSize: size === 'auto' ? undefined : size,

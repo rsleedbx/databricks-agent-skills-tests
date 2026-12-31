@@ -138,7 +138,10 @@ steady rounds: a test run's measured rounds after the warm round: each phase's m
 growth ratio: a phase's time ratio when N doubles, from two steps (a step of another size scaled to 2x)
 growth class: a growth ratio read as log/flat (the goal), linear (accepted, slope tracked) or superlinear (a design problem: the ladder stops)
 round budget: the seconds a round may take (budget_s, default the round minutes x 60): a ladder step the fit predicts over it is predicted, not run
-tenant: one source schema of a flowthrough config (a schema object), the same tables in each (one member of every table group)
+tenant: one source schema of a flowthrough config (a schema object), the same tables in each (one member of every table group); with a flowthrough mode, a table may be in only some tenants
+flowthrough mode: a flowthrough config's flowthrough.mode: auto_cdc (every table on AUTO CDC), merge (every table on the bulk method) or hybrid (a table every tenant has on AUTO CDC, the rest on the bulk method); a table object's own method overrides it
+table method: how a flowthrough config keeps one table name: auto_cdc or a bulk method (merge_round, merge_changed, view), with why: override, the mode's rule, or the default (flowthrough_plan.table_methods) (not: silver method, which is lfc-log-silver's)
+table presence: per table name, the tenants that have it, for a table only some tenants have (a setup plan's presence, read by check)
 setup plan: what a flowthrough config would create, nothing created: gateways and their tenants, jobs, hot pipelines, schemas, the change log, grants, source prerequisites, warnings, checks and an estimate (not: plan, which is routing's per table)
 pipeline-wide setting: a flowthrough config's configuration map entry, a string key flowthrough.<...> and a string value, as a Lakeflow pipeline's configuration (flowthrough.transport, flowthrough.debezium.cluster, ...); a secret is named by scope, never given
 estimate coefficients: measured or fitted numbers a setup plan's estimate multiplies ({key: value}: tables_per_gateway, silver_round_s_per_tenant, ...), from a UC table so the numbers stay out of the code

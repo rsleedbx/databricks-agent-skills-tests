@@ -19,7 +19,12 @@ lfc-log-silver's pipelines/auto_cdc_from_log.py over the change log): one flow a
 table list; when the list changed, the pipeline is (re)started on it, the changed entries fully refreshed
 (lfc-log-silver silver.auto_cdc_refresh); a pipeline stopped with nothing changed is left stopped.
 
+A table's own bulk method (d["methods"], from a table object's flowthrough.method) replaces d["method"] for it; a
+(tenant, table) in d["absent"] (a table only some tenants have, flowthrough.mode) is neither captured, copied nor a
+member.
+
 d: {"catalog", "control", "silver", "log", "database", "source_type", "history", "tables": [...], "method",
+    "methods": {table: method}, "absent": [[tenant, table], ...],
     "gateways": [{"name", "id", "connection", "tenants": [...]}],
     "hot": [{"name", "id", "flows": [...], "tables_json"}]}.
 """
@@ -63,12 +68,18 @@ def member(d: dict, tenant: str) -> str:
     return f"{d['database']}.{tenant}"
 
 
+def pairs(d: dict, tenants: list) -> list:
+    """(tenant, table) for the tenants and the deployment's tables, without the ones d["absent"] lists."""
+    absent = {tuple(k) for k in d.get("absent") or []}
+    return [(t, x) for t in tenants for x in d["tables"] if (t, x) not in absent]
+
+
 def producer(w, session, d: dict, g: dict):
     """The gateway as a GatewayProducer (its id known: nothing looked up or made)."""
     from lfc_change_source.producer import Spec
 
     from lfc_gateway_control.producer import GatewayProducer
-    p = GatewayProducer(Spec(g["name"], d["log"], tuple(f"{t}.{x}" for t in g["tenants"] for x in d["tables"])),
+    p = GatewayProducer(Spec(g["name"], d["log"], tuple(f"{t}.{x}" for t, x in pairs(d, g["tenants"]))),
                         w, session, g["connection"], d["catalog"], d["control"], d["database"])
     if not g.get("id"):   # an apply that stopped before its gateways were up: nothing here makes one
         raise RuntimeError(f"gateway {g['name']} has no id in the deployment's record: run apply again")
@@ -146,7 +157,7 @@ def snapshots(w, session, d: dict, threads: int = 8) -> dict:
     from lfc_change_source import intake
     t0 = time.time()
     have, ent = done(session, d), _entries(w, session, d)
-    want = [(t, x) for gw in d["gateways"] for t in gw["tenants"] for x in d["tables"]]
+    want = [k for gw in d["gateways"] for k in pairs(d, gw["tenants"])]
 
     def one(k):
         gw, root, e = ent[k]
@@ -181,9 +192,10 @@ def hot_tables(d: dict) -> set:
 
 
 def chosen(d: dict) -> dict:
-    """{table: silver cell}: the bulk method for every table (none: routing's own), auto_cdc for a hot one."""
-    hot, m = hot_tables(d), d.get("method")
-    return {x: "auto_cdc" if x in hot else m for x in d["tables"] if x in hot or m}
+    """{table: silver cell}: the table's own bulk method (d["methods"]), else the bulk method for every table (none:
+    routing's own); auto_cdc for a hot one."""
+    hot, m, own = hot_tables(d), d.get("method"), d.get("methods") or {}
+    return {x: "auto_cdc" if x in hot else own.get(x, m) for x in d["tables"] if x in hot or own.get(x, m)}
 
 
 def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
@@ -263,16 +275,19 @@ def silver(w, session, d: dict) -> dict:
     from zerobus_debezium import snaps as zsnaps
     snap = snapshots(w, session, d)
     have, ent = done(session, d), _entries(w, session, d)
-    want = [(t, x) for gw in d["gateways"] for t in gw["tenants"] for x in d["tables"]]
+    want = [k for gw in d["gateways"] for k in pairs(d, gw["tenants"])]
     missing = [k for k in want if k not in have or k not in ent]
     if missing:
         return {"snapshots": snap, "silver": None, "missing": len(missing), "first_missing": missing[:5],
                 "why": "a (tenant, table) has no snapshot copied yet: the round waits for every one"}
     srcs, extra, hot = {}, {}, hot_tables(d)
+    absent = {tuple(k) for k in d.get("absent") or []}
     for x in d["tables"]:
         members, ex = {}, {"snapshot_table": {}, "position": {}}
         for gw in d["gateways"]:
             for t in gw["tenants"]:
+                if (t, x) in absent:
+                    continue
                 m = member(d, t)
                 members[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
                 ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])

@@ -15,9 +15,9 @@ run that checks the source read-only and prints what a deploy would create. Depl
 | Step | What it does | How |
 |---|---|---|
 | 1. Source | Lists the database connections the signed-in user can use | Unity Catalog connections API, as the user |
-| 2. Tables | Database, then tenant schemas (one schema a tenant, picked by a regular expression), then tables | `remote_query` through the connection on the app's warehouse, one batched source query a step, as the user |
+| 2. Tables | Database, then tenant schemas (one schema a tenant, picked by a regular expression), then tables; the mode (auto_cdc, merge, hybrid) and each table's method from it, with an override a table | `remote_query` through the connection on the app's warehouse, one batched source query a step, as the user |
 | 3. Destination | Catalog (the workspace default preselected) and an existing schema or a new name (suggested `flowthrough_<connection>`; shows "exists" or "will be created on Save", and warns when you can't create schemas in the catalog) | `config/queries/destinations.obo.sql`, `current_catalog()` and the catalog's grants in `information_schema`, as the user |
-| 4. FlowThrough options | Capture (CT, CDC, auto), where snapshots read, snapshot reader, transport, round, history, hot tier | form |
+| 4. FlowThrough options | The mode first, then capture (CT, CDC, auto), where snapshots read, snapshot reader, transport, round, history, hot tier | form |
 | 5. Estimate | Gateways, primaries, round time, freshness, hot-tier latency, DBU an hour | coefficients from a Unity Catalog table (`estimate_table`); hidden when none is set |
 | 6. YAML | The config, checked against [flowthrough.schema.json](flowthrough.schema.json); copy, download or **Save**; **Run plan** on the saved file, or the same run notebook by hand (its catalog and schema) | Save and the file read run as the user; Run plan is a job run (below) |
 

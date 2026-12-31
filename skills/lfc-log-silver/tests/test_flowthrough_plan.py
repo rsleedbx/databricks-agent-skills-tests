@@ -528,6 +528,94 @@ class Check(unittest.TestCase):
         self.assertIn("dry run: nothing created", p.summary())
 
 
+class Modes(unittest.TestCase):
+    """flowthrough.mode on the same tenants (Check.ROWS: trade is missing from t003): each mode's methods, an override
+    winning over any mode, and no mode as before."""
+
+    def plan(self, mode=None, hot=(), tables="*", check=True, extra=()):
+        c = cfg(hot=hot, tables=tables, mode=mode)
+        for o in extra:
+            c["ingestion_definition"]["objects"].append(o)
+        return fp.plan(c, Check().session() if check else None, check=check, epoch=1)
+
+    @staticmethod
+    def methods(p):
+        return {m.table: (m.method, m.why) for m in p.methods}
+
+    def test_each_mode_on_the_same_tenants(self):
+        want = {"auto_cdc": {"items": "auto_cdc", "orders": "auto_cdc", "trade": "auto_cdc"},
+                "merge": {"items": "merge_round", "orders": "merge_round", "trade": "merge_round"},
+                "hybrid": {"items": "auto_cdc", "orders": "auto_cdc", "trade": "merge_round"}}
+        for mode, methods in want.items():
+            p = self.plan(mode)
+            self.assertEqual(p.tables, ["items", "orders", "trade"], mode)
+            self.assertEqual({t: m for t, (m, _) in self.methods(p).items()}, methods, mode)
+            self.assertEqual({why for _, why in self.methods(p).values()}, {f"mode {mode}"})
+            self.assertEqual(sorted(x for h in p.hot for x in h.flows),
+                             sorted(t for t, m in methods.items() if m == "auto_cdc"), mode)
+            self.assertEqual(p.presence, {"trade": ["t001", "t002"]})
+            self.assertEqual(p.table_count, 8)
+            self.assertFalse(any(st == "FAIL" and "found" in w for st, w in p.checks), p.checks)
+            self.assertTrue(any(st == "NOTE" and "only some tenants (trade)" in w for st, w in p.checks))
+            self.assertIn(f"Tables by method (mode {mode})", p.summary())
+            self.assertIn("trade: ", p.summary())
+
+    def test_a_table_one_tenant_has_stays_on_merge_in_hybrid(self):
+        rows = Check.ROWS + [("t002", "notes", 1, 1, 0, 1)]
+        s = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                 (r"remote_query", rows), (r"^SHOW SCHEMAS", [("silver",)])])
+        p = fp.plan(cfg(hot=(), tables="*", mode="hybrid"), s, check=True, epoch=1)
+        got = {m.table: (m.method, m.tenants) for m in p.methods}
+        self.assertEqual(got["notes"], ("merge_round", 1))
+        self.assertEqual(got["orders"], ("auto_cdc", 3))
+
+    def test_an_override_wins_whatever_the_mode(self):
+        merge_items = [{"table": {"source_catalog": "sales", "source_schema": t, "source_table": "items",
+                                  "destination_catalog": "main", "destination_schema": "silver",
+                                  "table_configuration": {"flowthrough.method": "merge_changed"}}}
+                       for t in ("t001", "t002", "t003")]
+        for mode in fc.MODES:
+            p = self.plan(mode, hot=("trade",), extra=merge_items)
+            got = self.methods(p)
+            self.assertEqual(got["trade"], ("auto_cdc", "override"), mode)
+            self.assertEqual(got["items"], ("merge_changed", "override"), mode)
+            self.assertFalse(any("kept but not used yet" in w for w in p.warnings), p.warnings)
+
+    def test_no_mode_is_unchanged(self):
+        p = self.plan(None, hot=("trade",), tables=("orders", "items", "trade"))
+        self.assertEqual(self.methods(p), {"orders": ("merge_round", "default"), "items": ("merge_round", "default"),
+                                           "trade": ("auto_cdc", "override")})
+        self.assertEqual([x for h in p.hot for x in h.flows], ["trade"])
+        self.assertEqual(p.presence, {})
+        self.assertTrue(any(st == "FAIL" and "8 of 9 tables found" in w for st, w in p.checks))
+        star = self.plan(None)
+        self.assertEqual(star.tables, ["items", "orders", "trade"])   # the first tenant's, as before
+        self.assertEqual(star.hot, [])
+
+    def test_offline(self):
+        p = self.plan("auto_cdc", check=False)
+        self.assertEqual(p.methods, [])
+        self.assertTrue(any("decided once --check has read the tables" in w for w in p.warnings))
+        p = self.plan("hybrid", tables=("orders", "trade"), check=False)
+        self.assertEqual({t: m for t, (m, _) in self.methods(p).items()}, {"orders": "auto_cdc", "trade": "auto_cdc"})
+        self.assertIsNone(p.methods[0].tenants)
+        self.assertTrue(any("every listed table counts as in every tenant" in w for w in p.warnings))
+
+    def test_a_mode_outside_the_three_is_refused(self):
+        with self.assertRaises(fc.ConfigError) as e:
+            fc.settings(cfg(mode="hot"))
+        self.assertIn("configuration.flowthrough.mode", str(e.exception))
+
+    def test_conflicting_table_methods_keep_the_first(self):
+        objs = [{"table": {"source_catalog": "sales", "source_schema": t, "source_table": "items",
+                           "destination_catalog": "main", "destination_schema": "silver",
+                           "table_configuration": {"flowthrough.method": m}}}
+                for t, m in (("t001", "merge_changed"), ("t002", "view"))]
+        p = self.plan("merge", extra=objs, check=False, tables=("items",))
+        self.assertEqual(self.methods(p)["items"], ("merge_changed", "override"))
+        self.assertTrue(any("items: view" in w and "first one is kept" in w for w in p.warnings))
+
+
 class Cli(unittest.TestCase):
     def test_main_offline(self):
         import contextlib

@@ -1,7 +1,7 @@
 // Wizard state -> FlowThrough config (v1: a Lakeflow pipeline create request, connector_type FLOWTHROUGH), and the
 // starter notebook that runs it. Tenants are schema objects into one destination schema (n:1); a hot table is one
 // table object a tenant with trigger_interval (or flowthrough.target_freshness) and flowthrough.method auto_cdc.
-import type { BULK_METHODS, CAPTURES, FlowthroughConfig, GatewaySpec, READ_FROM, ROUTES, SNAPSHOTS, SOURCE_TYPES, TestSpec } from './config';
+import type { BULK_METHODS, CAPTURES, FlowthroughConfig, GatewaySpec, MODES, READ_FROM, ROUTES, SNAPSHOTS, SOURCE_TYPES, TABLE_METHODS, TestSpec } from './config';
 import { toYaml } from './yaml';
 
 /** The hot tier's trigger interval when the wizard sets no target freshness. */
@@ -35,7 +35,10 @@ export interface WizardState {
   history: boolean;
   roundMinutes: number;
   bulkMethod: (typeof BULK_METHODS)[number];
-  hotTables: string[];
+  hotTables: string[]; // overrides: these tables on AUTO CDC whatever the mode
+  mode?: (typeof MODES)[number]; // flowthrough.mode; undefined: no mode (the bulk method, AUTO CDC only for hotTables)
+  tableMethods?: Record<string, (typeof BULK_METHODS)[number]>; // overrides: a table's own bulk method
+  tableTenants?: Record<string, number>; // the Tables step's count: how many tenants have each table (not in the config)
   flowsPerPipeline: number;
   targetFreshness?: string;
   maxDbuPerHour?: number;
@@ -51,6 +54,55 @@ export function stagedGateways(s: WizardState): GatewaySpec[] {
 
 type Objects = FlowthroughConfig['ingestion_definition']['objects'];
 
+export interface DerivedMethod {
+  table: string;
+  method: (typeof TABLE_METHODS)[number];
+  why: 'override' | `mode ${(typeof MODES)[number]}` | 'default';
+}
+
+/** Each picked table's method, the first rule that applies (lfc_log_silver.flowthrough_plan.table_methods): an override
+ *  (hotTables, tableMethods); the mode's rule (hybrid: AUTO CDC for a table every tenant has, by the Tables step's
+ *  count, else the bulk method); without a mode, the bulk method. A table with no count counts as in every tenant. */
+export function derivedMethods(s: WizardState): DerivedMethod[] {
+  const tables = s.tables === '*' ? [] : s.tables;
+  const hot = new Set(s.hotTables);
+  return tables.map((table) => {
+    if (hot.has(table)) return { table, method: 'auto_cdc', why: 'override' };
+    const own = s.tableMethods?.[table];
+    if (own) return { table, method: own, why: 'override' };
+    if (s.mode === 'auto_cdc') return { table, method: 'auto_cdc', why: 'mode auto_cdc' };
+    if (s.mode === 'hybrid') {
+      const n = s.tableTenants?.[table] ?? s.schemas.length;
+      return { table, method: n >= s.schemas.length ? 'auto_cdc' : s.bulkMethod, why: 'mode hybrid' };
+    }
+    return { table, method: s.bulkMethod, why: s.mode === 'merge' ? 'mode merge' : 'default' };
+  });
+}
+
+export const FROM_MODE = 'from mode';
+export const OVERRIDES = [FROM_MODE, 'auto_cdc', 'merge_round', 'merge_changed', 'view'] as const satisfies readonly (typeof FROM_MODE | (typeof TABLE_METHODS)[number])[];
+export type Override = (typeof OVERRIDES)[number];
+
+/** A table's method override as state: auto_cdc in hotTables, a bulk method in tableMethods, 'from mode' in neither. */
+export function withOverride(state: WizardState, table: string, o: Override): Partial<WizardState> {
+  const hotTables = state.hotTables.filter((h) => h !== table);
+  const tableMethods = Object.fromEntries(Object.entries(state.tableMethods ?? {}).filter(([t]) => t !== table));
+  if (o === 'auto_cdc') hotTables.push(table);
+  else if (o !== FROM_MODE) tableMethods[table] = o;
+  return { hotTables, tableMethods: Object.keys(tableMethods).length ? tableMethods : undefined };
+}
+
+export function overrideOf(state: WizardState, table: string): Override {
+  if (state.hotTables.includes(table)) return 'auto_cdc';
+  return state.tableMethods?.[table] ?? FROM_MODE;
+}
+
+/** The hot tier's table names: the overrides, then every table the mode put on AUTO CDC ('*': the overrides only). */
+export function hotOf(s: WizardState): string[] {
+  const derived = derivedMethods(s).filter((m) => m.method === 'auto_cdc' && !s.hotTables.includes(m.table));
+  return [...s.hotTables, ...derived.map((m) => m.table)];
+}
+
 export function buildConfig(s: WizardState): FlowthroughConfig {
   const configuration: Record<string, string> = {
     ...(s.sourceType === 'cockroachdb' ? { 'flowthrough.source.engine': 'cockroachdb' } : {}),
@@ -60,7 +112,8 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
     'flowthrough.transport': s.route,
     ...((s.route === 'gateway' || s.route === 'integrated_cdc') && s.tablesPerGateway ? { 'flowthrough.gateway.tables_per_gateway': String(Math.round(s.tablesPerGateway)) } : {}),
     'flowthrough.round_minutes': String(Math.round(s.roundMinutes)),
-    ...(s.hotTables.length > 0 ? { 'flowthrough.hot.flows_per_pipeline': String(Math.round(s.flowsPerPipeline)) } : {}),
+    ...(s.mode ? { 'flowthrough.mode': s.mode } : {}),
+    ...(hotOf(s).length > 0 ? { 'flowthrough.hot.flows_per_pipeline': String(Math.round(s.flowsPerPipeline)) } : {}),
     ...(s.maxDbuPerHour ? { 'flowthrough.max_dbu_per_hour': String(s.maxDbuPerHour) } : {}),
   };
   const dest = { destination_catalog: s.catalog, destination_schema: s.schema };
@@ -81,6 +134,14 @@ export function buildConfig(s: WizardState): FlowthroughConfig {
     for (const sch of s.schemas) {
       objects.push({
         table: { source_catalog: s.database, source_schema: sch, source_table: t, ...dest, destination_table: t, table_configuration: { ...hot } },
+      });
+    }
+  }
+  for (const [t, m] of Object.entries(s.tableMethods ?? {})) {
+    if (s.hotTables.includes(t)) continue; // a hot override wins
+    for (const sch of s.schemas) {
+      objects.push({
+        table: { source_catalog: s.database, source_schema: sch, source_table: t, ...dest, destination_table: t, table_configuration: { 'flowthrough.method': m } },
       });
     }
   }
