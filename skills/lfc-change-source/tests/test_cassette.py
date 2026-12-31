@@ -130,12 +130,16 @@ class Record(unittest.TestCase):
         self.api.fs[f"{ROOT}/snapshot/TA/300/part_0.parquet"] = b"newer"   # a snapshot after: not a round's file
         m = cassette.record(self.api, ROOT, CAS, source_type="sqlserver", capture="ct", append=True, now=lambda: 2)
         self.assertEqual([(f["path"], f["round"]) for f in m["files"] if f["round"] == 2], [("cdc/5/11", 2)])
-        self.assertEqual((m["rounds"][-1]["after"], m["rounds"][-1]["to"]), ("00000000/0000000B-01", "00000000/0000000C-01"))
+        self.api.fs[f"{ROOT}/cdc/5/11"] += (change("TA", "orders", "00000000/0000000D-01") + "\n").encode()   # grew
+        m = cassette.record(self.api, ROOT, CAS, source_type="sqlserver", capture="ct", append=True, now=lambda: 3)
+        self.assertEqual([(f["path"], f["round"]) for f in m["files"] if f["path"] == "cdc/5/11"], [("cdc/5/11", 3)])
+        self.assertEqual(m["rounds"][-1]["to"], "00000000/0000000D-01")
+        self.assertEqual((m["rounds"][1]["after"], m["rounds"][1]["to"]), ("00000000/0000000B-01", "00000000/0000000C-01"))
         first = cassette.replay(self.api, CAS, "/Volumes/c/run/a", upto=1)
         self.assertEqual(first["rounds"], [0, 1])
         self.assertNotIn("cdc/5/11", self.api.under("/Volumes/c/run/a"))
         nxt = cassette.replay(self.api, CAS, "/Volumes/c/run/a", since=1)
-        self.assertEqual((nxt["rounds"], nxt["files"]), ([2], 1))
+        self.assertEqual((nxt["rounds"], nxt["files"]), ([3], 1))
         self.assertIn("cdc/5/11", self.api.under("/Volumes/c/run/a"))
 
     def test_a_release_that_differs_warns(self):

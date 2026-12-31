@@ -14,7 +14,8 @@ The manifest: format, when, the source (type, capture), the gateway (pipeline id
 release (a label given at record time, and the version files' digests), the tables (catalog, schema, table, id), and
 the files in replay order (path, size, sha256, kind, round). Round 0 is the schema files, the snapshots and the version
 files; round 1 the change files of the first record; each record --append adds the change files not seen yet as the
-next round, with that round's cursor range.
+next round, with that round's cursor range (a change file seen at another size, still being written then, is recorded
+again in that round and replaces the earlier copy).
 
 A cassette is tied to the gateway release that recorded it: the change files are the gateway's internal format, which
 a gateway release can change. Replay warns when the expected release differs.
@@ -146,14 +147,14 @@ def record(api, root: str, to: str, *, source_type: str, capture: str, release: 
     root, to = root.rstrip("/"), to.rstrip("/")
     picked = select(list(api.files(root)), root, tables)
     old = json.loads(api.download(f"{to}/{MANIFEST}")) if append else None
-    seen = {f["path"] for f in old["files"]} if old else set()
+    seen = {f["path"]: f["size"] for f in old["files"]} if old else {}
     rnd = (max(f["round"] for f in old["files"]) + 1) if old else 0
     files, versioning, tabs, ids = [], {}, {}, set()
     lo = hi = None
     for rel, size in picked:
         k = kind(rel)
-        if old and (rel in seen or k != "cdc"):
-            continue
+        if old and (k != "cdc" or seen.get(rel) == size):
+            continue   # a change file seen at another size was still being written: recorded again, this round
         data = api.download(f"{root}/{rel}")
         api.upload(f"{to}/{FILES}/{rel}", data)
         if k == "metadata":
@@ -170,7 +171,8 @@ def record(api, root: str, to: str, *, source_type: str, capture: str, release: 
                       "round": r})
     if old:
         m = old
-        m["files"] += files
+        again = {f["path"] for f in files}
+        m["files"] = [f for f in old["files"] if f["path"] not in again] + files
         m["rounds"].append({"round": rnd, "after": (old["rounds"][-1]["to"] if old["rounds"] else None), "to": hi,
                             "files": len(files), "recorded_at": int(now())})
     else:
