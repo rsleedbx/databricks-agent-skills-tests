@@ -514,6 +514,20 @@ class Remove(unittest.TestCase):
         self.assertFalse(any(n == "other" for _, n in steps))
         self.assertFalse(any(n == "/Workspace/c/abc" for _, n in steps))       # shared code: another deployment's too
 
+    def test_per_member_schemas_of_a_keyless_table_are_dropped_where_they_exist(self):
+        # a keyless table is kept per member in <silver>_<member> (one a tenant): not in the record, so from the plan.
+        # CONFIG's tenants t1..t3 of database db
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",), ("silver_db_t1",), ("silver_db_t3",), ("other",)]),
+                      (r"SELECT kind, name", list(self.ROWS))])
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.jobs.delete_job"), mock.patch("lfc_change_source.jobs.delete_folder"):
+            steps = fa.remove(CONFIG, mock.MagicMock(), s, out=lambda *_: None)
+        names = [n for k, n in steps if k == "schema"]
+        self.assertIn("`cat`.`silver_db_t1` (CASCADE)", names)
+        self.assertIn("`cat`.`silver_db_t3` (CASCADE)", names)
+        self.assertFalse(any("silver_db_t2" in n or "`other`" in n for n in names))   # not there, not this deployment's
+        self.assertTrue(names[-1].startswith("`cat`.`silver`"))                         # the silver schema still last
+
     def test_delete_runs_each_step(self):
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
         api = mock.MagicMock()

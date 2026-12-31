@@ -803,6 +803,18 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
                 steps.append(("gateway", f"{r['name']} {pid}", lambda pid=pid: pipeline.delete(api, pid)))
     silver = state_table(c).rsplit(".", 1)[0]
     schemas = [r for r in ours if r["kind"] == "schema"]
+    # the per-member schemas of a keyless or foreign-key table (the round makes <silver>_<member>, one a tenant): not
+    # in the record, so computed from the plan and dropped where they exist. The silver schema's name is this
+    # deployment's own, so no other deployment's schema can carry these names.
+    p = _plan_mod().plan(config)
+    n = _plan_mod().names(p)
+    there = {str(r[0]) for r in session.sql(f"SHOW SCHEMAS IN {_q(n['catalog'])}").collect()}
+    for t in p.tenants:
+        member = _plan_mod().base_name(f"{p.settings.database}.{t}")
+        name = f"{_q(n['catalog'])}.{_q(n['silver'] + '_' + member)}"
+        if n["silver"] + "_" + member in there and name not in {r["name"] for r in schemas}:
+            steps.append(("schema", f"{name} (CASCADE)",
+                          lambda name=name: session.sql(f"DROP SCHEMA IF EXISTS {name} CASCADE").collect()))
     for r in sorted(schemas, key=lambda r: r["name"] == silver):
         steps.append(("schema", f"{r['name']} (CASCADE)",
                       lambda r=r: session.sql(f"DROP SCHEMA IF EXISTS {r['name']} CASCADE").collect()))
