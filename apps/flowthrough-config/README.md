@@ -138,8 +138,12 @@ One row a coefficient, read by the app as the user. Keys the estimate uses: `tab
 Warehouse sizes (`<size>` is `2xs`, `xs`, `s`, `m` or `l`): `warehouse_<size>_dbu_per_hour` and the round times
 `warehouse_<size>_landing_s_fixed`, `warehouse_<size>_landing_s_per_tenant`, `warehouse_<size>_silver_s_fixed`,
 `warehouse_<size>_silver_s_per_tenant`. Small falls back to the unsized keys above. The Estimate step recommends the
-smallest size with all five keys whose landing plus silver fits in the round interval, lets the user pick another,
-and lists the DBU an hour by component (gateways, landing warehouses, the silver warehouse, hot-tier pipelines).
+smallest size with all five keys whose steady round (landing plus silver) fits within `warehouse_round_margin` of the
+round interval (a share, 0 to 1; 0.8 when the row is absent, since warm rounds run above steady ones). When no size
+fits, it shows the closest and says so. It lets the user pick another size, draws each size's round against tenants
+with the round interval, the margin line and the user's tenant count (with a table view), and lists the DBU an hour by
+component (gateways, landing warehouses, the silver warehouse, hot-tier pipelines). The chart's caption names the
+recommended size's `basis` and `source`.
 
 ```sql
 CREATE TABLE <catalog>.<schema>.estimate_coefficients (

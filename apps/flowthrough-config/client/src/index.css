@@ -80,3 +80,49 @@
     --sidebar-ring: oklch(0.552 0.016 285.938); */
   }
 }
+
+/* The Estimate step's size chart: categorical slots in a fixed order (validated light and dark), reference lines and
+   text in the theme's text inks. Dark: the same hues stepped for the dark surface. */
+.ftc-viz {
+  --ftc-series-1: #257de0;
+  --ftc-series-2: #f47230;
+  --ftc-series-3: #00b894;
+  --ftc-series-4: #f2a600;
+  --ftc-series-5: #ee7fac;
+  --ftc-surface: var(--background, #ffffff);
+  --ftc-grid: color-mix(in oklab, var(--muted-foreground, #666666) 18%, transparent);
+  --ftc-ref: var(--muted-foreground, #666666);
+  --ftc-marker: var(--foreground, #191919);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not(.light)) .ftc-viz {
+    --ftc-series-1: #338ced;
+    --ftc-series-2: #e76624;
+    --ftc-series-3: #00a888;
+    --ftc-series-4: #d28e05;
+    --ftc-series-5: #e24d8b;
+  }
+}
+.dark .ftc-viz {
+  --ftc-series-1: #338ced;
+  --ftc-series-2: #e76624;
+  --ftc-series-3: #00a888;
+  --ftc-series-4: #d28e05;
+  --ftc-series-5: #e24d8b;
+}
+.ftc-viz .ftc-axis {
+  font-size: 11px;
+  fill: var(--muted-foreground, #666666);
+}
+.ftc-viz .ftc-label {
+  font-size: 12px;
+  fill: var(--foreground, #191919);
+  /* a halo in the surface color keeps a label readable where a line crosses it */
+  paint-order: stroke;
+  stroke: var(--ftc-surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.ftc-viz .ftc-strong {
+  font-weight: 600;
+}

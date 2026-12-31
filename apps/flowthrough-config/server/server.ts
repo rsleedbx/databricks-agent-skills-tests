@@ -324,11 +324,16 @@ createApp({
           const rows = await appkit
             .asUser(req)
             .run(() =>
-              runStatement(getExecutionContext().client, 'SELECT key, value, unit, basis FROM IDENTIFIER(:t)', { t: ESTIMATE_TABLE }),
+              runStatement(getExecutionContext().client, 'SELECT key, value, unit, basis, source FROM IDENTIFIER(:t)', {
+                t: ESTIMATE_TABLE,
+              }),
             );
           res.json(
             Object.fromEntries(
-              rows.map((r) => [String(r.key), { value: r.value === null ? null : Number(r.value), unit: r.unit, basis: r.basis }]),
+              rows.map((r) => [
+                String(r.key),
+                { value: r.value === null ? null : Number(r.value), unit: r.unit, basis: r.basis, source: r.source ?? '' },
+              ]),
             ),
           );
         } catch (e) {

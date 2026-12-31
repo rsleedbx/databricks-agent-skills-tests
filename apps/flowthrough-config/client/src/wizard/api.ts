@@ -21,6 +21,7 @@ export interface Coefficient {
   value: number | null;
   unit: string;
   basis: string;
+  source: string; // where the number came from (the runs it was fitted on)
 }
 
 export interface SchemaRow {
