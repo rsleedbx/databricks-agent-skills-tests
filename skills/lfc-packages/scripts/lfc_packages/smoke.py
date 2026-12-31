@@ -38,20 +38,37 @@ def _guarded(tree) -> set:
 
 def all_imports(path: str) -> list:
     """Every top-level name the module imports, at any depth (a function's import runs only when it is called),
-    except optional ones (try/except ImportError) and the runtime's."""
+    except optional ones (try/except ImportError), relative ones and the runtime's."""
+    return sorted({m.split(".")[0] for m, _ in module_imports(path, "")} - RUNTIME)
+
+
+def module_imports(path: str, module: str, known=None) -> list:
+    """Every module the file imports, at any depth, as full dotted names (relative imports resolved from module, the
+    file's own dotted name; `from pkg import name` is pkg.name when known holds it as a module), except optional ones
+    (try/except ImportError); module "" leaves relative imports out: [(imported module, line)]."""
     try:
         tree = ast.parse(Path(path).read_text())
     except (OSError, SyntaxError, UnicodeDecodeError):
         return []
-    skip, names = _guarded(tree), set()
+    known = known or set()
+    pkg = module if Path(path).name == "__init__.py" else module.rpartition(".")[0]
+    skip, out = _guarded(tree), []
     for n in ast.walk(tree):
         if id(n) in skip:
             continue
         if isinstance(n, ast.Import):
-            names |= {a.name.split(".")[0] for a in n.names}
-        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module:
-            names.add(n.module.split(".")[0])
-    return sorted(names - RUNTIME)
+            out += [(a.name, n.lineno) for a in n.names]
+        elif isinstance(n, ast.ImportFrom):
+            base = n.module or ""
+            if n.level and not module:
+                continue
+            if n.level:
+                up = pkg.split(".")[:len(pkg.split(".")) - (n.level - 1)] if pkg else []
+                base = ".".join(up + ([base] if base else []))
+            for a in n.names:
+                sub = f"{base}.{a.name}" if base else a.name
+                out.append((sub if sub in known else base, n.lineno))
+    return [(m, ln) for m, ln in out if m]
 
 
 def missing(path: str) -> list:
