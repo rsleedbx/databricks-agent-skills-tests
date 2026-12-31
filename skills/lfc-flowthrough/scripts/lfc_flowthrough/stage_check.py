@@ -24,7 +24,7 @@ import yaml
 from zerobus_debezium import slopes
 
 DEFAULT_EXPECT = Path(__file__).resolve().parents[2] / "stage-expectations.yaml"
-RUN_FILE = re.compile(r"^(?P<route>[a-z_]+)-n(?P<n>\d+)\.times$")
+RUN_FILE = re.compile(r"^(?P<route>[a-z_]+)-n(?P<n>[1-9]\d*)\.times$")   # N without leading zeros
 MARK = re.compile(r"^(\w+)\s+\S+\s+(\d+(?:\.\d+)?)\s*$")   # <mark> <hh:mm:ss or x> <epoch>
 POLL = re.compile(r"\.s(\d+)\.log$")                        # a snapshot poll's log: <run>.snapshots.s<k>.log
 SLACK = {"ratio": 1.3, "seconds": 10, "low_ratio": 0.7}    # high = max(x1.3, x+10); low = x0.7 (floor 0)
@@ -118,10 +118,13 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
     route's marks may not follow the stage list, so its total isn't taken."""
     runs: dict = {}
     used: set = set()
+    present: set = set()
     for f in sorted(folder.glob("*.times")):
         m = RUN_FILE.match(f.name)
         if not m:
+            print(f"skipped {f.name}: not <route>-n<N>.times (route a-z and _, N without leading zeros)", file=sys.stderr)
             continue
+        present.add(f"{m.group('route')}-n{m.group('n')}")
         route, n, name = m.group("route"), int(m.group("n")), f"{m.group('route')}-n{m.group('n')}"
         try:
             secs = stage_seconds(marks_of(f.read_text()), stages)
@@ -143,7 +146,7 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
                 exc["total"] = {"measured_s": cell["stages"].pop("total"), "reason": f"includes the excluded {inc}"}
         runs[name] = cell
     for ex in exclusions:
-        if ex["iteration"] == iteration and (ex["run"], ex["stage"]) not in used:
+        if ex["iteration"] == iteration and ex["run"] in present and (ex["run"], ex["stage"]) not in used:
             raise SystemExit(f"exclusion {ex['run']} {ex['stage']} (iteration {iteration}) matched no measured stage")
     return {"iteration": iteration, "date": date, "change_load_s": change_load_s, "runs": runs}
 
@@ -157,6 +160,7 @@ def estimate(route: str, n: int, parts: dict, stage: str, base: float, adjustmen
     doesn't have is skipped; the change load's difference applies whenever the measured load is known."""
     lo = hi = base
     ids = []
+    replaced = set()   # a part is replaced once: a second adjustment for it would subtract it twice
     for a in adjustments:
         if a.get("for_iteration") != for_iter or a["stage"] != stage:
             continue
@@ -167,8 +171,9 @@ def estimate(route: str, n: int, parts: dict, stage: str, base: float, adjustmen
         if ns and n not in ns:
             continue
         used = False
-        if "part" in a and parts.get(a["part"]) is not None:
+        if "part" in a and parts.get(a["part"]) is not None and a["part"] not in replaced:
             v = parts[a["part"]]
+            replaced.add(a["part"])
             lo += a["expected_s"][0] - v
             hi += a["expected_s"][1] - v
             used = True
@@ -201,6 +206,8 @@ def _stage_band(st: str, c: dict, per: dict, by_n: dict, slack: dict, based: int
     if n in per:
         lo, hi, ids = per[n]
         return band_of(lo, hi, slack), _basis(based, ids)
+    if st in c.get("excluded", {}) and not per:
+        return None, f"excluded in iteration {based}; no other N measured it: no band"
     if st in c.get("excluded", {}) and per:
         donor = min(per, key=lambda k: (abs(k - n), -k))
         d = by_n[donor]
@@ -304,6 +311,8 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     An expectation keeps its bands as the prediction it was; `measured_in` says which iteration measured it."""
     data = load(path)
     stages = data["stages"]
+    if any(a.get("stage") == "total" for a in data.get("adjustments", [])):
+        raise SystemExit("an adjustment for stage total has no effect: the total is the sum of its stages' bands")
     old = data.get("measurements", [])
     if old and iteration < max(m["iteration"] for m in old):
         raise SystemExit(f"iteration {iteration} is older than the measured iteration {max(m['iteration'] for m in old)}: "
@@ -323,6 +332,7 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     cl = next((a["change_load_s"] for a in adj if "change_load_s" in a), None)
     kept.append({"for_iteration": nxt, "based_on": latest["iteration"], "estimated": True, "change_load_s": cl,
                  "cells": expectations(latest, stages, adj, data.get("slack", SLACK), data.get("route_status", {}), nxt)})
+    kept.sort(key=lambda e: e["for_iteration"])
     data["measurements"] = meas
     data["expectations"] = kept
     data["growth"] = {"based_on": latest["iteration"], "routes": growth(latest, stages)}
@@ -333,7 +343,7 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
 # --- reading the bands -------------------------------------------------------------------------------------------
 
 def latest_expectation(data: dict, iteration: int | None = None) -> dict:
-    exps = data.get("expectations", [])
+    exps = sorted(data.get("expectations", []), key=lambda e: e["for_iteration"])
     if not exps:
         raise SystemExit("no expectations in the file: run build first")
     if iteration is None:
@@ -426,7 +436,7 @@ def main(argv: list | None = None) -> int:
         p.error("the file name must be <route>-n<N>.times, or give --route and --n")
     try:
         seconds = stage_seconds(marks_of(Path(a.times).read_text()), data["stages"])
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         print(f"{a.times}: {e}")
         return 2
     exp = latest_expectation(data, a.iteration)
