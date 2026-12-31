@@ -1,6 +1,8 @@
 """driver_slot: lfc-slot's words on a classic cluster's driver, for a database lfc-source-classic runs there: the same
 up, sql and files words a source VM's lfc-slot answers (lfc_source_contract.slot.Slot sends them), read from the
-database's slot record, /local_disk0/lfc/slots/<name>.json, that lfc_classic writes when it starts the database:
+database's slot record, /local_disk0/lfc/slots/<name>.json, that lfc_classic writes when it starts the database.
+Test and debug only, not a production deployment (why, and what production uses: lfc-source-classic's SKILL.md, "Test and debug only").
+
 
     {"engine": "cockroachdb", "sql": ["/local_disk0/lfc/cockroachdb/cockroach", "sql", "--insecure", ...,
      "--format=tsv"], "database": "--database={}", "ready": "<bash: exit 0 when it answers>",

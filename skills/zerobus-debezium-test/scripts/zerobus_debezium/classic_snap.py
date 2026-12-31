@@ -1,5 +1,6 @@
 """classic_snap: route.Route.rounds' snapshot for a source on a classic cluster's driver (lfc-source-classic), which no
-UC connection reaches from a warehouse or serverless. Two of them, as callables of the destinations:
+UC connection reaches from a warehouse or serverless. Test and debug only, not a production deployment (why, and what production uses: lfc-source-classic's SKILL.md, "Test and debug only").
+Two of them, as callables of the destinations:
 
     log_snapshot(r)            Debezium's own snapshot (snapshot.mode=initial): its read events are in the log before
                                the changes, so FlowThrough's snapshot is an empty table a source table, at the start

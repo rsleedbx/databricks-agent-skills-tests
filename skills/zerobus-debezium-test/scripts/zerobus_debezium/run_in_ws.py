@@ -77,10 +77,10 @@ def main(argv=None) -> int:
     ap.add_argument("--node-type", help="run Debezium Server on a classic single-node cluster of this node type "
                                         "(e.g. Standard_D4ds_v5); default: serverless")
     ap.add_argument("--debezium-cluster", default="", help="run Debezium Server on this running cluster (a name or "
-                    "id), e.g. --classic-cluster's, where the source's database is localhost")
+                    "id), e.g. --classic-cluster's, where the source's database is localhost. Test and debug only, not production: lfc-source-classic's SKILL.md.")
     ap.add_argument("--classic-snapshot", choices=("debezium", "jdbc"), help="with --classic-cluster: the snapshot "
                     "FlowThrough starts from: debezium, Debezium's own (snapshot.mode=initial, its read events in the "
-                    "log); jdbc, spark.read.jdbc to localhost on that cluster")
+                    "log); jdbc, spark.read.jdbc to localhost on that cluster. Test and debug only, not production: lfc-source-classic's SKILL.md.")
     a = ap.parse_args(argv)
     route.stop_on_term()
     if not a.cleanup and None in (a.notebook, a.package, a.zb_client_id):

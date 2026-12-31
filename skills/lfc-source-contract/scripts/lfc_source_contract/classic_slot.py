@@ -1,6 +1,7 @@
 """classic_slot: a slot database on a workspace's classic cluster (lfc-source-classic runs it on the driver), from the
 laptop or a notebook: Slot's words (up, sql, files) sent through one execution context to driver_slot on the driver,
 not over ssh. The database writes its files into a Volume (in_volume), so a reader takes them there, with no relay.
+Test and debug only, not a production deployment (why, and what production uses: lfc-source-classic's SKILL.md, "Test and debug only").
 
     with ClassicSlot(api, cluster_id, "cockroachdb") as s:
         s.sql("SELECT 1;")

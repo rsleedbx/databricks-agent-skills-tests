@@ -26,3 +26,10 @@ lfc_classic.engines.Oracle.client: bash for the admin's sqlplus as sysdba in the
 lfc_classic.engines.Db2.client: bash for the db2 command line as the instance owner in the sandbox, connected to the database argument | - -> bash
 lfc_classic.engines.Db2.wait: bash that waits for the image's setup, makes the VM's database and waits for it to answer | - -> bash
 lfc_classic.engines.Db2.login: bash that makes lfc_user an OS user in the sandbox and grants it the VM's rights | - -> bash
+lfc_classic.status.facts_code: Python for the driver's execution context that reads the slot records, the database's readiness and log position, Debezium Server's process, log and offsets, a producer's status.json, the change log's last write and the disk, and prints them as one line | engine, database, producer folder, change log -> Python
+lfc_classic.status.parse: facts_code's output line as the driver's facts | text -> dict
+lfc_classic.status.problems: what's wrong on the cluster, each with its anchor in references/debugging.md | cluster state, engine, facts -> [(problem, anchor)]
+lfc_classic.status.render: the status block: the cluster, the database, Debezium Server, the change log and the disk, then each problem with its fix | facts, problems -> text
+lfc_classic.status.status: the status block and its problems for a classic cluster, read through one execution context | [x] workspace (cluster, execution context, change log) -> (text, problems)
+lfc_classic.status.add_args: the status command's arguments on a parser | parser -> -
+lfc_classic.status.main: python -m lfc_classic status: prints the status block, exit 1 when it found a problem | argv -> exit code
