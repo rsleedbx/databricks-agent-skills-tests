@@ -107,6 +107,11 @@ python3 $T run  examples/ladder.yaml --profile <PROFILE>   # step by step; the g
 The runner prints a growth table after each step and ends with one of: the target reached, a step predicted over
 the budget, a superlinear phase (exit 3), or a failed step.
 
+## Stage expectations
+
+An end-to-end run on a real source has per-stage times to compare against: [lfc-flowthrough's stage-expectations.yaml](../lfc-flowthrough/stage-expectations.yaml)
+(`stage_check.py check`). Read it before the run and check each stage's band after it; a stage over its band comes before a larger N.
+
 ## Where this method runs
 
 - **Debezium + Zerobus** and **the synthetic gateway producer** (`source: synth`): everything runs inside a Databricks

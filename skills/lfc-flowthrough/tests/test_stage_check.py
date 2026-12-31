@@ -1,0 +1,203 @@
+"""Offline checks of lfc_flowthrough.stage_check: the marks of a times file and each stage's seconds (a missing mark gives
+None), the expectation's adjustments (a part replaced, the change load's difference), the band's slack and floor, a
+borrowed band for an excluded cell, the total as the sum of its stages, the growth classes, a run flagged over its high
+end (exit 1), and build's round trip on a throwaway directory. The real file must load and have a band per row.
+
+    python3 -m unittest discover -s skills/lfc-flowthrough/tests
+"""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+from lfc_flowthrough import _skills as skills
+
+skills.add()
+from lfc_flowthrough import stage_check as sc  # noqa: E402
+
+STAGES = [
+    {"name": "plan", "from": "start", "to": "plan_ok"},
+    {"name": "apply", "from": "plan_ok", "to": "applied"},
+    {"name": "churn", "from": ["check1", "churn_start"], "to": "churned"},
+    {"name": "land_2", "from": ["update_done", "landed_c1"], "to": "landed_c2"},
+    {"name": "total", "from": "start", "to": "removed"},
+]
+SLACK = {"ratio": 1.3, "seconds": 10, "low_ratio": 0.7}
+TIMES = ("start 00:00:00 1000\nplan_ok 00:00:06 1006\napplied 00:03:46 1226\ncheck1 00:10:00 1600\n"
+         "churned 00:12:16 1696\nlanded_c1 00:12:20 1700\nlanded_c2 00:12:50 1730\nremoved 00:13:00 1740\n")
+
+
+class Reading(unittest.TestCase):
+    def test_marks_and_stages(self):
+        marks = sc.marks_of(TIMES)
+        self.assertEqual(marks["applied"], 1226)
+        got = sc.stage_seconds(marks, STAGES)
+        self.assertEqual(got["plan"], 6)
+        self.assertEqual(got["apply"], 220)
+        self.assertEqual(got["churn"], 96)          # from check1 (no churn_start in this run)
+        self.assertEqual(got["land_2"], 30)         # from landed_c1: update_done absent
+        self.assertEqual(got["total"], 740)
+
+    def test_x_time_field_and_missing_mark(self):
+        marks = sc.marks_of("start x 1000\nplan_ok x 1010\n")
+        self.assertEqual(sc.stage_seconds(marks, STAGES)["plan"], 10)
+        self.assertIsNone(sc.stage_seconds(marks, STAGES)["apply"])
+
+    def test_parts_from_apply_log_and_first_copy_poll(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "gateway-n3.apply.log").write_text('noise\n{"code_s": 117.5, "schemas_s": 13.2}\n')
+            (p / "gateway-n3.snapshots.s1.log").write_text('{"snapshots": {"copied": 149, "s": 104.3}}\n')
+            (p / "gateway-n3.snapshots.s2.log").write_text('{"snapshots": {"copied": 31, "s": 39.2}}\n')
+            parts = sc.parts_of(p, "gateway-n3")
+            self.assertEqual(parts, {"code_s": 117.5, "schemas_s": 13.2, "snapshot_first_copy_s": 104.3})
+
+
+class Bands(unittest.TestCase):
+    def test_slack_high_and_low(self):
+        self.assertEqual(sc.band_of(100, 100, SLACK), {"low": 70, "high": 130})
+        self.assertEqual(sc.band_of(10, 10, SLACK), {"low": 7, "high": 20})   # +10 s floor beats x1.3
+        self.assertEqual(sc.band_of(1, 1, SLACK)["low"], 0)
+
+    def test_part_and_change_load_adjustments(self):
+        parts = {"code_s": 128.1, "schemas_s": 24.6}
+        adj = [
+            {"id": "code", "for_iteration": 2, "stage": "apply", "part": "code_s", "expected_s": [0, 15]},
+            {"id": "schema", "for_iteration": 2, "stage": "apply", "part": "schemas_s", "expected_s": [7, 7]},
+            {"id": "cl", "for_iteration": 2, "stage": "churn", "change_load_s": 30},
+            {"id": "other", "for_iteration": 3, "stage": "apply", "part": "code_s", "expected_s": [0, 0]},
+        ]
+        lo, hi, ids = sc.estimate("gateway", 1, parts, "apply", 226, adj, 2, 120)
+        self.assertAlmostEqual(lo, 226 - 128.1 - 24.6 + 0 + 7)
+        self.assertAlmostEqual(hi, 226 - 128.1 - 24.6 + 15 + 7)
+        self.assertEqual(ids, ["code", "schema"])
+        lo, hi, ids = sc.estimate("gateway", 1, {}, "churn", 136, adj, 2, 120)
+        self.assertEqual((lo, hi, ids), (46, 46, ["cl"]))
+
+    def test_routes_and_n_filters(self):
+        adj = [{"id": "copy", "for_iteration": 2, "stage": "snapshot", "part": "snapshot_first_copy_s",
+                "routes": ["gateway"], "n": [3], "expected_s": [30, 40]}]
+        parts = {"snapshot_first_copy_s": 104.3}
+        self.assertEqual(sc.estimate("gateway", 3, parts, "snapshot", 186, adj, 2, None)[:2], (111.7, 121.7))
+        self.assertEqual(sc.estimate("gateway", 2, parts, "snapshot", 99, adj, 2, None)[:2], (99, 99))
+        self.assertEqual(sc.estimate("integrated_cdc", 3, parts, "snapshot", 237, adj, 2, None)[:2], (237, 237))
+
+
+class Expectations(unittest.TestCase):
+    def meas(self):
+        cells = {
+            "gateway-n1": {"route": "gateway", "n": 1, "stages": {"check_1": None, "apply": 100}, "parts": {},
+                           "excluded": {"check_1": {"measured_s": 189, "reason": "bug"}}},
+            "gateway-n2": {"route": "gateway", "n": 2, "stages": {"check_1": 20, "apply": 120}, "parts": {}},
+            "gateway-n3": {"route": "gateway", "n": 3, "stages": {"check_1": 30, "apply": 140}, "parts": {}},
+            "debezium_zerobus-n1": {"route": "debezium_zerobus", "n": 1, "stages": {"check_1": 5}, "parts": {}},
+        }
+        cells["gateway-n1"]["stages"].pop("check_1")
+        return {"iteration": 1, "change_load_s": 120, "runs": cells}
+
+    def test_borrowed_band_and_partial_route(self):
+        st = [{"name": "check_1"}, {"name": "apply"}]
+        exp = sc.expectations(self.meas(), st, [], SLACK, {"gateway": "complete",
+                                                           "debezium_zerobus": "partial"}, 2)
+        self.assertTrue(exp["gateway"]["n1"]["check_1"]["excluded"])
+        self.assertEqual(exp["gateway"]["n1"]["check_1"]["high"], exp["gateway"]["n2"]["check_1"]["high"])
+        self.assertIn("borrowed from n2", exp["gateway"]["n1"]["check_1"]["basis"])
+        self.assertIsNone(exp["debezium_zerobus"]["n1"]["check_1"]["high"])
+
+    def test_total_is_sum_of_stage_estimates(self):
+        meas = {"iteration": 1, "change_load_s": 120, "runs": {"gateway-n2": {
+            "route": "gateway", "n": 2, "stages": {"apply": 100, "churn": 136, "total": 236}, "parts": {}}}}
+        st = [{"name": "apply"}, {"name": "churn"}, {"name": "total"}]
+        adj = [{"id": "cl", "for_iteration": 2, "stage": "churn", "change_load_s": 30}]
+        exp = sc.expectations(meas, st, adj, SLACK, {}, 2)
+        self.assertEqual(exp["gateway"]["n2"]["total"]["high"], sc.band_of(100 + 46, 100 + 46, SLACK)["high"])
+
+    def test_growth_classes(self):
+        meas = {"iteration": 1, "runs": {
+            "gateway-n1": {"route": "gateway", "n": 1, "stages": {"x": 10}, "parts": {}},
+            "gateway-n2": {"route": "gateway", "n": 2, "stages": {"x": 25}, "parts": {}},
+            "gateway-n3": {"route": "gateway", "n": 3, "stages": {"x": 50}, "parts": {}}}}
+        rows = sc.growth(meas, [{"name": "x"}])["gateway"]["x"]
+        self.assertEqual(rows[0]["class"], "superlinear")     # 2x N -> 2.5x time
+        self.assertEqual(rows[1]["n1"], 2)
+        self.assertEqual(rows[1]["class"], "superlinear")
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        self.data = {"stages": STAGES, "expectations": [{"for_iteration": 2, "estimated": True, "cells": {
+            "gateway": {"n1": {"plan": {"measured_s": 6, "low": 4, "high": 16, "basis": "x"},
+                               "churn": {"measured_s": 96, "low": 30, "high": 60, "basis": "x"}}}}}]}
+
+    def test_over_high_end_flagged_and_under_noted(self):
+        seconds = sc.stage_seconds(sc.marks_of(TIMES), STAGES)
+        rows = sc.check_rows(seconds, self.data["expectations"][-1]["cells"], "gateway", 1, STAGES)
+        status = {r["stage"]: r["status"] for r in rows}
+        self.assertEqual(status["plan"], "ok")
+        self.assertEqual(status["churn"], "OVER")
+        self.assertEqual(status["apply"], "no band")    # measured, but no band in this cell set
+
+    def test_cli_exit_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            ex = os.path.join(d, "e.yaml")
+            sc.save(ex, self.data)
+            t = os.path.join(d, "gateway-n1.times")
+            Path(t).write_text(TIMES)
+            self.assertEqual(sc.main(["check", t, "--expect", ex]), 1)   # churn 96 s over 60 s
+            Path(t).write_text("start x 1\nplan_ok x 3\n")
+            self.assertEqual(sc.main(["check", t, "--expect", ex]), 0)
+
+
+class Build(unittest.TestCase):
+    def test_round_trip_and_rebuild_is_stable(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "runs"
+            folder.mkdir()
+            (folder / "gateway-n1.times").write_text(TIMES)
+            (folder / "gateway-n2.times").write_text(TIMES.replace("removed 00:13:00 1740", "removed 00:14:00 1800"))
+            (folder / "gateway-n2.apply.log").write_text('{"code_s": 119.3, "schemas_s": 13.9}\n')
+            expect = Path(d) / "expect.yaml"
+            data = sc.load(sc.DEFAULT_EXPECT)
+            data["exclusions"] = [{"iteration": 1, "run": "gateway-n2", "stage": "churn", "reason": "test"}]
+            sc.save(expect, data)
+            first = sc.build(folder, expect, 1, 120, "2026-12-31")
+            self.assertEqual(first["expectations"][-1]["for_iteration"], 2)
+            self.assertEqual(first["measurements"][0]["runs"]["gateway-n2"]["excluded"]["churn"]["measured_s"], 96)
+            self.assertNotIn("churn", first["measurements"][0]["runs"]["gateway-n2"]["stages"])
+            text1 = expect.read_text()
+            second = sc.build(folder, expect, 1, 120, "2026-12-31")
+            self.assertEqual(text1, expect.read_text())          # rebuilding the same iteration changes nothing
+            self.assertEqual(len(second["expectations"]), 1)
+
+    def test_iteration_two_added_keeps_one_prediction(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "runs"
+            folder.mkdir()
+            (folder / "gateway-n1.times").write_text(TIMES)
+            expect = Path(d) / "expect.yaml"
+            sc.save(expect, sc.load(sc.DEFAULT_EXPECT))
+            sc.build(folder, expect, 1, 120, "2026-12-31")
+            data = sc.build(folder, expect, 2, 30, "2027-01-02")
+            self.assertEqual([e["for_iteration"] for e in data["expectations"]], [2, 3])
+            self.assertFalse(data["expectations"][0]["estimated"])
+            self.assertTrue(data["expectations"][1]["estimated"])
+
+
+class RealFile(unittest.TestCase):
+    def test_real_file_has_bands_for_gateway_rows(self):
+        data = sc.load(sc.DEFAULT_EXPECT)
+        self.assertEqual(data["route_status"]["debezium_zerobus"], "partial")
+        exp = sc.latest_expectation(data)
+        self.assertEqual(exp["for_iteration"], 2)
+        for n in ("n1", "n2", "n3"):
+            for st in ("apply", "snapshot", "churn", "silver_2", "total"):
+                cell = exp["cells"]["gateway"][n][st]
+                self.assertIsNotNone(cell["high"], (n, st))
+                self.assertLess(cell["low"], cell["high"])
+        self.assertIsNone(exp["cells"]["debezium_zerobus"]["n1"]["churn"]["high"])
+
+
+if __name__ == "__main__":
+    unittest.main()

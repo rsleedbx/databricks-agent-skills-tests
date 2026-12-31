@@ -25,7 +25,9 @@ parts:
     - lfc_flowthrough.hot_check
     - lfc_flowthrough.conn_check
     - lfc_flowthrough.ladder
+    - lfc_flowthrough.stage_check
     - skills/lfc-flowthrough/scripts/flowthrough_test.py
+    - skills/lfc-flowthrough/scripts/stage_check.py
   compose:
     - lfc_flowthrough.apply
     - skills/lfc-flowthrough/scripts/flowthrough_deploy.py
