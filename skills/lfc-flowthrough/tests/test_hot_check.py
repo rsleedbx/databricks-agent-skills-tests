@@ -46,7 +46,7 @@ def run(log, rounds=4, written=None):
     """A vm run's fake: what HotCheck reads of it."""
     api = mock.Mock()
     api.poll_until.side_effect = lambda fetch, done, **kw: log.append(("poll", "idle")) or {"state": "IDLE"}
-    return NS(s=NS(catalog="cat", synth_rounds=rounds, engine="sqlserver"), n=NS(schema="run1"),
+    return NS(s=NS(catalog="cat", synth_rounds=rounds, engine="sqlserver", synth=True, synth_producer="gateway"), n=NS(schema="run1"),
               synth=NS(sources=SOURCES), api=api, wh=Wh(log), me="jane.doe@example.com", tables=["a", "b", "c"],
               log_table="`cat`.`run1`.cdc_log", written_at=written or {}, q=None)
 
@@ -326,6 +326,30 @@ class HotCheck(unittest.TestCase):
         c = self.check(tables=["a", "zz"])
         c(1, "cat", "run1", v=v)
         self.assertEqual(c.pipelines[0]["not_in_run"], ["zz"])
+
+    def test_a_table_gone_for_a_moment_is_read_again_not_an_error(self):
+        v = run(self.log, rounds=2)
+        f = Fakes(self, v, lag=0)
+        c = self.check()
+        c(1, "cat", "run1", v=v)
+        calls = []
+
+        def q(text):
+            calls.append(text)
+            if "UNION ALL" in text and len(calls) == 1:
+                raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] a refresh re-creates it")
+            return f.q(text)
+        v.q = q
+        c(2, "cat", "run1", v=v)
+        self.assertTrue(c.rows[1]["caught_up"])
+        self.assertEqual(len(calls), 3)   # the chunk, then each table on its own
+
+    def test_a_run_that_is_not_synth_gateway_is_refused(self):
+        v = run(self.log)
+        Fakes(self, v)
+        v.s.synth_producer = "zerobus"
+        with self.assertRaisesRegex(ValueError, "synth-producer gateway"):
+            self.check()(1, "cat", "run1", v=v)
 
     def test_without_the_run_it_refuses(self):
         with self.assertRaisesRegex(ValueError, "wants_vm"):

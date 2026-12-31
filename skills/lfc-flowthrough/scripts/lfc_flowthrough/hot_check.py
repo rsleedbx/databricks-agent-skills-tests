@@ -76,6 +76,8 @@ class HotCheck:
         """The deployment record for the run's synthetic gateways (no land job), the code folder, the hot silver
         schema and the hot pipeline (CAN_VIEW for users), then sync. [x]"""
         from zerobus_debezium import synth_source
+        if not getattr(v.s, "synth", False) or getattr(v.s, "synth_producer", "gateway") != "gateway":
+            raise ValueError("HotCheck: a --synth --synth-producer gateway run (its gateways' staging is what it reads)")
         self.api, self.wh = v.api, v.wh
         srcs = v.synth.sources
         database = {x.split(".", 1)[0] for x in srcs}
@@ -143,7 +145,13 @@ class HotCheck:
         got, missing, rows = {}, [], []
         made = [t for t in spec if t in self.exists]
         for k in range(0, len(made), zv.DIGEST_CHUNK):   # vm's chunk: a statement's size stays bounded
-            rows += list(v.q(" UNION ALL ".join(q(t) for t in made[k:k + zv.DIGEST_CHUNK])))
+            part = made[k:k + zv.DIGEST_CHUNK]
+            try:
+                rows += list(v.q(" UNION ALL ".join(q(t) for t in part)))
+            except (RuntimeError, OSError, ValueError) as x:   # one gone for a moment: each read on its own below
+                if not any(w in str(x) for w in NOT_MADE):
+                    raise
+                self.exists -= set(part)
         for t in spec:
             if t in self.exists:
                 continue
@@ -171,7 +179,8 @@ class HotCheck:
         """Round n's row: polled until the hot silver equals the expected state (no group missing, differing or
         extra), or wait_s: caught_up, latency_s (from the round's changes written, v.written_at[n]), first_poll_s
         (when the first poll came, the same clock), wait_s (from this call), what differs at the end, latency_from
-        (written, or the first poll when the round has no stamp)."""
+        (written, or the first poll when the round has no stamp), poll_s (the last poll's read: latency_s is up to
+        every_s + poll_s late)."""
         tables = self.checkable(v)
         if not tables:
             raise ValueError(f"HotCheck: no hot table to compare in round {n} (not AUTO CDC: {self.skipped})")
@@ -179,10 +188,11 @@ class HotCheck:
         t0 = self.clock()
         stamp = (getattr(v, "written_at", {}) or {}).get(n)
         written = t0 if stamp is None else stamp
-        polls = 0
+        polls = poll_s = 0
         while True:
+            p0 = self.clock()
             got, missing = self.hot_digests(v, spec)
-            polls += 1
+            poll_s, polls = self.clock() - p0, polls + 1
             diff = sorted([f"{t} {g}" for (t, g) in set(want) | set(got) if got.get((t, g)) != want.get((t, g))]
                           + [f"{t} (not made)" for t in missing])
             if not diff or self.clock() - t0 > self.wait_s:
@@ -190,7 +200,7 @@ class HotCheck:
             self.sleep(self.every_s)
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1),
-               "first_poll_s": round(t0 - written, 1), "wait_s": round(now - t0, 1), "tables": len(tables),
+               "first_poll_s": round(t0 - written, 1), "wait_s": round(now - t0, 1), "poll_s": round(poll_s, 1), "tables": len(tables),
                "differs": diff[:10], "latency_from": "written" if stamp is not None else "first poll (no stamp)"}
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
