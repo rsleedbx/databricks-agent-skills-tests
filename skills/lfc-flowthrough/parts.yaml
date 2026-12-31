@@ -1,10 +1,16 @@
 # parts.yaml: FlowThrough's parts (docs/flowthrough-parts.md, docs/design-lfc-n1.md T3), the modules in each.
-# The repo's parts check reads it. A module may import its own part's modules and those of the parts listed before
-# it, at any depth and through any module in between (a library module that imports a later part counts too). A
-# module not listed (lfc_rest, lfc_change_source, lfc_log_silver.silver, ...) is a library any part may use. compose
-# may import every part; only compose and test may import compose. An entry is a module (a package name covers its
-# submodules) or a file path from the repo root. parts-baseline.txt lists the crossings not removed yet (a stale line
+# The repo's parts check reads it. A module may import its own part's modules and those of the parts
+# listed before it, at any depth and through any module in between (a library module that imports a later part counts
+# too). A module not listed (lfc_rest, lfc_change_source, lfc_log_silver.silver, ...) is a library any part may use.
+# compose may import every part; only compose and test may import compose. An entry is a module (a package name covers
+# its submodules) or a file path from the repo root. parts-baseline.txt lists the findings not removed yet (a stale line
 # fails, so it only shrinks); parts spec and hot may have none.
+#
+# applier: the one applier, route-agnostic: its modules reach no route's module. applier_entries: the functions every
+# route's round calls to apply its changes; a call of one outside the applier modules is a finding (a baseline line).
+# routes: each route's landing adapters (the code that gets a route's changes into the change log or staging). A route's
+# module reaches no module of another route; a module listed under two routes (lfc_gateway_control: gateway and
+# integrated_cdc) reaches only modules of both. A module is in a part or in routes, not both.
 
 parts:
   spec:
@@ -20,7 +26,6 @@ parts:
     - lfc_log_silver.flowthrough_run
     - lfc_flowthrough.rounds
   test:
-    - lfc_gateway_control
     - lfc_flowthrough.harness
     - lfc_flowthrough.hot_check
     - lfc_flowthrough.conn_check
@@ -31,3 +36,17 @@ parts:
   compose:
     - lfc_flowthrough.apply
     - skills/lfc-flowthrough/scripts/flowthrough_deploy.py
+
+applier:
+  - lfc_log_silver.flowthrough
+applier_entries:
+  - lfc_log_silver.flowthrough.step
+
+routes:
+  gateway:
+    - lfc_gateway_control
+  integrated_cdc:
+    - lfc_gateway_control
+  debezium_zerobus:
+    - lfc_fanin.fanin
+    - zerobus_debezium

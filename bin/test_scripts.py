@@ -474,8 +474,8 @@ def main(argv: list[str]) -> int:
     s.check("layers: every skill and bin script is in layers.yaml, every cross-skill reference is allowed or in layers-baseline.txt",
             ["python3", R / "bin/check_layers.py"])
     s.check("check_layers: unit tests on a fixture tree", ["python3", "-m", "unittest", "-q", R / "bin/test_check_layers.py"])
-    s.check("parts: FlowThrough's spec and hot parts import nothing from the merge tier or the test code, the rest only earlier parts or in parts-baseline.txt",
-            ["python3", R / "bin/check_parts.py"])
+    s.check("parts and routes: FlowThrough's spec and hot parts import nothing from the merge tier or the test code, the rest only earlier parts; one applier under every route (parts-baseline.txt); a change to a route and the applier needs an Applier-change trailer (skipped without origin/main, or PARTS_BASE)",
+            ["python3", R / "bin/check_parts.py", "--changed", os.environ.get("PARTS_BASE", "origin/main")])
     s.check("check_parts: unit tests on a fixture tree", ["python3", "-m", "unittest", "-q", R / "bin/test_check_parts.py"])
     s.check("packages: each skill's package declares the siblings it imports, installers closed, owners, docs current",
             ["python3", SK / "lfc-packages/scripts/packages.py", "check"])

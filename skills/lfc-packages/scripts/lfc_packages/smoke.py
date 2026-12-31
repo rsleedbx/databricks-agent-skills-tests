@@ -42,6 +42,21 @@ def all_imports(path: str) -> list:
     return sorted({m.split(".")[0] for m, _ in module_imports(path, "")} - RUNTIME)
 
 
+def _package(path: str, module: str) -> str:
+    """The package a file's relative imports are resolved from (its module, or its parent for a plain module)."""
+    return module if Path(path).name == "__init__.py" else module.rpartition(".")[0]
+
+
+def _from_module(n, pkg: str) -> str:
+    """The dotted module an ImportFrom names, a relative one resolved from the package pkg ("" for `from . import x`
+    outside any package)."""
+    base = n.module or ""
+    if n.level:
+        up = pkg.split(".")[:len(pkg.split(".")) - (n.level - 1)] if pkg else []
+        base = ".".join(up + ([base] if base else []))
+    return base
+
+
 def module_imports(path: str, module: str, known=None) -> list:
     """Every module the file imports, at any depth, as full dotted names (relative imports resolved from module, the
     file's own dotted name; `from pkg import name` is pkg.name when known holds it as a module), except optional ones
@@ -51,7 +66,7 @@ def module_imports(path: str, module: str, known=None) -> list:
     except (OSError, SyntaxError, UnicodeDecodeError):
         return []
     known = known or set()
-    pkg = module if Path(path).name == "__init__.py" else module.rpartition(".")[0]
+    pkg = _package(path, module)
     skip, out = _guarded(tree), []
     for n in ast.walk(tree):
         if id(n) in skip:
@@ -59,16 +74,36 @@ def module_imports(path: str, module: str, known=None) -> list:
         if isinstance(n, ast.Import):
             out += [(a.name, n.lineno) for a in n.names]
         elif isinstance(n, ast.ImportFrom):
-            base = n.module or ""
             if n.level and not module:
                 continue
-            if n.level:
-                up = pkg.split(".")[:len(pkg.split(".")) - (n.level - 1)] if pkg else []
-                base = ".".join(up + ([base] if base else []))
+            base = _from_module(n, pkg)
             for a in n.names:
                 sub = f"{base}.{a.name}" if base else a.name
                 out.append((sub if sub in known else base, n.lineno))
     return [(m, ln) for m, ln in out if m]
+
+
+def module_aliases(path: str, module: str) -> dict:
+    """{the name an import binds in the file: the dotted name it stands for}, every import at any depth (relative ones
+    resolved as module_imports does; relative imports out when module is ""). `from pkg import x` binds x to pkg.x (a
+    module or a name in it), `import a.b as c` binds c to a.b, `import a.b` binds a to a. A name bound twice keeps the
+    last binding. Empty for a file that doesn't parse."""
+    try:
+        tree = ast.parse(Path(path).read_text())
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return {}
+    pkg, out = _package(path, module), {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                out[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(n, ast.ImportFrom):
+            if n.level and not module:
+                continue
+            base = _from_module(n, pkg)
+            for a in n.names:
+                out[a.asname or a.name] = f"{base}.{a.name}" if base else a.name
+    return out
 
 
 def missing(path: str) -> list:

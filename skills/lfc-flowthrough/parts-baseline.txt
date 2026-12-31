@@ -1,7 +1,13 @@
-# parts-baseline.txt: crossings the parts check allows until they're removed (its --baseline prints them;
-# docs/flowthrough-parts.md).
-# The merge tier's land and producer go through our gateway control (task files); spec and hot can't be listed here.
-merge lfc_flowthrough.rounds -> lfc_gateway_control.fanin_cdc
-merge lfc_flowthrough.rounds -> lfc_gateway_control.integrated
-merge lfc_flowthrough.rounds -> lfc_gateway_control.producer
-merge lfc_flowthrough.rounds -> lfc_gateway_control.task
+# parts-baseline.txt: findings the parts and routes check allows until they're removed (its --baseline prints them;
+# docs/flowthrough-parts.md). Each is a current violation; a line that no longer matches fails, so the list only shrinks.
+# route <routes> <module> -> <module>: a route's module reaches another route's module (lfc_fanin is the debezium route's
+#   landing; the gateway's fanin_cdc reads its staging through it).
+route gateway+integrated_cdc lfc_gateway_control.fanin_cdc -> lfc_fanin.fanin
+# call <module>:<function> -> <applier entry>: a call of the applier's entry outside the applier modules. The one applier
+#   (lfc_log_silver.flowthrough.step) is called from each route's own code; the refactor makes its callers one.
+call lfc_fanin.fanin:_dbz_group -> lfc_log_silver.flowthrough.step
+call lfc_fanin.fanin:_dbz_land -> lfc_log_silver.flowthrough.step
+call lfc_flowthrough.rounds:silver -> lfc_log_silver.flowthrough.step
+call zerobus_debezium.vm:group_round -> lfc_log_silver.flowthrough.step
+call zerobus_debezium.vm:part -> lfc_log_silver.flowthrough.step
+call zerobus_debezium.workspace:silver_step -> lfc_log_silver.flowthrough.step
