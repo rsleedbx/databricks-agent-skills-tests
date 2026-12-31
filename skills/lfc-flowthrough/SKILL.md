@@ -72,6 +72,9 @@ $PY $T run flowthrough.yaml --profile <PROFILE> --yes   # --yes: make the {size}
 Only `source: synth` is mapped so far. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
 (serverless, RemoveAfter tag, CAN_VIEW for users) and removed after the sweep unless `keep`.
 
+How to grow a test from small runs (the gate, a tenant ladder, each phase's growth for 2x N, when the ladder stops or
+skips a step): [lfc-perf-method](../lfc-perf-method/SKILL.md).
+
 ## Checks
 
 `python3 -m unittest discover -s skills/lfc-flowthrough/tests` (offline: fake sessions and APIs; what apply refuses,
