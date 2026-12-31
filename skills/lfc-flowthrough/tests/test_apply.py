@@ -648,6 +648,13 @@ class HotStaging(unittest.TestCase):
             self.assertEqual(got["hp"]["waiting"], "staging not readable yet: gw1")   # its flows kept as they run
             st.assert_not_called()
 
+    def test_roots_of_a_rounds_entries(self):
+        ent = {("t1", "a"): ({"name": "gw1", "tenants": ["t1"]}, "/r1", schema_entry("u1a")),
+               ("t1", "b"): ({"name": "gw1", "tenants": ["t1"]}, "/r1", schema_entry("u1b"))}
+        got = fh.roots_of({"database": "db"}, ent)
+        self.assertEqual([(r["name"], r["root"], sorted(r["schemas"]), r["keys"]) for r in got],
+                         [("gw1", "/r1", [("db", "t1", "a"), ("db", "t1", "b")], {"u1a": ["c1"], "u1b": ["c1"]})])
+
     def test_hot_up_refuses_integrated_cdc_and_change_log_pipelines(self):
         with self.assertRaisesRegex(ValueError, "validate-only update"):
             fh.hot_up(None, None, {"route": "integrated_cdc", "hot": []})

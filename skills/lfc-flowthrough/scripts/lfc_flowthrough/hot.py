@@ -7,6 +7,7 @@ then the change files, with no land job between; on the others (debezium_zerobus
   spec(n, h, base)                   a hot pipeline's spec (made triggered: no list yet)
   ensure(api, n, h, base, ids)       the pipeline made, or its spec brought up to date: its id
   staging_roots(w, session, d)       each gateway's staging root, schema entries and keys
+  roots_of(d, entries)               the same from schema entries a round already read
   staging_logs(entries, roots)       table list entries on the gateways' staging instead of the change log
   staging_entries(d, roots)          the hot tables' entries from staging alone (no round: a hot-only deployment)
   hot_sync(w, session, d, ...)       each pipeline on its current table list, (re)started only when the list changed
@@ -84,6 +85,20 @@ def staging_roots(w, session, d: dict) -> list:
         except Exception as e:  # noqa: BLE001  not staged yet, or unreadable: said, never a list without it
             r["error"] = str(e)[:200]
     return out
+
+
+def roots_of(d: dict, entries: dict) -> list:
+    """staging_roots' list from schema entries already read ({(tenant, table): (gateway, root, entry)}, as the rounds
+    read them each round), so a round reads staging once: each gateway with its root, tenants, entries and keys."""
+    from lfc_change_source import land
+    out = {}
+    for (t, x), (gw, root, e) in entries.items():
+        r = out.setdefault(gw["name"], {"name": gw["name"], "root": root, "tenants": list(gw.get("tenants") or []),
+                                        "schemas": {}, "snapshots": {}})
+        r["schemas"][(d["database"], t, x)] = e
+    for r in out.values():
+        r["keys"] = land.gateway_keys(r["schemas"])
+    return list(out.values())
 
 
 def _ids(r: dict, destinations: list) -> set:

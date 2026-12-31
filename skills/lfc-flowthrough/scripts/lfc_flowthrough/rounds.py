@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import time
 
-from .hot import hot_sync, hot_tables
+from .hot import hot_sync, hot_tables, roots_of
 
 SEQ_WIDTH = 40   # a cursor's sequence zero-padded to this width orders as a number (decimal) and as itself (hex)
 
@@ -259,7 +259,8 @@ def silver(w, session, d: dict) -> dict:
     out = {"snapshots": snap, "silver_s": round(time.time() - t0, 1), "routes": ran.get("routes"),
            "moves": len(ran.get("moves") or []), "missing": 0}
     if d.get("hot"):
-        out["hot"] = hot_sync(w, session, d, [x for part in ran.get("auto_cdc") or [] for x in part])
+        out["hot"] = hot_sync(w, session, d, [x for part in ran.get("auto_cdc") or [] for x in part],
+                              roots=roots_of(d, ent))   # staging read once a round: the schema files read above
     return out
 
 
