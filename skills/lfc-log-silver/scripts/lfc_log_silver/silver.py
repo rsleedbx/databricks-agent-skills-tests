@@ -349,17 +349,25 @@ def ensure_state(session, schema: str) -> None:
     comments.ensure(session, t, STATE_COMMENTS, STATE_COMMENT, have=have)
 
 
+def read_state_rows(session, q: str, ensure, missing=("TABLE_OR_VIEW_NOT_FOUND",), reread: bool = True) -> list:
+    """q's rows. A state table that is missing (an error naming one of missing: no table, or a column of one from
+    before) is made by ensure() first, and q read again (reread), or [] when a table just made is known to be empty
+    (no CREATE or DESCRIBE a round). Spark's AnalysisException and the warehouse's RuntimeError both come as text."""
+    try:
+        return session.sql(q).collect()
+    except Exception as e:
+        if not any(m in str(e) for m in missing):
+            raise
+        ensure()
+        return session.sql(q).collect() if reread else []
+
+
 def state(session, schema: str) -> dict:
     """{target: (kind, position, snapshot table)} kept for each silver table, in one read; a state table that is
-    missing, or from before the snapshot_table column, made first (no CREATE or DESCRIBE a round)."""
+    missing, or from before the snapshot_table column, made first (read_state_rows)."""
     q = f"SELECT target, kind, position, snapshot_table FROM {schema}.{STATE}"
-    try:
-        rows = session.sql(q).collect()
-    except Exception as e:   # Spark's AnalysisException or the warehouse's RuntimeError
-        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e) and "UNRESOLVED_COLUMN" not in str(e):
-            raise
-        ensure_state(session, schema)
-        rows = session.sql(q).collect()
+    rows = read_state_rows(session, q, lambda: ensure_state(session, schema),
+                           missing=("TABLE_OR_VIEW_NOT_FOUND", "UNRESOLVED_COLUMN"))
     return {r[0]: (r[1], r[2], r[3] if len(r) > 3 else None) for r in rows}
 
 
@@ -865,7 +873,7 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
     group's size isn't bound by its SQL. floors: {destination: its snapshot's position}: a member's events at or
     before it are left out (its snapshot holds them; a log can hold older history with gaps, e.g. events of an earlier
     gateway whose later deletes never landed), as merge does."""
-    from lfc_change_source.cdc_log import EVENT, SEQUENCES
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES, read_table
     from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT
     one = members[0]
     bad = [m.table for m in members if m.fq != one.fq or m.seq != one.seq or m.row_sql() != one.row_sql()
@@ -875,7 +883,7 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
                          f"{bad[:5]}")
     seq = SEQUENCES[one.seq]
     dests = [x for m in members for x in _member_dests(m)]
-    log = _sliced(members, after, to)
+    log = read_table(members, after, to)
     if isinstance(after, dict) or isinstance(to, dict):   # table groups: each member from its own range and floor
         return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
                 f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
@@ -895,16 +903,6 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
             f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
             f"FROM {log} WHERE {' AND '.join(where)}")
 
-
-
-def _sliced(srcs: list, after, to) -> str:
-    """The table reads of these sources (one log) after `after` up to `to` take: their log, or its round slice when
-    it holds every event they want (cdc_log.read_from; a source another kind of log, or keyless: the log)."""
-    from lfc_change_source.cdc_log import SLICED, read_from
-    one = srcs[0]
-    if any(type(m) not in SLICED or not m.keys for m in srcs):
-        return one.fq
-    return read_from(one.fq, one.seq, [x for m in srcs for x in m.starts(after)], to)
 
 
 def _group_where(one, dests: list, after, to, floors: dict) -> str:

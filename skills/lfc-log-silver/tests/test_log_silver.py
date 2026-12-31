@@ -1583,3 +1583,80 @@ class StateColumns(unittest.TestCase):
         self.assertIn("AS last_write_rows, s.last_write_seconds", ds["silver"])
         self.assertIn("AS cell", ds["silver"])   # how each is kept, and what it is: a shared table is a view
         self.assertIn("AS stores", ds["silver"])
+
+
+class ChangesAndState(unittest.TestCase):
+    """combine.versions_sql is the one stream of a source's rows at each change (last_sql keeps each key's last; fk's
+    cascades read it); read_state_rows makes a missing state table on its first read (silver.state, flowthrough.load)."""
+
+    def src(self):
+        from lfc_change_source.cdc_log import CdcLog
+        return CdcLog("p1", "`c`.`x`.`log`", "t", "p1.dbo.t", ["id"], {"id": "BIGINT", "v": "STRING"}, seq="lsn")
+
+    def test_last_sql_keeps_each_keys_last_of_the_versions(self):   # the SQL text origin/main's last_sql gave, pinned
+        from lfc_log_silver import combine
+        s = self.src()
+        self.assertEqual(combine.last_sql(s, "SELECT * FROM `c`.`s`.`snap`", Position("lsn", "3"), Position("lsn", "9")),
+                         "SELECT * EXCEPT (`__lfc_n`) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY `id` ORDER BY _seq DESC) "
+                         "AS `__lfc_n` FROM (SELECT CAST(`id` AS BIGINT) AS `id`, CAST(`v` AS STRING) AS `v`, 'upsert' AS _op, "
+                         "named_struct('v', 3, 'o', 0) AS _seq FROM (SELECT * FROM `c`.`s`.`snap`) UNION ALL SELECT `id`, `v`, _op, "
+                         "_seq FROM (SELECT CAST(key:id AS BIGINT) AS `id`, CAST(value:after:v AS STRING) AS `v`, CASE operation "
+                         "WHEN 'delete' THEN 'delete' ELSE 'upsert' END AS _op, named_struct('v', value:source:lsn::BIGINT, 'o', "
+                         "CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS _seq FROM `c`.`x`.`log` WHERE destination = 'p1.dbo.t' "
+                         "AND operation <> 'resolved' AND value:source:lsn::BIGINT > 3 AND value:source:lsn::BIGINT <= 9))) "
+                         "WHERE `__lfc_n` = 1")
+        self.assertEqual(combine.versions_sql(s, None, None, None),
+                         f"SELECT `id`, `v`, _op, _seq FROM ({s.changes_sql(None, None)})")   # no snapshot: the changes alone
+
+    def test_a_cascade_reads_the_same_versions(self):   # fk's _versions is combine's, with the wrapped source's snapshot
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_log_silver import combine, fk
+        child = CdcLog("p1", "`c`.`x`.`log`", "kid", "p1.dbo.kid", ["id"], {"id": "BIGINT", "pid": "BIGINT"}, seq="lsn")
+        parent = CdcLog("p1", "`c`.`x`.`log`", "par", "p1.dbo.par", ["id"], {"id": "BIGINT"}, seq="lsn")
+        w = fk.with_actions({"par": parent, "kid": child},
+                            {"kid": [{"cols": ["pid"], "parent": "par", "parent_cols": ["id"], "on_delete": "CASCADE"}]},
+                            {"kid": ("SELECT * FROM `c`.`s`.`snap`", Position("lsn", "3"))})["kid"]
+        self.assertEqual(w._versions(Position("lsn", "9")),   # the SQL text origin/main's fk._versions gave, pinned
+                         "SELECT CAST(`id` AS BIGINT) AS `id`, CAST(`pid` AS BIGINT) AS `pid`, 'upsert' AS _op, "
+                         "named_struct('v', 3, 'o', 0) AS _seq FROM (SELECT * FROM `c`.`s`.`snap`) UNION ALL SELECT `id`, `pid`, "
+                         "_op, _seq FROM (SELECT CAST(key:id AS BIGINT) AS `id`, CAST(value:after:pid AS BIGINT) AS `pid`, CASE "
+                         "operation WHEN 'delete' THEN 'delete' ELSE 'upsert' END AS _op, named_struct('v', value:source:lsn::BIGINT, "
+                         "'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS _seq FROM `c`.`x`.`log` WHERE destination = "
+                         "'p1.dbo.kid' AND operation <> 'resolved' AND value:source:lsn::BIGINT > 3 AND value:source:lsn::BIGINT <= 9)")
+        self.assertEqual(w._versions(Position("lsn", "9")),
+                         combine.versions_sql(w._src, "SELECT * FROM `c`.`s`.`snap`", Position("lsn", "3"), Position("lsn", "9")))
+
+    def test_a_missing_state_table_is_made_and_read_again_other_errors_are_the_callers(self):
+        from lfc_log_silver import silver
+        seen, made = [], []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("CREATE TABLE IF NOT EXISTS"):
+                made.append(q)
+            elif not made:
+                raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] _log_silver")
+            return types.SimpleNamespace(collect=lambda: [("t", "k", "p", "snap")] if made else [])
+        q = "SELECT target FROM `c`.`s`._log_silver"
+        rows = silver.read_state_rows(types.SimpleNamespace(sql=sql), q,
+                                      lambda: silver.ensure_state(types.SimpleNamespace(sql=sql), "`c`.`s`"))
+        self.assertEqual((len(made), [x for x in seen if x == q], rows), (1, [q, q], [("t", "k", "p", "snap")]))
+        boom = types.SimpleNamespace(sql=lambda q: (_ for _ in ()).throw(RuntimeError("PERMISSION_DENIED")))
+        with self.assertRaises(RuntimeError):
+            silver.read_state_rows(boom, q, lambda: None)
+        bad = types.SimpleNamespace(sql=lambda q: (_ for _ in ()).throw(RuntimeError("[UNRESOLVED_COLUMN] snapshot_table")))
+        with self.assertRaises(RuntimeError):   # a missing column is repaired only when the caller names it (silver.state does)
+            silver.read_state_rows(bad, q, lambda: None)
+
+    def test_flowthrough_load_makes_its_state_table_on_a_first_read(self):
+        from lfc_log_silver import flowthrough
+        seen = []
+
+        def sql(q):
+            seen.append(q)
+            if q.startswith("SELECT name") and not any(x.startswith("CREATE") for x in seen[:-1]):
+                raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] `c`.`s`._flowthrough")
+            return types.SimpleNamespace(collect=lambda: [])
+        self.assertEqual(flowthrough.load(types.SimpleNamespace(sql=sql), "`c`.`s`"), {})
+        self.assertTrue(any(x.startswith("CREATE TABLE IF NOT EXISTS `c`.`s`._flowthrough") for x in seen))
+        self.assertEqual(sum(x.startswith("SELECT name") for x in seen), 1)   # read once: the table just made is empty

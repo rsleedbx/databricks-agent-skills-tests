@@ -75,12 +75,14 @@ lfc_change_source.synth_source.SynthSource.digests: each table-source's checksum
 lfc_change_source.synth_source.Master.open: the synthetic master's folder for a spec and the table-source folders already written whole, its volume and record made when missing | spec [x] -> folder, written folders
 lfc_change_source.synth_source.Master.mark_done: table-source folders recorded as written whole in the synthetic master | folders -> synthetic master [x]
 lfc_change_source.cdc_log.read_from: the table a read of a change log takes: its log slice when that holds every event the read wants (each destination at or past its floor, up to the round's position), else the change log | change log, destination, position -> table name
+lfc_change_source.cdc_log.read_table: the table the reads of these sources (one log) take: their log, or its round slice when it holds every event they want (read_from) | sources, after, to -> table name
 lfc_change_source.cdc_log.CdcLog.starts: the destination and position a read after a position starts from | position -> destination, position
 lfc_change_source.group_log.GroupLog.starts: each member's destination and the position its read after member positions starts from | member positions -> destination, position
 lfc_change_source.land.log_version: the change log's latest version from its history, where a landing's count starts | session, change log [history] -> version
 lfc_change_source.land.landed: the rows and bytes written into the change log after a version, every write but OPTIMIZE's | session, change log, version [history] -> rows, bytes
 lfc_change_source.intake._bytes: a snapshot table's Delta size in bytes, None for a view | session, [snapshot table] -> bytes
 lfc_change_source.cdc_log.complete_sql: the query of each group's complete position in a change log: the newest event's position, or the smallest of each producer's newest | change log, position expression, group expression, producer expression -> sql text
+lfc_change_source.cdc_log.landed_positions: each destination's complete position in one query (complete_sql; a kind with RESOLVED: its newest resolved mark) | change log [x], destinations -> {destination: value}
 lfc_change_source.synth_sql.producer_sql: the producer a synthetic change event lands through, by its source, table and key | events table alias, producers -> sql text
 lfc_change_source.synth_sql.mark_sql: a producer's completeness mark for a table in the change log at a round's last position | synthetic spec, table, round, change log, producer -> sql text
 lfc_change_source.synth_source.Landing.batches: which rounds each producer lands when a round is written | round -> rounds and producers

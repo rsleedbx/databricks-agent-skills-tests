@@ -42,6 +42,19 @@ class Reads(unittest.TestCase):
     def tearDown(self):
         cdc_log.SLICES.clear()
 
+    def test_read_table_is_a_tables_own_choice_for_one_source_or_a_group(self):   # _from and silver's shared reads share it
+        cdc_log.SLICES[LOG] = (SL, "lsn", {"a.dbo.t": "5", "b.dbo.t": "7"})
+        one_src = one("a")
+        self.assertEqual(cdc_log.read_table([one_src], P(6), P(9)), one_src._from(P(6), P(9)))
+        self.assertEqual(cdc_log.read_table([one_src], P(4), P(9)), LOG)   # before the floor: the log
+        grp = [one("a"), one("b")]
+        self.assertEqual(cdc_log.read_table(grp, P(7), P(9)), SL)          # each member at or past its floor
+        self.assertEqual(cdc_log.read_table(grp, P(6), P(9)), LOG)         # b's floor is 7: from the log
+        self.assertEqual(cdc_log.read_table(grp, P(7), P(9)),
+                         read_from(LOG, "lsn", [("a.dbo.t", P(7)), ("b.dbo.t", P(7))], P(9)))
+        self.assertEqual(cdc_log.read_table([one("a"), one("c")], P(6), P(9)), LOG)   # a member the slice lacks
+        self.assertEqual(cdc_log.read_table([one("a", keys=())], P(6), P(9)), LOG)    # keyless: the log
+
     def test_a_read_takes_the_slice_only_when_it_holds_every_event_the_read_wants(self):
         cdc_log.SLICES[LOG] = (SL, "lsn", {"a.dbo.t": "5", "b.dbo.t": "7"})
         self.assertEqual(read_from(LOG, "lsn", [("a.dbo.t", P(5)), ("b.dbo.t", P(9))], P(20)), SL)

@@ -14,6 +14,8 @@ group (a group reads the raw log with one statement for every member): routing k
 """
 from __future__ import annotations
 
+from .combine import versions_sql
+
 ACTIONS = ("CASCADE", "SET NULL")
 
 
@@ -44,18 +46,8 @@ class WithFkActions:
         return " UNION ALL ".join([self._src.changes_sql(after, to)] + [self._derived(e, after, to) for e in self.edges])
 
     def _versions(self, to) -> str:
-        """The child's rows as they were at each change: its snapshot's at its position, then each change."""
-        from lfc_change_source.cdc_log import TEXT
-        from lfc_change_source.contract import OP, SEQ, UPSERT
-        cols = ", ".join(_q(c) for c in self._src.columns)
-        changes = f"SELECT {cols}, {OP}, {SEQ} FROM ({self._src.changes_sql(self._position, to)})"
-        if not self._snapshot_sql:
-            return changes
-        v = (self._src.position_sql(self._position) if self._position is not None
-             else ("''" if self._src.seq in TEXT else "-1"))
-        typed = ", ".join(f"CAST({_q(c)} AS {t}) AS {_q(c)}" for c, t in self._src.columns.items())
-        return (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
-                f"({self._snapshot_sql}) UNION ALL {changes}")
+        """The child's rows as they were at each change: its snapshot's at its position, then each change (combine's)."""
+        return versions_sql(self._src, self._snapshot_sql, self._position, to)
 
     def _derived(self, e: dict, after, to) -> str:
         """One foreign key's derived events after `after` up to `to`: the child rows matching each parent delete."""

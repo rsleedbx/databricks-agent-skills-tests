@@ -55,17 +55,13 @@ class Rest:
         A connection error on an idempotent method is retried (CONNECTION_WAITS)."""
         q = {k: v for k, v in query.items() if v is not None} or None
         waits = list(self.CONNECTION_WAITS) if method.upper() in self.IDEMPOTENT else []
-        while True:
-            try:
-                return self._do(method, path, q, body) or {}
-            except TimeoutError as e:
-                if e.__cause__ is not None:
-                    raise e.__cause__ from e
-                raise
-            except OSError as e:  # the SDK's API errors are OSError too: only a dropped connection is retried
-                if not (waits and dropped(e)):
-                    raise
-                self._sleep(waits.pop(0))
+        try:   # the SDK's API errors are OSError too, and a timeout is never retried (it's unwrapped below)
+            return retry_dropped(lambda: self._do(method, path, q, body) or {}, waits, self._sleep,
+                                 only=lambda e: isinstance(e, OSError) and not isinstance(e, TimeoutError))
+        except TimeoutError as e:
+            if e.__cause__ is not None:
+                raise e.__cause__ from e
+            raise
 
     _sleep = staticmethod(time.sleep)
 
@@ -187,10 +183,31 @@ class Rest:
             sleep(every)
 
 
-def dropped(e: BaseException) -> bool:
+# a dropped connection's message, for an error that comes back as text (a SQL session's RuntimeError, not an OSError)
+DROPPED_TEXT = ("Connection reset", "Connection aborted", "RemoteDisconnected", "Max retries exceeded", "ProtocolError")
+
+
+def dropped(e: BaseException, text: bool = False) -> bool:
     """A connection error: the builtin ConnectionError (RemoteDisconnected, reset) or requests' ConnectionError,
-    matched by class name so this module doesn't import requests. An API answer (DatabricksError) isn't one."""
-    return isinstance(e, ConnectionError) or any(c.__name__ == "ConnectionError" for c in type(e).__mro__)
+    matched by class name so this module doesn't import requests. An API answer (DatabricksError) isn't one. text: also
+    an error whose class name and message name a dropped connection (DROPPED_TEXT), for one raised as text."""
+    if isinstance(e, ConnectionError) or any(c.__name__ == "ConnectionError" for c in type(e).__mro__):
+        return True
+    return text and any(x in f"{type(e).__name__}: {e}" for x in DROPPED_TEXT)
+
+
+def retry_dropped(fn, waits=(), sleep=None, text: bool = False, only=None):
+    """fn() again after a dropped connection (dropped), once for each wait in waits (seconds, in order), when only(e)
+    holds (None: any error); the last try's error, or any other error, is raised at once. sleep: time.sleep by default
+    (looked up at the call)."""
+    waits = list(waits)
+    while True:
+        try:
+            return fn()
+        except Exception as e:
+            if not waits or not dropped(e, text) or (only is not None and not only(e)):
+                raise
+            (sleep or time.sleep)(waits.pop(0))
 
 
 def not_found(e: Exception) -> bool:

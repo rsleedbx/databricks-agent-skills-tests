@@ -5,7 +5,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-from lfc_rest import Rest, not_found, target_catalog
+from lfc_rest import Rest, dropped, not_found, retry_dropped, target_catalog
 
 
 def test_get_drops_none_and_pages_follow_the_token():
@@ -256,3 +256,71 @@ def test_table_exists_false_when_its_schema_is_missing():
     def do(m, p, q, b):
         raise NotFound("Schema 'c.s' does not exist")
     assert uc.table_exists(Rest(do), "c.s.t") is False
+
+
+def test_a_dropped_connection_by_its_text_only_when_asked():   # a SQL session's error comes as text, not an OSError
+    text = RuntimeError("[WORKER] Remote end closed: RemoteDisconnected('Connection aborted.')")
+    assert not dropped(text) and dropped(text, text=True)
+    assert not dropped(RuntimeError("PERMISSION_DENIED: no SELECT"), text=True)
+    assert dropped(ConnectionError("reset"))
+    named = type("ConnectionError", (Exception,), {})("a library's own class, not a socket error")
+    assert dropped(named)   # by class name, as the upload's and the copy's retries always had it
+
+
+def test_retry_dropped_waits_in_order_then_raises_the_last_error():
+    calls, sleeps = [], []
+
+    def fn():
+        calls.append(1)
+        raise ConnectionError("Connection reset by peer")
+    with pytest.raises(ConnectionError):
+        retry_dropped(fn, [2, 4, 6], sleep=sleeps.append)
+    assert len(calls) == 4 and sleeps == [2, 4, 6]
+
+
+def test_retry_dropped_returns_the_first_good_answer_and_an_api_answer_is_raised_at_once():
+    left, sleeps = [2], []
+
+    def flaky():
+        if left[0]:
+            left[0] -= 1
+            raise ConnectionError("reset")
+        return {"ok": 1}
+    assert retry_dropped(flaky, [1, 1], sleep=sleeps.append) == {"ok": 1} and sleeps == [1, 1]
+    calls = []
+
+    def api():
+        calls.append(1)
+        raise RuntimeError("NOT_FOUND")
+    with pytest.raises(RuntimeError):
+        retry_dropped(api, [1, 1], sleep=sleeps.append)
+    assert calls == [1]
+
+
+def test_retry_dropped_by_text_when_asked():
+    calls = []
+
+    def fn():
+        calls.append(1)
+        if len(calls) < 2:
+            raise RuntimeError("Max retries exceeded with url: /x")
+        return "done"
+    assert retry_dropped(fn, [0], sleep=lambda s: None, text=True) == "done" and len(calls) == 2
+    with pytest.raises(RuntimeError):
+        retry_dropped(lambda: (_ for _ in ()).throw(RuntimeError("Max retries exceeded")), [0], sleep=lambda s: None)
+
+
+def test_rest_retries_only_an_os_error_that_is_not_a_timeout():   # Rest.call's rule, through retry_dropped's only
+    class Timed(TimeoutError, ConnectionError):
+        pass
+    rule = lambda e: isinstance(e, OSError) and not isinstance(e, TimeoutError)
+    named = type("ConnectionError", (Exception,), {})
+    for err in (Timed("timed out, reset"), named("a library's own class")):
+        calls = []
+
+        def fn(err=err, calls=calls):
+            calls.append(1)
+            raise err
+        with pytest.raises((Timed, named)):
+            retry_dropped(fn, [1, 1], sleep=lambda s: None, only=rule)
+        assert len(calls) == 1

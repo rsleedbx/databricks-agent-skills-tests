@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .cdc_log import EVENT, RESOLVED, SEQUENCES, SLICED, TEXT, CdcLog, complete_sql
+from .cdc_log import EVENT, SEQUENCES, SLICED, TEXT, CdcLog, landed_positions
 from .contract import Position, Stats, quote
 
 SOURCE = "_source"   # the member a row is of: its destination's prefix (the n:1 views' _source)
@@ -227,7 +227,7 @@ class GroupLog(CdcLog):
         if not self.parts:
             return super().drift_sql(after, to)
         from . import debezium
-        seq, own = SEQUENCES[self.seq], [c for c in self.columns if c not in self.keys]
+        own = [c for c in self.columns if c not in self.keys]
 
         def where(dests):   # every member: no condition
             return "" if len(dests) == len(self.members) else f"destination IN ({', '.join(repr(d) for d in dests)}) AND "
@@ -246,11 +246,7 @@ class GroupLog(CdcLog):
                  "CASE destination " + " ".join(f"WHEN '{d}' THEN array({k})" for d, k in knows.items()) + " END")
         new = (f"transform(array_except(json_object_keys(to_json(value:after)), {known}), "
                "x -> named_struct('kind', 'new', 'col', x))")
-        none = "CAST(NULL AS STRUCT<kind: STRING, col: STRING>)"
-        found = f"filter(concat(array({', '.join(items) or none}), {new}), x -> x IS NOT NULL)"
-        return (f"SELECT destination, d.kind AS kind, d.col AS col, {seq} AS seq, substr(to_json(value:after), 1, 500) "
-                f"AS sample FROM {self._from(after, to)} LATERAL VIEW explode({found}) e AS d WHERE {self._where(after, to)} AND "
-                "value:after IS NOT NULL AND NOT is_variant_null(value:after)")
+        return self._drift_select(items, new, after, to)
 
     def inserts_sql(self, after, to) -> str:
         raise TypeError(f"{self.table}: a keyless table's group isn't supported")
@@ -259,16 +255,8 @@ class GroupLog(CdcLog):
         """Member positions as CdcLog.watermark gives each (complete_sql: the newest event's, the smallest of each
         producer's newest with `producer`; for a kind with RESOLVED its newest resolved mark), one query; None for a
         member with none yet."""
-        dests = ", ".join(f"'{d}'" for d in self.members.values())
-        if self.seq in RESOLVED:
-            q = complete_sql(self.fq, RESOLVED[self.seq], "destination",
-                             where=f"destination IN ({dests}) AND operation = 'resolved'")
-        else:
-            q = complete_sql(self.fq, SEQUENCES[self.seq], "destination", self.producer,
-                             f"destination IN ({dests})")   # a producer's 'resolved' row keeps its place
-        rows = session.sql(q).collect()
-        got = {r[0]: r[1] for r in rows}
-        return {s: Position(self.seq, str(got[d])) if got.get(d) is not None else None for s, d in self.members.items()}
+        got = landed_positions(session, self.fq, self.seq, self.producer, list(self.members.values()))
+        return {s: Position(self.seq, str(got[d])) if d in got else None for s, d in self.members.items()}
 
     def stats(self, session, after) -> Stats:
         rows = session.sql(f"SELECT count(*), count(DISTINCT destination, to_json(key)) FROM {self.fq} "

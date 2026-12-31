@@ -58,6 +58,18 @@ def complete_sql(fq: str, seq_sql: str, group_sql: str, producer_sql: str = "", 
             f"WHERE {where} GROUP BY 1, 2) GROUP BY g")
 
 
+def landed_positions(session, fq: str, seq: str, producer: str, destinations: list) -> dict:
+    """{destination: the value of its complete position} for each destination that has one, in one query: complete_sql
+    over the log (for a kind with RESOLVED, its newest resolved mark; with producer, the smallest of the producers'
+    newest). A destination with no event for it is absent."""
+    dests = ", ".join(f"'{d}'" for d in destinations)
+    if seq in RESOLVED:
+        q = complete_sql(fq, RESOLVED[seq], "destination", where=f"destination IN ({dests}) AND operation = 'resolved'")
+    else:
+        q = complete_sql(fq, SEQUENCES[seq], "destination", producer, f"destination IN ({dests})")
+    return {r[0]: r[1] for r in session.sql(q).collect() if r[1] is not None}
+
+
 def position_of(kind: str, n) -> str:
     """A position's value of kind from a number (a snapshot's T, a start of 0), in the form the kind's events compare
     in: scn_rs's SCN zero-padded to 20 digits (with no rs_id it sorts before that SCN's changes, which carry whole rows
@@ -92,6 +104,17 @@ def read_from(fq: str, kind: str, starts: list, to) -> str:
         if p is None or f is None or p.kind != kind or not _at_or_past(kind, p.value, f):
             return fq
     return table
+
+
+def read_table(srcs: list, after, to) -> str:
+    """The table reads of these sources (one log) after `after` up to `to` take: their log, or its round slice when it
+    holds every event they want (read_from); a source of another kind of log, or keyless: the log. A table group's
+    members are read from their own positions (member positions as `after`)."""
+    one = srcs[0]
+    if any(type(m) not in SLICED or not m.keys for m in srcs):
+        return one.fq
+    return read_from(one.fq, one.seq, [x for m in srcs for x in m.starts(after)], to)
+
 
 # the change log's table and column comments, for both its shapes (land.ensure_log's: a gateway's files landed, a
 # changefeed's; producer.zerobus_log_sql's: Debezium through Zerobus): what a person or Genie reads about a column
@@ -225,7 +248,6 @@ class CdcLog:
         """What its events after `after` up to `to` hold that its columns don't (destination, kind, col, seq, sample):
         a value its type can't hold (type), a known column without a default missing from the row (missing), a column
         it doesn't know (new). One row an event and finding."""
-        seq = SEQUENCES[self.seq]
         items = []
         for c, t in self.columns.items():
             if c in self.keys:
@@ -238,6 +260,13 @@ class CdcLog:
                 items.append(f"IF({v} IS NULL, named_struct('kind', 'missing', 'col', '{c}'), NULL)")
         known = ", ".join(f"'{c}'" for c in self.columns)
         new = f"transform(array_except(json_object_keys(to_json(value:after)), array({known})), x -> named_struct('kind', 'new', 'col', x))"
+        return self._drift_select(items, new, after, to)
+
+    def _drift_select(self, items: list, new: str, after, to) -> str:
+        """drift_sql's query: each finding of a read after `after` up to `to`, one row (destination, kind, col, seq,
+        sample). items: SQL findings (a named_struct of kind and col, or NULL) per event; new: the array of its 'new'
+        columns. Shared by CdcLog and GroupLog (one query for every member)."""
+        seq = SEQUENCES[self.seq]
         none = "CAST(NULL AS STRUCT<kind: STRING, col: STRING>)"
         found = f"filter(concat(array({', '.join(items) or none}), {new}), x -> x IS NOT NULL)"
         return (f"SELECT destination, d.kind AS kind, d.col AS col, {seq} AS seq, substr(to_json(value:after), 1, 500) "
@@ -282,9 +311,7 @@ class CdcLog:
         """The table a read after `after` up to `to` takes: the log, or its round slice when that holds the read's
         events (read_from); a keyless table's always the log (the slice keeps one copy of an event the log holds twice,
         which a keyless table's rows would count), and so is any other kind of log's (its own events and positions)."""
-        if type(self) not in SLICED or not self.keys:
-            return self.fq
-        return read_from(self.fq, self.seq, self.starts(after), to)
+        return read_table([self], after, to)
 
     def _cols(self) -> str:
         return ", ".join(self.column_exprs())
@@ -380,14 +407,7 @@ class CdcLog:
         producer lands them in source order), with `producer` the smallest of each producer's newest (complete_sql),
         or for a kind with RESOLVED the newest resolved position landed for it (later events can still arrive below
         the newest event's: a changefeed's files from several nodes); None with no event for it yet."""
-        if self.seq in RESOLVED:
-            q = (f"SELECT max({RESOLVED[self.seq]}) AS v FROM {self.fq} "
-                 f"WHERE destination = '{self.destination}' AND operation = 'resolved'")
-        else:
-            each = complete_sql(self.fq, SEQUENCES[self.seq], "destination", self.producer,
-                                f"destination = '{self.destination}'")
-            q = f"SELECT max(v) AS v FROM ({each})"
-        v = session.sql(q).collect()[0][0]
+        v = max(landed_positions(session, self.fq, self.seq, self.producer, [self.destination]).values(), default=None)
         return Position(self.seq, str(v)) if v is not None else None
 
     def stats(self, session, after: Position | None) -> Stats:
