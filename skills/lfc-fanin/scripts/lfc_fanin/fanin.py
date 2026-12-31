@@ -90,6 +90,14 @@ def snapshotted(w, volume: str) -> set | None:
     return {tuple(r.split("\t")[:2]) for r in text.splitlines() if r.count("\t") >= 1}
 
 
+def _defaults(cols: list) -> dict:
+    """{column: its default} for the literal defaults only: one rule for a source's catalog read through a connection and
+    for a catalog file alike (lfc_medallion.coltypes.literal_default). A SQL Server function or expression, such as
+    (sysutcdatetime()), would go verbatim into silver's SQL (UNRESOLVED_ROUTINE)."""
+    from lfc_medallion.coltypes import literal_default
+    return {c["name"]: lit for c in cols if (lit := literal_default(c.get("default")))}
+
+
 def dbz_sources(w, p: dict) -> list:
     """Each source in _sources.yaml: {label (its destination prefix, its rows' _source), tag (a name for its schema),
     sources: {table: a change source over the customer's log}, extra: {table: its snapshot table and position},
@@ -121,10 +129,10 @@ def dbz_sources(w, p: dict) -> list:
             tem = {c["name"]: ctype(c) for c in cols if ctype(c) in TEMPORAL}
             sources[t] = CdcLog(s["prefix"], p["log"], t, f"{s['prefix']}.{t}",
                                 [c["name"] for c in cols if c.get("primary_key")],
-                                {c["name"]: spark_type(c) for c in cols}, seq=seq,
+                                {c["name"]: spark_type(c, st) for c in cols}, seq=seq,
                                 precision={c["name"]: c.get("precision") for c in cols if c["name"] in tem},
                                 binhex=st in DBZ_BINHEX, kinds=tem, cast="TRY_CAST",
-                                defaults={c["name"]: c["default"] for c in cols if c.get("default")},
+                                defaults=_defaults(cols),
                                 replays_ns=int(s.get("replays_ns") or 0), before=bool(s.get("before")))
             if s.get("snapshot_table"):   # a table with no snapshot (no rows at T): built from the log alone
                 made = have is None or (t, s["prefix"]) in have

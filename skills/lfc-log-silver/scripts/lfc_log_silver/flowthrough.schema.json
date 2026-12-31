@@ -416,13 +416,13 @@
           ]
         },
         "flowthrough.debezium.cluster": {
-          "description": "debezium_zerobus: the classic cluster (name or id) with the source database on its driver and Debezium Server. With the other required flowthrough.debezium.* keys, the source is read there as localhost (no UC connection).",
+          "description": "debezium_zerobus, test and debug only: the classic cluster (name or id) with the source database on its driver; Debezium Server runs there too. Needs flowthrough.debezium.slot; no host, port, user.",
           "type": "string",
           "minLength": 1,
           "maxLength": 255
         },
         "flowthrough.debezium.slot": {
-          "description": "debezium_zerobus: the lfc-source-classic slot on that cluster.",
+          "description": "debezium_zerobus: the lfc-source-classic slot on that classic cluster (with cluster only).",
           "type": "string",
           "enum": [
             "postgres",
@@ -433,8 +433,36 @@
             "db2"
           ]
         },
+        "flowthrough.debezium.server_cluster": {
+          "description": "debezium_zerobus: run Debezium Server on this running cluster (name or id). Default: serverless.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "flowthrough.debezium.host": {
+          "description": "debezium_zerobus, outside source: the source's address, reached over the network (the way the gateway reaches it). Needs port, user and password_key. Default: the source is the ingestion connection's.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "flowthrough.debezium.port": {
+          "description": "debezium_zerobus, outside source: the source's port (with host).",
+          "type": "string",
+          "pattern": "^[0-9]{1,5}$"
+        },
+        "flowthrough.debezium.user": {
+          "description": "debezium_zerobus, outside source: the source login's user name (with host).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "flowthrough.debezium.password_key": {
+          "description": "debezium_zerobus, outside source: the key in zerobus.secret_scope holding the source login's password (put there by you).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+        },
         "flowthrough.debezium.snapshot": {
-          "description": "debezium_zerobus: debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc.",
+          "description": "debezium_zerobus: debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc on the classic cluster (needs cluster).",
           "type": "string",
           "enum": [
             "debezium",

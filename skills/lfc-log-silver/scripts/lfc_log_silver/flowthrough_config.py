@@ -51,18 +51,28 @@ CONNECTOR_TYPE_HINT = ("add ingestion_definition.connector_type: FLOWTHROUGH (it
                        "managed connector types are CDC and QUERY_BASED)")
 
 
-# configuration flowthrough.debezium.*: the Debezium route's keys, each required one marked True. Secrets are named by
-# scope, never given.
+# configuration flowthrough.debezium.*: the Debezium route's keys. Debezium Server runs where you say (serverless by
+# default, server_cluster: a running cluster) and reads the source from one of two places:
+#   a UC connection (ingestion_definition.connection_name, the default: host, port and user come from it), or
+#   host (+ port, user) over the network, the way the gateway reaches it;
+#   cluster + slot: the source on a classic cluster's driver with Debezium Server there too (test and debug only:
+#   lfc-source-classic's SKILL.md). Secrets are named by scope and key, never given: the source login's password is
+#   password_key (in zerobus.secret_scope, put there by you); a classic cluster's run puts its own there.
 DEBEZIUM_PREFIX = "flowthrough.debezium."
 STAGED = ("gateway", "integrated_cdc")   # the routes whose changes a gateway stages, and a land job copies into the log
 DEBEZIUM_KEYS = {
-    "cluster": True,                  # classic cluster (name or id): the source database on its driver, Debezium Server
-    "slot": True,                     # the lfc-source-classic slot on that cluster (postgres, mysql, sqlserver, ...)
-    "snapshot": False,                # debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc
-    "source_catalog": False,          # source catalog file in a Volume; default: the catalog read on the cluster
+    "cluster": False,         # test and debug only: classic cluster (name or id) with the source on its driver (needs slot)
+    "slot": False,            # with cluster: the lfc-source-classic slot on that cluster (postgres, mysql, sqlserver, ...)
+    "server_cluster": False,  # where Debezium Server runs: a running cluster (name or id); default serverless
+    "host": False,            # outside source over the network: its address (port and user too); default: the connection's
+    "port": False,
+    "user": False,
+    "password_key": False,    # the source login's password: a key in zerobus.secret_scope (required without cluster)
+    "snapshot": False,        # debezium (default): Debezium's initial snapshot; jdbc: spark.read.jdbc (needs cluster)
+    "source_catalog": False,  # source catalog file in a Volume; default: the catalog read through the connection / cluster
     "zerobus.client_id": True,        # application id of the service principal Zerobus signs in as
-    "zerobus.secret_scope": True,     # scope holding that principal's secret (key zb-client-secret); the source login
-}                                     # password is put there too
+    "zerobus.secret_scope": True,     # scope holding that principal's secret (key zb-client-secret)
+}
 CLASSIC_SLOTS = ("postgres", "mysql", "sqlserver", "cockroachdb", "oracle", "db2")
 DEBEZIUM_SNAPSHOTS = ("debezium", "jdbc")
 
@@ -445,18 +455,38 @@ def transport(config) -> str:
 
 
 def debezium(config) -> dict:
-    """The Debezium route's settings from configuration flowthrough.debezium.*, {cluster, slot, snapshot,
-    source_catalog, zerobus.client_id, zerobus.secret_scope}; ConfigError names every missing or wrong key."""
+    """The Debezium route's settings from configuration flowthrough.debezium.*: every DEBEZIUM_KEYS key, None when not
+    given (snapshot debezium). ConfigError names every missing or wrong key. Placement: cluster (with slot) reads the
+    source on that classic cluster; without it, the source is the connection's, or host (with port, user) and
+    password_key when given; Debezium Server runs on server_cluster, else serverless."""
     got = {k[len(DEBEZIUM_PREFIX):]: v for k, v in _configuration(config).items() if k.startswith(DEBEZIUM_PREFIX)}
     errs = [f"configuration.{DEBEZIUM_PREFIX}{k}: unknown key" for k in sorted(set(got) - set(DEBEZIUM_KEYS))]
     errs += [f"configuration.{DEBEZIUM_PREFIX}{k}: required for transport debezium_zerobus"
              for k, req in DEBEZIUM_KEYS.items() if req and not got.get(k)]
     got.setdefault("snapshot", "debezium")
-    got.setdefault("source_catalog", None)
-    if got.get("slot") and got["slot"] not in CLASSIC_SLOTS:
+    for k in DEBEZIUM_KEYS:
+        got.setdefault(k, None)
+    if got["cluster"] and got["slot"] is None:
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}slot: required with cluster (the source on that cluster)")
+    if got["slot"] and not got["cluster"]:
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}slot: needs cluster (a source on a classic cluster)")
+    if got["cluster"] and any(got[k] for k in ("host", "port", "user", "password_key")):
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}cluster: one placement of the source: cluster (test and debug) or "
+                    "host, port, user and password_key (outside)")
+    if not got["cluster"] and not got["password_key"] and (got["host"] or got["port"] or got["user"]):
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}password_key: required with host (the source login's secret)")
+    if got["host"] and not (got["port"] and got["user"]):
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}host: needs port and user")
+    if not got["host"] and (got["port"] or got["user"]):
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}host: the address of port and user")
+    if got["port"] is not None and not str(got["port"]).isdigit():
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}port: a port number")
+    if got["slot"] and got["slot"] not in CLASSIC_SLOTS:
         errs.append(f"configuration.{DEBEZIUM_PREFIX}slot: one of {', '.join(CLASSIC_SLOTS)}")
     if got["snapshot"] not in DEBEZIUM_SNAPSHOTS:
         errs.append(f"configuration.{DEBEZIUM_PREFIX}snapshot: one of {', '.join(DEBEZIUM_SNAPSHOTS)}")
+    if got["snapshot"] == "jdbc" and not got["cluster"]:
+        errs.append(f"configuration.{DEBEZIUM_PREFIX}snapshot: jdbc reads on the classic cluster (cluster, test and debug)")
     if got["source_catalog"] and not got["source_catalog"].startswith("/Volumes/"):
         errs.append(f"configuration.{DEBEZIUM_PREFIX}source_catalog: a /Volumes/ path")
     if errs:
@@ -465,11 +495,12 @@ def debezium(config) -> dict:
 
 
 def classic(config) -> dict | None:
-    """debezium() when the source is on a classic cluster's driver (transport debezium_zerobus, every required
-    flowthrough.debezium.* key given), else None."""
+    """debezium() when the source is on a classic cluster's driver (transport debezium_zerobus, flowthrough.debezium.cluster
+    given: test and debug), else None (the source is the connection's, or host's)."""
     if transport(config) != "debezium_zerobus":
         return None
     try:
-        return debezium(config)
+        d = debezium(config)
     except ConfigError:
         return None
+    return d if d["cluster"] else None

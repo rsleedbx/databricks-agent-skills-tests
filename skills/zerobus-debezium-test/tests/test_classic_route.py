@@ -102,3 +102,48 @@ class ClassicRoute(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunInWsFlowThrough(unittest.TestCase):   # B16, B21 and D9 (run_in_ws)
+    def test_debezium_snapshot_needs_no_classic_cluster(self):   # B16: Debezium's own snapshot runs through the log
+        from zerobus_debezium import run_in_ws
+        take = run_in_ws.classic_snapshot(types.SimpleNamespace(), args(classic_snapshot="debezium", engine="postgres"), {})
+        self.assertTrue(callable(take))
+        with self.assertRaisesRegex(SystemExit, "jdbc: with --classic-cluster"):
+            run_in_ws.classic_snapshot(types.SimpleNamespace(), args(classic_snapshot="jdbc", engine="postgres"), {})
+
+    def test_cleanup_cancels_the_producers_runs_then_checks_none_is_active(self):   # B21
+        from unittest import mock as m
+        from zerobus_debezium import run_in_ws
+        api = m.MagicMock()
+        active = [{"run_id": 5, "run_name": "debezium-dbz-postgres-ft-1000-17"},
+                  {"run_id": 6, "run_name": "other-job"}]
+        with m.patch.object(run_in_ws.jobs, "runs", side_effect=[active, []]) as runs, \
+             m.patch.object(run_in_ws.jobs, "cancel") as cancel:
+            ok, detail = run_in_ws.stop_producer_runs(api, "dbz-postgres-ft-1000", "/Volumes/c/s/io/p")
+        self.assertTrue(ok)
+        cancel.assert_called_once_with(api, 5)                          # the other job's run is not ours
+        api.upload.assert_called_once_with("/Volumes/c/s/io/p/STOP", b"stop")
+        self.assertEqual(runs.call_args.kwargs, {"active_only": "true", "run_type": "SUBMIT_RUN"})
+        self.assertIn("cancelled 5", detail)
+
+    def test_cleanup_says_when_a_run_is_still_active(self):
+        from unittest import mock as m
+        from zerobus_debezium import run_in_ws
+        still = [{"run_id": 5, "run_name": "debezium-dbz-postgres-ft-1000-17"}]
+        with m.patch.object(run_in_ws.jobs, "runs", side_effect=[still, still]), m.patch.object(run_in_ws.jobs, "cancel"):
+            ok, detail = run_in_ws.stop_producer_runs(m.MagicMock(), "dbz-postgres-ft-1000", "/Volumes/c/s/io/p")
+        self.assertFalse(ok)
+        self.assertIn("still active: [5]", detail)
+
+    def test_under_flowthrough_no_snapshot_tables_and_no_silver_view(self):   # D9
+        from unittest import mock as m
+        from zerobus_debezium import classic_snap
+        r = types.SimpleNamespace(a=args(under_flowthrough=True), catalog="c", names={"snap": "s_snap_dbz_x"},
+                                  wh=m.MagicMock(), claim=lambda *a: None, e=None, api=None)
+        with m.patch.object(classic_snap, "schema_columns", return_value={}), \
+             m.patch.object(classic_snap, "source_names", return_value={}), m.patch.object(classic_snap, "contract",
+                                                                                          return_value="/Volumes/x"):
+            got = classic_snap.log_snapshot(r)({})
+        self.assertEqual(got["tables"], {})
+        r.wh.sql.assert_not_called()                                    # no snap schema, no snapshot tables

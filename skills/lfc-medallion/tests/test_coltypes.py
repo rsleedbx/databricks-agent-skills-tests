@@ -141,3 +141,18 @@ class AlignedOnSpark(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceDefaultsAndTypes(unittest.TestCase):   # B19 / D10 (one literal-default rule) and B20 (datetime2 as the gateway's)
+    def test_only_literal_defaults_are_kept(self):
+        self.assertEqual(ct.literal_default("'abc'"), "'abc'")
+        self.assertEqual(ct.literal_default("0::integer"), "0")
+        self.assertEqual(ct.literal_default("-1.5"), "-1.5")
+        self.assertEqual(ct.literal_default("(sysutcdatetime())"), "")      # a SQL Server function: left out
+        self.assertEqual(ct.literal_default("((0))"), "")
+        self.assertEqual(ct.literal_default(None), "")
+
+    def test_sql_server_timestamp_is_a_timestamp_others_ntz(self):
+        self.assertEqual(ct.spark_type({"type": "timestamp"}, "sqlserver"), "TIMESTAMP")
+        self.assertEqual(ct.spark_type({"type": "timestamp"}, "mysql"), "TIMESTAMP_NTZ")
+        self.assertEqual(ct.spark_type({"type": "timestamp"}), "TIMESTAMP_NTZ")

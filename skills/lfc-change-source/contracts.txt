@@ -1,3 +1,4 @@
+lfc_change_source.jobs.active_runs: the one-time runs still active whose name starts with a prefix (a Debezium producer's debezium-<name>-<time>) | api, prefix -> runs
 lfc_change_source.jobs.spark_version: the newest LTS runtime the workspace lists, for a classic cluster | workspace [x] -> runtime
 lfc_change_source.jobs.single_node: a classic single-node cluster for a one-time run on a node type, one user's | workspace, node type [x] -> cluster spec
 lfc_change_source.jobs.path_exists: whether a workspace path (file, notebook or folder) is there | workspace, path [x] -> bool

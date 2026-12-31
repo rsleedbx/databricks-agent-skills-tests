@@ -643,7 +643,9 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     elif s.route == "debezium_zerobus":
         try:
             d = debezium(s)
-            where = f"on cluster {d['cluster']} (slot {d['slot']}, snapshot {d['snapshot']})"
+            where = (f"on cluster {d['cluster']} (slot {d['slot']}, snapshot {d['snapshot']})" if d["cluster"] else
+                     f"reading {d['host'] + ':' + d['port'] if d['host'] else s.connection} (snapshot {d['snapshot']}), "
+                     f"on {d['server_cluster'] or 'serverless'}")
         except ConfigError as err:
             d, where = None, f"(yours to run: no {DEBEZIUM_PREFIX}* settings)"
             if s.debezium:

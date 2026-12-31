@@ -400,12 +400,47 @@ class Configuration(unittest.TestCase):
         del bare["ingestion_definition"]["source_type"]                       # the slot says the engine
         self.assertEqual(fp.plan(bare, epoch=1).settings.source_type, "POSTGRESQL")
 
+    def test_outside_source_keys_and_placement(self):   # Debezium Server on serverless or a cluster; the source outside
+        outside = {"flowthrough.transport": "debezium_zerobus", "flowthrough.debezium.host": "sql.example",
+                   "flowthrough.debezium.port": "1433", "flowthrough.debezium.user": "lfc",
+                   "flowthrough.debezium.password_key": "src-pw", "flowthrough.debezium.server_cluster": "srv",
+                   "flowthrough.debezium.zerobus.client_id": "app-id", "flowthrough.debezium.zerobus.secret_scope": "zb"}
+        c = {"configuration": outside}
+        d = fp.debezium(c)
+        self.assertEqual((d["host"], d["port"], d["user"], d["server_cluster"], d["cluster"], d["snapshot"]),
+                         ("sql.example", "1433", "lfc", "srv", None, "debezium"))
+        self.assertIsNone(fp.classic(c))                                        # no classic cluster: outside
+        from_connection = {"configuration": {k: v for k, v in outside.items() if k in (
+            "flowthrough.transport", "flowthrough.debezium.password_key", "flowthrough.debezium.zerobus.client_id",
+            "flowthrough.debezium.zerobus.secret_scope")}}
+        self.assertIsNone(fp.debezium(from_connection)["host"])                 # the connection's host, port and user
+        base = {"flowthrough.transport": "debezium_zerobus", "flowthrough.debezium.zerobus.client_id": "app-id",
+                "flowthrough.debezium.zerobus.secret_scope": "zb"}
+        cases = (
+            ({"flowthrough.debezium.cluster": "c", "flowthrough.debezium.slot": "postgres",
+              "flowthrough.debezium.host": "h", "flowthrough.debezium.port": "1", "flowthrough.debezium.user": "u",
+              "flowthrough.debezium.password_key": "p"}, "one placement"),
+            ({"flowthrough.debezium.host": "h", "flowthrough.debezium.port": "1", "flowthrough.debezium.user": "u"},
+             "password_key: required with host"),
+            ({"flowthrough.debezium.host": "h", "flowthrough.debezium.password_key": "p"}, "host: needs port and user"),
+            ({"flowthrough.debezium.port": "1", "flowthrough.debezium.password_key": "p"}, "host: the address of port"),
+            ({"flowthrough.debezium.host": "h", "flowthrough.debezium.port": "x", "flowthrough.debezium.user": "u",
+              "flowthrough.debezium.password_key": "p"}, "port: a port number"),
+            ({"flowthrough.debezium.snapshot": "jdbc"}, "jdbc reads on the classic cluster"),
+            ({"flowthrough.debezium.slot": "postgres"}, "slot: needs cluster"),
+        )
+        for conf, msg in cases:
+            with self.subTest(msg), self.assertRaises(fp.ConfigError) as e:
+                fp.debezium({"configuration": {**base, **conf}})
+            self.assertIn(msg, str(e.exception))
+
     def test_missing_and_wrong_keys_named(self):
         bad = {"configuration": {"flowthrough.debezium.slot": "nope", "flowthrough.debezium.snapshot": "x",
                                  "flowthrough.debezium.typo": "1"}}
         with self.assertRaises(fp.ConfigError) as e:
             fp.debezium(bad)
-        for k in ("cluster: required", "slot: one of", "snapshot: one of", "typo: unknown key"):
+        for k in ("slot: one of", "slot: needs cluster", "snapshot: one of", "typo: unknown key",
+                  "zerobus.client_id: required"):
             self.assertIn(k, str(e.exception))
         with self.assertRaises(fp.ConfigError) as e:   # in a config, load refuses them first
             fp.load(dbz(debezium__slot="nope"))
@@ -415,7 +450,7 @@ class Configuration(unittest.TestCase):
         self.assertIn("flowthrough.debezium.typo: unknown FlowThrough setting", str(e.exception))
         w = fp.plan(cfg(source_type="POSTGRESQL", transport="debezium_zerobus", capture="cdc",
                         snapshot__read_from=None, debezium__slot="postgres"), epoch=1).warnings
-        self.assertTrue(any("cluster: required" in x and "apply refuses" in x for x in w))
+        self.assertTrue(any("needs cluster" in x and "apply refuses" in x for x in w))
         p = fp.plan(cfg(source_type="POSTGRESQL", transport="debezium_zerobus", capture="cdc"), epoch=1)
         self.assertFalse(any("apply refuses" in x for x in p.warnings))        # none set: Debezium is yours to run
         self.assertIn("yours to run", next(j["does"] for j in p.jobs if "_dbz_" in j["name"]))

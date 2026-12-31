@@ -495,3 +495,10 @@ class DebeziumSources(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceDefaults(unittest.TestCase):   # B19 / D10: a catalog file's and a connection's defaults through one filter
+    def test_a_function_default_is_left_out_a_literal_kept(self):
+        cols = [{"name": "a", "default": "(sysutcdatetime())"}, {"name": "b", "default": "'x'"}, {"name": "c", "default": "0"},
+                {"name": "d"}]
+        self.assertEqual(fanin._defaults(cols), {"b": "'x'", "c": "0"})

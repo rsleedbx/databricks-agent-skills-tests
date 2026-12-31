@@ -59,12 +59,13 @@ def log_snapshot(r):
         t0 = time.time()
         cols = schema_columns(r, dests)
         names = source_names(r, dests)
-        r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
         tables = {}
-        for k, d in dests.items():
-            target = destination.q(r.catalog, r.names["snap"], k)
-            r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[names[k]]))})")
-            tables[k] = target
+        if not getattr(r.a, "under_flowthrough", False):   # FlowThrough's silver reads the log only: no snapshot tables
+            r.wh.sql(f"CREATE SCHEMA IF NOT EXISTS {destination.q(r.catalog, r.names['snap'])}")
+            for k, d in dests.items():
+                target = destination.q(r.catalog, r.names["snap"], k)
+                r.wh.sql(f"CREATE OR REPLACE TABLE {target} ({ddl(remote_schema.stored(cols[names[k]]))})")
+                tables[k] = target
         try:
             vol = contract(r, dests)
             r.claim("contract", True, f"_sources.yaml and _schema/schema.yaml in {vol}")

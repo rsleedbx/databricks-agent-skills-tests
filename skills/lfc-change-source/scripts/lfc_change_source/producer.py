@@ -299,10 +299,10 @@ class WorkspaceDebeziumServer:
         return self.position_fn(self.name)
 
 
-def zerobus_log_sql(fq: str, principal: str, by_table: bool = False) -> list:
+def zerobus_log_sql(fq: str, principal: str | None, by_table: bool = False) -> list:
     """A change log Debezium Server's Zerobus sink writes (its envelope mode's columns), and the grants its service
     principal needs, directly on the table (a producer's token is scoped to its tables: inherited grants may not
-    do, error 4024). fq: the quoted catalog.schema.table. by_table: partitioned by the table's name (cdc_log.TABLE_PART,
+    do, error 4024); no grant when principal is None (the config names none). fq: the quoted catalog.schema.table. by_table: partitioned by the table's name (cdc_log.TABLE_PART,
     generated from destination) instead of clustered by destination, so a stream of one table's events can skip the
     other tables' files (an AUTO CDC change flow, which reads its log as a stream)."""
     from .cdc_log import LOG_COMMENT, LOG_COMMENTS, TABLE_PART, create_props
@@ -313,8 +313,8 @@ def zerobus_log_sql(fq: str, principal: str, by_table: bool = False) -> list:
                         ("value", "VARIANT"), ("source_position", "VARIANT"), ("headers", "VARIANT")] + part,
                        LOG_COMMENTS)
     layout = f"PARTITIONED BY ({TABLE_PART})" if by_table else "CLUSTER BY (destination)"
-    return [f"CREATE TABLE IF NOT EXISTS {fq} ({cols}) {layout}{create_props()} COMMENT '{sq(LOG_COMMENT)}'",
-            f"GRANT SELECT, MODIFY ON TABLE {fq} TO `{principal}`"]
+    return [f"CREATE TABLE IF NOT EXISTS {fq} ({cols}) {layout}{create_props()} COMMENT '{sq(LOG_COMMENT)}'"] + (
+        [f"GRANT SELECT, MODIFY ON TABLE {fq} TO `{principal}`"] if principal else [])
 
 
 def reconcile(running: Spec | None, want: list, name: str, log: str) -> dict:

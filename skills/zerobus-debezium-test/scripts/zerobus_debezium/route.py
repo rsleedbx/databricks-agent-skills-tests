@@ -21,7 +21,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
 for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing", "lfc-log-silver",
-            "lfc-source-catalog"):   # a checkout: the sibling skills' packages, when not installed
+            "lfc-source-catalog", "lfc-medallion"):   # a checkout: the sibling skills' packages, when not installed
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
 from lfc_change_source.cdc_log import RESOLVED, SEQUENCES  # noqa: E402
@@ -256,7 +256,8 @@ class Route:
     def __init__(self, a, kind: str, entry: str):
         missing = [f"--{k}" for k in RUN_ONLY if not a.cleanup and getattr(a, k.replace("-", "_")) is None
                    and not (k == "connection" and getattr(a, "source_catalog", ""))   # a catalog file: no connection
-                   and not (k == "slot-host" and getattr(a, "classic_cluster", ""))]   # a classic cluster: no VM
+                   and not (k == "slot-host" and (getattr(a, "classic_cluster", "") or getattr(a, "password_key", "")))]
+        # a classic cluster, or an outside source's connection login (no VM): no slot host
         if missing:
             raise SystemExit(f"{entry}: {' '.join(missing)} (or --cleanup)")
         if snap_rules.observe_refused(a.observe, a.rounds):
@@ -352,7 +353,13 @@ class Route:
                 if t in self.tables:
                     self.table_precision.setdefault(t, {})[c.lower()] = p
         slot = self.slot()
-        if a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
+        if getattr(a, "password_key", ""):   # an outside source: the connection's login (its password is a key in the scope)
+            opts = (uc.connection(self.api, a.connection) or {}).get("options") or {}
+            conn = {"host": a.host or opts.get("host"), "port": int(a.port or opts.get("port") or 0),
+                    "user": a.user or opts.get("user"), "password": ""}
+            if not (conn["host"] and conn["port"] and conn["user"]):
+                raise SystemExit(f"--connection {a.connection}: no host, port or user in its options (give --host --port --user)")
+        elif a.user:   # a login of your own: no slot up (on a long-running demo database it re-applies lfc_user)
             conn = {"host": a.host, "port": a.port, "user": a.user, "password": login_password(a, slot)}
         else:
             info = slot.up(a.engine, over_limit=True)   # running already: up only gives its login
@@ -401,10 +408,11 @@ class Route:
             self.plan = None
             self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]} (no plan: the silver rounds, which carry "
                                         "out the routing plan, are skipped)")
-        workspace.fresh_schema(wh, silver)
-        workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
-        if a.dashboard:
-            self.deploy_dashboard()
+        if not getattr(a, "under_flowthrough", False):   # FlowThrough's silver job is the applier there
+            workspace.fresh_schema(wh, silver)
+            workspace.own_log(wh, silver, self.log, n["prefix"])   # the dashboard's cdc_log: this producer's events
+            if a.dashboard:
+                self.deploy_dashboard()
 
     def scope_prefix(self) -> str:
         """The destinations' prefix the plan reads: each schema's own (one schema: "<prefix>.<schema>.")."""
@@ -585,6 +593,9 @@ class Route:
         except Exception as x:  # noqa: BLE001
             print(f"ingestion_runs: {x}", file=sys.stderr)
         self.claim("snapshot", True, f"{took}: {rows}")
+        if getattr(a, "under_flowthrough", False):   # the contract is written; the silver job reads the log and it
+            self.claim("silver-1", True, "FlowThrough's silver job carries the rounds out (no silver here)")
+            return
         srcs = {t: workspace.cdc_source(e, log, n["prefix"], t, d, self.keys.get(t, []),
                                         workspace.columns_of(wh, snaps[t]),
                                         {**self.table_precision.get(t, {}), **self.precision}, self.before,
@@ -631,8 +642,9 @@ class Route:
         silver = destination.q(self.catalog, self.names["silver"])
         print(json.dumps({"engine": self.a.engine, "ok": ok, "producer": self.names["name"], "log": self.log,
                           "silver": silver, "dashboards": self.dash, "results": self.results}, indent=1))
-        print(f"kept: {silver}, {destination.q(self.catalog, self.names['snap'])}, the dashboard; remove them with "
-              f"--cleanup (the same --profile --catalog --schema --engine --slot-name --snap)", file=sys.stderr)
+        if not getattr(self.a, "under_flowthrough", False):
+            print(f"kept: {silver}, {destination.q(self.catalog, self.names['snap'])}, the dashboard; remove them with "
+                  f"--cleanup (the same --profile --catalog --schema --engine --slot-name --snap)", file=sys.stderr)
         return 0 if ok else 1
 
     def cleanup(self, folders: list = (), secrets: list = ()) -> int:

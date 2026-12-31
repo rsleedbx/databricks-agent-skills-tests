@@ -1098,6 +1098,34 @@ class Debezium(unittest.TestCase):
         self.assertEqual(args[-2:], ["--profile", "prof"])
         self.assertEqual(fa.producer_folder(p), "/Volumes/cat/src_conn_1000/debezium/dbz-postgres-ft-1000")
 
+    def test_run_in_ws_is_the_applier_producer(self):   # D9: no silver or snapshot of its own under FlowThrough
+        args = fa.debezium_args(fp.plan(DBZ_CONFIG, epoch=1000), "/Users/u/nb", "pkg", None)
+        self.assertIn("--under-flowthrough", args)
+        self.assertIn("--no-dashboard", args)
+
+    def test_outside_source_arguments(self):   # B14: Debezium on serverless or a named cluster, the source outside
+        conf = {"flowthrough.debezium.host": "sql.example", "flowthrough.debezium.port": "1433",
+                "flowthrough.debezium.user": "lfc", "flowthrough.debezium.password_key": "src-pw",
+                "flowthrough.debezium.server_cluster": "srv",
+                "flowthrough.debezium.zerobus.client_id": "00000000-0000-0000-0000-000000000000",
+                "flowthrough.debezium.zerobus.secret_scope": "my_scope"}
+        p = fp.plan(dbz(conf=conf), epoch=1000)
+        args = fa.debezium_args(p, "/Users/u/nb", "pkg", "prof")
+        got = {a: args[i + 1] for i, a in enumerate(args[:-1]) if a.startswith("--")}
+        self.assertEqual((got["--host"], got["--port"], got["--user"], got["--password-key"]),
+                         ("sql.example", "1433", "lfc", "src-pw"))
+        self.assertEqual((got["--connection"], got["--debezium-cluster"]), ("src-conn", "srv"))
+        for flag in ("--classic-cluster", "--classic-slot", "--capture"):
+            self.assertNotIn(flag, args)                                       # the customer's own capture, no cluster
+        self.assertEqual(got["--classic-snapshot"], "debezium")
+        self.assertEqual(args[-2:], ["--profile", "prof"])
+        bare = {k: v for k, v in conf.items() if k not in ("flowthrough.debezium.server_cluster",
+                                                            "flowthrough.debezium.host", "flowthrough.debezium.port",
+                                                            "flowthrough.debezium.user")}
+        args = fa.debezium_args(fp.plan(dbz(conf=bare), epoch=1000), "/Users/u/nb", "pkg", None)
+        self.assertNotIn("--debezium-cluster", args)                           # serverless, the connection's login
+        self.assertNotIn("--host", args)
+
     def test_run_in_ws_takes_every_tenant_schema(self):
         p = fp.plan(dbz(tenants=("t1", "t2", "t3")), epoch=1000)
         args = fa.debezium_args(p, "/Users/u/nb", "pkg", "prof")
@@ -1110,7 +1138,7 @@ class Debezium(unittest.TestCase):
         two = dbz(tenants=("t1", "t2"))
         self.assertFalse(any("tenant" in w for w in fa.refusals(fp.plan(two, epoch=1000))))
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
-        self.assertTrue(any("cluster: required" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
+        self.assertTrue(any("slot: needs cluster" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
 
     def test_several_tenants_need_the_classic_snapshot(self):
         two = fp.plan(dbz(tenants=("t1", "t2")), epoch=1000)
@@ -1130,6 +1158,22 @@ class Debezium(unittest.TestCase):
             return mock.MagicMock(stdout={"rev-parse": "abc123", "branch": ""}.get(cmd[3], "") + "\n")
         with mock.patch("subprocess.run", side_effect=unpushed), self.assertRaises(fa.Refused):
             fa.package_url("/repo")
+
+    def test_the_log_shape_follows_the_transport_without_debezium_keys(self):   # B17
+        s = Recorder()
+        p = fp.plan(dbz(conf={}), epoch=1000)                                 # debezium_zerobus, no flowthrough.debezium.*
+        api = mock.MagicMock(me=lambda: {"userName": "u@x"})
+        api.get.return_value = {"runs": []}
+        with mock.patch.object(fa._plan_mod(), "plan", return_value=p), mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)), \
+             mock.patch.object(fa, "grant_job_view"), mock.patch("lfc_change_source.land.ensure_log") as gw_log:
+            fa.apply(dbz(conf={}), mock.MagicMock(), s, yes=True, out=lambda *_: None, profile="prof",
+                     package="https://github.com/o/r/archive/abc.zip")
+        gw_log.assert_not_called()
+        self.assertTrue(any(x.startswith("CREATE TABLE IF NOT EXISTS `cat`.`src_conn_1000`.cdc_log")
+                            and "target_table" in x for x in s.statements))
+        self.assertFalse(any(x.startswith("GRANT") and "cdc_log" in x for x in s.statements))   # no principal named
 
     def test_apply_makes_the_zerobus_log_and_starts_debezium(self):
         s = Recorder()
@@ -1157,7 +1201,7 @@ class Debezium(unittest.TestCase):
         args = rw.call_args.args[0]
         self.assertEqual(args[args.index("--notebook") + 1], "/Users/u@x/nb")
         kinds = [re.search(r"SELECT '(\w+)' AS kind", x).group(1) for x in s.statements if x.startswith("MERGE INTO")]
-        self.assertEqual(kinds[-4:], ["job", "producer", "schema", "schema"])                # recorded before it starts
+        self.assertEqual(kinds[-4:], ["folder", "deploy", "job", "producer"])                # recorded before it starts
 
     def test_a_running_debezium_is_left_alone_and_stop_writes_its_stop_file(self):
         p = fp.plan(DBZ_CONFIG, epoch=1000)
