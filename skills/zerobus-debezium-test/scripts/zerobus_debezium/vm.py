@@ -921,8 +921,10 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
     own, in its own transaction. --synth: synth_source's events, every source's in one statement a table. When it's
     done is kept (v.written_at[n]: a round hook's latency counts from it), unless the source stamped it first."""
+    before = getattr(v, "written_at", {}).get(n)
     sources_of(v).round_(v, n, part)
-    v.written_at = {n: time.time(), **getattr(v, "written_at", {})}   # a source's own stamp (synth's) kept
+    if getattr(v, "written_at", {}).get(n) == before:   # the source didn't stamp it (synth's: before landing)
+        v.written_at = {**getattr(v, "written_at", {}), n: time.time()}
 
 
 def vm_round(v: Vm, n: int, part: str) -> None:
@@ -2538,7 +2540,7 @@ def silver_rounds(v: Vm) -> None:
             fn(v)
             if name in HOOKED or (name.startswith("round-") and getattr(getattr(v, "round_hook", None), "wants_vm",
                                                                            False)):
-                hook(v, int(name.split("-")[1]))
+                hook(v, int(name.split("-")[1]))   # once a round (a synth run's later rounds can name round-3 too)
     with round_trace(v, "end"):
         source_check(v)   # the rounds' kept source digests against the sources read in full
         settle(v)   # the last gold check
@@ -2554,8 +2556,12 @@ def hook(v: Vm, n: int) -> None:
     follows every round (--synth-rounds' too) and gets the run itself (v=): lfc-flowthrough's hot check reads its
     gateways, warehouse and digests."""
     fn = getattr(v, "round_hook", None)
-    if not fn:
+    if getattr(v, "hooked", None) is None:
+        v.hooked = set()
+    hooked = v.hooked
+    if not fn or n in hooked:
         return
+    hooked.add(n)
     try:
         kw = {"v": v} if getattr(fn, "wants_vm", False) else {}
         got = f"returned {fn(n, v.s.catalog, v.n.schema, **kw)!r}"
@@ -3392,13 +3398,13 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # cleanup isn't cut short
             signal.signal(sig, signal.SIG_IGN)
+        close_hook(v)   # first: what the hook made reads the run's schema, and its lines go in the report
         out = report(v)
         print(out)
         if s.out:
             with open(s.out, "w") as f:
                 f.write(out)
         outputs.perf_record(v)   # --perf-dir / LFC_PERF_DIR: the configuration and numbers, kept outside this repo
-        close_hook(v)
         cleanup(v)
         import shutil
         shutil.rmtree(work, ignore_errors=True)

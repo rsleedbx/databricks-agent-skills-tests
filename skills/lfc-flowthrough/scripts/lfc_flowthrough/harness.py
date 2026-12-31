@@ -154,10 +154,12 @@ def budget_s(s, test: dict) -> int:
     return int((test.get("ladder") or {}).get("budget_s") or s.round_minutes * 60)
 
 
-def workload(test: dict, shape: str) -> str:
-    """The workload a result names: synth:<model>, the shape file, the capture."""
+def workload(test: dict, shape: str, hot: bool = False) -> str:
+    """The workload a result names: synth:<model>, the shape file, the capture; with the hot check, "with
+    --synth-engine sqlserver and a hot pipeline" (the snapshot in staging too: not the same run as without)."""
     syn = test["synth"]
-    return f"synth:{syn.get('model', 'tpce')} shape {os.path.basename(shape)} capture {syn.get('capture', 'ct')}"
+    return (f"synth:{syn.get('model', 'tpce')} shape {os.path.basename(shape)} capture {syn.get('capture', 'ct')}"
+            + (f" with --synth-engine {HOT_ENGINE} and a hot pipeline" if hot else ""))
 
 
 def warehouse_name(user_name: str, size: str) -> str:
@@ -345,7 +347,7 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
     results, rc = [], 0
     ladder = test.get("ladder")
     budget = budget_s(s, test)
-    base = {"gate": gate_of(test), "workload": workload(test, shape)}
+    base = {"gate": gate_of(test), "workload": workload(test, shape, bool(hot))}
     check = None
     if vm_main is None:
         from zerobus_debezium import vm

@@ -1919,7 +1919,8 @@ class RoundHook(unittest.TestCase):
         n = names.of("rlee", "cockroachdb", "tpch", 1764400000)
         run = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--phase", "2"), n=n,
                               round_hook=check, observe=lambda name, text: notes.append(name), claim=None)
-        later = SimpleNamespace(later_rounds=lambda v: [("round-3", lambda v: None), ("round-4", lambda v: None)])
+        later = SimpleNamespace(later_rounds=lambda v: [("round-3", lambda v: None), ("round-3", lambda v: None),
+                                                        ("round-4", lambda v: None)])   # round-3 twice: hooked once
         with mock.patch.object(vm, "round_trace", lambda v, name: nullcontext()), \
                 mock.patch.object(vm, "settle", lambda v: None), mock.patch.object(vm, "source_check", lambda v: None), \
                 mock.patch.object(vm, "silver_round1", lambda v: None), \

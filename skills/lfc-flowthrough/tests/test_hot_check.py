@@ -121,7 +121,7 @@ class HotCheck(unittest.TestCase):
             {"name": "ft-gw1-1700", "id": None, "root": GWS["ft-gw1-1700"][0], "tenants": ["tpce1", "tpce3"]},
             {"name": "ft-gw2-1700", "id": None, "root": GWS["ft-gw2-1700"][0], "tenants": ["tpce2"]}])
         self.assertEqual((d["database"], d["route"], d["control"], d["log"]),
-                         ("tpce", "gateway", "run1", "`cat`.`run1`.cdc_log"))
+                         ("tpce", "gateway", "run1_hot", "`cat`.`run1`.cdc_log"))   # its _hot state apart from vm's
         h = d["hot"][0]
         self.assertEqual((h["name"], h["id"], h["source"], h["flows"], h["gateways"]),
                          ("run1_hot", "hp-1", "staging", ["a", "b", "c"], ["ft-gw1-1700", "ft-gw2-1700"]))
@@ -262,6 +262,43 @@ class HotCheck(unittest.TestCase):
         self.assertIn("delete", kinds)   # the pipeline it made goes
         self.assertFalse(c.result()["ok"])
         self.assertIn("no staging", c.result()["error"])
+
+    def test_a_lasting_query_error_raises_and_a_table_not_made_is_a_difference(self):
+        v = run(self.log, rounds=1)
+        f = Fakes(self, v, lag=0)
+        v.q = lambda text: (_ for _ in ()).throw(RuntimeError("PERMISSION_DENIED"))
+        c = self.check()
+        with self.assertRaisesRegex(RuntimeError, "PERMISSION_DENIED"):
+            c(1, "cat", "run1", v=v)
+        self.assertIn("PERMISSION_DENIED", c.rows[-1]["error"])
+        v.q, f.lag, f.polls = f.q, 99, 0   # never made, while the expected state is empty
+        f.want.clear()
+        c2 = self.check(wait_s=0)
+        c2(1, "cat", "run1", v=v)
+        self.assertEqual(c2.rows[0]["differs"], ["a (not made)", "b (not made)"])
+
+    def test_a_partial_teardown_goes_on_from_where_it_failed(self):
+        v = run(self.log, rounds=1)
+        Fakes(self, v, lag=0)
+        c = self.check()
+        c(1, "cat", "run1", v=v)
+        with mock.patch("lfc_change_source.jobs.delete_folder", side_effect=OSError("busy")):
+            self.assertIn("teardown failed: OSError: busy", c.close(v)[-1])
+        c.teardown_quietly()
+        kinds = [x[0] for x in self.log]
+        self.assertEqual((kinds.count("stop"), kinds.count("delete"), kinds.count("rm")), (1, 1, 1))
+        self.assertEqual([x for x in c.result()["teardown"] if "failed" not in x],
+                         ["stopped and deleted hot pipeline hp-1", "dropped `cat`.`run1_hot`",
+                          "removed /Workspace/Users/jane.doe@example.com/.flowthrough/run1"])
+
+    def test_keep_with_no_pipeline_made_drops_nothing(self):
+        v = run(self.log)
+        Fakes(self, v)
+        c = self.check(keep=True)
+        with mock.patch("lfc_flowthrough.hot.ensure", side_effect=RuntimeError("quota")), \
+                self.assertRaises(RuntimeError):
+            c(1, "cat", "run1", v=v)
+        self.assertFalse([x for x in self.log if x[0] in ("rm",) or (x[0] == "sql" and "DROP" in x[1])])
 
     def test_without_the_run_it_refuses(self):
         with self.assertRaisesRegex(ValueError, "wants_vm"):

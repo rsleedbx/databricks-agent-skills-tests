@@ -23,6 +23,7 @@ import time
 from . import hot
 
 ACTIVE = hot.ACTIVE
+NOT_MADE = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")   # a hot table its pipeline hasn't made yet
 
 
 class HotCheck:
@@ -55,7 +56,7 @@ class HotCheck:
                 self.error = f"setup: {type(x).__name__}: {str(x)[:300]}"
                 self.teardown_quietly()
                 raise
-        elif not self.started:   # staging not readable at setup: its list again
+        else:   # the list again: a member staged since (hot_sync restarts only on a changed list)
             self.sync()
         try:
             row = self.wait(v, n)
@@ -84,13 +85,13 @@ class HotCheck:
         tables = [t for t in (v.tables if self.tables is None else self.tables) if t in v.tables]
         if not tables:
             raise ValueError(f"HotCheck: none of the hot tables {self.tables} is a table of the run")
-        self.n = {"catalog": v.s.catalog, "control": v.n.schema, "silver": f"{v.n.schema}_hot",
-                  "log": v.log_table}
+        hs = f"{v.n.schema}_hot"   # its silver and its state (_hot) both, apart from vm's run schema
+        self.n = {"catalog": v.s.catalog, "control": hs, "silver": hs, "log": v.log_table}
         self.base = f"/Workspace/Users/{v.me}/.flowthrough/{v.n.schema}"
         name = f"{v.n.schema}_hot"
         h = {"name": name, "id": None, "flows": tables, "tables_json": f"{self.base}/hot/{name}.json",
              "source": "staging", "gateways": [g["name"] for g in gws]}
-        self.d = {"catalog": v.s.catalog, "control": v.n.schema, "database": database.pop(), "log": v.log_table,
+        self.d = {"catalog": v.s.catalog, "control": hs, "database": database.pop(), "log": v.log_table,
                   "route": "gateway", "absent": [], "gateways": gws, "hot": [h]}
         self.made["folder"] = self.base
         (self.upload or _upload)(self.api, self.base)
@@ -109,7 +110,7 @@ class HotCheck:
         h = self.d["hot"][0]
         p = got["pipelines"].get(h["name"], {})
         self.skipped = [x["table"] for x in got["not_auto_cdc"]]
-        self.started = self.started or bool(p) and "waiting" not in p
+        self.started = self.started or bool(p.get("started"))
         self.pipelines = [{"name": h["name"], "id": h["id"], "source": "staging", "gateways": h["gateways"],
                            "flows": len(h["flows"]), **p,
                            **({"not_auto_cdc": got["not_auto_cdc"]} if got["not_auto_cdc"] else {})}]
@@ -123,19 +124,21 @@ class HotCheck:
         spec = {t: zv.digest_spec(v, t, cols[t]) for t in tables}
         return spec, zv.sources_of(v).digests(v, spec, tables, checksum)
 
-    def hot_digests(self, v, spec: dict) -> dict:
-        """The hot silver's {(table, source): (rows, digest)}, each table grouped by _source; a table not made yet
-        (its first update still running) reads as missing. [x]"""
+    def hot_digests(self, v, spec: dict) -> tuple:
+        """(got, missing): the hot silver's {(table, source): (rows, digest)}, each table grouped by _source, and the
+        tables not made yet (their first update still running); any other query error raises. [x]"""
         from lfc_medallion import checksum
-        got = {}
+        got, missing = {}, []
         for t in spec:
             rel = f"{self.made['schema']}.{hot._q(t)}"
             try:
                 for r in v.q(checksum.query(spec[t], "databricks", rel, by="_source")):
                     got[(t, r[0])] = (int(r[1]), int(r[2] or 0))
-            except (RuntimeError, OSError, ValueError):
-                continue
-        return got
+            except (RuntimeError, OSError, ValueError) as x:
+                if not any(w in str(x) for w in NOT_MADE):
+                    raise
+                missing.append(t)
+        return got, missing
 
     def checkable(self, v) -> list:
         """The hot tables compared: a DIGEST engine, no time of day column (vm's rule), not left out by hot_up."""
@@ -148,14 +151,16 @@ class HotCheck:
         """Round n's row: polled until the hot silver equals the expected state (no group missing, differing or
         extra), or wait_s: caught_up, latency_s (from the round's changes written, v.written_at[n]), first_poll_s
         (when the first poll came, the same clock), wait_s (from this call), what differs at the end."""
-        tables, t0 = self.checkable(v), self.clock()
-        written = (getattr(v, "written_at", {}) or {}).get(n, t0)
+        tables = self.checkable(v)
         spec, want = self.digests(v, tables)
+        t0 = self.clock()
+        written = (getattr(v, "written_at", {}) or {}).get(n, t0)
         polls = 0
         while True:
-            got = self.hot_digests(v, spec)
+            got, missing = self.hot_digests(v, spec)
             polls += 1
-            diff = sorted(f"{t} {g}" for (t, g) in set(want) | set(got) if got.get((t, g)) != want.get((t, g)))
+            diff = sorted([f"{t} {g}" for (t, g) in set(want) | set(got) if got.get((t, g)) != want.get((t, g))]
+                          + [f"{t} (not made)" for t in missing])
             if not diff or self.clock() - t0 > self.wait_s:
                 break
             self.sleep(self.every_s)
@@ -173,7 +178,10 @@ class HotCheck:
             return []
         from lfc_change_source import jobs, pipeline
         pid, out = self.made["pipeline"], []
-        if pid:
+        if self.keep and not pid:
+            self.torn = True
+            return []
+        if pid:   # each step's thing forgotten once done: a retry after a partial teardown goes on from there
             pipeline.stop(self.api, pid)
             self.api.poll_until(lambda: pipeline.get(self.api, pid),
                                 lambda p: p.get("state") in ("IDLE", "FAILED"), every=10, timeout=900)
@@ -188,15 +196,20 @@ class HotCheck:
                 self.lines += out
                 return out
             pipeline.delete(self.api, pid)
+            self.made["pipeline"] = None
             out.append(f"stopped and deleted hot pipeline {pid}")
+            self.lines.append(out[-1])
         if self.made["schema"]:
             self.wh.sql(f"DROP SCHEMA IF EXISTS {self.made['schema']} CASCADE").collect()
             out.append(f"dropped {self.made['schema']}")
+            self.lines.append(out[-1])
+            self.made["schema"] = None
         if self.made["folder"]:
             jobs.delete_folder(self.api, self.made["folder"])
             out.append(f"removed {self.made['folder']}")
+            self.lines.append(out[-1])
+            self.made["folder"] = None
         self.torn = True
-        self.lines += out
         return out
 
     def teardown_quietly(self) -> list:
