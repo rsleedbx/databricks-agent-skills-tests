@@ -4,7 +4,16 @@ import { FROM_MODE, buildConfig, configYaml, derivedMethods, hotOf, overrideOf, 
 import type { WizardState } from './build';
 import { CONNECTOR_TYPE_HINT, MODES, configErrors, configJsonSchema, configView } from './config';
 import { stateFromConfig, unmapped } from './load';
-import { components, estimate, hotLatency, recommendWarehouseSize, roundTimes } from './estimate';
+import {
+  chooseWarehouseSize,
+  components,
+  estimate,
+  hotLatency,
+  maxTenantsWithin,
+  recommendWarehouseSize,
+  roundMargin,
+  roundTimes,
+} from './estimate';
 import { summarizeTables } from './tables';
 import { toYaml } from './yaml';
 
@@ -224,6 +233,53 @@ describe('estimate', () => {
     expect(priced.find((p) => p.key === 'hot')?.usd).toBe(0);
     const l = estimate({ tenants: 2, tablesPerTenant: 2, roundMinutes: 10, hotTables: 0, flowsPerPipeline: 10 }, sized);
     expect(at(l, 'dbu_per_hour')).toBeCloseTo(5 + 4 + (21 / 600) * 4);
+  });
+
+  // Fixture: three sizes' fit lines (fixed + per tenant, landing then silver), as a coefficient table would hold them.
+  const fitted = {
+    warehouse_2xs_dbu_per_hour: 4,
+    warehouse_2xs_landing_s_fixed: 22.9,
+    warehouse_2xs_landing_s_per_tenant: 0.229,
+    warehouse_2xs_silver_s_fixed: 38.1,
+    warehouse_2xs_silver_s_per_tenant: 0.233,
+    warehouse_xs_dbu_per_hour: 6,
+    warehouse_xs_landing_s_fixed: 26.8,
+    warehouse_xs_landing_s_per_tenant: 0.201,
+    warehouse_xs_silver_s_fixed: 57.3,
+    warehouse_xs_silver_s_per_tenant: 0.162,
+    warehouse_s_dbu_per_hour: 12,
+    warehouse_s_landing_s_fixed: 25.0,
+    warehouse_s_landing_s_per_tenant: 0.146,
+    warehouse_s_silver_s_fixed: 43.1,
+    warehouse_s_silver_s_per_tenant: 0.118,
+  };
+
+  it('recommends a size only when its round fits within 80% of the interval', () => {
+    expect(roundMargin(fitted)).toBe(0.8);
+    const at1000 = chooseWarehouseSize(fitted, 1000, 10);
+    expect(at1000.limitS).toBe(480);
+    expect(at1000.sizes.find((s) => s.size === '2xs')?.round).toBeCloseTo(523); // under 600 s, over 480 s
+    expect(at1000).toMatchObject({ size: 'xs', fits: true });
+    expect(recommendWarehouseSize(fitted, 800, 10)).toBe('2xs'); // 430.6 s
+    const at1700 = chooseWarehouseSize(fitted, 1700, 10);
+    expect(at1700).toMatchObject({ size: 's', fits: false }); // Small 516.9 s: the closest, not fitting
+    expect(at1700.sizes.find((s) => s.size === 'm')).toMatchObject({ round: null, fits: null });
+  });
+
+  it('the margin comes from warehouse_round_margin when it is a share of the interval', () => {
+    expect(chooseWarehouseSize({ ...fitted, warehouse_round_margin: 1 }, 1000, 10).size).toBe('2xs'); // 523 <= 600
+    expect(roundMargin({ warehouse_round_margin: 1.5 })).toBe(0.8);
+    expect(roundMargin({ warehouse_round_margin: 0 })).toBe(0.8);
+  });
+
+  it("each size's most tenants within a limit, where its line crosses it", () => {
+    expect(maxTenantsWithin(fitted, 'xs', 480)).toBe(1090); // (480 - 84.1) / 0.363
+    expect(maxTenantsWithin(fitted, '2xs', 480)).toBe(906); // (480 - 61) / 0.462
+    expect(maxTenantsWithin(fitted, 'm', 480)).toBeNull();
+  });
+
+  it('no measured size: Small, marked as not fitting', () => {
+    expect(chooseWarehouseSize({}, 10, 10)).toMatchObject({ size: 's', fits: false });
   });
 
   it('a size picked by hand without DBU leaves the total unestimated', () => {

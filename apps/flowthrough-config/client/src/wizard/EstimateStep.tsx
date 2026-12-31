@@ -20,9 +20,10 @@ import {
 } from '@databricks/appkit-ui/react';
 import { hotOf } from '../../../shared/ftc/build';
 import type { WizardState } from '../../../shared/ftc/build';
-import { WAREHOUSE_SIZES, components, estimate, recommendWarehouseSize, sizeLabel } from '../../../shared/ftc/estimate';
+import { WAREHOUSE_SIZES, chooseWarehouseSize, components, estimate, sizeLabel } from '../../../shared/ftc/estimate';
 import type { ComponentLine, WarehouseSize } from '../../../shared/ftc/estimate';
 import { api } from './api';
+import { SizeChart } from './SizeChart';
 import type { Coefficient } from './api';
 
 const fmt = (v: number | null, unit: string) =>
@@ -58,7 +59,12 @@ export function EstimateStep({ state }: { state: WizardState }) {
     tablesPerGateway: state.tablesPerGateway,
     warehouseSize: size === 'auto' ? undefined : size,
   };
-  const recommended = recommendWarehouseSize(values, tenants, state.roundMinutes);
+  const choice = chooseWarehouseSize(values, tenants, state.roundMinutes);
+  const recommended = choice.size;
+  const pct = Math.round(choice.margin * 100);
+  // Where the size lines come from: the recommended size's silver row (its source names the runs).
+  const fitRow = coef[`warehouse_${recommended}_silver_s_per_tenant`] ?? coef.silver_round_s_per_tenant;
+  const note = fitRow ? [fitRow.basis, fitRow.source].filter(Boolean).join(', ') : 'the coefficient table';
   const parts = components(input, values);
   const lines = estimate(input, values);
   const total = lines.find((l) => l.key === 'dbu_per_hour')?.value ?? null;
@@ -88,7 +94,9 @@ export function EstimateStep({ state }: { state: WizardState }) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="auto">Recommended: {sizeLabel(recommended)}</SelectItem>
+            <SelectItem value="auto">
+              {choice.fits ? 'Recommended' : 'Closest (none fits)'}: {sizeLabel(recommended)}
+            </SelectItem>
             {WAREHOUSE_SIZES.map((w) => (
               <SelectItem key={w.size} value={w.size}>
                 {w.label}
@@ -97,10 +105,21 @@ export function EstimateStep({ state }: { state: WizardState }) {
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          Recommended: the smallest size with measured round times whose round fits in {state.roundMinutes} min; a size
-          without measured times shows its DBU, and its round as not measured.
+          Recommended: the smallest size with measured round times whose steady round fits within {pct}% of the{' '}
+          {state.roundMinutes}-min round ({Math.round(choice.limitS)} s), so a warm round still fits. A size without
+          measured times shows its DBU, and its round as not measured.
         </p>
+        {!choice.fits ? (
+          <Alert>
+            <AlertDescription>
+              No measured size fits {tenants.toLocaleString()} tenants within {pct}% of the round;{' '}
+              {sizeLabel(recommended)} comes closest. Lengthen the round interval, or split the tenants over more silver
+              warehouses.
+            </AlertDescription>
+          </Alert>
+        ) : null}
       </div>
+      <SizeChart coef={values} choice={choice} tenants={tenants} roundMinutes={state.roundMinutes} note={note} />
       <Table>
         <TableHeader>
           <TableRow>

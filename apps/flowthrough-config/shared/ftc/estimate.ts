@@ -76,15 +76,64 @@ export function roundTimes(c: Coefficients, size: WarehouseSize, tenants: number
   };
 }
 
-/** The smallest measured size whose round (landing + silver) fits in the round interval; Small when none is measured
- *  or none fits. */
-export function recommendWarehouseSize(c: Coefficients, tenants: number, roundMinutes: number): WarehouseSize {
-  for (const { size } of WAREHOUSE_SIZES) {
+/** The share of the round interval a recommended size's steady round may use, from the coefficient row
+ *  warehouse_round_margin (0 < m <= 1); 0.8 when unset: warm rounds run above steady ones, so a size is recommended
+ *  only with room to spare. */
+export const DEFAULT_ROUND_MARGIN = 0.8;
+export function roundMargin(c: Coefficients): number {
+  const m = k(c, 'warehouse_round_margin');
+  return m !== null && m > 0 && m <= 1 ? m : DEFAULT_ROUND_MARGIN;
+}
+
+/** One size's predicted round at the tenants: null round when the size has no measured round times or DBU/h. */
+export interface SizeFit {
+  size: WarehouseSize;
+  label: string;
+  round: number | null;
+  fits: boolean | null; // round <= margin x the interval; null without a round
+}
+
+export interface SizeChoice {
+  size: WarehouseSize; // the recommendation: the smallest size that fits, else the measured size closest to fitting
+  fits: boolean; // false: no measured size fits within the margin (size is then the closest, or Small if none measured)
+  margin: number;
+  limitS: number; // margin x the round interval, in seconds
+  sizes: SizeFit[];
+}
+
+/** The smallest measured size whose steady round (landing + silver) fits within margin x the round interval. When
+ *  none fits, the measured size with the shortest round, marked as not fitting; Small when no size is measured. */
+export function chooseWarehouseSize(c: Coefficients, tenants: number, roundMinutes: number): SizeChoice {
+  const margin = roundMargin(c);
+  const limitS = margin * roundMinutes * 60;
+  const sizes: SizeFit[] = WAREHOUSE_SIZES.map(({ size, label }) => {
     const t = roundTimes(c, size, tenants);
-    if (t.landing !== null && t.silver !== null && warehouseDbu(c, size) !== null && t.landing + t.silver <= roundMinutes * 60)
-      return size;
-  }
-  return DEFAULT_WAREHOUSE_SIZE;
+    const measured = t.landing !== null && t.silver !== null && warehouseDbu(c, size) !== null;
+    const round = measured && t.landing !== null && t.silver !== null ? t.landing + t.silver : null;
+    return { size, label, round, fits: round === null ? null : round <= limitS };
+  });
+  const first = sizes.find((s) => s.fits);
+  if (first) return { size: first.size, fits: true, margin, limitS, sizes };
+  let closest: SizeFit | null = null;
+  for (const s of sizes) if (s.round !== null && (closest === null || s.round < (closest.round ?? Infinity))) closest = s;
+  return { size: closest?.size ?? DEFAULT_WAREHOUSE_SIZE, fits: false, margin, limitS, sizes };
+}
+
+/** chooseWarehouseSize's size. */
+export function recommendWarehouseSize(c: Coefficients, tenants: number, roundMinutes: number): WarehouseSize {
+  return chooseWarehouseSize(c, tenants, roundMinutes).size;
+}
+
+/** The most tenants a size's steady round fits within limitS (its line crosses limitS there); null when the size is
+ *  not measured or its round doesn't grow with tenants. */
+export function maxTenantsWithin(c: Coefficients, size: WarehouseSize, limitS: number): number | null {
+  const a = roundTimes(c, size, 0);
+  const b = roundTimes(c, size, 1);
+  if (a.landing === null || a.silver === null || b.landing === null || b.silver === null) return null;
+  const fixed = a.landing + a.silver;
+  const perTenant = b.landing + b.silver - fixed;
+  if (perTenant <= 0) return null;
+  return Math.max(0, Math.floor((limitS - fixed) / perTenant));
 }
 
 /** The DBU an hour by component; the estimate's total is their sum (null when any part is missing). */
