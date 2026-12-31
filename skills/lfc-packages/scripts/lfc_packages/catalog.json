@@ -57,6 +57,7 @@
     "lfc-medallion",
     "lfc-pipeline-watch",
     "lfc-rest",
+    "lfc-source-contract",
     "zerobus-debezium"
    ],
    "requires": [],

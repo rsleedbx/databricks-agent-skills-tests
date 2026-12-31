@@ -29,7 +29,13 @@ tables a gateway; flowthrough_test gives the rest:
   harness's round hook: after round 1 the hot AUTO CDC pipeline reading the gateways' staging (no land job), each
   round the seconds until its silver equals the round's expected state (a results line's "hot"), then (vm's close,
   before its cleanup) the pipeline stopped, checked idle and deleted, its silver schema and code folder dropped.
-  A round not caught up fails the run. Real gateways (source connection) aren't mapped yet.
+  A round not caught up fails the run.
+- source connection (real gateways, lfc_flowthrough.conn_check): the config itself deployed by apply (its gateways on
+  its connections, the hot pipelines on their staging, no job: every table on AUTO CDC, transport gateway, two
+  tenants or more), round 0 the snapshot in silver, then each round changes written on the source through
+  --source-sql (a command reading SQL on stdin, its database the first argument) or --source-contract (a source
+  contract's sql_cmd), the expected state read through the UC connection, silver waited for; then stop (keep) or
+  remove, and the check's rows deleted from the source. Its warehouse: {id}, or none (one picked); rounds 3 or more.
 """
 from __future__ import annotations
 
@@ -289,13 +295,115 @@ def gws_of(pts: list) -> int:
                default=0)
 
 
-def main(argv: list | None = None, vm_main=None, connect=None) -> int:
+def connection_plan_text(s, test: dict, p, source_cmd: str) -> str:
+    """What a source connection run does, nothing made: the gate, apply's plan, the rounds of changes, teardown."""
+    from lfc_flowthrough import conn_check as cc
+    g = gate_of(test)
+    lines = (["gate:", f"  prediction: {g['prediction']}", f"  decision: {g['decision']}",
+              f"  why_not_known: {g['why_not_known']}"] if g else ["gate: missing; run refuses: " + GATE_FIX])
+    why = cc.refusals(p)
+    rounds = int(test.get("rounds", 4))
+    if rounds < cc.MIN_ROUNDS:
+        why.append(f"rounds {rounds}: {cc.MIN_ROUNDS} or more (round 3 is the first delete)")
+    if why:
+        lines += [f"refused: {w}" for w in why]
+    lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.gateways)} real gateway(s), "
+              f"{rounds} rounds of changes after the snapshot, {'stopped and kept' if test.get('keep') else 'removed'}"
+              " at the end", "", "apply makes (run --yes):", *("  " + x for x in p.summary().splitlines()), "",
+              f"source writes: {(source_cmd.split() or ['(none: --source-sql, --source-contract or SRC_SQL)'])[0]} ... "
+              f"(each round: {cc.CHANGE_ROWS} rows inserted a (tenant, table) above its largest key + "
+              f"{cc.ID_GAP:,}, the round before's updated, one of two rounds before deleted)",
+              "expected state: through the UC connection (remote_query), a count and digest a (tenant, table)",
+              "teardown: apply remove --delete (hot pipelines stopped idle, then deleted; gateways; schemas), then "
+              "the check's rows deleted from the source"]
+    if test.get("results"):
+        lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
+    return "\n".join(lines)
+
+
+def workspace(profile: str | None):
+    """A signed-in WorkspaceClient (apply's gateways take one): the profile, or the environment's login."""
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.core import Config
+    return WorkspaceClient(config=Config(**({"profile": profile} if profile else {})))
+
+
+def source_runner(a):
+    """The source's SQL command: --source-contract's sql_cmd, else --source-sql, else SRC_SQL; None for none."""
+    from lfc_source_contract.srcsql import Runner
+    if a.source_contract:
+        return Runner.from_contract(a.source_contract)
+    cmd = a.source_sql or os.environ.get("SRC_SQL", "")
+    return Runner(cmd) if cmd else None
+
+
+def connection_main(a, text: str, s, test: dict, check=None) -> int:
+    """flowthrough_test source connection: plan prints connection_plan_text; run (--yes) runs conn_check.ConnCheck
+    and writes its results line. check(text, w, session, runner, **kw): ConnCheck by default (tests pass a fake)."""
+    from lfc_flowthrough import conn_check as cc
+    from lfc_log_silver import flowthrough_plan as fp
+    p = fp.plan(text)
+    runner = source_runner(a)
+    print(connection_plan_text(s, test, p, runner.cmd if runner else ""))
+    if a.cmd == "plan":
+        return 0
+    w = test.get("warehouse")
+    if isinstance(w, list) or (w and "id" not in w):
+        print("source connection: warehouse {id} or none (no sweep, no size)", file=sys.stderr)
+        return 2
+    if cc.refusals(p) or int(test.get("rounds", 4)) < cc.MIN_ROUNDS:
+        return 2
+    if runner is None:
+        print("source connection: --source-sql, --source-contract or SRC_SQL (the source's SQL command)",
+              file=sys.stderr)
+        return 2
+    if not a.yes:
+        print("run: would deploy the config above; again with --yes", file=sys.stderr)
+        return 2
+    from lfc_rest import Rest
+    ws = workspace(a.profile)
+    api = Rest.of(ws)
+    session = Warehouse(w["id"], api) if w else Warehouse.pick(api)
+    out_dir = a.out_dir or tempfile.mkdtemp(prefix="ft-test-")
+    os.makedirs(out_dir, exist_ok=True)
+    chk = (check or cc.ConnCheck)(text, ws, session, runner, rounds=int(test.get("rounds", 4)),
+                                  keep=bool(test.get("keep")))
+    t, rc = time.time(), 0
+    try:
+        chk.run()
+    except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
+        print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
+        rc = 1
+    r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
+         "status": "run", "warehouse_id": getattr(session, "id", ""), "wall_s": round(time.time() - t),
+         "hot": chk.result()}
+    rc = rc or (0 if r["hot"]["ok"] else 1)
+    m = r["hot"]["measured"]
+    print(f"hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
+          f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
+    body = json.dumps(r, default=str) + "\n"
+    local = os.path.join(out_dir, "results.jsonl")
+    with open(local, "w") as f:
+        f.write(body)
+    print(f"results: {local}")
+    if test.get("results"):
+        dest = f"{test['results'].rstrip('/')}/results-{int(time.time())}.jsonl"
+        api.upload(dest, body.encode())
+        print(f"results: {dest}")
+    return rc
+
+
+def main(argv: list | None = None, vm_main=None, connect=None, check_of=None) -> int:
     ap = argparse.ArgumentParser(prog="flowthrough_test.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("cmd", choices=("plan", "run"))
     ap.add_argument("config", help="a flowthrough config (YAML) with a flowthrough_test section")
     ap.add_argument("--profile", help="the workspace's CLI profile (laptop; leave out in a workspace)")
     ap.add_argument("--out-dir", help="local folder for each run's output and results.jsonl (default: a new temp one)")
-    ap.add_argument("--yes", action="store_true", help="make the warehouses plan says it would make")
+    ap.add_argument("--yes", action="store_true", help="make the warehouses plan says it would make (source "
+                                                        "connection: deploy the config)")
+    ap.add_argument("--source-sql", help="source connection: the source's SQL command (reads SQL on stdin, the "
+                                         "database its first argument; default: SRC_SQL)")
+    ap.add_argument("--source-contract", help="source connection: a source contract file whose sql_cmd writes")
     a = ap.parse_args(argv)
     from lfc_log_silver import flowthrough_config as fc
     try:
@@ -308,13 +416,12 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
     if not test:
         print(f"{a.config}: no flowthrough_test section", file=sys.stderr)
         return 2
-    if test.get("source", "synth") != "synth":
-        print("flowthrough_test source connection: not mapped onto the harness yet; deploy the config with "
-              "flowthrough_deploy.py apply and run its rounds", file=sys.stderr)
-        return 2
     if a.cmd == "run" and not gate_of(test):
         print(f"{a.config}: {GATE_FIX}", file=sys.stderr)
         return 2
+    if test.get("source", "synth") == "connection":
+        with open(a.config) as f:
+            return connection_main(a, f.read(), s, test, check=check_of)
     if connect is None:
         from lfc_rest import Rest
         connect = Rest.connect

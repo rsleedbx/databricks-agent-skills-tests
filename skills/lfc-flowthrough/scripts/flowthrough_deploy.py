@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""flowthrough_deploy.py apply|status|run|stop|remove <flowthrough.yaml> --profile P: a FlowThrough deployment from this
+"""flowthrough_deploy.py apply|status|run|hot|stop|remove <flowthrough.yaml> --profile P: a FlowThrough deployment from this
 checkout alone (lfc_flowthrough.apply; the sibling skills it imports are put on the path from here).
 
     python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py apply flowthrough.yaml --profile P [--yes]

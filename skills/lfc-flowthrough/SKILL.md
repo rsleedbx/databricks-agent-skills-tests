@@ -50,7 +50,10 @@ differ, and what each one's gateway was seen to do: [lfc-gateway-control](../lfc
    `.flowthrough/code/` that no deployment's `status` shows can be deleted (the next deploy of it uploads it again).
 5. Hot pipelines: one serverless AUTO CDC pipeline per `flowthrough.hot.flows_per_pipeline` hot tables (table objects
    with `flowthrough.method: auto_cdc`), triggered until its first round gives it a table list.
-6. Jobs: `<base>_land_<epoch>` (gateway transports) and `<base>_silver_<epoch>`, serverless Python tasks.
+6. Jobs: `<base>_land_<epoch>` (gateway transports) and `<base>_silver_<epoch>`, serverless Python tasks. None
+   when every table is on AUTO CDC on `gateway` (`flowthrough.mode: auto_cdc`, tables by exact name): apply then
+   starts the hot pipelines on the gateways' staging once every hot table is staged (`--hot-wait`, default 1800 s),
+   and `flowthrough_deploy.py hot` does it again for a tenant or table staged later.
 
 Every pipeline and job gets CAN_VIEW for workspace users. Each resource is a row of `<catalog>.<silver>._flowthrough_deploy`;
 a rerun keeps the epoch and the names and makes only what's missing. `remove` deletes only rows this deployment made
@@ -76,9 +79,16 @@ $PY $T run flowthrough.yaml --profile <PROFILE> --yes   # --yes: make the {size}
 
 With `flowthrough.mode: auto_cdc` (or hot table objects) the run checks the hot tier too: a hot AUTO CDC pipeline
 reading the synthetic gateways' staging (no land job), each round's seconds until its silver matches the run's
-expected state in `results.jsonl` (`hot`), then the pipeline stopped, checked idle and deleted. Only `source: synth`
-is mapped so far. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
+expected state in `results.jsonl` (`hot`), then the pipeline stopped, checked idle and deleted. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
 (serverless, RemoveAfter tag, CAN_VIEW for users) and removed after the sweep unless `keep`.
+
+`source: connection` tests the config on its real source (SQL Server so far): apply deploys it (real gateways, the
+hot pipelines on their staging, no job; two tenants or more), round 0 waits for the snapshot in silver, then each
+round writes inserts, updates and deletes on rows of its own (an id range above every key) and waits until each
+(tenant, table)'s count and digest in silver equals the source's, read through the UC connection. Writes go through
+the source's SQL command (`--source-sql`, `--source-contract` or `SRC_SQL`): a UC connection only reads. At the end:
+`remove --delete` (`keep`: stopped), then its rows deleted from the source. Example:
+[examples/hot-real-gateways.yaml](examples/hot-real-gateways.yaml).
 
 How to grow a test from small runs (the gate, a tenant ladder, each phase's growth for 2x N, when the ladder stops or
 skips a step): [lfc-perf-method](../lfc-perf-method/SKILL.md).

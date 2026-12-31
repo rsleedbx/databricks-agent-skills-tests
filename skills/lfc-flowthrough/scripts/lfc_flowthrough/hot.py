@@ -12,6 +12,9 @@ then the change files, with no land job between; on the others (debezium_zerobus
   staging_entries(d, roots)          the hot tables' entries from staging alone (no round: a hot-only deployment)
   hot_sync(w, session, d, ...)       each pipeline on its current table list, (re)started only when the list changed
   hot_up(w, session, d)              a hot-only deployment's step: staging_entries, then hot_sync
+  unstaged(d, roots)                 the hot (tenant, table) pairs not staged yet (no schema entry or no snapshot)
+  hot_wait(w, session, d)            hot_up once every hot pair is staged (or the wait is over): apply's last step
+  stop_idle(api, pid)                a pipeline stopped and checked: no update active (before it's deleted)
 
 It imports nothing from the merge tier (lfc_flowthrough.rounds, lfc_log_silver.flowthrough) or the test code
 (lfc_gateway_control, the harness): the parts check in docs/flowthrough-parts.md checks it.
@@ -258,7 +261,7 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
     return out
 
 
-def hot_up(w, session, d: dict) -> dict:
+def hot_up(w, session, d: dict, roots: list | None = None) -> dict:
     """A hot-only deployment's step (no round, no land job): the hot tables' entries from the gateways' staging
     (staging_entries), then hot_sync: {"pipelines": hot_sync's, "not_auto_cdc": [{table, method}] (the tables left
     out)}. Run again when tenants or tables change; the data needs no run. Refused where a hot pipeline reads the change
@@ -270,7 +273,58 @@ def hot_up(w, session, d: dict) -> dict:
     if other:   # a change_log pipeline's list comes from the rounds: an empty one here would drop its flows
         raise ValueError(f"hot_up: {', '.join(other)} read the change log (route {d.get('route')}): their lists come "
                          "from the rounds job")
-    roots, skipped = staging_roots(w, session, d), []
+    roots, skipped = staging_roots(w, session, d) if roots is None else roots, []
     lists = staging_entries(d, [r for r in roots if not r.get("error")], skipped)
     return {"pipelines": hot_sync(w, session, d, lists, roots=roots),
             "not_auto_cdc": [{"table": x, "method": m} for x, m in skipped]}
+
+
+def unstaged(d: dict, roots: list) -> list:
+    """The hot tables' (tenant, table) pairs whose gateway hasn't staged them yet: its staging not readable (error), no
+    schema file entry, or no snapshot folder for it. A table a tenant doesn't have (absent) isn't one."""
+    absent = {tuple(k) for k in d.get("absent") or []}
+    out = []
+    for r in roots:
+        for t in r["tenants"]:
+            for x in sorted(hot_tables(d)):
+                if (t, x) in absent:
+                    continue
+                e = None if r.get("error") else r["schemas"].get((d["database"], t, x))
+                if e is None or not r["snapshots"].get(e["id"]):
+                    out.append((t, x))
+    return out
+
+
+def hot_wait(w, session, d: dict, wait_s: float = 1800, every_s: float = 30, out=print, clock=None,
+             sleep=None) -> dict:
+    """A hot-only deployment's start (apply's last step, flowthrough_deploy.py hot): the gateways' staging read every
+    every_s until every hot (tenant, table) has its schema entry and snapshot (unstaged), or wait_s, then hot_up on
+    what is there (a pair staged later: hot_up again, its pipeline restarted with that table refreshed). hot_up's
+    answer, with "unstaged": the pairs still not staged (a few) and "unstaged_count". [x]"""
+    import time
+    clock, sleep = clock or time.time, sleep or time.sleep
+    t0 = clock()
+    while True:
+        roots = staging_roots(w, session, d)
+        missing = unstaged(d, roots)
+        if not missing or clock() - t0 >= wait_s:
+            break
+        out(f"hot: {len(missing)} (tenant, table) pair(s) not staged yet, e.g. "
+            f"{', '.join('.'.join(m) for m in missing[:3])}; again in {every_s:.0f} s")
+        sleep(every_s)
+    got = hot_up(w, session, d, roots=roots)
+    return {**got, "unstaged": [list(m) for m in missing[:20]], "unstaged_count": len(missing)}
+
+
+def stop_idle(api, pid: str, timeout: float = 900) -> str:
+    """The pipeline stopped, waited for until IDLE or FAILED, and its newest update checked not active: RuntimeError
+    when one still is (so it isn't deleted while it writes). Its newest update's state ("" for none). [x]"""
+    from lfc_change_source import pipeline
+    pipeline.stop(api, pid)
+    api.poll_until(lambda: pipeline.get(api, pid), lambda p: p.get("state") in ("IDLE", "FAILED"), every=10,
+                   timeout=timeout)
+    u = pipeline.newest_update(api, pid)
+    st = pipeline.get_update(api, pid, u).get("state") if u else ""
+    if st in ACTIVE:
+        raise RuntimeError(f"pipeline {pid}: update {u} still {st} after stop; not deleted")
+    return st or ""
