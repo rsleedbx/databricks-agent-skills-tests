@@ -65,6 +65,13 @@ class Rounds(unittest.TestCase):
                            policy_for=lambda t, o: object())
         self.assertIn("schema_of", str(e.exception))
 
+    def test_a_member_with_no_position_is_skipped(self):
+        members = {"a": {"db.t1": cdc("p1", keys=()), "db.t2": cdc("p2", keys=())}}
+        out, calls = self.run_round(members, to={"db.t1": Position("lsn", "1")},
+                                    schema_of={"db.t1": "`c`.`s_t1`", "db.t2": "`c`.`s_t2`"}, policy_for=lambda t, o: object())
+        self.assertEqual([c["schema"] for c in calls], ["`c`.`s_t1`"])
+        self.assertEqual(sorted(out["members"]), ["db.t1"])
+
     def test_edges_reach_only_the_tables_of_their_member_step(self):
         members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}, "b": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
         seen = []

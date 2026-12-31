@@ -53,6 +53,8 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
             session, schema, {t: GroupLog.of(s) for t, s in grouped.items()}, to, policy,
             extra={t: extra[t] for t in grouped if t in extra}, **kw)
     for m in dict.fromkeys(m for t in split for m in tables[t]):
+        if isinstance(to, dict) and m not in to:   # no event and no snapshot position: nothing to apply for it
+            continue
         mine = {t: tables[t][m] for t in split if m in tables[t]}
         ex = {t: {"snapshot_table": extra[t]["snapshot_table"].get(m), "position": extra[t]["position"].get(m)}
               for t in mine if t in extra and m in extra[t]["position"]}
