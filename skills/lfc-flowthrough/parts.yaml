@@ -22,6 +22,7 @@ parts:
   test:
     - lfc_gateway_control
     - lfc_flowthrough.harness
+    - lfc_flowthrough.hot_check
     - lfc_flowthrough.ladder
     - skills/lfc-flowthrough/scripts/flowthrough_test.py
   compose:

@@ -69,7 +69,10 @@ $PY $T plan flowthrough.yaml --profile <PROFILE>        # each run's warehouse a
 $PY $T run flowthrough.yaml --profile <PROFILE> --yes   # --yes: make the {size} warehouses plan said were missing
 ```
 
-Only `source: synth` is mapped so far. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
+With `flowthrough.mode: auto_cdc` (or hot table objects) the run checks the hot tier too: a hot AUTO CDC pipeline
+reading the synthetic gateways' staging (no land job), each round's seconds until its silver matches the run's
+expected state in `results.jsonl` (`hot`), then the pipeline stopped, checked idle and deleted. Only `source: synth`
+is mapped so far. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
 (serverless, RemoveAfter tag, CAN_VIEW for users) and removed after the sweep unless `keep`.
 
 How to grow a test from small runs (the gate, a tenant ladder, each phase's growth for 2x N, when the ladder stops or

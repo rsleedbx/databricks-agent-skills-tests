@@ -24,12 +24,19 @@ tables a gateway; flowthrough_test gives the rest:
   the steady rounds (the warm round apart) and its class. The ladder stops on a superlinear phase (exit 3) unless
   continue_on_superlinear, and on a failed step; a step the fit of the steps run so far predicts over the round
   budget, and every step after it, is recorded as predicted, not run.
+- hot (configuration flowthrough.mode auto_cdc, every table; or hot table objects, those): the synthetic gateways
+  write each table's snapshot into staging too (--synth-engine sqlserver), and lfc_flowthrough.hot_check runs as the
+  harness's round hook: after round 1 the hot AUTO CDC pipeline reading the gateways' staging (no land job), each
+  round the seconds until its silver equals the round's expected state (a results line's "hot"), then the pipeline
+  stopped, checked idle and deleted, its silver schema and code folder dropped, before the harness removes its own.
+  A round not caught up fails the run. Real gateways (source connection) aren't mapped yet.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import datetime
+import functools
 import json
 import math
 import os
@@ -54,6 +61,16 @@ GATE_FIX = ("flowthrough_test.gate: required to run; add gate: {prediction: what
             "choice changes if it doesn't, why_not_known: why the docs, system tables and earlier runs can't settle it} "
             "(lfc-perf-method step 1)")
 _STAMP = re.compile(r"\[\+(\d+)s\]\s*$")
+
+
+HOT_ENGINE = "sqlserver"   # --synth-engine: the snapshot in staging, SQL Server's cursor grammar (the route's engine)
+
+
+def hot_of(s) -> dict | None:
+    """The config's hot check, None without one: {"tables": the hot tables (None: every table, mode auto_cdc)}."""
+    if s.mode == "auto_cdc":
+        return {"tables": None}
+    return {"tables": list(s.hot_tables)} if s.hot_tables else None
 
 
 @dataclass
@@ -99,7 +116,8 @@ def points(s, test: dict, profile: str, shape: str, out_dir: str, per_gw: int = 
              "--synth-gateways", str(gateways_for(s, test, tables, per_gw, tenants)),
              "--synth-capture", syn.get("capture", "ct"), "--synth-rounds", str(test.get("rounds", 4)),
              "--prefix", s.schema]
-        return a + (["--keep"] if test.get("keep") else [])
+        return (a + (["--synth-engine", HOT_ENGINE] if hot_of(s) else [])
+                + (["--keep"] if test.get("keep") else []))
 
     def wlabel(w):
         return "auto" if w is None else w.get("size") or w["id"]
@@ -240,9 +258,26 @@ def plan_text(s, test: dict, pts: list, user_name: str, have: dict) -> str:
         lines += [f"- {p.label}: {w}", "  harness: zerobus_debezium.vm " + " ".join(p.argv)]
     lines.append("each run makes its own schema <prefix>_mssql_<model>_dbz_<epoch> (gateway staging volumes, change "
                  "log, silver tables) and removes it unless keep")
+    hc = hot_of(s)
+    if hc:
+        gws = ", ".join(f"<prefix>-gw{g}-<epoch>" for g in range(1, min(gws_of(pts), 3) + 1)) + \
+            (", ..." if gws_of(pts) > 3 else "")
+        lines += ["hot pipeline <run schema>_hot (AUTO CDC, continuous, CAN_VIEW for users): "
+                  f"{'every table' if hc['tables'] is None else ', '.join(hc['tables'])}",
+                  "  source: staging (each gateway's snapshot, then its change files)",
+                  f"  gateways: {gws} (synthetic: their staging volumes in the run's schema, no pipeline)",
+                  "  no land job is made",
+                  "  silver: schema <run schema>_hot, and code folder ~/.flowthrough/<run schema>; after the last round "
+                  "the pipeline stopped, checked idle, deleted, then both dropped (kept stopped with keep)"]
     if test.get("results"):
         lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
     return "\n".join(lines)
+
+
+def gws_of(pts: list) -> int:
+    """The most gateways any run has (its --synth-gateways)."""
+    return max((int(p.argv[p.argv.index("--synth-gateways") + 1]) for p in pts if "--synth-gateways" in p.argv),
+               default=0)
 
 
 def main(argv: list | None = None, vm_main=None, connect=None) -> int:
@@ -303,6 +338,10 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
     ladder = test.get("ladder")
     budget = budget_s(s, test)
     base = {"gate": gate_of(test), "workload": workload(test, shape)}
+    hc, check = hot_of(s), None
+    if vm_main is None:
+        from zerobus_debezium import vm
+        vm_main = vm.main
     done = []   # a ladder's run steps: (tenants, steady times)
     try:
         for k, p in enumerate(pts):
@@ -319,11 +358,25 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
             log = os.path.join(out_dir, f"{p.label}.out")
             print(f"{p.label}: running (output: {log})")
             t = time.time()
-            code, text = run_harness(argv_p, log, vm_main)
+            run = vm_main
+            if hc:
+                from lfc_flowthrough.hot_check import HotCheck
+                check = HotCheck(hc["tables"], keep=bool(test.get("keep")))
+                run = functools.partial(vm_main, round_hook=check)
+            code, text = run_harness(argv_p, log, run)
             got = rounds_of(text)
             m = lad.steady(got["rounds"])
             r = {**base, "step": p.step, "status": "run", "warehouse": p.step["warehouse"], "warehouse_id": wid or "",
                  "exit": code, "wall_s": round(time.time() - t), **got, "measured": m, "predicted": pred}
+            if check:
+                r["hot"] = {**check.result(), "teardown": check.teardown_quietly()}
+                check = None
+                hm = r["hot"]["measured"]
+                print(f"{p.label}: hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; "
+                      f"steady latency {hm['latency_s']}s ({hm['steady_rounds']} round(s))"
+                      + (f"; {r['hot']['error']}" if r["hot"].get("error") else ""))
+                if not r["hot"]["ok"]:
+                    code = code or 1
             results.append(r)
             rc = rc or code
             rs = ", ".join(f"r{x['round']} land {x['land_s']}s silver {x['silver_s']}s" for x in r["rounds"])
@@ -357,6 +410,9 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
             if ladder:
                 print(f"ladder: every step run, up to the target {pts[-1].step['tenants']} tenants")
     finally:
+        if check:   # the run stopped before its hot check was read: its pipeline still goes
+            for line in check.teardown_quietly():
+                print(f"hot check: {line}")
         body = "".join(json.dumps(r) + "\n" for r in results)
         local = os.path.join(out_dir, "results.jsonl")
         with open(local, "w") as f:
