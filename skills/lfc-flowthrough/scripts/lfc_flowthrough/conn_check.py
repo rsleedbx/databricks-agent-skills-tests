@@ -32,6 +32,7 @@ import statistics
 import time
 
 from . import hot
+from . import job
 from . import rounds as fr
 
 CHANGE_ROWS = 3   # rows a (tenant, table) inserted each round
@@ -268,7 +269,7 @@ class ConnCheck:
     # -- the deployment's rounds (merge and hybrid: the jobs' work, run here as the driver runs it)
     def land(self, mark: str | None = None) -> None:
         """Each gateway's change files into the change log (rounds.land)."""
-        fr.run(self.w, self.session, self.d, "land")
+        job.run(self.w, self.session, self.d, "land")
         if mark:
             self.mark(mark)
 
@@ -280,7 +281,7 @@ class ConnCheck:
         t0 = self.clock()
         while True:
             self.land()
-            fr.run(self.w, self.session, self.d, "snapshots")
+            job.run(self.w, self.session, self.d, "snapshots")
             missing = sorted(want - set(fr.done(self.session, self.d)))
             if not missing:
                 break
@@ -293,7 +294,7 @@ class ConnCheck:
     def silver(self, mark: str, n: int | None = None) -> None:
         """One silver round over the deployment's tables (rounds.silver: snapshots first); the mark when it ends (its
         first time only). n: the change round it belongs to (None: a catch-up pass in wait())."""
-        got = fr.run(self.w, self.session, self.d, "silver")
+        got = job.run(self.w, self.session, self.d, "silver")
         if got.get("missing"):
             raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
         self.mark(mark)

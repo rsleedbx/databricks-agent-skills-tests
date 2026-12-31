@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import time
 
-from lfc_log_silver.flowthrough_plan import base_name
-
 from .hot import hot_tables
 
 SEQ_WIDTH = 40   # a cursor's sequence zero-padded to this width orders as a number (decimal) and as itself (hex)
@@ -62,6 +60,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     decides each table's layout (grouped, or per member for a keyless table or one with edges). Returns the round's
     results with silver_s."""
     from lfc_log_silver import round as silver_round
+    from lfc_log_silver.flowthrough_plan import base_name
     from lfc_routing.routing import Policy
     hot, ex_all, members = hot_tables(d), {}, dict(members)
     for x, mem in members.items():

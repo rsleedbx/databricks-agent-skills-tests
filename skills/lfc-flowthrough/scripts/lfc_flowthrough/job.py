@@ -1,5 +1,5 @@
 """job: a deployment's round for the job task and the laptop: dispatch to the route's landing (rounds for the gateway,
-dbz_landing for debezium_zerobus), and the job's entry point (rounds.job_main's script). Composes the parts; no route
+dbz_landing for debezium_zerobus), and the job's entry point (job_main, the script). Composes the parts; no route
 module imports this one."""
 from __future__ import annotations
 
