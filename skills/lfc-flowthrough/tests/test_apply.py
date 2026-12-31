@@ -581,9 +581,9 @@ def schema_entry(uid: str, cols=(("id", "INT", "c1"), ("v", "STRING", "c2"))) ->
 ROOTS = [{"name": "gw1", "root": "/Volumes/cat/st/g1", "tenants": ["t1", "t2"],
           "schemas": {("db", "t1", "a"): schema_entry("u1a"), ("db", "t2", "a"): schema_entry("u2a"),
                       ("db", "t1", "b"): schema_entry("u1b")},
-          "keys": {"u1a": ["c1"], "u2a": ["c1"], "u1b": ["c1"]}},
+          "keys": {"u1a": ["c1"], "u2a": ["c1"], "u1b": ["c1"]}, "snapshots": {"u1a": "100", "u2a": "100"}},
          {"name": "gw2", "root": "/Volumes/cat/st/g2", "tenants": ["t3"],
-          "schemas": {("db", "t3", "a"): schema_entry("u3a")}, "keys": {"u3a": ["c1"]}}]
+          "schemas": {("db", "t3", "a"): schema_entry("u3a")}, "keys": {"u3a": ["c1"]}, "snapshots": {}}]
 
 
 @unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
@@ -617,8 +617,9 @@ class HotStaging(unittest.TestCase):
         self.assertEqual(a["keys"], ["_source", "id"])
         self.assertEqual([x["gateway"] for x in a["logs"]], ["gw1", "gw2"])
         snap = a["snapshot"]
+        # the newest snapshot folder only; t3's isn't staged yet: its changes now, its snapshot in a later list
         self.assertEqual([(x["path"], x["source"]) for x in snap["staging"]],
-                         [("/Volumes/cat/st/g1/snapshot/u1a/", "db.t1"), ("/Volumes/cat/st/g2/snapshot/u3a/", "db.t3")])
+                         [("/Volumes/cat/st/g1/snapshot/u1a/100/", "db.t1")])
         self.assertEqual(snap["staging"][0]["columns"], [["c1", "id"], ["c2", "v"]])
         self.assertEqual(snap["position_sql"], "nullif(__sequence, '')")
         self.assertIn("CAST(`id` AS INT) AS `id`", snap["exprs"])
@@ -643,17 +644,37 @@ class HotStaging(unittest.TestCase):
             got = fh.hot_sync(None, Recorder(), d, [entry], roots=[])
             self.assertEqual(got["hp"], {"flows": 1, "started": False, "waiting": "no gateway staging yet"})
             st.assert_not_called()                                               # no fallback to the change log
+            got = fh.hot_sync(None, Recorder(), d, [entry], roots=[{"name": "gw1", "error": "no schema files"}])
+            self.assertEqual(got["hp"]["waiting"], "staging not readable yet: gw1")   # its flows kept as they run
+            st.assert_not_called()
+
+    def test_hot_up_refuses_integrated_cdc(self):
+        with self.assertRaisesRegex(ValueError, "validate-only update"):
+            fh.hot_up(None, None, {"route": "integrated_cdc", "hot": []})
 
     def test_staging_roots_reads_each_gateways_schema_files(self):
-        d = {"gateways": [{"name": "gw1", "id": "g1", "tenants": ["t1"]}, {"name": "gw2", "id": None}]}
+        d = {"gateways": [{"name": "gw1", "id": "g1", "tenants": ["t1"]}, {"name": "gw2", "id": None},
+                          {"name": "gw3", "id": "g3"}]}
+
+        def schemas(session, root):
+            if root.endswith("g3"):
+                raise ValueError("staging laid out by name")
+            return {("db", "t1", "a"): schema_entry("u1a")}
         with mock.patch("lfc_rest.Rest.of"), \
-             mock.patch("lfc_watch.core.staging_root", return_value="/Volumes/cat/st/g1"), \
-             mock.patch("lfc_change_source.gateway_staging.schemas",
-                        return_value={("db", "t1", "a"): schema_entry("u1a")}) as sc:
+             mock.patch("lfc_watch.core.staging_root", side_effect=lambda api, gid: f"/Volumes/cat/st/{gid}"), \
+             mock.patch("lfc_change_source.gateway_staging.schemas", side_effect=schemas) as sc, \
+             mock.patch("lfc_change_source.gateway_staging.newest_snapshots", return_value={"u1a": "100"}):
             got = fh.staging_roots(None, "session", d)
-        self.assertEqual([(r["name"], r["root"], r["keys"]) for r in got],
-                         [("gw1", "/Volumes/cat/st/g1", {"u1a": ["c1"]})])
-        sc.assert_called_once_with("session", "/Volumes/cat/st/g1")               # a gateway with no id: not made yet
+        self.assertEqual([(r["name"], r["root"], r["keys"], r["snapshots"]) for r in got[:1]],
+                         [("gw1", "/Volumes/cat/st/g1", {"u1a": ["c1"]}, {"u1a": "100"})])
+        self.assertEqual((got[1]["name"], got[1]["error"]), ("gw3", "staging laid out by name"))   # said, not fatal
+        self.assertEqual(sc.call_count, 2)                                       # a gateway with no id: not made yet
+
+    def test_newest_snapshots_one_listing_a_gateway(self):
+        from lfc_change_source import gateway_staging as gs
+        s = Recorder([(r"binaryFile", [("u1a", "200"), ("", None)])])
+        self.assertEqual(gs.newest_snapshots(s, "/Volumes/cat/st/g1"), {"u1a": "200"})
+        self.assertIn("read_files('/Volumes/cat/st/g1/snapshot/', format => 'binaryFile'", s.statements[0])
 
 
 @unittest.skipIf(fp is None or not hasattr(fp, "debezium"), "the tests repo checkout has no configuration reader")

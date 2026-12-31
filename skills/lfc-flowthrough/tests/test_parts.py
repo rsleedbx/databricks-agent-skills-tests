@@ -75,6 +75,8 @@ PROGRAM = textwrap.dedent("""
                                 for g in gws if root.endswith(g["id"]) for t in g["tenants"] for x in ("a", "b")}
         with mock.patch("lfc_watch.core.staging_root", side_effect=lambda api, gid: f"/Volumes/cat/st/{gid}"), \
              mock.patch("lfc_change_source.gateway_staging.schemas", side_effect=lambda s, root: entries(root)), \
+             mock.patch("lfc_change_source.gateway_staging.newest_snapshots",
+                        side_effect=lambda s, root: {e["id"]: "100" for e in entries(root).values()}), \
              mock.patch("lfc_change_source.jobs.upload_file", side_effect=lambda a, p, b: written.append(json.loads(b))):
             written = []
             synced = hot.hot_up(None, Session(), deploy)   # no round: the lists from staging alone

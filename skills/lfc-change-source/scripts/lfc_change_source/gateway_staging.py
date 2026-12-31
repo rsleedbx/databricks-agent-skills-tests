@@ -64,6 +64,16 @@ def schemas(session, root: str) -> dict:
     return out
 
 
+def newest_snapshots(session, root: str) -> dict:
+    """{table id: its newest snapshot folder (<snapshot time>)}: every table's snapshot folders, in one listing of the
+    snapshot folder (file paths only); a table with no snapshot file yet left out."""
+    rows = session.sql(f"SELECT regexp_extract(path, '/snapshot/([^/]+)/([0-9]+)/', 1) AS id, "
+                       f"max(regexp_extract(path, '/snapshot/([^/]+)/([0-9]+)/', 2)) AS at FROM read_files("
+                       f"'{root}/snapshot/', format => 'binaryFile', pathGlobFilter => '*.parquet', "
+                       "recursiveFileLookup => true) GROUP BY 1").collect()
+    return {r[0]: r[1] for r in rows if r[0] and r[1]}
+
+
 def parse_schema(text: str) -> dict:
     """One schema file (target_schema.<n>.json): {(catalog, schema, table): {"id", "columns": [(name, SQL type,
     column id)], "keys"}}."""

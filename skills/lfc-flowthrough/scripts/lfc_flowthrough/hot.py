@@ -58,21 +58,29 @@ def spec(n: dict, h: dict, base: str) -> dict:
 
 
 def staging_roots(w, session, d: dict) -> list:
-    """[{"name", "root", "schemas", "keys"}]: each of the deployment's gateways with an id, its staging folder (from
-    its pipeline's gateway definition), its schema files' entries (gateway_staging.schemas) and their keys
-    (land.gateway_keys); a gateway with no staging yet left out. [x]"""
+    """[{"name", "root", "tenants", "schemas", "keys", "snapshots"}]: each of the deployment's gateways with an id, its
+    staging folder (from its pipeline's gateway definition), its schema files' entries (gateway_staging.schemas), their
+    keys (land.gateway_keys) and each table's newest snapshot folder (gateway_staging.newest_snapshots). A gateway with
+    no staging folder yet is left out; one whose staging can't be read yet (no schema files, laid out by name, a failed
+    call) has "error" instead, so a list isn't built without its tenants. [x]"""
     from lfc_change_source import gateway_staging as gs
     from lfc_change_source import land
     from lfc_rest import Rest
     from lfc_watch.core import staging_root
     api, out = Rest.of(w), []
     for g in d.get("gateways") or []:
-        root = g.get("id") and staging_root(api, g["id"])
-        if not root:
+        if not g.get("id"):
             continue
-        entries = gs.schemas(session, root)
-        out.append({"name": g["name"], "root": root, "tenants": list(g.get("tenants") or []), "schemas": entries,
-                    "keys": land.gateway_keys(entries)})
+        r = {"name": g["name"], "tenants": list(g.get("tenants") or [])}
+        try:
+            r["root"] = staging_root(api, g["id"])
+            if not r["root"]:
+                continue
+            entries = gs.schemas(session, r["root"])
+            r.update(schemas=entries, keys=land.gateway_keys(entries), snapshots=gs.newest_snapshots(session, r["root"]))
+        except Exception as e:  # noqa: BLE001  not staged yet, or unreadable: said, never a list without it
+            r["error"] = str(e)[:200]
+        out.append(r)
     return out
 
 
@@ -96,12 +104,13 @@ def staging_logs(entries: list, roots: list) -> list:
 
 def staging_snapshot(members: list) -> dict:
     """A table group's snapshot entry read from staging (pipelines/auto_cdc_from_log.py's "staging"): members
-    [(member, root, schema entry)], each member's snapshot files, its columns typed as the first member's schema
-    file gives them, each row at its own cursor (__sequence; empty for change tracking: before every change)."""
+    [(member, root, schema entry, newest snapshot folder)], each member's newest snapshot's files, its columns typed as
+    the first member's schema file gives them, each row at its own cursor (__sequence, text as the change flow's
+    cursor; empty for change tracking: before every change)."""
     from lfc_change_source.group_log import SOURCE
     cols = [(c, t) for c, t, _ in members[0][2]["columns"]]
-    return {"staging": [{"path": f"{root}/snapshot/{e['id']}/", "source": m,
-                         "columns": [[cid, c] for c, _, cid in e["columns"]]} for m, root, e in members],
+    return {"staging": [{"path": f"{root}/snapshot/{e['id']}/{at}/", "source": m,
+                         "columns": [[cid, c] for c, _, cid in e["columns"]]} for m, root, e, at in members],
             "columns": [SOURCE] + [c for c, _ in cols],
             "exprs": [f"CAST({_q(SOURCE)} AS STRING) AS {_q(SOURCE)}"] + [f"CAST({_q(c)} AS {t}) AS {_q(c)}"
                                                                          for c, t in cols],
@@ -111,7 +120,9 @@ def staging_snapshot(members: list) -> dict:
 def staging_entries(d: dict, roots: list) -> list:
     """The hot tables' table list entries from the gateways' staging alone, with no round (a hot-only deployment):
     each table name's tenants as one group (n:1, _source then its keys), every gateway's change files, its snapshot
-    from staging; a (tenant, table) the schema files don't have yet left out until they do."""
+    from the members whose newest snapshot is staged (a member snapshotted later: its next list, a refresh). A
+    (tenant, table) the schema files don't have yet is left out until they do. Names match the schema files exactly,
+    as the rounds' (rounds._entries)."""
     from lfc_change_source import gateway_log
     from lfc_change_source.group_log import GroupLog
     from lfc_log_silver import silver
@@ -126,11 +137,13 @@ def staging_entries(d: dict, roots: list) -> list:
                     continue
                 m = f"{d['database']}.{t}"
                 members[m] = gateway_log.from_gateway(m, d["log"], e, f"{d['database']}.{t}.{x}")
-                snap.append((m, r["root"], e))
+                if r["snapshots"].get(e["id"]):
+                    snap.append((m, r["root"], e, r["snapshots"][e["id"]]))
         if not members:
             continue
         item = silver.auto_cdc_tables({x: silver.Table(GroupLog.of(members), "auto_cdc")})[0][0]
-        item["snapshot"] = staging_snapshot(snap)
+        if snap:
+            item["snapshot"] = staging_snapshot(snap)
         out.append(item)
     return staging_logs(out, roots)
 
@@ -175,6 +188,11 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
         if h.get("source") == "staging":   # the round's entries (change log) onto its gateways' staging
             own = set(h.get("gateways") or [g["name"] for g in d.get("gateways") or []])
             mine_roots = [r for r in roots if r["name"] in own]
+            bad = [r["name"] for r in mine_roots if r.get("error")]
+            if bad:   # a list without that gateway's tenants would drop their flows: kept as it runs
+                out[h["name"]] = {"flows": len(mine), "started": False,
+                                  "waiting": f"staging not readable yet: {', '.join(bad)}"}
+                continue
             if not mine_roots:   # no gateway staged yet: an entry without logs would read the change log instead
                 out[h["name"]] = {"flows": len(mine), "started": False, "waiting": "no gateway staging yet"}
                 continue
@@ -203,5 +221,8 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
 def hot_up(w, session, d: dict) -> dict:
     """A hot-only deployment's step (no round, no land job): the hot tables' entries from the gateways' staging
     (staging_entries), then hot_sync. Run again when tenants or tables change; the data needs no run. [x]"""
+    if d.get("route") == "integrated_cdc":   # its gateway stages only when a validate-only update runs: a round's
+        raise ValueError("hot_up: on integrated_cdc the gateway stages changes only when the land job starts its next "
+                         "validate-only update; run the rounds job (its hot_sync reads staging too)")
     roots = staging_roots(w, session, d)
-    return hot_sync(w, session, d, staging_entries(d, roots), roots=roots)
+    return hot_sync(w, session, d, staging_entries(d, [r for r in roots if not r.get("error")]), roots=roots)
