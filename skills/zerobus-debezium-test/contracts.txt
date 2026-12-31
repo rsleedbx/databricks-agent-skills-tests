@@ -193,6 +193,8 @@ zerobus_debezium.vm.group_round: one FlowThrough step for every source in the ru
 zerobus_debezium.slopes.markers: a run's claim markers and when each came, its sources and its epoch | run output -> markers
 zerobus_debezium.slopes.phases: a run's phases, each the time between two of its claim markers | run output -> phases
 zerobus_debezium.slopes.fit: a phase's slope in seconds per added source, each step's slope and its class over runs | points -> slope
+zerobus_debezium.slopes.ratio_2x: a phase's time ratio when N doubles, from two steps of any size | two steps' N and seconds -> growth ratio
+zerobus_debezium.slopes.growth_class: a growth ratio's class: log/flat, linear or superlinear | growth ratio -> growth class
 zerobus_debezium.slopes.main: each phase's slope and class over runs' outputs, and a JSON line a phase a run | run outputs [x] -> slopes
 zerobus_debezium.calibrate.capture: SQL Server's CDC capture job calibrated on a source: each setting's idle latency and burst capture rates into scratch tables, the job put back | sql on the source [x], settings, bursts -> measures
 zerobus_debezium.calibrate.scratch: the T-SQL that makes the calibration's scratch tables with CDC on | tables -> -

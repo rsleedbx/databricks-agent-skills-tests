@@ -98,6 +98,7 @@ export const tableConfiguration = z
 export const WAREHOUSE_SIZES = ['2xs', 'xs', 's', 'm', 'l'] as const;
 export const TEST_SOURCES = ['synth', 'connection'] as const;
 export const TEST_CAPTURES = ['ct', 'cdc'] as const;
+export const LADDER_VARIES = ['tenants'] as const;
 const whole = z.number().int().positive();
 
 /** A gateway of its own: its connection (an AG primary, a readable secondary, another server) and where its
@@ -116,23 +117,49 @@ const warehouseChoice = z.union([
   z.object({ id: name.describe('An existing SQL warehouse.') }).strict(),
 ]);
 
-/** A test of this config: where the source rows come from, the warehouse (or a sweep of them, run one after
- *  another), the rounds, and what happens after. Production plan() checks ignore it; it is validated. */
+const gateText = z.string().min(1).max(2000);
+
+/** Why a test runs (lfc-perf-method's gate): run refuses a test without it. */
+export const testGate = z
+  .object({
+    prediction: gateText.describe('What the run should show, from the model, the docs and earlier runs.'),
+    decision: gateText.describe('Which choice changes if the run shows something else.'),
+    why_not_known: gateText.describe('Why the docs, the system tables and earlier runs can\'t settle it.'),
+  })
+  .strict();
+
+/** N grown step by step on one warehouse: start, start x factor, ... up to target (lfc-perf-method). */
+export const testLadder = z
+  .object({
+    start: whole.describe('The first step\'s value (tenants).'),
+    target: whole.describe('The last step\'s value; the steps grow by factor up to it.'),
+    factor: z.number().int().min(2).optional().describe('Each step\'s value over the one before (default 2).'),
+    vary: z.enum(LADDER_VARIES).optional().describe('What the steps vary (default tenants); everything else stays.'),
+    budget_s: whole.optional().describe('A round\'s budget in seconds (default flowthrough.round_minutes x 60): a step the fit predicts over it is recorded as predicted, not run.'),
+    continue_on_superlinear: z.boolean().optional().describe('Keep climbing after a phase grows superlinearly (default false: the ladder stops there).'),
+  })
+  .strict();
+
+/** A test of this config: why it runs (gate), where the source rows come from, the warehouse (or a sweep of them,
+ *  run one after another) or a ladder of tenants, the rounds, and what happens after. Production plan() checks
+ *  ignore it; it is validated. */
 export const testSpec = z
   .object({
+    gate: testGate.optional().describe('Why the test runs: the prediction, the decision it changes, why nothing else settles it. run refuses without it.'),
     source: z.enum(TEST_SOURCES).optional().describe('synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.'),
     synth: z
       .object({
         shape: name.describe('The synth shape: a TSV file (table, like, rows, row_bytes, pad, creates, snapshot_updates, recent_updates), a local path or a /Volumes/ path.'),
         model: identifier.optional().describe('The model whose tables the shape\'s like column names (default tpce).'),
         master: name.describe('The synth master schema (catalog.schema) the tenants are copied from.'),
-        tenants: whole.describe('Synthetic tenants.'),
+        tenants: whole.optional().describe('Synthetic tenants (required without a ladder; a ladder gives them).'),
         capture: z.enum(TEST_CAPTURES).optional().describe('ct (default) or cdc change files.'),
         gateways: whole.optional().describe('Synthetic gateways the tenants are split over (default: by tables_per_gateway).'),
       })
       .strict()
       .optional(),
     warehouse: z.union([warehouseChoice, z.array(warehouseChoice).min(1)]).optional().describe('One warehouse, or a list: a sweep, one after another on the same data.'),
+    ladder: testLadder.optional().describe('Tenants grown step by step on one warehouse, a growth table after each step.'),
     rounds: z.number().int().min(2).optional().describe('Rounds a warehouse: the first warms, the rest are measured (default 4).'),
     keep: z.boolean().optional().describe('Keep what the test made (default false: removed after the run, results kept).'),
     results: z.string().regex(/^\/Volumes\//, 'a /Volumes/ path').optional().describe('A /Volumes/ folder the per-round results are uploaded to (results-<time>.jsonl); they are always written locally too.'),
@@ -238,7 +265,7 @@ export function configRules(c: FlowthroughConfig): string[] {
     if (tenantDest && dest(t.destination_catalog, t.destination_schema) !== tenantDest) out.push(`ingestion_definition.objects.${i}.table: its destination is not the tenants' ${tenantDest}`);
     if (!schemas.some(({ s }) => s.source_catalog === t.source_catalog && s.source_schema === t.source_schema)) out.push(`ingestion_definition.objects.${i}.table: ${t.source_catalog}.${t.source_schema} is not a tenant (no schema object)`);
   });
-  out.push(...gatewayRules(c));
+  out.push(...gatewayRules(c), ...testRules(c));
   const engine = c.configuration?.['flowthrough.source.engine'];
   if (engine && (c.ingestion_definition.source_type ?? 'POSTGRESQL') !== 'POSTGRESQL') out.push('configuration.flowthrough.source.engine: cockroachdb goes with source_type POSTGRESQL');
   return out;
@@ -268,9 +295,27 @@ export function gatewayRules(c: FlowthroughConfig): string[] {
   const route = c.configuration?.['flowthrough.transport'] ?? 'gateway';
   if ((gws.length || named) && !STAGED_ROUTES.includes(route))
     out.push(`flowthrough_gateways: gateways of their own need transport gateway or integrated_cdc (got ${route})`);
+  return out;
+}
+
+/** flowthrough_test: source and synth agree, the tenants given once (synth.tenants or the ladder), and a ladder
+ *  varies one thing on one warehouse with a steady round to fit (lfc_log_silver.flowthrough_config.test_rules). */
+export function testRules(c: FlowthroughConfig): string[] {
+  const out: string[] = [];
   const t = c.flowthrough_test;
-  if (t && (t.source ?? 'synth') === 'synth' && !t.synth) out.push('flowthrough_test.synth: required for source synth');
-  if (t && t.source === 'connection' && t.synth) out.push('flowthrough_test.synth: only for source synth');
+  if (!t) return out;
+  const synth = (t.source ?? 'synth') === 'synth';
+  if (synth && !t.synth) out.push('flowthrough_test.synth: required for source synth');
+  if (!synth && t.synth) out.push('flowthrough_test.synth: only for source synth');
+  const l = t.ladder;
+  if (t.synth && !l && t.synth.tenants === undefined) out.push('flowthrough_test.synth.tenants: required without a ladder');
+  if (t.synth && l && t.synth.tenants !== undefined) out.push('flowthrough_test.synth.tenants: the ladder gives the tenants; leave it out');
+  if (!l) return out;
+  if (l.target < l.start) out.push(`flowthrough_test.ladder.target: at least start (${l.start})`);
+  if (!synth) out.push('flowthrough_test.ladder: tenants vary only for source synth');
+  const whs = Array.isArray(t.warehouse) ? t.warehouse.length : 1;
+  if (whs > 1) out.push(`flowthrough_test.ladder: one variable a sweep; a ladder over tenants runs on one warehouse (got ${whs})`);
+  if ((t.rounds ?? 4) < 3) out.push('flowthrough_test.rounds: a ladder needs 3 or more (the first measured round warms, later ones are fit)');
   return out;
 }
 

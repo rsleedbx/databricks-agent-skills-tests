@@ -15,8 +15,15 @@ tables a gateway; flowthrough_test gives the rest:
   make, run makes it only with --yes, and removes it at the end unless keep. No warehouse: the harness picks one.
 - rounds: --synth-rounds, the rounds in all (round 1 builds silver, the rest are measured).
 - keep: --keep (the run's schema, volumes and tables stay; `--cleanup <epoch>` removes them).
-- results: a /Volumes/ folder: results-<time>.jsonl (a line a warehouse) uploaded there; always written
+- results: a /Volumes/ folder: results-<time>.jsonl (a line a step) uploaded there; always written
   locally too (--out-dir/results.jsonl).
+- gate ({prediction, decision, why_not_known}, lfc-perf-method): run refuses a test without it; plan prints it, and
+  each results line carries it.
+- ladder ({start, target, factor, vary: tenants, budget_s, continue_on_superlinear}): the tenants grown step by step
+  on one warehouse, one run a step. After each step: each phase's (land, silver, round) growth ratio for 2x N over
+  the steady rounds (the warm round apart) and its class. The ladder stops on a superlinear phase (exit 3) unless
+  continue_on_superlinear, and on a failed step; a step the fit of the steps run so far predicts over the round
+  budget, and every step after it, is recorded as predicted, not run.
 """
 from __future__ import annotations
 
@@ -33,6 +40,7 @@ import time
 from dataclasses import dataclass, field
 
 from lfc_change_source.engine import Warehouse
+from lfc_flowthrough import ladder as lad
 
 SIZES = Warehouse.SIZES
 
@@ -41,16 +49,21 @@ NO_VM = "192.0.2.1"   # TEST-NET-1: synth runs read no source, the harness only 
 ROUTE = ["--engine", "sqlserver", "--snap", "files", "--one-database", "--silver", "merge", "--shared-snapshot",
          "--silver-log-slice", "files", "--silver-history-ends", "--silver-key-filter", "5000", "--phase", "2"]
 REMOVE_AFTER_DAYS = 7
+SUPERLINEAR_EXIT = 3
+GATE_FIX = ("flowthrough_test.gate: required to run; add gate: {prediction: what the run should show, decision: which "
+            "choice changes if it doesn't, why_not_known: why the docs, system tables and earlier runs can't settle it} "
+            "(lfc-perf-method step 1)")
 _STAMP = re.compile(r"\[\+(\d+)s\]\s*$")
 
 
 @dataclass
 class Point:
-    """One run of the sweep: its label, warehouse choice ({id} or {size}) and the harness argv (warehouse filled in
-    at run time)."""
+    """One step of the sweep or ladder: its label, warehouse choice ({id} or {size}), the harness argv (warehouse
+    filled in at run time), and the step (index, what it varies, its value; tenants: its tenants)."""
     label: str
     warehouse: dict | None
     argv: list = field(default_factory=list)
+    step: dict = field(default_factory=dict)
 
 
 def warehouses_of(test: dict) -> list:
@@ -65,29 +78,61 @@ def shape_tables(path: str) -> int:
         return max(0, sum(1 for x in f if x.strip()) - 1)
 
 
-def gateways_for(s, test: dict, tables: int, per_gw: int) -> int:
-    """synth.gateways, else the tenants' tables over tables a gateway; 1 to the tenant count."""
+def gateways_for(s, test: dict, tables: int, per_gw: int, tenants: int | None = None) -> int:
+    """synth.gateways, else the tenants' tables over tables a gateway; 1 to the tenant count (tenants: a ladder
+    step's, else synth.tenants)."""
     syn = test["synth"]
-    n = syn.get("gateways") or math.ceil(syn["tenants"] * tables / max(1, s.tables_per_gateway or per_gw))
-    return max(1, min(int(n), syn["tenants"]))
+    t = tenants or syn["tenants"]
+    n = syn.get("gateways") or math.ceil(t * tables / max(1, s.tables_per_gateway or per_gw))
+    return max(1, min(int(n), t))
 
 
 def points(s, test: dict, profile: str, shape: str, out_dir: str, per_gw: int = 250) -> list:
-    """The sweep's runs: a Point a warehouse, each argv the harness's (zerobus_debezium.vm) for this config."""
-    syn = test["synth"]
-    common = ["--profile", profile, "--catalog", s.catalog, "--vm-ip", NO_VM, *ROUTE,
-              "--model", syn.get("model", "tpce"), "--nsrc", str(syn["tenants"]), "--synth", "--synth-shape", shape,
-              "--synth-master", syn["master"], "--synth-producer", "gateway",
-              "--synth-gateways", str(gateways_for(s, test, shape_tables(shape), per_gw)),
-              "--synth-capture", syn.get("capture", "ct"), "--synth-rounds", str(test.get("rounds", 4)),
-              "--prefix", s.schema]
-    if test.get("keep"):
-        common.append("--keep")
+    """The sweep's or ladder's steps: a Point a warehouse (a sweep) or a tenant count (a ladder, its one warehouse),
+    each argv the harness's (zerobus_debezium.vm) for this config."""
+    syn, tables = test["synth"], shape_tables(shape)
+
+    def argv(tenants: int) -> list:
+        a = ["--profile", profile, "--catalog", s.catalog, "--vm-ip", NO_VM, *ROUTE,
+             "--model", syn.get("model", "tpce"), "--nsrc", str(tenants), "--synth", "--synth-shape", shape,
+             "--synth-master", syn["master"], "--synth-producer", "gateway",
+             "--synth-gateways", str(gateways_for(s, test, tables, per_gw, tenants)),
+             "--synth-capture", syn.get("capture", "ct"), "--synth-rounds", str(test.get("rounds", 4)),
+             "--prefix", s.schema]
+        return a + (["--keep"] if test.get("keep") else [])
+
+    def wlabel(w):
+        return "auto" if w is None else w.get("size") or w["id"]
     out = []
-    for w in warehouses_of(test):
-        label = "auto" if w is None else w.get("size") or w["id"]
-        out.append(Point(label, w, [*common, "--out", os.path.join(out_dir, f"{label}.md")]))
+    if test.get("ladder"):
+        w = warehouses_of(test)[0]
+        for i, n in enumerate(lad.steps(test["ladder"])):
+            label = f"n{n}"
+            out.append(Point(label, w, [*argv(n), "--out", os.path.join(out_dir, f"{label}.md")],
+                             {"index": i, "vary": "tenants", "value": n, "tenants": n, "warehouse": wlabel(w)}))
+        return out
+    for i, w in enumerate(warehouses_of(test)):
+        label = wlabel(w)
+        out.append(Point(label, w, [*argv(syn["tenants"]), "--out", os.path.join(out_dir, f"{label}.md")],
+                         {"index": i, "vary": "warehouse", "value": label, "tenants": syn["tenants"], "warehouse": label}))
     return out
+
+
+def gate_of(test: dict) -> dict | None:
+    """flowthrough_test.gate when its three fields are all given, else None."""
+    g = test.get("gate") or {}
+    return g if all(str(g.get(k) or "").strip() for k in ("prediction", "decision", "why_not_known")) else None
+
+
+def budget_s(s, test: dict) -> int:
+    """The ladder's round budget: ladder.budget_s, else the config's round minutes x 60."""
+    return int((test.get("ladder") or {}).get("budget_s") or s.round_minutes * 60)
+
+
+def workload(test: dict, shape: str) -> str:
+    """The workload a result names: synth:<model>, the shape file, the capture."""
+    syn = test["synth"]
+    return f"synth:{syn.get('model', 'tpce')} shape {os.path.basename(shape)} capture {syn.get('capture', 'ct')}"
 
 
 def warehouse_name(user_name: str, size: str) -> str:
@@ -168,10 +213,20 @@ def local_shape(api, shape: str, work: str) -> str:
 
 def plan_text(s, test: dict, pts: list, user_name: str, have: dict) -> str:
     """What run would do, nothing made: each run's warehouse (used, found or to be made) and harness argv."""
-    syn = test["synth"]
-    lines = [f"flowthrough test: {syn['tenants']} synth tenants ({syn.get('capture', 'ct')}) into {s.catalog}, "
-             f"{test.get('rounds', 4)} rounds a warehouse, {len(pts)} warehouse(s) one after another, "
-             f"{'kept' if test.get('keep') else 'removed after each run'}"]
+    syn, ladder = test["synth"], test.get("ladder")
+    g = gate_of(test)
+    lines = (["gate:", f"  prediction: {g['prediction']}", f"  decision: {g['decision']}",
+              f"  why_not_known: {g['why_not_known']}"] if g else ["gate: missing; run refuses: " + GATE_FIX])
+    if ladder:
+        lines.append(f"flowthrough test: a ladder of synth tenants ({syn.get('capture', 'ct')}) into {s.catalog}, "
+                     f"steps {', '.join(str(p.step['value']) for p in pts)} on one warehouse, "
+                     f"{test.get('rounds', 4)} rounds a step (round 2 warms, the rest are fit), round budget "
+                     f"{budget_s(s, test)}s, {'goes on after' if ladder.get('continue_on_superlinear') else 'stops at'}"
+                     f" a superlinear phase, {'kept' if test.get('keep') else 'removed after each run'}")
+    else:
+        lines.append(f"flowthrough test: {syn['tenants']} synth tenants ({syn.get('capture', 'ct')}) into {s.catalog}, "
+                     f"{test.get('rounds', 4)} rounds a warehouse, {len(pts)} warehouse(s) one after another, "
+                     f"{'kept' if test.get('keep') else 'removed after each run'}")
     for p in pts:
         if p.warehouse is None:
             w = "the harness picks a running warehouse"
@@ -213,6 +268,9 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
         print("flowthrough_test source connection: not mapped onto the harness yet; deploy the config with "
               "flowthrough_deploy.py apply and run its rounds", file=sys.stderr)
         return 2
+    if a.cmd == "run" and not gate_of(test):
+        print(f"{a.config}: {GATE_FIX}", file=sys.stderr)
+        return 2
     if connect is None:
         from lfc_rest import Rest
         connect = Rest.connect
@@ -242,21 +300,62 @@ def main(argv: list | None = None, vm_main=None, connect=None) -> int:
         made.append(n)
         print(f"made warehouse {n} ({have[n]})")
     results, rc = [], 0
+    ladder = test.get("ladder")
+    budget = budget_s(s, test)
+    base = {"gate": gate_of(test), "workload": workload(test, shape)}
+    done = []   # a ladder's run steps: (tenants, steady times)
     try:
-        for p in pts:
+        for k, p in enumerate(pts):
+            pred = lad.predict(done, p.step["tenants"]) if ladder else None
+            if pred and pred["round_s"] > budget:
+                for q in pts[k:]:
+                    results.append({**base, "step": q.step, "status": "predicted", "budget_s": budget,
+                                    "predicted": lad.predict(done, q.step["tenants"]), "warehouse": q.step["warehouse"]})
+                    print(f"{q.label}: predicted, not run: round {results[-1]['predicted']['round_s']}s over the "
+                          f"budget {budget}s (fit of the steady rounds of {', '.join(str(n) for n, _ in done)} tenants)")
+                break
             wid = None if p.warehouse is None else p.warehouse.get("id") or have[warehouse_name(me, p.warehouse["size"])]
             argv_p = [*p.argv, *(["--warehouse", wid] if wid else [])]
             log = os.path.join(out_dir, f"{p.label}.out")
             print(f"{p.label}: running (output: {log})")
             t = time.time()
             code, text = run_harness(argv_p, log, vm_main)
-            r = {"warehouse": p.label, "warehouse_id": wid or "", "exit": code, "wall_s": round(time.time() - t),
-                 **rounds_of(text)}
+            got = rounds_of(text)
+            m = lad.steady(got["rounds"])
+            r = {**base, "step": p.step, "status": "run", "warehouse": p.step["warehouse"], "warehouse_id": wid or "",
+                 "exit": code, "wall_s": round(time.time() - t), **got, "measured": m, "predicted": pred}
             results.append(r)
             rc = rc or code
             rs = ", ".join(f"r{x['round']} land {x['land_s']}s silver {x['silver_s']}s" for x in r["rounds"])
             print(f"{p.label}: exit {code}, PASS {r['pass']} FAIL {r['fail']}; {rs or 'no measured round'}"
                   + (f"; kept: --cleanup {r['epoch']}" if test.get("keep") and r["epoch"] else ""))
+            if not ladder:
+                continue
+            print(f"{p.label}: steady round {m['round_s']}s (land {m['land_s']}s, silver {m['silver_s']}s, "
+                  f"{m['steady_rounds']} round(s)); warm round {(m['warm'] or {}).get('round_s')}s"
+                  + (f"; predicted {pred['round_s']}s" if pred else ""))
+            why = None
+            if code or r["fail"] or m["round_s"] is None:
+                why = f"step {p.label} failed" if code or r["fail"] else f"step {p.label} has no steady round"
+                rc = rc or 1
+            else:
+                if done:
+                    r["growth"] = lad.growth(done[-1][0], done[-1][1], p.step["tenants"], m)
+                    print(lad.growth_text(r["growth"]))
+                    sup = lad.superlinear(r["growth"])
+                    if sup and not ladder.get("continue_on_superlinear"):
+                        why = (f"{', '.join(sup)} grew superlinearly from {done[-1][0]} to {p.step['tenants']} tenants: "
+                               "a design problem to fix before the next N")
+                        rc = rc or SUPERLINEAR_EXIT
+                done.append((p.step["tenants"], m))
+            if why:
+                print(f"ladder stopped: {why}")
+                results += [{**base, "step": q.step, "status": "not run", "reason": why, "warehouse": q.step["warehouse"]}
+                            for q in pts[k + 1:]]
+                break
+        else:
+            if ladder:
+                print(f"ladder: every step run, up to the target {pts[-1].step['tenants']} tenants")
     finally:
         body = "".join(json.dumps(r) + "\n" for r in results)
         local = os.path.join(out_dir, "results.jsonl")

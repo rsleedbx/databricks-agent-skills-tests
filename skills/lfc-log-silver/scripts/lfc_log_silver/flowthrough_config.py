@@ -255,7 +255,7 @@ def rules(c: dict) -> list:
         if (t["source_catalog"], t["source_schema"]) not in tenants:
             out.append(f"ingestion_definition.objects.{i}.table: {t['source_catalog']}.{t['source_schema']} is not a "
                        "tenant (no schema object)")
-    out += gateway_rules(c)
+    out += gateway_rules(c) + test_rules(c)
     if (c.get("configuration") or {}).get("flowthrough.source.engine") and idef.get("source_type", "POSTGRESQL") != "POSTGRESQL":
         out.append("configuration.flowthrough.source.engine: cockroachdb goes with source_type POSTGRESQL")
     return out
@@ -263,8 +263,7 @@ def rules(c: dict) -> list:
 
 def gateway_rules(c: dict) -> list:
     """flowthrough_gateways and flowthrough.gateway, each `path: message`: a gateway name once, every named gateway
-    known, the key on schema objects only, on a route a gateway stages; flowthrough_test's source and synth agree
-    (the ft-config app's gatewayRules)."""
+    known, the key on schema objects only, on a route a gateway stages (the ft-config app's gatewayRules)."""
     out = []
     gws = c.get("flowthrough_gateways") or []
     names = [g["name"] for g in gws]
@@ -288,11 +287,38 @@ def gateway_rules(c: dict) -> list:
     route = (c.get("configuration") or {}).get("flowthrough.transport", "gateway")
     if (gws or named) and route not in STAGED:
         out.append(f"flowthrough_gateways: gateways of their own need transport gateway or integrated_cdc (got {route})")
+    return out
+
+
+def test_rules(c: dict) -> list:
+    """flowthrough_test, each `path: message`: source and synth agree, the tenants given once (synth.tenants or the
+    ladder), a ladder varies one thing on one warehouse with a steady round to fit (the ft-config app's testRules)."""
+    out = []
     t = c.get("flowthrough_test")
-    if t is not None and t.get("source", "synth") == "synth" and not t.get("synth"):
+    if t is None:
+        return out
+    synth = t.get("source", "synth") == "synth"
+    syn, ladder = t.get("synth"), t.get("ladder")
+    if synth and not syn:
         out.append("flowthrough_test.synth: required for source synth")
-    if t is not None and t.get("source") == "connection" and t.get("synth"):
+    if not synth and syn:
         out.append("flowthrough_test.synth: only for source synth")
+    if syn and not ladder and syn.get("tenants") is None:
+        out.append("flowthrough_test.synth.tenants: required without a ladder")
+    if syn and ladder and syn.get("tenants") is not None:
+        out.append("flowthrough_test.synth.tenants: the ladder gives the tenants; leave it out")
+    if not ladder:
+        return out
+    if ladder["target"] < ladder["start"]:
+        out.append(f"flowthrough_test.ladder.target: at least start ({ladder['start']})")
+    if not synth:
+        out.append("flowthrough_test.ladder: tenants vary only for source synth")
+    w = t.get("warehouse")
+    whs = len(w) if isinstance(w, list) else 1
+    if whs > 1:
+        out.append(f"flowthrough_test.ladder: one variable a sweep; a ladder over tenants runs on one warehouse (got {whs})")
+    if t.get("rounds", 4) < 3:
+        out.append("flowthrough_test.rounds: a ladder needs 3 or more (the first measured round warms, later ones are fit)")
     return out
 
 

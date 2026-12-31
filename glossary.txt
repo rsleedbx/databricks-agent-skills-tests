@@ -129,7 +129,15 @@ flowthrough config: the FlowThrough YAML v1 (flowthrough.schema.json): a Lakeflo
 flowthrough settings: a flowthrough config read flat (flowthrough_config.Settings): connection, source engine, tenants, tables, silver schema, capture, route, round minutes, hot tables, defaults filled in
 named gateway: a flowthrough config's flowthrough_gateways entry: a name, its own connection, where its snapshots are read (primary or secondary), tables a gateway; tenants pick it with flowthrough.gateway, the rest stay on the config's connection
 connection group: a connection, where its snapshots are read, and the tenants read through it (the config's own, then each named gateway's)
-flowthrough test: a flowthrough config's flowthrough_test section: the source (synth or connection), synth shape and master, warehouses (one or a sweep), rounds, keep, results; production ignores it
+flowthrough test: a flowthrough config's flowthrough_test section: the gate, the source (synth or connection), synth shape and master, warehouses (one or a sweep) or a ladder, rounds, keep, results; production ignores it
+gate: a flowthrough test's reason to run (lfc-perf-method): the prediction, the decision it changes, why the docs, system tables and earlier runs can't settle it; run refuses a test without one
+ladder: a flowthrough test's tenants grown step by step on one warehouse: start, start x factor, ... up to target, a round budget, whether to go on after a superlinear phase
+step: one run of a sweep or a ladder: what it varies and its value (tenants, a warehouse), its status (run, predicted, not run) (not: point)
+warm round: a test run's first measured round (round 2; round 1 builds silver): reported, left out of the fit
+steady rounds: a test run's measured rounds after the warm round: each phase's median over them is the step's time
+growth ratio: a phase's time ratio when N doubles, from two steps (a step of another size scaled to 2x)
+growth class: a growth ratio read as log/flat (the goal), linear (accepted, slope tracked) or superlinear (a design problem: the ladder stops)
+round budget: the seconds a round may take (budget_s, default the round minutes x 60): a ladder step the fit predicts over it is predicted, not run
 tenant: one source schema of a flowthrough config (a schema object), the same tables in each (one member of every table group)
 setup plan: what a flowthrough config would create, nothing created: gateways and their tenants, jobs, hot pipelines, schemas, the change log, grants, source prerequisites, warnings, checks and an estimate (not: plan, which is routing's per table)
 pipeline-wide setting: a flowthrough config's configuration map entry, a string key flowthrough.<...> and a string value, as a Lakeflow pipeline's configuration (flowthrough.transport, flowthrough.debezium.cluster, ...); a secret is named by scope, never given

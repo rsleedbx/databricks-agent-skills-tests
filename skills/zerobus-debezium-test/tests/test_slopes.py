@@ -57,5 +57,15 @@ class Fit(unittest.TestCase):
                 self.assertEqual(len(f.readlines()), 6)                          # 3 phases each
 
 
+
+class Growth(unittest.TestCase):
+    def test_ratio_for_2x_n_and_its_class(self):
+        self.assertAlmostEqual(slopes.ratio_2x(10, 5, 20, 10), 2.0)
+        self.assertAlmostEqual(slopes.ratio_2x(10, 5, 40, 20), 2.0)     # 4x N scaled to 2x
+        self.assertIsNone(slopes.ratio_2x(20, 5, 10, 10))                # N must grow
+        self.assertEqual([slopes.growth_class(r) for r in (1.0, 1.49, 1.5, 2.5, 2.51, None)],
+                         ["log/flat", "log/flat", "linear", "linear", "superlinear", "-"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -721,6 +721,11 @@ def main(argv: list[str]) -> int:
     s.check("lfc_log_silver flowthrough_plan: a flowthrough config's errors by field, gateways by whole tenants, hot flows, warnings, the estimate, read-only checks (recording session)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "-q",
              SK / "lfc-log-silver/tests/test_flowthrough_plan.py"])
+    s.check("lfc-flowthrough: apply, rounds and flowthrough_test (the gate, a ladder's steps, growth classes, stop and skip rules; fakes)",
+            ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "discover", "-q",
+             "-s", SK / "lfc-flowthrough/tests"])
+    s.check("zerobus_debezium slopes: a run's phases, each phase's slope and class, the growth ratio for 2x N",
+            ["python3", "-m", "unittest", "-q", SK / "zerobus-debezium-test/tests/test_slopes.py"])
     s.check("lfc_routing routing: the four classes, groups and the rules out, the suggestion, cut-overs across logs, route changes, the snapshot method",
             ["python3", "-m", "unittest", "-q", SK / "lfc-routing/tests/test_routing.py"])
     s.check("lfc_routing classify: the plan from files (keys, observed over activity, decisions, round, the routing tables' rows)",
