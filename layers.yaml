@@ -77,6 +77,7 @@ layers:
       - lfc-schema-change-test
       - lfc-downstream-history
       - lfc-medallion
+      - lfc-staging-connector
       - lfc-routing
       - lfc-log-silver
       - lfc-fanin

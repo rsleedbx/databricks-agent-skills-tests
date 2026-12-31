@@ -1,0 +1,13 @@
+# contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs.
+lfc_staging_connector.staging.roots_in: every gateway's staging folder under a staging schema's path [x] | staging schema path -> staging folders
+lfc_staging_connector.staging.StagingSet.members: every tenant's table in every gateway, read once from their schema files [x] | staging folders, filters -> {table name: [member]}
+lfc_staging_connector.staging.StagingSet.list_tables: the table names staged by any gateway [x] | staging set -> table names
+lfc_staging_connector.staging.StagingSet.tenants_of: the tenants that have a table [x] | staging set, table name -> tenants
+lfc_staging_connector.staging.StagingSet.keys: the tenant column, then the table's primary key, the same in every tenant [x] | staging set, table name -> primary key
+lfc_staging_connector.staging.StagingSet.columns: the tenant column, every tenant's columns at their widest type, then the cursor column [x] | staging set, table name -> [(column, SQL type)]
+lfc_staging_connector.staging.StagingSet.snapshot: a member's finished snapshot, named by its table token, and the cursor its changes start at [x] | member -> snapshot folder and cursor, or none
+lfc_staging_connector.staging.StagingSet.read: a table's rows after an offset across its tenants, upserts or deletes, and the offset after them [x] | staging set, table name, offset, deletes, limit -> rows, offset
+lfc_staging_connector.staging.pipeline_spec: the community framework's pipeline spec with one object a table name | connection, table names, catalog, schema -> pipeline spec
+lfc_staging_connector.connector.spark_type: a SQL type as a Spark type, string when not mapped | SQL type -> Spark type
+lfc_staging_connector.connector.staging_set: a connection's options as a staging set [x] | connection options -> staging set
+lfc_staging_connector.connector.StagingLakeflowConnect: the staging set behind the community framework's LakeflowConnect interface [x] | connection options -> tables, schema, metadata, rows and offsets

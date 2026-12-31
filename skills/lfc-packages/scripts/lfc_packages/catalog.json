@@ -384,6 +384,34 @@
    "extras": {},
    "extra_requires": {}
   },
+  "lfc-staging-connector": {
+   "skill": "lfc-staging-connector",
+   "layer": "lakeflow",
+   "folder": "skills/lfc-staging-connector/scripts",
+   "imports": [
+    "lfc_staging_connector"
+   ],
+   "uses": [
+    "lfc-change-source",
+    "lfc-medallion"
+   ],
+   "requires": [],
+   "description": "Gateways' staging folders as one table per table name with a tenant column in the key, and as a Lakeflow community connector.",
+   "package_data": {
+    "lfc_staging_connector": [
+     "connector_spec.yaml"
+    ]
+   },
+   "extras": {
+    "connector": []
+   },
+   "extra_requires": {
+    "connector": [
+     "lakeflow-community-connectors>=0.2.0",
+     "pyarrow"
+    ]
+   }
+  },
   "lfc-statschema": {
    "skill": "lfc-source-statschema",
    "layer": "shape",

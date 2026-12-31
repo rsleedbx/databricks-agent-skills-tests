@@ -1,0 +1,22 @@
+[project]
+name = "lfc-staging-connector"
+version = "0.1.0"
+description = "Gateways' staging folders as one table per table name with a tenant column in the key, and as a Lakeflow community connector."
+requires-python = ">=3.10"
+dependencies = [
+  "lfc-change-source",   # gateway_staging.parse_schema: a schema file's tables
+  "lfc-medallion",       # coltypes.widest: a column's type across tenants
+]
+
+[project.optional-dependencies]
+connector = ["lakeflow-community-connectors>=0.2.0", "pyarrow"]   # the community framework (its wheel), snapshots
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lfc_staging_connector"]
+
+[tool.setuptools.package-data]
+lfc_staging_connector = ["connector_spec.yaml"]
