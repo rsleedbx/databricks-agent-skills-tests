@@ -13,6 +13,9 @@ gateway's live tests do, not against the source.
     python -m zerobus_debezium.run_in_ws --cleanup --profile <p> [--catalog <c>] --schema <s> --engine mysql \\
         --slot-name mysql --scope <scope> [--snap <method>]   # remove what that producer made
 
+--source-schema is one schema or a comma-separated list: each schema's tables are captured and streamed. Several need
+--classic-snapshot debezium, whose log snapshot covers every schema; Oracle's database schema is the first one.
+
 It keeps what it made (the log, the snapshot, silver, the dashboard) until --cleanup removes this producer's own:
 the dashboard on its silver schema, the query-based snapshot pipeline, the snapshot and silver schemas, its offsets
 folder in the Volume and its password in the scope. The change log stays (other producers write to it), and so does
@@ -64,7 +67,7 @@ def classic_snapshot(r, a, login: dict):
     # lfc_user's password file on the driver (lfc_classic.engines); CockroachDB's insecure node: none
     pw_file = "" if a.engine == "cockroachdb" else f"/local_disk0/lfc/{a.engine}/lfc_user.pw"
     return classic_snap.jdbc_snapshot(r, existing_cluster(r.api, a.classic_cluster), login, pw_file,
-                                      a.database, a.source_schema)
+                                      a.database, r.schema)
 
 
 def main(argv=None) -> int:
@@ -99,8 +102,8 @@ def main(argv=None) -> int:
     params = workspace.producer_params(
         a.engine, a.package, r.catalog, a.schema, a.volume, login, a.service or a.database, a.scope, n["pw_key"],
         a.zb_client_id, n["tag"], a.publication or "dbz_publication", 7200,
-        db_schema=a.source_schema if a.engine == "oracle" else "",
-        tables=r.e.include(a.source_schema, r.tables, a.database),
+        db_schema=r.schema if a.engine == "oracle" else "",
+        tables=r.e.include_schemas(r.schemas, r.tables, a.database),
         conn_options=json.dumps(opts) if opts else None)
     cluster = (existing_cluster(r.api, a.debezium_cluster) if a.debezium_cluster
                else jobs.single_node(r.api, a.node_type) if a.node_type else None)

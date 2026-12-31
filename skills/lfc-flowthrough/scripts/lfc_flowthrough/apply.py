@@ -141,7 +141,7 @@ def debezium_args(p, notebook: str, package: str, profile: str | None = None) ->
     s, n, d = p.settings, _plan_mod().names(p), debezium_of(p.settings)
     out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", _plan_mod().DBZ_VOLUME,
            "--engine", ENGINE[s.type], "--slot-name", producer_name(p),
-           "--database", s.database, "--source-schema", p.tenants[0], "--tables", ",".join(p.tables),
+           "--database", s.database, "--source-schema", ",".join(p.tenants), "--tables", ",".join(p.tables),
            "--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
            "--classic-snapshot", d["snapshot"], "--notebook", notebook, "--package", package,
            "--zb-client-id", d["zerobus.client_id"], "--scope", d["zerobus.secret_scope"],

@@ -70,6 +70,10 @@ class Engine:
         pre = f"{database}." if self.include_db and database else ""
         return ",".join(f"{pre}{schema}.{t}" for t in tables)
 
+    def include_schemas(self, schemas: list, tables: list, database: str | None = None) -> str:
+        """table.include.list for tables of each schema in schemas, the schemas' lists joined."""
+        return ",".join(self.include(s, tables, database) for s in schemas)
+
     def source_properties(self, conn: dict, folder: str, name: str, heartbeat_ms: int | None = 10000,
                           history_folder: str | None = None, tables: str | None = None,
                           topic_prefix: str | None = None) -> dict:

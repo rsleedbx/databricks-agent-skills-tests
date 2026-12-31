@@ -80,6 +80,8 @@ zerobus_debezium.remote_schema.literal: a column default kept only when it is a 
 zerobus_debezium.remote_schema.file_rows: the schema query's rows from a source catalog file, mapped as through a connection | source catalog file, schema -> rows
 zerobus_debezium.remote_schema.columns_of: each table's columns from schema rows already read | rows, tables -> {table: columns}
 zerobus_debezium.route.add_args: the flags both routes take (workspace, source, tables, snapshot, rounds) | argument parser -> -
+zerobus_debezium.route.schemas_of: --source-schema's schemas, a comma-separated list in order (empty: none) | text -> [schema]
+zerobus_debezium.engines.Engine.include_schemas: table.include.list for each schema's tables, the schemas' lists joined | schemas, tables, database -> include list
 zerobus_debezium.route.connection_refused: why a UC connection can't take a snapshot method for an engine, or nothing | connection, snapshot method, engine -> reason
 zerobus_debezium.route.login_password: --user's password from a file, an environment variable the caller set, or the database's container | settings, slot -> password
 zerobus_debezium.route.positions: each table's newest event position in the change log, the snapshot's position | warehouse, log, engine, destinations [x] -> {table: position}

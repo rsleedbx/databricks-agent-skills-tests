@@ -64,6 +64,16 @@ class ClassicRoute(unittest.TestCase):
         self.assertEqual(r.source_host, "203.0.113.10")
 
 
+    def test_several_schemas_need_the_log_snapshot(self):
+        with self.assertRaisesRegex(SystemExit, "classic-snapshot debezium"):
+            route_of(args(source_schema="t1,t2", classic_cluster="c1"))
+        r = route_of(args(source_schema=" t1, t2 ,", classic_cluster="c1", classic_snapshot="debezium"))
+        self.assertEqual((r.schemas, r.schema), (["t1", "t2"], "t1"))
+        self.assertEqual(r.scope_prefix(), f"{r.names['prefix']}.")
+        one = route_of(args(source_schema="public", classic_cluster="c1"))
+        self.assertEqual((one.schemas, one.schema), (["public"], "public"))
+        self.assertEqual(one.scope_prefix(), f"{one.names['prefix']}.public.")
+
     def test_files_in_place_said_without_copy_times(self):
         from zerobus_debezium import run_cdf
         st = {"files": 7, "bytes": 1_700_000, "get_s": 0.0, "put_s": 0.0, "get_mb_s": None, "put_mb_s": None}

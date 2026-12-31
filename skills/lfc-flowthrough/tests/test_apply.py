@@ -1066,6 +1066,13 @@ class Debezium(unittest.TestCase):
         self.assertEqual(args[-2:], ["--profile", "prof"])
         self.assertEqual(fa.producer_folder(p), "/Volumes/cat/src_conn_1000/debezium/dbz-postgres-ft-1000")
 
+    def test_run_in_ws_takes_every_tenant_schema(self):
+        p = fp.plan(dbz(tenants=("t1", "t2", "t3")), epoch=1000)
+        args = fa.debezium_args(p, "/Users/u/nb", "pkg", "prof")
+        got = {a: args[i + 1] for i, a in enumerate(args[:-1]) if a.startswith("--")}
+        self.assertEqual((got["--source-schema"], got["--tables"]), ("t1,t2,t3", "a,b"))
+        self.assertEqual(args[args.index("--classic-snapshot") + 1], "debezium")
+
     def test_refusals(self):
         self.assertEqual(fa.refusals(fp.plan(DBZ_CONFIG, epoch=1000)), [])
         two = dbz(tenants=("t1", "t2"))
