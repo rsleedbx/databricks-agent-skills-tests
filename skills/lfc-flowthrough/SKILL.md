@@ -93,6 +93,22 @@ the source's SQL command (`--source-sql`, `--source-contract` or `SRC_SQL`): a U
 How to grow a test from small runs (the gate, a tenant ladder, each phase's growth for 2x N, when the ladder stops or
 skips a step): [lfc-perf-method](../lfc-perf-method/SKILL.md).
 
+## Stage expectations for an end-to-end run
+
+Before an end-to-end run on a real source, read [stage-expectations.yaml](stage-expectations.yaml): each route x N x
+stage's measured seconds, its growth for 2x N, and its band for the next run (`expectations`, the last entry: a
+prediction, labelled `estimated`, with `measured_in` once a run measures it). After the run, compare stage by stage:
+
+```bash
+S=skills/lfc-flowthrough/scripts/stage_check.py
+python3 $S show                                  # the table: measured, band, basis
+python3 $S check <route>-n<N>.times              # each stage: seconds, band, ok / OVER / under
+```
+
+Investigate any stage marked OVER before scaling up (a larger N on the same route). A times file is the driver's marks
+(`<mark> <time> <epoch>`). After a new iteration, `build <dir> --iteration K --change-load-s S` re-measures the directory
+and regenerates the bands and growth; the bands are one environment's expectations, not limits.
+
 ## Checks
 
 `python3 -m unittest discover -s skills/lfc-flowthrough/tests` (offline: fake sessions and APIs; what apply refuses,
