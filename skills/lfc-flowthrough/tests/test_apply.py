@@ -665,10 +665,11 @@ class HotStaging(unittest.TestCase):
              mock.patch("lfc_change_source.gateway_staging.schemas", side_effect=schemas) as sc, \
              mock.patch("lfc_change_source.gateway_staging.newest_snapshots", return_value={"u1a": "100"}):
             got = fh.staging_roots(None, "session", d)
-        self.assertEqual([(r["name"], r["root"], r["keys"], r["snapshots"]) for r in got[:1]],
+        self.assertEqual([(r["name"], r["root"], r["keys"], r["snapshots"]) for r in got if not r.get("error")],
                          [("gw1", "/Volumes/cat/st/g1", {"u1a": ["c1"]}, {"u1a": "100"})])
-        self.assertEqual((got[1]["name"], got[1]["error"]), ("gw3", "staging laid out by name"))   # said, not fatal
-        self.assertEqual(sc.call_count, 2)                                       # a gateway with no id: not made yet
+        self.assertEqual([(r["name"], r.get("error")) for r in got[1:]],
+                         [("gw2", "not made yet"), ("gw3", "staging laid out by name")])   # said, not fatal
+        self.assertEqual(sc.call_count, 2)
 
     def test_newest_snapshots_one_listing_a_gateway(self):
         from lfc_change_source import gateway_staging as gs

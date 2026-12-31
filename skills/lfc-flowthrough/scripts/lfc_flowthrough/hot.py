@@ -60,27 +60,29 @@ def spec(n: dict, h: dict, base: str) -> dict:
 def staging_roots(w, session, d: dict) -> list:
     """[{"name", "root", "tenants", "schemas", "keys", "snapshots"}]: each of the deployment's gateways with an id, its
     staging folder (from its pipeline's gateway definition), its schema files' entries (gateway_staging.schemas), their
-    keys (land.gateway_keys) and each table's newest snapshot folder (gateway_staging.newest_snapshots). A gateway with
-    no staging folder yet is left out; one whose staging can't be read yet (no schema files, laid out by name, a failed
-    call) has "error" instead, so a list isn't built without its tenants. [x]"""
+    keys (land.gateway_keys) and each table's newest snapshot folder (gateway_staging.newest_snapshots). A gateway not
+    made yet, with no staging folder yet, or whose staging can't be read yet (no schema files, laid out by name, a
+    failed call) has "error" instead, so a list isn't built without its tenants. [x]"""
     from lfc_change_source import gateway_staging as gs
     from lfc_change_source import land
     from lfc_rest import Rest
     from lfc_watch.core import staging_root
     api, out = Rest.of(w), []
     for g in d.get("gateways") or []:
-        if not g.get("id"):
-            continue
         r = {"name": g["name"], "tenants": list(g.get("tenants") or [])}
+        out.append(r)
+        if not g.get("id"):
+            r["error"] = "not made yet"
+            continue
         try:
             r["root"] = staging_root(api, g["id"])
             if not r["root"]:
+                r["error"] = "no staging yet"
                 continue
             entries = gs.schemas(session, r["root"])
             r.update(schemas=entries, keys=land.gateway_keys(entries), snapshots=gs.newest_snapshots(session, r["root"]))
         except Exception as e:  # noqa: BLE001  not staged yet, or unreadable: said, never a list without it
             r["error"] = str(e)[:200]
-        out.append(r)
     return out
 
 
@@ -193,7 +195,7 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
                 out[h["name"]] = {"flows": len(mine), "started": False,
                                   "waiting": f"staging not readable yet: {', '.join(bad)}"}
                 continue
-            if not mine_roots:   # no gateway staged yet: an entry without logs would read the change log instead
+            if not mine_roots:   # no gateway at all: an entry without logs would read the change log instead
                 out[h["name"]] = {"flows": len(mine), "started": False, "waiting": "no gateway staging yet"}
                 continue
             mine = staging_logs(mine, mine_roots)

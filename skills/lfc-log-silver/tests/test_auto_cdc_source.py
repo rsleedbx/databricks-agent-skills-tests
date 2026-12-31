@@ -15,10 +15,12 @@ PACKAGE = os.path.join(HERE, "..", "..", "lfc-change-source", "scripts")
 
 
 class Frame:
-    """A streaming DataFrame's calls, recorded."""
+    """A streaming DataFrame's calls, recorded (columns: the files' columns, None: not known)."""
+    COLUMNS: dict = {}
 
     def __init__(self, table, calls):
         self.table, self.calls = table, calls
+        self.columns = Frame.COLUMNS.get(table)
 
     def option(self, *_):
         return self
@@ -124,6 +126,14 @@ class AutoCdcSource(unittest.TestCase):
         self.assertTrue(any("named_struct('v', CAST(nullif(__sequence, '') AS STRING), 'o', 0) AS _seq" in c
                             for c in last[0]), last)
         self.assertFalse([r for r in reads if r[1] == "`c`.`snap`.`t`"])   # no Delta copy read
+        Frame.COLUMNS = {"files:/Volumes/c/s/gw1/snapshot/u1/": ["c1", "__sequence"]}   # c2 added after it
+        try:
+            _, reads = define([{**ENTRY, "destinations": ["db.t1.trade"], "keys": ["_source", "id"],
+                                "seq_type": "STRING", "snapshot": {**snap, "staging": snap["staging"][:1]}}])
+        finally:
+            Frame.COLUMNS = {}
+        sel = next(r[2] for r in reads if r[1].endswith("/u1/") and r[0] == "select")
+        self.assertEqual(sel[:2], ("`c1` AS `id`", "NULL AS `name`"))
 
 
 class GatewayStaging(unittest.TestCase):

@@ -110,11 +110,14 @@ def staged_snapshot(s: dict):
     from functools import reduce
 
     def part(x: dict):
-        cols = [f"`{cid}` AS `{name.replace('`', '``')}`" for cid, name in x["columns"]]
+        df = (spark.readStream.format("cloudFiles").option("cloudFiles.format", "parquet")  # noqa: F821
+              .option("pathGlobFilter", "*.parquet").load(x["path"]))
+        have = None if df.columns is None else set(df.columns)   # the files' columns (None: not known)
+        # a column added after this snapshot was taken: not in its files, NULL (the entry's exprs type it)
+        cols = [f"`{cid}` AS `{name.replace('`', '``')}`" if have is None or cid in have
+                else f"NULL AS `{name.replace('`', '``')}`" for cid, name in x["columns"]]
         src = x["source"].replace("'", "")
-        return (spark.readStream.format("cloudFiles").option("cloudFiles.format", "parquet")  # noqa: F821
-                .option("pathGlobFilter", "*.parquet").load(x["path"])
-                .selectExpr(*cols, f"'{src}' AS `_source`", "CAST(__sequence AS STRING) AS __sequence"))
+        return df.selectExpr(*cols, f"'{src}' AS `_source`", "CAST(__sequence AS STRING) AS __sequence")
     return reduce(lambda a, b: a.unionByName(b, allowMissingColumns=True), [part(x) for x in s["staging"]])
 
 
