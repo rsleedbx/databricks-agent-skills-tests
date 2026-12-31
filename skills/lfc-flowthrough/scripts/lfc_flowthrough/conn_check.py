@@ -185,7 +185,7 @@ class ConnCheck:
         self.base: dict = {}     # (tenant, table) -> the largest key there before + ID_GAP
         self.rows, self.changes, self.lines, self.error = [], [], [], None
         self.applied = self.written = self.torn = False
-        self.jobs: list = []     # apply's jobs (land, silver): a deployment with them runs its rounds here
+        self.jobs: list | None = None   # apply's jobs (land, silver), the plan's until apply recorded them; None before
         self.marks: dict = {}    # stage marks (MARKS): each one's epoch, the first time it's set
         self.timings: dict = {}  # apply's parts, seconds (apply's timings dict)
         self.pumps: list = []    # each silver round here: its mark and seconds
@@ -206,7 +206,7 @@ class ConnCheck:
         why = refusals(p)
         if why:
             raise ValueError("ConnCheck: " + "; ".join(why))
-        self.jobs = apply.jobs_of(p)   # the plan's; the record's once apply has made them
+        self.jobs = apply.jobs_of(p)   # the plan's; the record's once apply has made them (a deployment with them runs its rounds here)
         self.applied = True   # from here a teardown removes what apply recorded, even after a failure
         t0 = self.clock()
         try:
@@ -484,12 +484,13 @@ class ConnCheck:
         return {"rounds": self.rows, "build": by.get(0), "warm": by.get(1),
                 "measured": {"latency_s": round(statistics.median(steady), 1) if steady else None,
                              "steady_rounds": len(steady)},
-                "ok": not self.error and every and all(r["caught_up"] for r in self.rows),
+                "ok": not self.error and every and all(r["caught_up"] for r in self.rows)
+                and (self.keep or self.gone),   # a remove that failed is not a clean run
                 "changes": self.changes,
                 "not_compared": {f"{t}.{x}": v["skipped"] for (t, x), v in sorted(self.tables.items()) if v["skipped"]},
                 "not_changed": sorted(f"{t}.{x}" for (t, x), v in self.tables.items() if not v["key"]),
                 "teardown": list(self.lines), "marks": dict(self.marks), "pumps": list(self.pumps),
-                "jobs": [j for j in self.jobs], **({"error": self.error} if self.error else {})}
+                "jobs": list(self.jobs or []), **({"error": self.error} if self.error else {})}
 
 
 def refusals(p) -> list:

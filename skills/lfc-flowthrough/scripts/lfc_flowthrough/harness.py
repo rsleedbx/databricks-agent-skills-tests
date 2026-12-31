@@ -403,11 +403,11 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
         print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
         rc = 1
-    name = run_name(p, test, getattr(chk, "jobs", None))
+    name = run_name(p, test, getattr(chk, "jobs", None))   # None (deploy never got that far): the plan's
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
          "route": name, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
          "wall_s": round(time.time() - t), "hot": chk.result()}
-    r["marks"] = r["hot"].get("marks", {})
+    r["marks"] = r["hot"].get("marks", {}) if r["hot"]["ok"] else {}   # a failed run's marks are not judged
     rc = rc or (0 if r["hot"]["ok"] else 1)
     m = r["hot"]["measured"]
     print(f"hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
@@ -417,6 +417,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
         with open(times, "w") as f:
             f.write(chk.times_text())
         print(f"stage marks: {times}")
+    elif os.path.exists(times):   # a reused folder's earlier run is not this run's
+        os.remove(times)
     body = json.dumps(r, default=str) + "\n"
     local = os.path.join(out_dir, "results.jsonl")
     with open(local, "w") as f:
