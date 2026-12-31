@@ -270,7 +270,7 @@
   kind: behavior
   url: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/mysql-limits
   quote: the ingestion gateway must run on classic compute
-  ask: 'none: the gateway does not need classic compute; serverless: true with no clusters runs it, tested on SQL Server, MySQL and PostgreSQL gateways'
+  ask: 'none: the gateway does not need classic compute; serverless: true with no clusters runs it, tested on SQL Server, MySQL and PostgreSQL gateways; if it fails in one workspace, that workspace lacks a preview feature, as for any database or feature'
   note: 'the quoted page is out of date on this point; do not plan for classic compute because of it'
   checked: 2026-10-22
 - product: Lakeflow Connect (database connectors)
