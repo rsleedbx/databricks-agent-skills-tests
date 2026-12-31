@@ -199,7 +199,7 @@
   kind: hard
   url: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/sql-server-limits
   quote: Each ingestion pipeline must be associated with exactly one ingestion gateway. Gateways cannot be shared across pipelines
-  ask: several pipelines on one source need a gateway each (classic compute)
+  ask: several pipelines on one source need a gateway each
   checked: '2026-10-22'
 - product: Lakeflow Connect SQL Server
   limit: Failover recovery requirement
@@ -262,15 +262,16 @@
   kind: hard
   url: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/mysql-limits
   quote: Each ingestion pipeline must be associated with exactly one ingestion gateway
-  ask: several pipelines for one source each need their own gateway (classic compute)
+  ask: several pipelines for one source each need their own gateway
   checked: 2026-10-22
 - product: Lakeflow Connect (database connectors)
   limit: gateway compute
-  value: classic
+  value: serverless (default) or classic
   kind: behavior
   url: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/mysql-limits
   quote: the ingestion gateway must run on classic compute
-  ask: does the workspace allow classic compute? a serverless-only workspace can't run the gateway
+  ask: 'none: the gateway does not need classic compute; serverless: true with no clusters runs it, tested on SQL Server, MySQL and PostgreSQL gateways'
+  note: 'the quoted page is out of date on this point; do not plan for classic compute because of it'
   checked: 2026-10-22
 - product: Lakeflow Connect (database connectors)
   limit: table names in one pipeline
