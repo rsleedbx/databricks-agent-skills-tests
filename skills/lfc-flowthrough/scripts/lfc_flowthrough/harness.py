@@ -296,12 +296,13 @@ def gws_of(pts: list) -> int:
                default=0)
 
 
-def run_name(p, test: dict) -> str:
+def run_name(p, test: dict, jobs=None) -> str:
     """The route a source connection run is named by (its times file, its results line): the config's transport; with
     _hot a deployment with no jobs (hot-only: no stage expectations of its own); with _<variant> the label
     flowthrough_test.variant gives (a login granted only the tenant schemas: scoped), so its stages are judged against
     its own bands."""
-    return p.settings.route + ("" if p.jobs else "_hot") + (f"_{test['variant']}" if test.get("variant") else "")
+    jobs = p.jobs if jobs is None else jobs   # the jobs apply made (its record) once run; the plan's before
+    return p.settings.route + ("" if jobs else "_hot") + (f"_{test['variant']}" if test.get("variant") else "")
 
 
 def connection_refusals(test: dict, p, runner) -> list:
@@ -401,7 +402,7 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
         print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
         rc = 1
-    name = run_name(p, test)
+    name = run_name(p, test, getattr(chk, "jobs", None))
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
          "route": name, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
          "wall_s": round(time.time() - t), "hot": chk.result()}

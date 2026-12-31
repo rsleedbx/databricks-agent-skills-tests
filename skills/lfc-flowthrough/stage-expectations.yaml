@@ -53,7 +53,8 @@ stages:
   from: code_up
   to: applied
   part: jobs_s
-  grows_with: 'fixed: the land and silver jobs (upserted); a hot pipeline''s start counts here too'
+  grows_with: 'fixed: the land and silver jobs (upserted); a hot pipeline''s start counts here too. The apply stages are
+    apply''s timed parts: a few seconds of its untimed work (the deploy row, the manifest) sit in the stage that follows'
 - name: snapshot
   from: applied
   to: snapshot_landed

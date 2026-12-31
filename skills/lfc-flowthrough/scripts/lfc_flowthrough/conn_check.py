@@ -332,7 +332,8 @@ class ConnCheck:
     def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2") -> dict:
         """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. A
         deployment with jobs runs its land and silver again between polls (a gateway's changes not staged yet land on
-        the next pass); one with hot pipelines waits for them to catch up."""
+        the next pass; a catch-up pass counts in the check stage, as the lag it is); one with hot pipelines waits for
+        them to catch up."""
         t0, polls = self.clock(), 0
         while True:
             got, missing = self.silver_digests()
@@ -342,6 +343,7 @@ class ConnCheck:
             if not diff or self.clock() - t0 > wait_s:
                 break
             if self.jobs:
+                self.sleep(self.every_s)
                 self.land()
                 self.silver(silver_mark)
             else:
@@ -379,7 +381,8 @@ class ConnCheck:
             if not self.tables:
                 raise ValueError("ConnCheck: none of the tables is in the tenants' schemas on the source")
             tenants = [t for g in self.d["gateways"] for t in g["tenants"]]
-            gone = sorted(set(fr.pairs(self.d, tenants)) - set(self.tables))
+            have = {(t.lower(), x.lower()) for t, x in self.tables}   # SQL Server names: case-insensitive
+            gone = sorted(k for k in fr.pairs(self.d, tenants) if (k[0].lower(), k[1].lower()) not in have)
             if gone:
                 raise RuntimeError("the deployment's tables the source doesn't have: "
                                    + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
@@ -422,8 +425,6 @@ class ConnCheck:
         finally:
             for line in self.teardown():
                 self.out(f"teardown: {line}")
-            if self.gone:
-                self.mark("removed")
         return self.result()
 
     def teardown(self) -> list:
@@ -442,6 +443,7 @@ class ConnCheck:
                 else:
                     apply.remove(self.config, self.w, self.session, delete=True, out=out.append)
                     self.gone = True
+                    self.mark("removed")   # before the source's rows go: the remove stage is apply's own
             except Exception as e:  # noqa: BLE001 -- said; the source's rows still go
                 out.append(f"{'stop' if self.keep else 'remove'} failed: {type(e).__name__}: {str(e)[:300]}")
         if self.written:

@@ -270,11 +270,20 @@ class Totals(unittest.TestCase):
 
 class ResultsLine(unittest.TestCase):
     def test_check_reads_a_results_line_and_its_apply_log(self):
+        import contextlib
+        import io
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "results.jsonl"
             p.write_text('{"route": "gateway", "n": 2, "marks": {"plan_ok": 1006.0, "applied": 1226.0}}\n')
-            rc = sc.main(["check", str(p), "--expect", str(sc.DEFAULT_EXPECT)])
+            (Path(d) / "gateway-n2.apply.log").write_text('{"timings": {"schemas_s": 13.0, "change_log_s": 3.0, '
+                                                          '"gateways_up_s": 200.0, "code_s": 9.0, "jobs_s": 7.0}}\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = sc.main(["check", str(p), "--expect", str(sc.DEFAULT_EXPECT)])
             self.assertEqual(rc, 0)
+            # the marks give plan and the whole apply; the apply log's parts give the split stages
+            self.assertIn("apply_gateways", out.getvalue())
+            self.assertIn("200", out.getvalue())
             empty = Path(d) / "empty.jsonl"
             empty.write_text("nothing\n")
             self.assertEqual(sc.main(["check", str(empty), "--route", "gateway", "--n", "2"]), 2)

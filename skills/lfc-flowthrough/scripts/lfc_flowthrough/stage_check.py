@@ -340,8 +340,9 @@ def filled(meas: dict, stages: list) -> dict:
     """A measurement with each cell's split stages taken from its parts (with_parts): what an older measurement gives
     under the stage list as it is now. The stored measurement is not changed."""
     runs = {}
-    for name, c in meas["runs"].items():
-        runs[name] = {**c, "stages": with_parts(c["stages"], stages, c.get("parts", {}))}
+    for name, c in meas["runs"].items():   # an excluded stage stays out (it has no value to fill)
+        left = [s for s in stages if s["name"] not in c.get("excluded", {})]
+        runs[name] = {**c, "stages": with_parts(c["stages"], left, c.get("parts", {}))}
     return {**meas, "runs": runs}
 
 
