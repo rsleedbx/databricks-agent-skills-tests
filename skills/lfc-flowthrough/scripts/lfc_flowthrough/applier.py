@@ -60,12 +60,13 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     decides each table's layout (grouped, or per member for a keyless table or one with edges). Returns the round's
     results with silver_s."""
     from lfc_log_silver import round as silver_round
-    from lfc_log_silver.flowthrough_plan import base_name
+    from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE, base_name
     from lfc_routing.routing import Policy
     hot, ex_all, members = hot_tables(d), {}, dict(members)
+    split = silver_round.split_tables(members, edges)
     for x, mem in members.items():
         ex = extra.get(x) or {"snapshot_table": {}, "position": {}}
-        if x in hot and ex["snapshot_table"]:   # its AUTO CDC flow streams one snapshot table, every member's rows
+        if x in hot and ex["snapshot_table"] and x not in split:   # its AUTO CDC flow streams one snapshot table, every member's rows
             one = group_snapshot(session, d, x, ex["snapshot_table"])
             ex = {"snapshot_table": {m: one for m in ex["snapshot_table"]}, "position": ex["position"]}
         ex_all[x] = ex
@@ -79,13 +80,12 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     chosen_cells = chosen(d)
 
     def policy_for(tables, own):
-        return Policy(shared_log=d["log"], engine=d.get("source_type", "sqlserver"), snapshot_method="volume",
+        return Policy(shared_log=d["log"], engine=SNAPSHOT_ENGINE.get(d.get("source_type"), "sqlserver"), snapshot_method="volume",
                       snapshot_small="", history="all" if keep else (), silver_chosen=chosen_cells, own_table=own)
     t0 = time.time()
     base = f"{_q(d['catalog'])}.{_q(d['silver'])}"
     names = {m for x in members.values() if isinstance(x, dict) for m in x}
     own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
-    split = silver_round.split_tables(members, edges)
     if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
         built = sorted(t for t in split if t in {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()})
         if built:

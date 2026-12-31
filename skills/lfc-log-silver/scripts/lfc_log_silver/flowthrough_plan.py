@@ -197,6 +197,11 @@ def _num(v) -> str:
     return f"{v:,.0f}" if isinstance(v, (int, float)) and (v >= 100 or float(v).is_integer()) else f"{v:,.2f}"
 
 
+# a source type's snapshot engine (lfc_change_source.snapshot's registry, routing's Policy engine), by Settings.type
+SNAPSHOT_ENGINE = {"postgresql": "postgres", "mysql": "mysql", "sqlserver": "sqlserver", "cockroachdb": "cockroachdb",
+                   "oracle": "oracle", "db2": "db2"}
+
+
 def base_name(connection: str) -> str:
     """`<base>` of the default names: the connection's name, lowercase, every other character than a letter or a
     digit turned into `_` (the connection already carries its owner, `<firstname><lastname>-...`)."""

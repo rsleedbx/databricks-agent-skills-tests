@@ -114,8 +114,12 @@ def gateway_route(p) -> bool:
     return p.settings.route in STAGED
 
 
-ENGINE = {"postgresql": "postgres", "mysql": "mysql", "sqlserver": "sqlserver", "cockroachdb": "cockroachdb",
-          "oracle": "oracle", "db2": "db2"}   # Settings.type as zerobus_debezium's engine
+
+
+def snapshot_engine(source_type: str) -> str:
+    """A source type's snapshot engine (flowthrough_plan.SNAPSHOT_ENGINE), zerobus_debezium's name for it."""
+    from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE
+    return SNAPSHOT_ENGINE[source_type]
 NOTEBOOK = "skills/zerobus-debezium-test/notebooks/debezium-server-zerobus.py"   # in the tests repo
 
 
@@ -140,7 +144,7 @@ def debezium_args(p, notebook: str, package: str, profile: str | None = None) ->
     capture on, its own snapshot, no silver rounds of its own (the silver job runs them), left running."""
     s, n, d = p.settings, _plan_mod().names(p), debezium_of(p.settings)
     out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", _plan_mod().DBZ_VOLUME,
-           "--engine", ENGINE[s.type], "--slot-name", producer_name(p),
+           "--engine", snapshot_engine(s.type), "--slot-name", producer_name(p),
            "--database", s.database, "--source-schema", ",".join(p.tenants), "--tables", ",".join(p.tables),
            "--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
            "--classic-snapshot", d["snapshot"], "--notebook", notebook, "--package", package,
@@ -305,7 +309,7 @@ def refusals(p) -> list:
             if dbz["snapshot"] != "debezium":
                 out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "
                            f"(the jdbc snapshot writes no per-tenant contract yet), not {dbz['snapshot']}")
-            if ENGINE.get(p.settings.type) == "oracle":
+            if snapshot_engine(p.settings.type) == "oracle":
                 out.append(f"{len(p.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
     if route not in ROUTES:
         out.append(f"transport {route}: apply makes the {' and '.join(ROUTES)} routes")
@@ -669,7 +673,7 @@ def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out)
 
 def producer_folder(p) -> str:
     """Debezium Server's folder in the deployment's Volume (offsets, schema history, STOP file): run_in_ws's."""
-    return f"{_plan_mod().names(p)['volume']}/dbz-{ENGINE[p.settings.type]}-{producer_name(p)}"
+    return f"{_plan_mod().names(p)['volume']}/dbz-{snapshot_engine(p.settings.type)}-{producer_name(p)}"
 
 
 def active_runs(api, prefix: str) -> list:

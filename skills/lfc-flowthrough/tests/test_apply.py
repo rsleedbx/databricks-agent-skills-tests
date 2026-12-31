@@ -1229,6 +1229,27 @@ class OneApplier(unittest.TestCase):
         self.assertEqual([c["schema"] for c in calls], ["`cat`.`silver_dbz_pg_t1`"])   # no grouped table: the member's own
         self.assertEqual(list(calls[0]["srcs"]), ["a"])
 
+    def test_the_round_names_the_snapshot_engine_and_keeps_a_split_tables_own_snapshots(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import applier
+        d = {**self.D, "source_type": "postgresql", "hot": [{"name": "h", "flows": ["a"]}]}
+        cdc = CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", [], {"v": "STRING"}, seq="lsn")   # keyless: split
+        session = mock.MagicMock()
+        session.sql.return_value.collect.return_value = []
+        seen = []
+
+        def step(session_, schema, srcs, to_, pol, extra=None, **kw):
+            seen.append((schema, pol.engine, extra))
+            return {"routes": {}, "moves": []}
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            applier.apply_round(session, d, {"a": {"db.t1": cdc}},
+                                {"a": {"snapshot_table": {"db.t1": "cat.ctl_snap.t1__a"}, "position": {"db.t1": Position("lsn", "5")}}},
+                                {"db.t1": Position("lsn", "7")})
+        schema, engine, extra = seen[-1]
+        self.assertEqual(engine, "postgres")   # the config's type as the snapshot registry names it
+        self.assertEqual(extra["a"]["snapshot_table"], "cat.ctl_snap.t1__a")   # its own copy, not the __all union
+
     def test_a_keyless_table_grouped_by_an_earlier_round_is_refused(self):
         from lfc_change_source.cdc_log import CdcLog
         from lfc_change_source.contract import Position
