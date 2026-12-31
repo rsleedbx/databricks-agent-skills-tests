@@ -29,7 +29,11 @@ destination table, plus a delete flow. With 60 table names that is 60 flows, wha
   (`metadata/snapshot/table_tokens/<table id>.json`) says `FINISHED`; the token names its folder and its position
   (`startCursor`, else the largest `__sequence`). Until then the member gives nothing. Inserts and updates come through `read_table`, deletes (keys and cursor) through `read_table_deletes`.
 - **Cursor column (`_seq`):** the gateway's cursor, then `-0` for a delete or `-1` otherwise, so a delete and an insert
-  at one cursor apply delete first. It's the `sequence_by` of both flows.
+  at one cursor are both read and apply delete first. It's the `sequence_by` of both flows. Cursors compare as text,
+  which is commit order because the gateway writes them at a fixed width (`<LSN>-<counter>`). A snapshot with no
+  position (no `startCursor`, no `__sequence`) is refused: the changes before it couldn't be told from those after.
+- **Key changes:** change files carry the row after a change, not before, so an update that changes a primary key
+  is applied correctly only if the gateway writes it as a DELETE and an INSERT. Not checked here.
 - **Offset:** for each member, the change file it reads next (segment and file, re-read because the gateway may still
   be writing it) and the newest cursor it has given. A change is given once, when its cursor is past that. A tenant
   with no snapshot yet gives nothing, and starts from its gateway's first change file once its snapshot lands. A line

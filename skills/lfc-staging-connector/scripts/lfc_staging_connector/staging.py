@@ -69,9 +69,16 @@ def roots_in(schema_path: str) -> list:
 
 
 def _cursor_order(seq: str, delete: bool) -> str:
-    """The cursor column's value: the gateway's cursor (fixed width, sorts in commit order), then 0 for a delete and 1
-    otherwise, so a keyless update (a DELETE and an INSERT at one cursor) applies the delete first."""
+    """The cursor column's value and a member's read position: the gateway's cursor (text of fixed width, so it sorts
+    in commit order: gateway_staging), then 0 for a delete and 1 otherwise, so a DELETE and an INSERT at one cursor
+    (a replacement) apply delete first and both are read."""
     return f"{seq}-{0 if delete else 1}"
+
+
+def _after_snapshot(pos: str) -> str:
+    """The read position of a snapshot consistent at cursor pos: past both changes a cursor can hold, as the
+    snapshot has them."""
+    return f"{pos}-2"
 
 
 def _json_value(v):
@@ -213,6 +220,10 @@ class StagingSet:
         pos = (t.get("startCursor") or {}).get("sequence") or ""
         if not pos and os.path.isdir(folder):
             pos = max((r.get("__sequence") or "" for r in self._parquet_rows(folder, ["__sequence"])), default="")
+        if not pos:
+            raise StagingError(f"{m.root}: the finished snapshot of {m.entry['id']} ({m.tenant}) has no position "
+                               "(no startCursor in its table token, no __sequence in its rows), so the changes before "
+                               "it can't be told from those after it")
         return folder, pos
 
     @staticmethod
@@ -289,7 +300,8 @@ class StagingSet:
                 if not deletes:
                     for r in self._parquet_rows(folder):
                         rows.append(self._row(m, r, pos, False))
-                s = state[m.key] = {"snap": os.path.basename(folder), "seq": pos, "seg": None, "file": None}
+                s = state[m.key] = {"snap": os.path.basename(folder), "seq": _after_snapshot(pos), "seg": None,
+                                    "file": None}
             ready.append(m)
 
         by_root: dict = {}
@@ -310,12 +322,13 @@ class StagingSet:
                         continue
                     s = state[m.key]
                     seq = (rec.get("cursor") or {}).get("sequence") or ""
-                    if seq <= s["seq"]:
-                        continue
                     is_del = rec.get("operation") == "DELETE"
+                    at = _cursor_order(seq, is_del)
+                    if at <= s["seq"]:
+                        continue
                     if is_del == deletes:
                         rows.append(self._row(m, rec.get("data") or {}, seq, is_del))
-                    s["seq"] = seq
+                    s["seq"] = at
                 for m in group:      # every member of the gateway has read up to this file
                     state[m.key]["seg"], state[m.key]["file"] = seg, f
                 if full():

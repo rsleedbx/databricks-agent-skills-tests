@@ -263,6 +263,22 @@ class Staging(unittest.TestCase):
         with self.assertRaisesRegex(StagingError, "has a column named note"):
             st.columns("orders")
 
+    def test_a_delete_and_an_insert_at_one_cursor(self):
+        # a replacement: both read, the delete in the delete flow, the insert in the upsert flow, delete first
+        _, up = self.st.read("orders", None)
+        _, dl = self.st.read("orders", None, deletes=True)
+        self.f.changes("g2", [("t3", "orders", "DELETE", cur(9), {"id": 2}),
+                              ("t3", "orders", "INSERT", cur(9), {"id": 2, "amount": "5.50", "note": "w2"})])
+        ups, _ = self.st.read("orders", up)
+        gone, _ = self.st.read("orders", dl, deletes=True)
+        self.assertEqual([(r["id"], r["note"], r["_seq"]) for r in ups], [(2, "w2", cur(9) + "-1")])
+        self.assertEqual([(r["id"], r["_seq"]) for r in gone], [(2, cur(9) + "-0")])
+
+    def test_a_snapshot_with_no_position_refused(self):
+        self.f.snapshot("g2", "t3", "orders", [{"id": 1, "amount": "3.00", "note": "z"}], "", ts="2000", token_seq="")
+        with self.assertRaisesRegex(StagingError, "has no position"):
+            self.st.read("orders", None)
+
     def test_partial_row_updates_refused(self):
         self.f.put(os.path.join(self.f.roots["g2"], "metadata", "general_metadata.json"),
                    json.dumps({"sourceType": "SQLSERVER", "partialRowUpdateEnabled": True}))
