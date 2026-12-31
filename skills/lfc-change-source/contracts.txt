@@ -1,6 +1,8 @@
 lfc_change_source.jobs.spark_version: the newest LTS runtime the workspace lists, for a classic cluster | workspace [x] -> runtime
 lfc_change_source.jobs.single_node: a classic single-node cluster for a one-time run on a node type, one user's | workspace, node type [x] -> cluster spec
 lfc_change_source.jobs.path_exists: whether a workspace path (file, notebook or folder) is there | workspace, path [x] -> bool
+lfc_change_source.jobs.make_folder: a workspace folder made with its parents, one there left as is | workspace, path [x] -> path
+lfc_change_source.jobs.import_file: a workspace file written at a path in a folder that is there, replaced if there | workspace, path, bytes [x] -> path
 lfc_change_source.jobs.pause: a job's schedule paused, when it has one | workspace, job [x] -> bool
 lfc_change_source.jobs.runs: job runs newest first, every page up to a limit, filtered as the runs list filters (a job, active only, one-time runs) | workspace, filters [x] -> job runs
 lfc_change_source.comments.sq: text made safe inside a SQL string literal | - -> -

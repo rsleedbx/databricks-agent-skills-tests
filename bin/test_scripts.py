@@ -731,7 +731,7 @@ def main(argv: list[str]) -> int:
     s.check("lfc_log_silver flowthrough_plan: a flowthrough config's errors by field, gateways by whole tenants, hot flows, warnings, the estimate, read-only checks (recording session)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "-q",
              SK / "lfc-log-silver/tests/test_flowthrough_plan.py"])
-    s.check("lfc-flowthrough: apply, rounds, hot and flowthrough_test (the gate, a ladder's steps, growth classes, stop and skip rules; spec and hot with the merge tier and test code absent; fakes)",
+    s.check("lfc-flowthrough: apply (the shared code folder: hash, marker, parallel upload, retry), rounds, hot and flowthrough_test (the gate, a ladder's steps, growth classes, stop and skip rules; spec and hot with the merge tier and test code absent; fakes)",
             ["uv", "run", "-q", "--no-project", "--with", "pyyaml", "--with", "jsonschema", "python", "-m", "unittest", "discover", "-q",
              "-s", SK / "lfc-flowthrough/tests"])
     s.check("zerobus_debezium slopes: a run's phases, each phase's slope and class, the growth ratio for 2x N",

@@ -42,7 +42,10 @@ differ, and what each one's gateway was seen to do: [lfc-gateway-control](../lfc
    schema, the silver schema.
 2. The change log `<catalog>.<control>.cdc_log`.
 3. Gateways (separate or integrated), each recorded before it's made.
-4. The code: this checkout's packages, uploaded to `/Workspace/Users/<you>/.flowthrough/<control>`.
+4. The code: this checkout's packages in `/Workspace/Users/<you>/.flowthrough/code/<hash>`, a folder per content hash
+   shared by every deployment of the same files: uploaded (in parallel) only when its `.complete.json` marker is
+   missing, so a redeploy of unchanged code uploads nothing. `remove` keeps it; the deployment's own files (hot
+   table lists, Debezium's notebook) are in `/Workspace/Users/<you>/.flowthrough/<control>`, which `remove` deletes.
 5. Hot pipelines: one serverless AUTO CDC pipeline per `flowthrough.hot.flows_per_pipeline` hot tables (table objects
    with `flowthrough.method: auto_cdc`), triggered until its first round gives it a table list.
 6. Jobs: `<base>_land_<epoch>` (gateway transports) and `<base>_silver_<epoch>`, serverless Python tasks.
