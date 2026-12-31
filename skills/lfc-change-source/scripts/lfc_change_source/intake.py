@@ -273,14 +273,20 @@ def parquet_in_place(session, path: str, target: str) -> dict:
     return _done(session, target, t0, "parquet converted in place")
 
 
-def gateway(session, staging, target: str) -> dict:
-    """A gateway's snapshot in its staging (gateway_staging.Staging: columns by id) copied once into `target`, by name."""
+def gateway(session, staging, target: str, position=None, measure: bool = True) -> dict:
+    """A gateway's snapshot in its staging (gateway_staging.Staging: columns by id) copied once into `target`, by name.
+    position: the snapshot's position when the caller read it already (gateway_staging.snapshot_positions), else
+    read here. measure: False leaves out the row count and size (two statements a table) for a caller that keeps
+    neither."""
     t0, target = time.time(), quoted(target)
     cols = ", ".join(_q(c) for c in staging.columns)
     session.sql(f"CREATE OR REPLACE TABLE {target} COMMENT {_about('gateway snapshot copied')} AS SELECT {cols} FROM "
                 f"({staging.snapshot_sql()})").collect()
+    done = _done(session, target, t0, "gateway snapshot copied") if measure else \
+        {"table": target, "rows": None, "seconds": round(time.time() - t0, 1), "how": "gateway snapshot copied",
+         "bytes": None}
     # its position: the gateway's cursor the snapshot was taken at; its changes are the log's after it
-    return {**_done(session, target, t0, "gateway snapshot copied"), "position": staging.snapshot_position(session)}
+    return {**done, "position": position if position is not None else staging.snapshot_position(session)}
 
 
 # the source's position now, as a change log's position kind reads it (cdc_log SEQUENCES): read just before a jdbc()

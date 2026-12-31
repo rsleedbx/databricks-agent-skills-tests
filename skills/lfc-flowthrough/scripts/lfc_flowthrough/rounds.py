@@ -107,14 +107,14 @@ def land(w, session, d: dict) -> dict:
 
 
 def _entries(w, session, d: dict) -> dict:
-    """{(tenant, table): (gateway, entry)}: each gateway's schema files, its own tenants' tables only."""
+    """{(tenant, table): (gateway, root, entry)}: each gateway's schema files, its own tenants' tables only (its
+    staging root asked once a process: a gateway's staging doesn't move)."""
     from lfc_change_source import gateway_staging as gs
 
     from lfc_gateway_control import fanin_cdc as fanin
-    from lfc_gateway_control import task as g
     out = {}
     for gw in d["gateways"]:
-        root = g.staging_root(w, gw["id"])
+        root = _root(w, gw["id"])
         try:
             got = gs.schemas(session, root)
         except Exception as e:
@@ -128,18 +128,32 @@ def _entries(w, session, d: dict) -> dict:
     return out
 
 
+_ROOTS: dict = {}
+
+
+def _root(w, gateway_id: str) -> str:
+    from lfc_gateway_control import task as g
+    if gateway_id not in _ROOTS:
+        _ROOTS[gateway_id] = g.staging_root(w, gateway_id)
+    return _ROOTS[gateway_id]
+
+
 STATE_COMMENT = ("lfc_flowthrough rounds: each (tenant, table) snapshot a gateway staged and FlowThrough "
                  "copied, one row a copy.")
 STATE_COLUMNS = {"tenant": "The source schema (one a tenant).", "tbl": "The source table's name.",
                  "snap_table": "The Delta copy of its snapshot (catalog.schema.table).",
                  "position": "The gateway cursor the snapshot was taken at; its changes are the log's after it.",
                  "at": "When it was copied."}
+_MADE: set = set()   # state tables made in this process: CREATE ... IF NOT EXISTS once, not every round
 
 
 def _ensure_state(session, d: dict) -> None:
+    if state_table(d) in _MADE:
+        return
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {snap_schema(d)}").collect()
     cols = ", ".join(f"{c} {'TIMESTAMP' if c == 'at' else 'STRING'} COMMENT {_lit(t)}" for c, t in STATE_COLUMNS.items())
     session.sql(f"CREATE TABLE IF NOT EXISTS {state_table(d)} ({cols}) COMMENT {_lit(STATE_COMMENT)}").collect()
+    _MADE.add(state_table(d))
 
 
 def done(session, d: dict) -> dict:
@@ -150,43 +164,113 @@ def done(session, d: dict) -> dict:
     return {(r[0], r[1]): (r[2], r[3]) for r in rows}
 
 
-def snapshots(w, session, d: dict, threads: int = 8) -> dict:
-    """Each staged snapshot not copied before (or staged again at a new position) copied once: {copied, failed,
-    waiting: (tenant, table) with no snapshot staged yet, s}."""
+COPY_THREADS = 8        # copies at once on a session that isn't a SQL warehouse (a job's Spark)
+WAREHOUSE_SLOTS = 10    # statements a warehouse cluster runs at once before it queues the rest
+MAX_THREADS = 32
+RETRIES = 2             # a copy again after a dropped connection (CREATE OR REPLACE: the same table again)
+
+
+def copy_threads(session) -> int:
+    """Copies at once: a SQL warehouse's clusters x WAREHOUSE_SLOTS (up to MAX_THREADS), so none waits in its
+    queue; COPY_THREADS on any other session or when the warehouse can't be read."""
+    api, wid = getattr(session, "api", None), getattr(session, "id", None)
+    if api is None or not wid:
+        return COPY_THREADS
+    try:
+        n = int(api.get(f"/api/2.0/sql/warehouses/{wid}").get("max_num_clusters") or 1)
+    except Exception:  # noqa: BLE001  a size is a hint only
+        return COPY_THREADS
+    return max(1, min(MAX_THREADS, n * WAREHOUSE_SLOTS))
+
+
+def _dropped(e: Exception) -> bool:
+    """A connection that dropped (the statement may not have run), not the statement's own failure."""
+    t = f"{type(e).__name__}: {e}"
+    return isinstance(e, ConnectionError) or any(x in t for x in (
+        "Connection reset", "Connection aborted", "RemoteDisconnected", "Max retries exceeded", "ProtocolError"))
+
+
+def _staged(session, d: dict, ent: dict) -> tuple:
+    """({(tenant, table): its newest snapshot folder}, {(tenant, table): Position}): each gateway's snapshot
+    folders in one listing and their positions in one statement a POSITIONS_CHUNK tables. A table with no data
+    file yet (no folder, or only its checkpoint) has neither: it waits."""
+    from lfc_change_source import gateway_staging as gs
+
+    from lfc_gateway_control import fanin_cdc as fanin
+    folders, pos = {}, {}
+    for gw in d["gateways"]:
+        mine = {k: v for k, v in ent.items() if v[0] is gw}
+        if not mine:
+            continue
+        root = next(iter(mine.values()))[1]
+        try:
+            newest = gs.newest_snapshots(session, root)
+        except Exception as e:
+            if not fanin._pub.not_yet(e):
+                raise
+            continue
+        at = {v[2]["id"]: newest[v[2]["id"]] for v in mine.values() if v[2]["id"] in newest}
+        got = gs.snapshot_positions(session, root, at)
+        for k, v in mine.items():
+            if v[2]["id"] in got:
+                folders[k], pos[k] = at[v[2]["id"]], got[v[2]["id"]].value
+    return folders, pos
+
+
+def _copy(w, session, d: dict, threads: int | None = None) -> tuple:
+    """snapshots(), and what it read: (its summary, done() with this round's copies, _entries())."""
     from concurrent.futures import ThreadPoolExecutor
 
     from lfc_change_source import gateway_staging as gs
     from lfc_change_source import intake
+
+    from lfc_gateway_control import fanin_cdc as fanin
     t0 = time.time()
     have, ent = done(session, d), _entries(w, session, d)
     want = [k for gw in d["gateways"] for k in pairs(d, gw["tenants"])]
+    folders, pos = _staged(session, d, ent)
+    todo = [k for k in want if k in pos and have.get(k, (None, None))[1] != pos[k]]
 
     def one(k):
         gw, root, e = ent[k]
-        st = gs.Staging(gw["name"], root, e)
-        try:
-            pos = st.snapshot_position(session).value
-            if have.get(k, (None, None))[1] == pos:
-                return k, None, None
-            got = intake.gateway(session, st, f"{snap_schema(d)}.{_q(k[0] + '__' + k[1])}")
-            return k, (got["table"], pos), None
-        except Exception as x:  # noqa: BLE001  not staged yet (no data file, no position), or a real error: reported
-            return k, None, str(x)[:200]
+        st = gs.Staging(gw["name"], root, e, folder=folders[k])
+        for n in range(RETRIES + 1):
+            try:
+                got = intake.gateway(session, st, f"{snap_schema(d)}.{_q(k[0] + '__' + k[1])}", position=pos[k],
+                                     measure=False)
+                return k, (got["table"], pos[k]), None
+            except Exception as x:  # noqa: BLE001  reported: a dropped connection retried, not-yet waits
+                if _dropped(x) and n < RETRIES:
+                    time.sleep(2 ** n)
+                    continue
+                return k, None, ("waiting" if fanin._pub.not_yet(x) else str(x)[:200])
+        raise AssertionError("unreachable")
 
-    copied, failed = [], []
-    with ThreadPoolExecutor(threads) as ex:
-        for k, r, err in ex.map(one, [k for k in want if k in ent]):
+    copied, failed, late = [], [], []
+    with ThreadPoolExecutor(max(1, min(threads or copy_threads(session), len(todo) or 1))) as ex:
+        for k, r, err in ex.map(one, todo):
             if r:
                 copied.append((k, r))
+            elif err == "waiting":   # its folder went between the listing and the copy: next round
+                late.append(k)
             elif err:
                 failed.append((k, err))
     if copied:
         vals = ", ".join(f"({_lit(k[0])}, {_lit(k[1])}, {_lit(r[0])}, {_lit(r[1])}, current_timestamp())"
                          for k, r in copied)
         session.sql(f"INSERT INTO {state_table(d)} VALUES {vals}").collect()
-    return {"copied": len(copied), "failed": len(failed), "first_failures": failed[:3],
-            "waiting": [k for k in want if k not in ent][:5], "waiting_count": sum(k not in ent for k in want),
-            "s": round(time.time() - t0, 1)}
+        have.update(dict(copied))
+    waiting = [k for k in want if k not in pos or k in late]
+    return ({"copied": len(copied), "failed": len(failed), "first_failures": failed[:3], "waiting": waiting[:5],
+             "waiting_count": len(waiting), "s": round(time.time() - t0, 1)}, have, ent)
+
+
+def snapshots(w, session, d: dict, threads: int | None = None) -> dict:
+    """Each staged snapshot not copied before (or staged again at a new position) copied once: {copied, failed,
+    waiting: (tenant, table) with no snapshot data file staged yet, s}. Statements: done() and each gateway's
+    schema files, snapshot listing and positions (one a POSITIONS_CHUNK tables), then one CREATE ... AS SELECT a
+    copy, `threads` at once (copy_threads), and one INSERT of the copies' positions."""
+    return _copy(w, session, d, threads)[0]
 
 
 def chosen(d: dict) -> dict:
@@ -224,8 +308,7 @@ def silver(w, session, d: dict) -> dict:
     from lfc_change_source.group_log import GroupLog
     from lfc_log_silver import flowthrough
     from zerobus_debezium import snaps as zsnaps
-    snap = snapshots(w, session, d)
-    have, ent = done(session, d), _entries(w, session, d)
+    snap, have, ent = _copy(w, session, d)   # what it read, not read again
     want = [k for gw in d["gateways"] for k in pairs(d, gw["tenants"])]
     missing = [k for k in want if k not in have or k not in ent]
     if missing:

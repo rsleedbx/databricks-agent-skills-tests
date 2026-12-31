@@ -74,6 +74,24 @@ def newest_snapshots(session, root: str) -> dict:
     return {r[0]: r[1] for r in rows if r[0] and r[1]}
 
 
+POSITIONS_CHUNK = 50   # tables one snapshot_positions statement reads
+
+
+def snapshot_positions(session, root: str, folders: dict, chunk: int = POSITIONS_CHUNK) -> dict:
+    """{table id: Position}: the cursor each table's newest snapshot was taken at (folders: newest_snapshots'
+    {table id: folder}), `chunk` tables a statement, each read from its newest folder only (one statement for a
+    gateway's tables, where Staging.snapshot_position is one a table). The one column read is named (no schema
+    inference of each table's files)."""
+    out, ids = {}, sorted(folders)
+    for i in range(0, len(ids), chunk):
+        q = " UNION ALL ".join(f"SELECT '{t}' AS id, CAST(max(__sequence) AS STRING) AS p FROM read_files("
+                               f"'{root}/snapshot/{t}/{folders[t]}/', format => 'parquet', pathGlobFilter => '*.parquet', "
+                               "schema => '__sequence STRING')"
+                               for t in ids[i:i + chunk])
+        out.update({r[0]: Position(KIND, str(r[1])) for r in session.sql(q).collect()})
+    return out
+
+
 def parse_schema(text: str) -> dict:
     """One schema file (target_schema.<n>.json): {(catalog, schema, table): {"id", "columns": [(name, SQL type,
     column id)], "keys"}}."""
@@ -94,6 +112,7 @@ class Staging:
     table: str = ""
     keys: list[str] = field(default_factory=list)
     shared: bool = True
+    folder: str = ""       # the newest snapshot's folder (newest_snapshots), when known: read without looking for it
 
     def __post_init__(self):
         self.keys = self.keys or self.entry["keys"]
@@ -113,6 +132,9 @@ class Staging:
     def snapshot_sql(self, at: Position | None = None) -> str:
         """The table's newest snapshot (its rows carry the cursor it was taken at: snapshot_position)."""
         cols = ", ".join(f"{quote(cid)}::{t} AS {quote(c)}" for c, t, cid in self.entry["columns"])
+        if self.folder:   # the newest folder known: one read of it
+            return (f"SELECT {cols}, '{UPSERT}' AS {OP} FROM read_files('{self.root}/snapshot/{self.entry['id']}/"
+                    f"{self.folder}/', format => 'parquet', pathGlobFilter => '*.parquet')")
         return (f"SELECT {cols}, '{UPSERT}' AS {OP} FROM read_files('{self.root}/snapshot/{self.entry['id']}/', "
                 "format => 'parquet', pathGlobFilter => '*.parquet') WHERE _metadata.file_path LIKE concat('%/', (SELECT max(regexp_extract("
                 f"_metadata.file_path, '/snapshot/{self.entry['id']}/([0-9]+)/', 1)) FROM read_files("
@@ -120,7 +142,8 @@ class Staging:
 
     def snapshot_position(self, session) -> Position:
         """The cursor the newest snapshot was taken at: the changes after it start there."""
-        rows = session.sql(f"SELECT max(__sequence) FROM read_files('{self.root}/snapshot/{self.entry['id']}/', "
+        at = f"{self.folder}/" if self.folder else ""
+        rows = session.sql(f"SELECT max(__sequence) FROM read_files('{self.root}/snapshot/{self.entry['id']}/{at}', "
                            "format => 'parquet', pathGlobFilter => '*.parquet')").collect()
         return Position(KIND, str(rows[0][0]))
 

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import types
 import unittest
 from typing import ClassVar
 from unittest import mock
@@ -309,12 +310,13 @@ class Apply(unittest.TestCase):
         self.assertEqual(prod.call_count, 2)                                      # two gateways
         self.assertEqual(prod.call_args.kwargs["staging_schema"], "src_conn_1000_staging")
         self.assertEqual(up.call_count, 2)                                        # land and silver
-        kinds = [re.search(r"SELECT '(\w+)' AS kind", x).group(1) for x in s.statements if x.startswith("MERGE INTO")]
-        self.assertEqual(kinds[:2], ["schema", "deploy"])                          # the epoch next to its table
-        self.assertEqual(kinds[2:6], ["schema", "schema", "schema", "table"])     # each recorded before it's made
-        self.assertEqual(kinds[6:10], ["gateway"] * 4)                            # each before it's started, then its id
-        self.assertEqual(kinds[10:13], ["code", "folder", "deploy"])              # the shared code, its own folder, then
-        self.assertEqual(kinds[13:], ["job", "job"])                              # the ids filled in, before the jobs
+        kinds = [re.findall(r"SELECT '(\w+)' AS kind", x) for x in s.statements if x.startswith("MERGE INTO")]
+        self.assertEqual(kinds[0], ["schema"] * 4 + ["deploy"])                   # one MERGE: every schema, the epoch
+        self.assertEqual(kinds[1], ["table"])
+        self.assertEqual(kinds[2:6], [["gateway"]] * 4)                           # each before it's started, then its id
+        self.assertEqual(kinds[6:9], [["code"], ["folder"], ["deploy"]])          # the shared code, its own folder, then
+        self.assertEqual(kinds[9:], [["job"], ["job"]])                           # the ids filled in, before the jobs
+        self.assertEqual(sum(x.startswith("SHOW SCHEMAS") for x in s.statements), 3)   # manifest once, the plan, all 4 at once
         self.assertLess(s.statements.index(next(x for x in s.statements if "'src_conn_1000_staging' AS id" in x)),
                         s.statements.index("CREATE SCHEMA IF NOT EXISTS `cat`.`src_conn_1000_staging`"))
         deploy = Recorder([(r"SHOW SCHEMAS", [("silver",)]),
@@ -579,12 +581,79 @@ class Round(unittest.TestCase):
          "tables": ["a", "b"], "gateways": [{"name": "g", "id": "p", "connection": "c", "tenants": ["t1"]}]}
 
     def test_silver_waits_for_every_snapshot(self):
-        with mock.patch.object(fr, "snapshots", return_value={"copied": 0}), \
-             mock.patch.object(fr, "done", return_value={("t1", "a"): ("x", "1")}), \
-             mock.patch.object(fr, "_entries", return_value={("t1", "a"): ({}, "/r", {}), ("t1", "b"): ({}, "/r", {})}):
+        with mock.patch.object(fr, "_copy", return_value=({"copied": 0}, {("t1", "a"): ("x", "1")},
+                                                          {("t1", "a"): ({}, "/r", {}), ("t1", "b"): ({}, "/r", {})})):
             got = fr.silver(None, Recorder(), self.D)
         self.assertIsNone(got["silver"])
         self.assertEqual(got["first_missing"], [("t1", "b")])
+
+    def _gw(self, tenants=("t1",)):
+        d = {**self.D, "control": f"ctl_{id(self)}", "gateways": [{"name": "g", "id": "p", "connection": "c",
+                                                                    "tenants": list(tenants)}]}
+        ent = {(t, x): (d["gateways"][0], "/V/g", {"id": f"{t}_{x}", "keys": ["id"], "columns": [("id", "INT", "C1")]})
+               for t in tenants for x in d["tables"]}
+        return d, ent
+
+    def test_snapshots_one_statement_a_copy_positions_batched(self):
+        d, ent = self._gw(("t1", "t2"))
+        s = Recorder([(r"binaryFile", [("t1_a", "100"), ("t1_b", "100"), ("t2_a", "100"), ("t2_b", "100")]),
+                      (r"UNION ALL", [("t1_a", "s1"), ("t1_b", "s1"), ("t2_a", "s1"), ("t2_b", "s2")]),
+                      (r"FROM `cat`.`ctl_\d+`.`_snapshots`", [("t2", "b", "x", "s2")])])
+        with mock.patch.object(fr, "_entries", return_value=ent):
+            got = fr.snapshots(None, s, d, threads=4)
+        self.assertEqual((got["copied"], got["failed"], got["waiting_count"]), (3, 0, 0))   # t2.b: copied before
+        ctas = [q for q in s.statements if q.startswith("CREATE OR REPLACE TABLE")]
+        self.assertEqual(len(ctas), 3)                                                        # one statement a copy
+        self.assertTrue(all("/snapshot/t" in q and "/100/'" in q and "SELECT max(" not in q for q in ctas))
+        self.assertEqual(sum("max(__sequence)" in q for q in s.statements), 1)               # every position at once
+        self.assertFalse(any(q.startswith(("SELECT count(*)", "DESCRIBE DETAIL")) for q in s.statements))
+        self.assertEqual(sum(q.startswith("INSERT INTO") for q in s.statements), 1)
+        n = len(s.statements)
+        with mock.patch.object(fr, "_entries", return_value=ent):
+            fr.snapshots(None, s, d, threads=4)
+        self.assertFalse(any(q.startswith("CREATE SCHEMA") for q in s.statements[n:]))      # state made once a process
+
+    def test_a_snapshot_not_staged_yet_waits_not_fails(self):
+        d, ent = self._gw()
+        s = Recorder([(r"binaryFile", [("t1_a", "100")]), (r"UNION ALL|max\(__sequence\)", [("t1_a", "s1")])])
+        with mock.patch.object(fr, "_entries", return_value=ent):
+            got = fr.snapshots(None, s, d)
+        self.assertEqual((got["copied"], got["failed"], got["waiting"]), (1, 0, [("t1", "b")]))   # no data file: waits
+        def gone(q, args=None):
+            if q.startswith("CREATE OR REPLACE"):
+                raise RuntimeError("[CF_PATH_DOES_NOT_EXIST_FOR_READ_FILES] /V/g/snapshot/t1_a/100/")
+            return Recorder.sql(s, q, args)
+        s.statements, s.sql = [], gone
+        with mock.patch.object(fr, "_entries", return_value=ent):
+            got = fr.snapshots(None, s, {**d, "control": d["control"] + "x"})
+        self.assertEqual((got["copied"], got["failed"], got["waiting_count"]), (0, 0, 2))
+
+    def test_a_dropped_connection_retried_a_real_error_reported(self):
+        d, ent = self._gw()
+        calls = []
+        s = Recorder([(r"binaryFile", [("t1_a", "100"), ("t1_b", "100")]), (r"UNION ALL", [("t1_a", "s1"), ("t1_b", "s1")])])
+        base = s.sql
+        def flaky(q, args=None):
+            if q.startswith("CREATE OR REPLACE"):
+                calls.append(q)
+                if "t1__a" in q and len([c for c in calls if "t1__a" in c]) == 1:
+                    raise ConnectionError("Connection reset by peer")
+                if "t1__b" in q:
+                    raise RuntimeError("PERMISSION_DENIED: no SELECT")
+            return base(q, args)
+        s.sql = flaky
+        with mock.patch.object(fr, "_entries", return_value=ent), mock.patch.object(fr.time, "sleep"):
+            got = fr.snapshots(None, s, d, threads=1)
+        self.assertEqual((got["copied"], got["failed"]), (1, 1))
+        self.assertEqual(len([c for c in calls if "t1__b" in c]), 1)                           # not retried
+        self.assertIn("PERMISSION_DENIED", got["first_failures"][0][1])
+
+    def test_copy_threads_follow_the_warehouse(self):
+        self.assertEqual(fr.copy_threads(Recorder()), fr.COPY_THREADS)                         # Spark: no warehouse
+        wh = types.SimpleNamespace(id="w", api=mock.MagicMock(get=mock.MagicMock(return_value={"max_num_clusters": 2})))
+        self.assertEqual(fr.copy_threads(wh), 2 * fr.WAREHOUSE_SLOTS)
+        wh.api.get.return_value = {"max_num_clusters": 9}
+        self.assertEqual(fr.copy_threads(wh), fr.MAX_THREADS)
 
     def test_gateway_without_id_refused(self):
         with self.assertRaises(RuntimeError):
@@ -619,9 +688,8 @@ class Round(unittest.TestCase):
              "gateways": [{"name": "g", "id": "p", "connection": "c", "tenants": ["t1", "t2"]}], "absent": [["t2", "b"]]}
         self.assertEqual(fr.chosen(d), {"a": "merge_round", "b": "merge_changed"})
         self.assertEqual(fr.pairs(d, ["t1", "t2"]), [("t1", "a"), ("t1", "b"), ("t2", "a")])
-        with mock.patch.object(fr, "snapshots", return_value={"copied": 0}), \
-             mock.patch.object(fr, "done", return_value={("t1", "a"): ("x", "1")}), \
-             mock.patch.object(fr, "_entries", return_value={k: ({}, "/r", {}) for k in fr.pairs(d, ["t1", "t2"])}):
+        with mock.patch.object(fr, "_copy", return_value=({"copied": 0}, {("t1", "a"): ("x", "1")},
+                                                          {k: ({}, "/r", {}) for k in fr.pairs(d, ["t1", "t2"])})):
             got = fr.silver(None, Recorder(), d)
         self.assertEqual(got["missing"], 2)                                      # t2.b is absent, not waited for
         self.assertEqual(sorted(got["first_missing"]), [("t1", "b"), ("t2", "a")])
