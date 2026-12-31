@@ -178,6 +178,20 @@ class CheckParts(unittest.TestCase):
             "the gateway and debezium routes alike")
         self.assertEqual(cp.change_check(root, "HEAD~2", route_of, applier), ([], ""))
 
+    def test_a_route_file_with_a_space_in_its_path_is_found_in_the_diff(self):
+        gw = "skills/a/scripts/pkg/gw route.py"
+        root = self.tree({gw: "def a():\n    pass\n"}, extra=ROUTED.replace("    - pkg.gw", f"    - {gw}"))
+        git(root, "init", "-q")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "base")
+        (root / gw).write_text("def a():\n    return 1\n")
+        (root / "skills/a/scripts/pkg/merge.py").write_text("def step():\n    return 2\n")
+        git(root, "commit", "-q", "-am", "route and applier")
+        _, _, route_of, applier = cp.analyse(root)
+        extra, _ = cp.change_check(root, "HEAD~1", route_of, applier)
+        self.assertEqual(len(extra), 1)
+        self.assertIn(f"route gateway changed ({gw})", extra[0])
+
     def test_a_diff_touching_only_a_route_or_only_the_applier_passes_and_no_base_is_skipped(self):
         root = self.git_tree({"skills/a/scripts/pkg/gw.py": "def a():\n    pass\n"})
         (root / "skills/a/scripts/pkg/gw.py").write_text("def a():\n    return 1\n")

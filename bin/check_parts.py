@@ -18,7 +18,7 @@ its line; a baseline line matching no finding fails too, so the baseline only sh
 
   --baseline       print the baseline lines for the current findings
   --root DIR       check another tree (bin/test_check_parts.py uses a fixture tree)
-  --changed BASE   also fail a diff (BASE...HEAD) that changes a route's module and an applier module, unless a commit in
+  --changed BASE   also fail a diff (BASE...HEAD, committed changes) that changes a route's module and an applier module, unless a commit in
                    BASE..HEAD has the trailer `Applier-change: <why it applies to every route>`. Skipped (a note, no
                    failure) when there is no git or no such base.
 
@@ -296,7 +296,7 @@ def change_check(root: Path, base: str, route_of: dict, applier: set) -> tuple:
     in base..HEAD. note says why it was skipped (no git, or no such base), else ''."""
     if git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") is None:
         return [], f"parts --changed: skipped, no git or no base {base}"
-    changed = sorted(set((git(root, "diff", "--name-only", f"{base}...HEAD") or "").split()))
+    changed = sorted(set((git(root, "diff", "--name-only", f"{base}...HEAD") or "").splitlines()))
     routes = {}
     for p in changed:
         if p in route_of:
