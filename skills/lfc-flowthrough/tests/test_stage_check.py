@@ -114,6 +114,15 @@ class Expectations(unittest.TestCase):
         exp = sc.expectations(meas, st, adj, SLACK, {}, 2)
         self.assertEqual(exp["gateway"]["n2"]["total"]["high"], sc.band_of(100 + 46, 100 + 46, SLACK)["high"])
 
+    def test_latest_present_mark_starts_a_stage(self):
+        marks = sc.marks_of("check1 x 100\nchurn_start x 150\nchurned x 200\n")
+        self.assertEqual(sc.stage_seconds(marks, STAGES)["churn"], 50)   # the later of the two starts it
+
+    def test_conflicting_duplicate_marks_are_refused(self):
+        with self.assertRaises(ValueError):
+            sc.marks_of("start x 1\nstart x 2\n")
+        self.assertEqual(sc.marks_of("start x 1\nstart x 1\n"), {"start": 1.0})
+
     def test_growth_classes(self):
         meas = {"iteration": 1, "runs": {
             "gateway-n1": {"route": "gateway", "n": 1, "stages": {"x": 10}, "parts": {}},
@@ -127,7 +136,8 @@ class Expectations(unittest.TestCase):
 
 class Check(unittest.TestCase):
     def setUp(self):
-        self.data = {"stages": STAGES, "expectations": [{"for_iteration": 2, "estimated": True, "cells": {
+        self.data = {"stages": STAGES, "route_status": {"gateway": "complete"},
+                     "expectations": [{"for_iteration": 2, "estimated": True, "cells": {
             "gateway": {"n1": {"plan": {"measured_s": 6, "low": 4, "high": 16, "basis": "x"},
                                "churn": {"measured_s": 96, "low": 30, "high": 60, "basis": "x"}}}}}]}
 
@@ -148,9 +158,28 @@ class Check(unittest.TestCase):
             self.assertEqual(sc.main(["check", t, "--expect", ex]), 1)   # churn 96 s over 60 s
             Path(t).write_text("start x 1\nplan_ok x 3\n")
             self.assertEqual(sc.main(["check", t, "--expect", ex]), 0)
+            Path(t).write_text(TIMES)
+            data = sc.load(ex)
+            data["route_status"]["gateway"] = "comparison"
+            sc.save(ex, data)
+            self.assertEqual(sc.main(["check", t, "--expect", ex]), 0)      # over, but not gating
+            other = Path(d) / "gateway-n9.times"
+            other.write_text(TIMES)
+            self.assertEqual(sc.main(["check", str(other), "--expect", ex]), 2)   # no band for N 9
 
 
 class Build(unittest.TestCase):
+    def test_older_iteration_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "runs"
+            folder.mkdir()
+            (folder / "gateway-n1.times").write_text(TIMES)
+            expect = Path(d) / "expect.yaml"
+            sc.save(expect, sc.load(sc.DEFAULT_EXPECT))
+            sc.build(folder, expect, 2, 30, "2027-01-02")
+            with self.assertRaises(SystemExit):
+                sc.build(folder, expect, 1, 120, "2026-12-31")
+
     def test_round_trip_and_rebuild_is_stable(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d) / "runs"
@@ -181,7 +210,7 @@ class Build(unittest.TestCase):
             sc.build(folder, expect, 1, 120, "2026-12-31")
             data = sc.build(folder, expect, 2, 30, "2027-01-02")
             self.assertEqual([e["for_iteration"] for e in data["expectations"]], [2, 3])
-            self.assertFalse(data["expectations"][0]["estimated"])
+            self.assertEqual(data["expectations"][0]["measured_in"], 2)
             self.assertTrue(data["expectations"][1]["estimated"])
 
 

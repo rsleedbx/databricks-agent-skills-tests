@@ -96,8 +96,8 @@ skips a step): [lfc-perf-method](../lfc-perf-method/SKILL.md).
 ## Stage expectations for an end-to-end run
 
 Before an end-to-end run on a real source, read [stage-expectations.yaml](stage-expectations.yaml): each route x N x
-stage's measured seconds, its growth for 2x N, and its band for the next run (`expectations`, the last entry, marked
-`estimated` until measured). After the run, compare stage by stage:
+stage's measured seconds, its growth for 2x N, and its band for the next run (`expectations`, the last entry: a
+prediction, labelled `estimated`, with `measured_in` once a run measures it). After the run, compare stage by stage:
 
 ```bash
 S=skills/lfc-flowthrough/scripts/stage_check.py

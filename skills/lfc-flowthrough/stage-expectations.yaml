@@ -140,22 +140,27 @@ measurements:
       route: debezium_zerobus
       n: 1
       stages:
-        churn: 135
+        churn: 135.0
+      parts: {}
+    debezium_zerobus-n2:
+      route: debezium_zerobus
+      n: 2
+      stages: {}
       parts: {}
     gateway-n1:
       route: gateway
       n: 1
       stages:
-        plan: 6
-        apply: 226
-        snapshot: 282
-        silver_1: 62
-        churn: 156
-        land_1: 24
-        land_2: 62
-        silver_2: 49
-        check_2: 14
-        remove: 24
+        plan: 6.0
+        apply: 226.0
+        snapshot: 282.0
+        silver_1: 62.0
+        churn: 156.0
+        land_1: 24.0
+        land_2: 62.0
+        silver_2: 49.0
+        check_2: 14.0
+        remove: 24.0
       parts:
         plan_check_s: 5.9
         schemas_s: 24.6
@@ -166,25 +171,25 @@ measurements:
         snapshot_first_copy_s: 61.0
       excluded:
         check_1:
-          measured_s: 189
+          measured_s: 189.0
           reason: since-fixed test-loop bug in the check's loop (189 s); not a product time
         total:
-          measured_s: 1094
+          measured_s: 1094.0
           reason: includes the excluded check_1
     gateway-n2:
       route: gateway
       n: 2
       stages:
-        plan: 7
-        apply: 226
-        snapshot: 99
-        check_1: 23
-        churn: 136
-        land_1: 9
-        land_2: 28
-        silver_2: 47
-        check_2: 14
-        remove: 14
+        plan: 7.0
+        apply: 226.0
+        snapshot: 99.0
+        check_1: 23.0
+        churn: 136.0
+        land_1: 9.0
+        land_2: 28.0
+        silver_2: 47.0
+        check_2: 14.0
+        remove: 14.0
       parts:
         plan_check_s: 4.1
         schemas_s: 13.9
@@ -195,27 +200,27 @@ measurements:
         snapshot_first_copy_s: 87.5
       excluded:
         silver_1:
-          measured_s: 836
+          measured_s: 836.0
           reason: run restart during the first silver round (836 s); not a product time
         total:
-          measured_s: 1439
+          measured_s: 1439.0
           reason: includes the excluded silver_1
     gateway-n3:
       route: gateway
       n: 3
       stages:
-        plan: 6
-        apply: 195
-        snapshot: 186
-        silver_1: 58
-        check_1: 12
-        churn: 136
-        land_1: 12
-        land_2: 29
-        silver_2: 52
-        check_2: 12
-        remove: 13
-        total: 711
+        plan: 6.0
+        apply: 195.0
+        snapshot: 186.0
+        silver_1: 58.0
+        check_1: 12.0
+        churn: 136.0
+        land_1: 12.0
+        land_2: 29.0
+        silver_2: 52.0
+        check_2: 12.0
+        remove: 13.0
+        total: 711.0
       parts:
         plan_check_s: 3.9
         schemas_s: 13.2
@@ -228,8 +233,8 @@ measurements:
       route: gateway_classic
       n: 1
       stages:
-        plan: 6
-        apply: 559
+        plan: 6.0
+        apply: 559.0
       parts:
         plan_check_s: 3.9
         schemas_s: 13.3
@@ -242,19 +247,19 @@ measurements:
       route: integrated_cdc
       n: 1
       stages:
-        plan: 7
-        apply: 164
-        snapshot: 148
-        silver_1: 45
-        check_1: 11
-        churn: 135
-        land_1: 9
-        update_wait: 144
-        land_2: 10
-        silver_2: 39
-        check_2: 11
-        remove: 15
-        total: 738
+        plan: 7.0
+        apply: 164.0
+        snapshot: 148.0
+        silver_1: 45.0
+        check_1: 11.0
+        churn: 135.0
+        land_1: 9.0
+        update_wait: 144.0
+        land_2: 10.0
+        silver_2: 39.0
+        check_2: 11.0
+        remove: 15.0
+        total: 738.0
       parts:
         plan_check_s: 3.9
         schemas_s: 13.8
@@ -267,19 +272,19 @@ measurements:
       route: integrated_cdc
       n: 2
       stages:
-        plan: 7
-        apply: 167
-        snapshot: 198
-        silver_1: 52
-        check_1: 11
-        churn: 135
-        land_1: 10
-        update_wait: 167
-        land_2: 11
-        silver_2: 45
-        check_2: 10
-        remove: 15
-        total: 828
+        plan: 7.0
+        apply: 167.0
+        snapshot: 198.0
+        silver_1: 52.0
+        check_1: 11.0
+        churn: 135.0
+        land_1: 10.0
+        update_wait: 167.0
+        land_2: 11.0
+        silver_2: 45.0
+        check_2: 10.0
+        remove: 15.0
+        total: 828.0
       parts:
         plan_check_s: 3.9
         schemas_s: 13.1
@@ -292,19 +297,19 @@ measurements:
       route: integrated_cdc
       n: 3
       stages:
-        plan: 5
-        apply: 160
-        snapshot: 237
-        silver_1: 59
-        check_1: 11
-        churn: 135
-        land_1: 9
-        update_wait: 201
-        land_2: 11
-        silver_2: 49
-        check_2: 11
-        remove: 14
-        total: 902
+        plan: 5.0
+        apply: 160.0
+        snapshot: 237.0
+        silver_1: 59.0
+        check_1: 11.0
+        churn: 135.0
+        land_1: 9.0
+        update_wait: 201.0
+        land_2: 11.0
+        silver_2: 49.0
+        check_2: 11.0
+        remove: 14.0
+        total: 902.0
       parts:
         plan_check_s: 3.9
         schemas_s: 13.6
@@ -322,29 +327,35 @@ expectations:
     debezium_zerobus:
       n1:
         churn:
-          measured_s: 135
+          measured_s: 135.0
+          low: null
+          high: null
+          basis: 'partial route: no band until a complete run'
+      n2:
+        churn:
+          measured_s: null
           low: null
           high: null
           basis: 'partial route: no band until a complete run'
     gateway:
       n1:
         plan:
-          measured_s: 6
+          measured_s: 6.0
           low: 4
           high: 16
           basis: iteration 1, carried
         apply:
-          measured_s: 226
+          measured_s: 226.0
           low: 56
           high: 124
           basis: iteration 1 + code-upload, apply-schema
         snapshot:
-          measured_s: 282
+          measured_s: 282.0
           low: 197
           high: 367
           basis: iteration 1, carried
         silver_1:
-          measured_s: 62
+          measured_s: 62.0
           low: 43
           high: 81
           basis: iteration 1, carried
@@ -353,56 +364,56 @@ expectations:
           excluded: true
           low: 16
           high: 33
-          basis: 'borrowed from n2: this run''s check_1 excluded in iteration 1'
+          basis: 'borrowed from n2: excluded in iteration 1'
         churn:
-          measured_s: 156
+          measured_s: 156.0
           low: 46
           high: 86
           basis: iteration 1 + change-load
         land_1:
-          measured_s: 24
+          measured_s: 24.0
           low: 16
           high: 34
           basis: iteration 1, carried
         land_2:
-          measured_s: 62
+          measured_s: 62.0
           low: 43
           high: 81
           basis: iteration 1, carried
         silver_2:
-          measured_s: 49
+          measured_s: 49.0
           low: 34
           high: 64
           basis: iteration 1, carried
         check_2:
-          measured_s: 14
+          measured_s: 14.0
           low: 9
           high: 24
           basis: iteration 1, carried
         remove:
-          measured_s: 24
+          measured_s: 24.0
           low: 16
           high: 34
           basis: iteration 1, carried
         total:
           measured_s: null
           excluded: true
-          low: 296
-          high: 584
-          basis: 'borrowed from n3: this run''s total excluded in iteration 1'
+          low: 484
+          high: 920
+          basis: sum of its stages; iteration 1 + apply-schema, change-load, code-upload
       n2:
         plan:
-          measured_s: 7
+          measured_s: 7.0
           low: 4
           high: 17
           basis: iteration 1, carried
         apply:
-          measured_s: 226
+          measured_s: 226.0
           low: 69
           high: 150
           basis: iteration 1 + code-upload, apply-schema
         snapshot:
-          measured_s: 99
+          measured_s: 99.0
           low: 69
           high: 129
           basis: iteration 1, carried
@@ -411,320 +422,320 @@ expectations:
           excluded: true
           low: 40
           high: 76
-          basis: 'borrowed from n3: this run''s silver_1 excluded in iteration 1'
+          basis: 'borrowed from n3: excluded in iteration 1'
         check_1:
-          measured_s: 23
+          measured_s: 23.0
           low: 16
           high: 33
           basis: iteration 1, carried
         churn:
-          measured_s: 136
+          measured_s: 136.0
           low: 32
           high: 60
           basis: iteration 1 + change-load
         land_1:
-          measured_s: 9
+          measured_s: 9.0
           low: 6
           high: 19
           basis: iteration 1, carried
         land_2:
-          measured_s: 28
+          measured_s: 28.0
           low: 19
           high: 38
           basis: iteration 1, carried
         silver_2:
-          measured_s: 47
+          measured_s: 47.0
           low: 32
           high: 62
           basis: iteration 1, carried
         check_2:
-          measured_s: 14
+          measured_s: 14.0
           low: 9
           high: 24
           basis: iteration 1, carried
         remove:
-          measured_s: 14
+          measured_s: 14.0
           low: 9
           high: 24
           basis: iteration 1, carried
         total:
           measured_s: null
           excluded: true
-          low: 296
-          high: 584
-          basis: 'borrowed from n3: this run''s total excluded in iteration 1'
+          low: 311
+          high: 598
+          basis: sum of its stages; iteration 1 + apply-schema, change-load, code-upload
       n3:
         plan:
-          measured_s: 6
+          measured_s: 6.0
           low: 4
           high: 16
           basis: iteration 1, carried
         apply:
-          measured_s: 195
+          measured_s: 195.0
           low: 50
           high: 114
           basis: iteration 1 + code-upload, apply-schema
         snapshot:
-          measured_s: 186
+          measured_s: 186.0
           low: 78
           high: 159
           basis: iteration 1 + snapshot-copy-n3
         silver_1:
-          measured_s: 58
+          measured_s: 58.0
           low: 40
           high: 76
           basis: iteration 1, carried
         check_1:
-          measured_s: 12
+          measured_s: 12.0
           low: 8
           high: 22
           basis: iteration 1, carried
         churn:
-          measured_s: 136
+          measured_s: 136.0
           low: 32
           high: 60
           basis: iteration 1 + change-load
         land_1:
-          measured_s: 12
+          measured_s: 12.0
           low: 8
           high: 22
           basis: iteration 1, carried
         land_2:
-          measured_s: 29
+          measured_s: 29.0
           low: 20
           high: 39
           basis: iteration 1, carried
         silver_2:
-          measured_s: 52
+          measured_s: 52.0
           low: 36
           high: 68
           basis: iteration 1, carried
         check_2:
-          measured_s: 12
+          measured_s: 12.0
           low: 8
           high: 22
           basis: iteration 1, carried
         remove:
-          measured_s: 13
+          measured_s: 13.0
           low: 9
           high: 23
           basis: iteration 1, carried
         total:
-          measured_s: 711
+          measured_s: 711.0
           low: 296
           high: 584
-          basis: iteration 1 + apply-schema, change-load, code-upload, snapshot-copy-n3
+          basis: sum of its stages; iteration 1 + apply-schema, change-load, code-upload, snapshot-copy-n3
     gateway_classic:
       n1:
         plan:
-          measured_s: 6
+          measured_s: 6.0
           low: 4
           high: 16
           basis: iteration 1, carried
         apply:
-          measured_s: 559
+          measured_s: 559.0
           low: 303
           high: 583
           basis: iteration 1 + code-upload, apply-schema
     integrated_cdc:
       n1:
         plan:
-          measured_s: 7
+          measured_s: 7.0
           low: 4
           high: 17
           basis: iteration 1, carried
         apply:
-          measured_s: 164
+          measured_s: 164.0
           low: 23
           high: 63
           basis: iteration 1 + code-upload, apply-schema
         snapshot:
-          measured_s: 148
+          measured_s: 148.0
           low: 103
           high: 193
           basis: iteration 1, carried
         silver_1:
-          measured_s: 45
+          measured_s: 45.0
           low: 31
           high: 59
           basis: iteration 1, carried
         check_1:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         churn:
-          measured_s: 135
+          measured_s: 135.0
           low: 31
           high: 59
           basis: iteration 1 + change-load
         land_1:
-          measured_s: 9
+          measured_s: 9.0
           low: 6
           high: 19
           basis: iteration 1, carried
         update_wait:
-          measured_s: 144
+          measured_s: 144.0
           low: 100
           high: 188
           basis: iteration 1, carried
         land_2:
-          measured_s: 10
+          measured_s: 10.0
           low: 7
           high: 20
           basis: iteration 1, carried
         silver_2:
-          measured_s: 39
+          measured_s: 39.0
           low: 27
           high: 51
           basis: iteration 1, carried
         check_2:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         remove:
-          measured_s: 15
+          measured_s: 15.0
           low: 10
           high: 25
           basis: iteration 1, carried
         total:
-          measured_s: 738
+          measured_s: 738.0
           low: 362
           high: 692
-          basis: iteration 1 + apply-schema, change-load, code-upload
+          basis: sum of its stages; iteration 1 + apply-schema, change-load, code-upload
       n2:
         plan:
-          measured_s: 7
+          measured_s: 7.0
           low: 4
           high: 17
           basis: iteration 1, carried
         apply:
-          measured_s: 167
+          measured_s: 167.0
           low: 27
           high: 70
           basis: iteration 1 + code-upload, apply-schema
         snapshot:
-          measured_s: 198
+          measured_s: 198.0
           low: 138
           high: 258
           basis: iteration 1, carried
         silver_1:
-          measured_s: 52
+          measured_s: 52.0
           low: 36
           high: 68
           basis: iteration 1, carried
         check_1:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         churn:
-          measured_s: 135
+          measured_s: 135.0
           low: 31
           high: 59
           basis: iteration 1 + change-load
         land_1:
-          measured_s: 10
+          measured_s: 10.0
           low: 7
           high: 20
           basis: iteration 1, carried
         update_wait:
-          measured_s: 167
+          measured_s: 167.0
           low: 116
           high: 218
           basis: iteration 1, carried
         land_2:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         silver_2:
-          measured_s: 45
+          measured_s: 45.0
           low: 31
           high: 59
           basis: iteration 1, carried
         check_2:
-          measured_s: 10
+          measured_s: 10.0
           low: 7
           high: 20
           basis: iteration 1, carried
         remove:
-          measured_s: 15
+          measured_s: 15.0
           low: 10
           high: 25
           basis: iteration 1, carried
         total:
-          measured_s: 828
+          measured_s: 828.0
           low: 426
           high: 812
-          basis: iteration 1 + apply-schema, change-load, code-upload
+          basis: sum of its stages; iteration 1 + apply-schema, change-load, code-upload
       n3:
         plan:
-          measured_s: 5
+          measured_s: 5.0
           low: 3
           high: 15
           basis: iteration 1, carried
         apply:
-          measured_s: 160
+          measured_s: 160.0
           low: 23
           high: 63
           basis: iteration 1 + code-upload, apply-schema
         snapshot:
-          measured_s: 237
+          measured_s: 237.0
           low: 157
           high: 306
           basis: iteration 1 + snapshot-copy-n3
         silver_1:
-          measured_s: 59
+          measured_s: 59.0
           low: 41
           high: 77
           basis: iteration 1, carried
         check_1:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         churn:
-          measured_s: 135
+          measured_s: 135.0
           low: 31
           high: 59
           basis: iteration 1 + change-load
         land_1:
-          measured_s: 9
+          measured_s: 9.0
           low: 6
           high: 19
           basis: iteration 1, carried
         update_wait:
-          measured_s: 201
+          measured_s: 201.0
           low: 140
           high: 262
           basis: iteration 1, carried
         land_2:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         silver_2:
-          measured_s: 49
+          measured_s: 49.0
           low: 34
           high: 64
           basis: iteration 1, carried
         check_2:
-          measured_s: 11
+          measured_s: 11.0
           low: 7
           high: 21
           basis: iteration 1, carried
         remove:
-          measured_s: 14
+          measured_s: 14.0
           low: 9
           high: 24
           basis: iteration 1, carried
         total:
-          measured_s: 902
+          measured_s: 902.0
           low: 471
           high: 908
-          basis: iteration 1 + apply-schema, change-load, code-upload, snapshot-copy-n3
+          basis: sum of its stages; iteration 1 + apply-schema, change-load, code-upload, snapshot-copy-n3
 growth:
   based_on: 1
   routes:
