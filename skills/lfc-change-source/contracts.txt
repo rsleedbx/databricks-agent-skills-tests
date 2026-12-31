@@ -109,3 +109,19 @@ lfc_change_source.synth_diff.shape: every field path of a decoded event with its
 lfc_change_source.synth_diff.diff: the field paths a synthetic event lacks, adds or types apart from a real one | real event, synthetic event -> {missing, extra, types}
 lfc_change_source.engine.Warehouse.find: the warehouse of a name in the workspace, or none | workspace, name [x] -> warehouse
 lfc_change_source.engine.Warehouse.make: a serverless SQL warehouse of a size, one cluster, tagged RemoveAfter and purpose, CAN_VIEW for users | workspace, name, size, date, purpose [x] -> warehouse
+lfc_change_source.cassette.kind: a staging file's kind by its path (metadata, versioning, snapshot, cdc), none for a file a cassette doesn't record | path -> kind
+lfc_change_source.cassette.order_key: a staging file's place in replay order: by kind, change files by producer start and segment as numbers | path -> sort key
+lfc_change_source.cassette.select: the staging files a cassette records, each table's newest snapshot only, in replay order | staging listing, table ids -> [(path, size)]
+lfc_change_source.cassette.schema_tables: a schema file's tables | schema file -> [table]
+lfc_change_source.cassette.cursors: a change file's lowest and highest cursor, for the table ids given | change file -> (cursor, cursor)
+lfc_change_source.cassette.release_of: the version files' digests | {path: bytes} -> gateway release digests
+lfc_change_source.cassette.release_differs: why a cassette's gateway release isn't the expected one (a label, a live gateway's digests), or that it records none | manifest, release -> [warning]
+lfc_change_source.cassette.record: a gateway's staging files copied into a cassette with its manifest, or the change files not recorded yet appended as the next cassette round | staging [x], pipeline [x] -> cassette [x]
+lfc_change_source.cassette.rekey_names: the recorded tenant and each new tenant's table id per recorded table id | manifest, tenants -> (tenant, {table id: {tenant: table id}})
+lfc_change_source.cassette.rekey_schema: a schema file re-keyed to a tenant: its schema renamed, its table ids the tenant's | schema file, tenant -> schema file
+lfc_change_source.cassette.rekey_changes: a change file's lines for the recorded tenant's tables re-keyed to a tenant, the other tables' dropped | change file, tenant -> change file
+lfc_change_source.cassette.replay_plan: the cassette files a replay copies, the cassette rounds after one up to another, in order | manifest, rounds -> [file]
+lfc_change_source.cassette.replay: a cassette's files copied into a staging root in order, digests checked, optionally re-keyed to tenants, with release warnings | cassette [x] -> staging [x], [warning]
+lfc_change_source.cassette.show: a cassette's manifest as text | manifest -> text
+staging_cassette.tenant_names: t001 .. tNNN, the names synth runs give tenants | count -> [tenant]
+staging_cassette.main: record, show or replay a cassette from the command line or main([...]) | argv -> exit code

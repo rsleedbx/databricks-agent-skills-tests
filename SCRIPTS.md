@@ -45,6 +45,10 @@ line of its usage. Run a script with no arguments for its full usage instead of 
 - `skills/cli-setup/scripts/cloud_identity.py` record <subscription> | require <subscription> [tenant_id]: a cloud resource belongs to one identity:
 - `skills/cli-setup/scripts/laptop.py` the laptop's own command-line tools (the cloud CLIs, yq, jq), run with a timeout, no shell, and an answer back as dat...
 
+## lfc-change-source
+
+- `skills/lfc-change-source/scripts/staging_cassette.py` record|replay|show: a gateway's staging files recorded once into a volume (a cassette), and replayed into a run's sta...
+
 ## lfc-connection-sync
 
 - `skills/lfc-connection-sync/scripts/inventory.py` <profile>...: every UC connection in each workspace, one tab-separated line each:

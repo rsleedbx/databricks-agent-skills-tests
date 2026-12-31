@@ -72,6 +72,20 @@ real log differs (landing order with several producers a table, completeness mar
 across tables, hot keys, replays, position kinds) and the balanced and skewed setting synth should model for each,
 for every engine: [references/synth-vs-real.md](references/synth-vs-real.md).
 
+## A gateway's staging, recorded and replayed: a cassette
+
+[staging_cassette.py](scripts/staging_cassette.py) (`lfc_change_source.cassette`) records one round of a gateway's
+staging (its schema files, each table's newest snapshot, the change files, the version files; not the task files)
+into a volume folder with a manifest, and replays it into a run's staging root in order, so a reader such as
+`gateway_staging` takes it as a gateway's, with no source database. `record --append` adds the change files written
+since as the next round; `replay --upto` / `--since` copy round by round. `replay --tenants N` re-keys one recorded
+tenant to t001..tN (schema names and table ids rewritten, the snapshot parquet copied as is): it reads through
+`gateway_staging`, but a real ingestion pipeline wouldn't accept it.
+
+A cassette tests everything after the gateway, not the gateway's capture, and it is tied to the gateway release that
+recorded it: the change files are the gateway's internal format, which a gateway release can change. `--expect-release` or `--expect-root` (a live gateway's
+staging) warns when they differ; `--strict` exits 1.
+
 ## Restarting a producer: a log split
 
 [producer.py](scripts/lfc_change_source/producer.py) restarts what writes a log the same way for every transport
