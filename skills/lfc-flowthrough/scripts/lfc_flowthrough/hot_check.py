@@ -216,13 +216,7 @@ class HotCheck:
             self.torn = True
             return []
         if pid:   # each step's thing forgotten once done: a retry after a partial teardown goes on from there
-            pipeline.stop(self.api, pid)
-            self.api.poll_until(lambda: pipeline.get(self.api, pid),
-                                lambda p: p.get("state") in ("IDLE", "FAILED"), every=10, timeout=900)
-            u = pipeline.newest_update(self.api, pid)
-            st = pipeline.get_update(self.api, pid, u).get("state") if u else ""
-            if st in ACTIVE:
-                raise RuntimeError(f"hot pipeline {pid}: update {u} still {st} after stop; not deleted")
+            hot.stop_idle(self.api, pid)
             if self.keep:
                 out.append(f"stopped hot pipeline {pid}; kept with {self.made['schema']} and {self.made['folder']} "
                            "(vm's --cleanup doesn't remove them)")

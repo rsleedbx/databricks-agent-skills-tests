@@ -152,6 +152,10 @@ class Plan:
         for j in self.jobs:
             out.append(f"  job {j['name']}: {j['does']}" + (f" ({j['schedule']})" if j.get("schedule") else ""))
             out += [f"    writes {f}" for f in j.get("files", [])]
+        if not self.jobs and self.hot:
+            out.append("  no job: every table is on AUTO CDC, read from the gateways' staging (no land job, no "
+                       "rounds); apply starts the hot pipelines, `flowthrough_deploy.py hot` again when tenants or "
+                       "tables change")
         if self.methods:
             by = {}
             for m in self.methods:
@@ -610,15 +614,18 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         p.warnings.append("mode hybrid: until --check reads the tenants' tables, every listed table counts as in "
                           "every tenant (on AUTO CDC)")
 
+    only = hot_only(s, p.methods, hot_names)
     if s.route in STAGED:
         p.schemas.insert(1, f"{catalog}.{_ident(f'{b}_{e}_staging')}")
         p.gateways = gateways_of(s, p.tenants, p.tables, per_gw, b, e)
         if not p.tables:
             p.warnings.append('tables "*": gateways are split once --check has read the tables')
+    if s.route in STAGED and not only:
         p.jobs.append({"name": f"{b}_land_{e}", "does": f"land each gateway's change files into {p.change_log}"
                        + (" (first starting each integrated pipeline's next validate-only update)"
                           if s.route == "integrated_cdc" else ""),
                        "schedule": f"every {s.round_minutes} min, before silver"})
+    if s.route in STAGED:
         biggest = max((g.tables for g in p.gateways), default=0)
         if biggest > PIPELINE_TABLES_HARD:
             p.warnings.append(f"a gateway holds {biggest:,} tables (tables_per_gateway {per_gw:,}, from {per_why}): "
@@ -649,9 +656,10 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     merged = [m for m in p.methods if m.method != HOT_METHOD]
     tiers = "" if not s.mode or not p.methods else (f", {len(merged)} tables on MERGE rounds" if merged else
                                                      ", no table on MERGE rounds: the AUTO CDC flows' snapshots")
-    p.jobs.append({"name": f"{b}_silver_{e}", "does": f"FlowThrough rounds into {p.schemas[-1]} ({bulk}"
-                                                      f"{', history' if s.history else ''}{tiers})",
-                   "schedule": f"every {s.round_minutes} min"})
+    if not only:
+        p.jobs.append({"name": f"{b}_silver_{e}", "does": f"FlowThrough rounds into {p.schemas[-1]} ({bulk}"
+                                                          f"{', history' if s.history else ''}{tiers})",
+                       "schedule": f"every {s.round_minutes} min"})
     if hot_names:
         n = min(s.flows_per_pipeline, s.max_flows_per_pipeline)
         chunks = [hot_names[k:k + n] for k in range(0, len(hot_names), n)]
@@ -665,6 +673,9 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     if coef:
         p.estimate = estimate(len(p.tenants), len(p.tables), s.round_minutes, len(hot_names),
                               min(s.flows_per_pipeline, s.max_flows_per_pipeline), coef, s.tables_per_gateway)
+        if only:   # the same arithmetic as the ft-config app's: changed in both or neither
+            p.warnings.append("no job (every table on AUTO CDC): the estimate's landing warehouses, bulk round and "
+                              "their DBU don't run; its DBU an hour counts them")
         ceiling = s.max_dbu_per_hour
         dbu = p.estimate["DBU an hour"][0]
         if ceiling and dbu is not None and dbu > ceiling:
@@ -673,6 +684,16 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         elif ceiling and dbu is None:
             p.warnings.append("flowthrough.max_dbu_per_hour is set but DBU an hour isn't estimated (a coefficient is missing)")
     return p
+
+
+def hot_only(s: Settings, methods: list, hot_names: list) -> bool:
+    """A deployment with no job: every table on AUTO CDC (none on MERGE rounds) on the gateway route, its hot pipelines
+    reading the gateways' staging, so nothing lands into the change log and no round runs (apply starts the hot
+    pipelines; flowthrough_deploy.py hot again when tenants or tables change). Not on integrated_cdc (its land job
+    starts each integrated pipeline's validate-only update, the only time it stages), nor before the tables are known
+    (tables "*" without --check: a table could still be on MERGE)."""
+    return (s.route == "gateway" and bool(hot_names) and bool(methods)
+            and all(m.method == HOT_METHOD for m in methods))
 
 
 def hot_source(route: str) -> str:

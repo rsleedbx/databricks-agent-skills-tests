@@ -157,6 +157,7 @@ lfc_log_silver.flowthrough_plan.names: a deployment's names (control schema, sta
 lfc_log_silver.flowthrough_plan.coefficients_of: estimate coefficients from a dict, a JSON file or a UC table | estimate coefficients, session [x] -> estimate coefficients
 lfc_log_silver.flowthrough_plan.table_methods: each table name's table method by the first rule that applies: override, the flowthrough mode's rule, the default | flowthrough settings, tables, table presence, tenants -> table methods
 lfc_log_silver.flowthrough_plan.hot_of: the hot tier's table names: the hot table objects', then the tables the flowthrough mode put on AUTO CDC | flowthrough settings, table methods -> hot tables
+lfc_log_silver.flowthrough_plan.hot_only: whether a setup plan is a hot-only deployment: every table on AUTO CDC on the gateway route, so no land job and no rounds | flowthrough settings, table methods, hot tables -> hot-only deployment
 lfc_log_silver.flowthrough_plan.hot_source: a route's hot source: staging where a gateway stages the changes, else change_log | route -> hot source
 lfc_log_silver.flowthrough_plan.hot_latency: a continuous AUTO CDC pipeline's apply latency, per flow times flows, never below one micro-batch | flows, estimate coefficients -> seconds
 lfc_log_silver.flowthrough_plan.estimate: tables, gateways, primaries, warehouses, round, freshness, hot latency and DBU an hour from the estimate coefficients | tenants, tables a tenant, round minutes, hot tables, estimate coefficients -> estimate

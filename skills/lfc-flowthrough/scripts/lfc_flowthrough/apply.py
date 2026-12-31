@@ -17,12 +17,15 @@ asks, then creates what is missing, in order:
   hot          the hot tier (table objects with flowthrough.method auto_cdc): one AUTO CDC pipeline a flows_per_pipeline tables (serverless, over the change log into the
                silver schema, one flow a table name across tenants), made triggered; its first round with a table list
                makes it continuous (hot.hot_sync)
-  jobs         <base>_land_<epoch> and <base>_silver_<epoch> (serverless; on the round schedule only with scheduled=True)
+  jobs         the plan's: <base>_land_<epoch> and <base>_silver_<epoch> (serverless; on the round schedule only with
+               scheduled=True). None when every table is on AUTO CDC on the gateway route (flowthrough_plan.hot_only):
+               then apply's last step is hot.hot_wait, the hot pipelines started on the gateways' staging once every
+               hot table is staged (`hot` again for a pair staged later)
 
 Every pipeline and job gets CAN_VIEW for workspace users. What it made is kept in <catalog>.<silver>._flowthrough_deploy,
 one row a resource (the deploy row holds the deployment's record, rounds' input); a rerun reads its epoch
 from there, so the names stay and only what's missing is made. remove() deletes what that table lists (a dry run unless
-delete=True); only what this deployment made is deleted. One deployment a silver schema. table_configuration
+delete=True; each hot pipeline stopped and checked idle first); only what this deployment made is deleted. One deployment a silver schema. table_configuration
 flowthrough.method pins every table's silver cell. Routes: gateway; integrated_cdc; debezium_zerobus (schemas, the change log Debezium's
 Zerobus sink writes into, a Volume for its _sources.yaml and _schema/, the silver job over lfc-fanin fanin_dbz_zbus; no
 hot tier). crdb_changefeed is refused. With the configuration's flowthrough.debezium.* settings (a source on a classic
@@ -33,6 +36,7 @@ Debezium Server is yours to run, and apply prints where it writes.
     python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py apply flowthrough.yaml --profile P [--yes] [--scheduled] [--warehouse ID] [--package URL]
     python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py status flowthrough.yaml --profile P
     python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py run land|silver flowthrough.yaml --profile P      # a job's work from the laptop
+    python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py hot flowthrough.yaml --profile P [--hot-wait S]  # no job: hot lists from staging again
     python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py stop flowthrough.yaml --profile P                 # gateways and hot pipelines stopped (kept)
     python3 skills/lfc-flowthrough/scripts/flowthrough_deploy.py remove flowthrough.yaml --profile P [--delete]
 """
@@ -95,8 +99,13 @@ def settings(config):
     return config if isinstance(config, flowthrough_config.Settings) else flowthrough_config.settings(config)
 
 
-JOBS = {True: ("land", "silver"), False: ("silver",)}   # the jobs apply makes, by gateway_route(): Debezium lands its own
 ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus")   # crdb_changefeed: refused (lfc_fanin fanin_crdb_cdf, not wired here yet)
+
+
+def jobs_of(p) -> list:
+    """The jobs apply makes, from the plan's: land and silver, each when the plan has it (Debezium's entry is no job
+    apply makes; a hot-only deployment, flowthrough_plan.hot_only, has neither)."""
+    return [w for w in ("land", "silver") if any(j["name"].startswith(f"{p.base}_{w}_") for j in p.jobs)]
 
 
 def gateway_route(p) -> bool:
@@ -440,10 +449,12 @@ def _start(pr) -> tuple:
 
 
 def apply(config, w, session, yes: bool = False, scheduled: bool = False, coefficients=None, out=print,
-          ask=input, profile: str | None = None, package: str | None = None) -> list:
+          ask=input, profile: str | None = None, package: str | None = None, hot_wait_s: float = 1800) -> list:
     """The config's plan checked, shown, confirmed (yes=True: no question), then made: the deployment's rows.
     profile: the laptop's CLI profile, for Debezium's start (run_in_ws signs in itself); package: its archive URL
-    (default: the tests repo's commit, package_url)."""
+    (default: the tests repo's commit, package_url). A deployment with no job (every table hot on the gateway route:
+    flowthrough_plan.hot_only) ends with hot.hot_wait: its hot pipelines started on the gateways' staging once every
+    hot table is staged, up to hot_wait_s (what isn't staged by then: run_hot again)."""
     fp = _plan_mod()
     from lfc_rest import Rest
     c = fp.load(config)   # the config as given: kept in the deploy row
@@ -464,9 +475,10 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         raise Refused(f"silver schema {p.settings.schema} holds another deployment ({', '.join(other)}): "
                       "give this config its own silver schema, or remove that one first")
     have = {(r["kind"], r["name"]): r for r in rows}
-    jobs = len(JOBS[gateway_route(p)])   # the plan's Debezium Server entry is no job apply makes
+    jobs = len(jobs_of(p))
     out(f"\nWill make what is missing of: {len(p.schemas)} schemas, the change log, {len(p.gateways)} gateways, "
-        f"the code folder, {jobs} job{'s' if jobs != 1 else ''}{' and Debezium Server' if dbz else ''} "
+        f"the code folder, {f'{len(p.hot)} hot pipeline' + ('s' if len(p.hot) != 1 else '') + ', ' if p.hot else ''}"
+        f"{jobs} job{'s' if jobs != 1 else ''}{' and Debezium Server' if dbz else ''} "
         f"({len(have)} rows recorded from an earlier apply)")
     if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
         raise Refused("not confirmed")
@@ -579,7 +591,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
 
     t = time.time()   # 5. jobs
     from lfc_change_source import jobs
-    for what in JOBS[gateway_route(p)]:
+    for what in jobs_of(p):
         s = job_settings(p, what, code, scheduled)
         jid, made = jobs.upsert_job(api, s)
         new = have[("job", s["name"])]["created"] if ("job", s["name"]) in have else made
@@ -588,12 +600,49 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         _record(session, cs, "job", s["name"], str(jid), new, {"what": what, "scheduled": scheduled})
         out(f"job {s['name']} {jid}{' (scheduled)' if scheduled else ''}")
     timings["jobs_s"] = round(time.time() - t, 1)
+    if hot_only(p, d):
+        t = time.time()   # 5b. no job runs the hot tier's lists: they come from the gateways' staging, here
+        hot_started(hot.hot_wait(w, session, d, wait_s=hot_wait_s, out=out), out)
+        timings["hot_up_s"] = round(time.time() - t, 1)
     if dbz:
         t = time.time()   # 6. Debezium Server on the classic cluster, its initial snapshot into the log
         timings.update(start_debezium(api, session, cs, p, base, package, profile, have, out))
         timings["debezium_s"] = round(time.time() - t, 1)
     out(json.dumps({"timings": timings}))
     return manifest(session, cs)
+
+
+def hot_only(p, d: dict) -> bool:
+    """No job and hot pipelines that read the gateways' staging: apply (and run_hot) start them itself."""
+    return not jobs_of(p) and bool(d["hot"]) and all(h.get("source") == "staging" for h in d["hot"])
+
+
+def hot_started(got: dict, out) -> dict:
+    """hot_wait's answer said, a line a pipeline, then the pairs not staged yet and the tables not on AUTO CDC."""
+    for name, r in got["pipelines"].items():
+        out(f"hot pipeline {name}: {r['flows']} flows, " + ("started" if r.get("started") else r.get("waiting")
+                                                             or "running on the same list"))
+    if got.get("unstaged_count"):
+        out(f"hot: {got['unstaged_count']} (tenant, table) pair(s) not staged yet (e.g. "
+            f"{', '.join('.'.join(m) for m in got['unstaged'][:3])}): run `flowthrough_deploy.py hot` again once "
+            "they are")
+    for x in got.get("not_auto_cdc") or []:
+        out(f"hot: table {x['table']} left out: {x['method']}, not an AUTO CDC flow (put it on merge)")
+    return got
+
+
+def run_hot(config, w, session, wait_s: float = 1800, out=print) -> dict:
+    """A hot-only deployment's hot pipelines brought onto the gateways' staging again (a tenant or table staged since
+    apply): hot.hot_wait on the deployment's record. Started only when a list changed."""
+    c = settings(config)
+    dep = next((r["detail"] for r in mine(session, c) if r["kind"] == "deploy"), None)
+    if not dep or dep.get("complete") is False:
+        raise Refused("not deployed (or an apply stopped part way): run apply first")
+    d = dep["deploy"]
+    if not d.get("hot") or any(h.get("source") != "staging" for h in d["hot"]):
+        raise Refused("hot: the deployment's hot pipelines don't all read the gateways' staging: the rounds job "
+                      "gives their lists")
+    return hot_started(hot.hot_wait(w, session, d, wait_s=wait_s, out=out), out)
 
 
 def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out) -> None:
@@ -733,14 +782,16 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
             if scope and r["detail"].get("secret"):
                 steps.append(("secret", f"{scope}/{r['detail']['secret']}", lambda s=scope, k=r["detail"]["secret"]:
                               api.post("/api/2.0/secrets/delete", {"scope": s, "key": k})))
+    from lfc_change_source import pipeline
+    for r in ours:   # hot pipelines stopped, no update active, before their code folder and gateways go
+        if r["kind"] == "pipeline" and r["id"]:
+            steps.append(("stop pipeline", f"{r['name']} {r['id']}", lambda r=r: hot.stop_idle(api, r["id"])))
     for r in ours:
         if r["kind"] == "job":
             steps.append(("job", r["name"], lambda r=r: jobs.delete_job(api, int(r["id"]))))
     for r in ours:
         if r["kind"] == "folder":
             steps.append(("folder", r["name"], lambda r=r: jobs.delete_folder(api, r["name"])))
-    from lfc_change_source import pipeline
-
     from lfc_gateway_control import fanin_cdc as fanin
     for r in ours:
         if r["kind"] == "pipeline":
@@ -811,14 +862,17 @@ def run_work(config, w, session, what: str) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="flowthrough_deploy.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("apply", "status", "run", "stop", "remove"))
-    ap.add_argument("args", nargs="+", help="apply|status|remove: the YAML; run: land|silver|snapshots, then the YAML")
+    ap.add_argument("command", choices=("apply", "status", "run", "hot", "stop", "remove"))
+    ap.add_argument("args", nargs="+", help="apply|status|hot|stop|remove: the YAML; run: land|silver|snapshots, "
+                                            "then the YAML")
     ap.add_argument("--profile", help="the workspace's CLI profile (laptop); none in a workspace")
     ap.add_argument("--warehouse", help="the SQL warehouse statements run on (default: one it picks)")
     ap.add_argument("--coefficients", help="estimate coefficients: a UC table or a JSON file (plan's)")
     ap.add_argument("--yes", action="store_true", help="apply without asking")
     ap.add_argument("--scheduled", action="store_true", help="put the jobs on the round schedule")
     ap.add_argument("--delete", action="store_true", help="remove: delete (default: a dry run that lists)")
+    ap.add_argument("--hot-wait", type=float, default=1800,
+                    help="apply (no job), hot: seconds to wait for every hot table's staging (default 1800)")
     ap.add_argument("--package", help="apply, debezium_zerobus: the tests repo's archive Debezium's notebook installs "
                                       "(default: its checkout's commit on GitHub)")
     a = ap.parse_args(argv)
@@ -836,7 +890,9 @@ def main(argv=None) -> int:
     try:
         if a.command == "apply":
             apply(text, w, session, yes=a.yes, scheduled=a.scheduled, coefficients=a.coefficients, profile=a.profile,
-                  package=a.package)
+                  package=a.package, hot_wait_s=a.hot_wait)
+        elif a.command == "hot":
+            print(json.dumps(run_hot(text, w, session, wait_s=a.hot_wait), default=str))
         elif a.command == "status":
             print(json.dumps(status(text, w, session), indent=2, default=str))
         elif a.command == "stop":

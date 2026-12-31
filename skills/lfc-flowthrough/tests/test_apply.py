@@ -544,10 +544,11 @@ class Remove(unittest.TestCase):
                 ("pipeline", "other", "oid", False, "{}")]
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
         with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
-             mock.patch("lfc_change_source.pipeline.delete") as de:
+             mock.patch("lfc_change_source.pipeline.delete") as de, mock.patch.object(fh, "stop_idle") as idle:
             steps = fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=lambda *_: None)
-        self.assertEqual([k for k, _ in steps][:2], ["pipeline", "gateway"])
+        self.assertEqual([k for k, _ in steps][:3], ["stop pipeline", "pipeline", "gateway"])
         self.assertEqual([c.args[1] for c in de.call_args_list], ["hid", "pid1"])  # not oid: there before
+        idle.assert_called_once_with(mock.ANY, "hid")                              # stopped, checked idle first
 
     def test_stop_and_status_go_through_the_owners(self):
         rows = [("gateway", "g1", "pid1", True, "{}"), ("pipeline", "hp", "hid", True, "{}"), ("job", "j", "7", True, "{}")]
@@ -787,6 +788,120 @@ ROOTS = [{"name": "gw1", "root": "/Volumes/cat/st/g1", "tenants": ["t1", "t2"],
           "keys": {"u1a": ["c1"], "u2a": ["c1"], "u1b": ["c1"]}, "snapshots": {"u1a": "100", "u2a": "100"}},
          {"name": "gw2", "root": "/Volumes/cat/st/g2", "tenants": ["t3"],
           "schemas": {("db", "t3", "a"): schema_entry("u3a")}, "keys": {"u3a": ["c1"]}, "snapshots": {}}]
+
+
+def hot_only_config(**over):
+    return v1(extra={"flowthrough.mode": "auto_cdc"}, **over)
+
+
+@unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
+class HotOnly(unittest.TestCase):
+    """T1 with real gateways: every table on AUTO CDC on the gateway route makes no job; apply starts the hot
+    pipelines on the gateways' staging itself."""
+
+    def test_no_job_only_on_the_gateway_route_with_every_table_hot(self):
+        p = fp.plan(hot_only_config(), epoch=1000)
+        self.assertEqual(p.jobs, [])
+        self.assertEqual(fa.jobs_of(p), [])
+        self.assertIn("no job: every table is on AUTO CDC", p.summary())
+        self.assertEqual([h.source for h in p.hot], ["staging"])
+        # integrated_cdc: its land job starts the validate-only update that stages; debezium: lists from the rounds
+        self.assertEqual(fa.jobs_of(fp.plan(hot_only_config(route="integrated_cdc"), epoch=1000)), ["land", "silver"])
+        dbz = fp.plan(hot_only_config(route="debezium_zerobus", source_type="POSTGRESQL", capture="cdc"), epoch=1000)
+        self.assertEqual(fa.jobs_of(dbz), ["silver"])
+        self.assertEqual(fa.jobs_of(a_plan(hot=["a"])), ["land", "silver"])   # b still on MERGE rounds
+
+    def test_no_job_unless_the_tables_are_known(self):
+        c = hot_only_config()
+        for o in c["ingestion_definition"]["objects"]:
+            o["schema"]["include_tables"] = [{"regex": ".*"}]
+        self.assertEqual(fa.jobs_of(fp.plan(c, epoch=1000)), ["land", "silver"])   # a table could still be MERGE
+
+    def test_apply_makes_no_job_and_starts_the_hot_pipelines_last(self):
+        s = Recorder()
+        prod = mock.MagicMock()
+        prod.return_value.start.return_value = {}
+        prod.return_value.gateway_id = "gw-id"
+        cfg = hot_only_config()
+        plan = fp.plan(cfg, epoch=1000)
+        said, order = [], []
+        got = {"pipelines": {"src_conn_hot_1000": {"flows": 2, "started": True}}, "not_auto_cdc": [],
+               "unstaged": [["t3", "b"]], "unstaged_count": 1}
+
+        def wait(w, session, d, wait_s, out):
+            order.append("hot_wait")
+            self.assertEqual([g["id"] for g in d["gateways"]], ["gw-id", "gw-id"])   # the gateways' ids filled in
+            self.assertEqual(d["hot"][0]["id"], "hot-id")
+            self.assertEqual(wait_s, 60)
+            return got
+        with self._patches(plan)[0], self._patches(plan)[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", prod), \
+             mock.patch.object(fa, "upload", return_value=3), \
+             mock.patch("lfc_change_source.jobs.upsert_job") as up, \
+             mock.patch("lfc_gateway_control.task.grant_view"), \
+             mock.patch("lfc_change_source.land.ensure_log"), \
+             mock.patch("lfc_change_source.pipeline.find", return_value=[]), \
+             mock.patch("lfc_change_source.pipeline.create", return_value="hot-id"), \
+             mock.patch.object(fh, "hot_wait", side_effect=wait):
+            fa.apply(cfg, mock.MagicMock(), s, yes=True, out=said.append, hot_wait_s=60)
+        up.assert_not_called()
+        self.assertEqual(order, ["hot_wait"])
+        self.assertIn("the code folder, 1 hot pipeline, 0 jobs (", next(x for x in said if "Will make" in x))
+        self.assertIn("hot pipeline src_conn_hot_1000: 2 flows, started", said)
+        self.assertTrue(any("1 (tenant, table) pair(s) not staged yet (e.g. t3.b)" in x for x in said))
+        kinds = [re.search(r"SELECT '(\w+)' AS kind", x).group(1) for x in s.statements if x.startswith("MERGE INTO")]
+        self.assertEqual(kinds[-1], "deploy")                                      # no job row
+        self.assertIn('"hot_up_s"', said[-1])
+
+    def _patches(self, plan):
+        return Apply._patches(self, plan)
+
+    def test_run_hot_reads_the_record_and_refuses_change_log_pipelines(self):
+        d = {"hot": [{"name": "hp", "source": "staging"}], "gateways": []}
+        rows = [("deploy", "src_conn_1000", "src_conn_1000", True, json.dumps({"deploy": d}))]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        with mock.patch.object(fh, "hot_wait", return_value={"pipelines": {}, "not_auto_cdc": []}) as w:
+            fa.run_hot(CONFIG, "W", s, wait_s=5, out=lambda *_: None)
+        self.assertEqual(w.call_args.args[:3], ("W", s, d))
+        rows[0] = ("deploy", "src_conn_1000", "src_conn_1000", True, json.dumps({"deploy": {"hot": [{"name": "hp", "source": "change_log"}]}}))
+        with self.assertRaisesRegex(fa.Refused, "rounds job gives their lists"):
+            fa.run_hot(CONFIG, "W", Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)]))
+
+    def test_unstaged_pairs(self):
+        d = {"database": "db", "absent": [["t2", "b"]], "hot": [{"name": "hp", "flows": ["a", "b"]}]}
+        # t1.b has a schema entry but no snapshot; t2.b is absent; gw2's t3 has a's entry, no snapshot, no b
+        self.assertEqual(fh.unstaged(d, ROOTS), [("t1", "b"), ("t3", "a"), ("t3", "b")])
+        self.assertEqual(fh.unstaged(d, [{"name": "gw1", "tenants": ["t1"], "error": "no staging yet"}]),
+                         [("t1", "a"), ("t1", "b")])
+
+    def test_hot_wait_polls_until_staged_then_hot_up_once(self):
+        d = {"database": "db", "absent": [], "hot": [{"name": "hp", "flows": ["a"], "source": "staging"}]}
+        late = [{**ROOTS[0], "tenants": ["t1"], "snapshots": {}}]
+        ready = [{**ROOTS[0], "tenants": ["t1"]}]
+        now = [0.0]
+        with mock.patch.object(fh, "staging_roots", side_effect=[late, late, ready]) as sr, \
+             mock.patch.object(fh, "hot_up", return_value={"pipelines": {}, "not_auto_cdc": []}) as hu:
+            got = fh.hot_wait(None, None, d, wait_s=100, every_s=10, out=lambda *_: None, clock=lambda: now[0],
+                              sleep=lambda s: now.__setitem__(0, now[0] + s))
+        self.assertEqual(sr.call_count, 3)
+        self.assertIs(hu.call_args.kwargs["roots"], ready)                         # staging read once more, not again
+        self.assertEqual(got["unstaged_count"], 0)
+        now[0] = 0.0
+        with mock.patch.object(fh, "staging_roots", return_value=late), \
+             mock.patch.object(fh, "hot_up", return_value={"pipelines": {}, "not_auto_cdc": []}):
+            got = fh.hot_wait(None, None, d, wait_s=25, every_s=10, out=lambda *_: None, clock=lambda: now[0],
+                              sleep=lambda s: now.__setitem__(0, now[0] + s))
+        self.assertEqual((got["unstaged"], now[0]), ([["t1", "a"]], 30.0))          # started on what is there
+
+    def test_stop_idle_refuses_an_active_update(self):
+        api = mock.MagicMock()
+        with mock.patch("lfc_change_source.pipeline.stop") as st, \
+             mock.patch("lfc_change_source.pipeline.newest_update", return_value="u1"), \
+             mock.patch("lfc_change_source.pipeline.get_update", return_value={"state": "RUNNING"}):
+            with self.assertRaisesRegex(RuntimeError, "update u1 still RUNNING after stop; not deleted"):
+                fh.stop_idle(api, "p1")
+        st.assert_called_once_with(api, "p1")
+        api.poll_until.assert_called_once()
 
 
 @unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
