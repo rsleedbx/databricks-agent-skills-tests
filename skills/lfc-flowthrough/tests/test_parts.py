@@ -1,6 +1,7 @@
 """Parts (a) spec and (b) hot work with parts (c) merge and (d) test absent (docs/flowthrough-parts.md): in a fresh
 interpreter where the merge tier, the test code and the composing apply can't be imported, a mode auto_cdc config is
-planned, and its hot pipelines are made and given their table lists, on fakes."""
+planned, and its hot pipelines are made and given their table lists from the gateways' staging alone (hot.hot_up:
+no round, no land job), on fakes."""
 from __future__ import annotations
 
 import os
@@ -57,7 +58,8 @@ PROGRAM = textwrap.dedent("""
          mock.patch("lfc_rest.Rest.of", return_value=api):
         hots = []
         for h in p.hot:
-            d = {"name": h.name, "flows": list(h.flows), "tables_json": f"/Workspace/x/hot/{h.name}.json"}
+            d = {"name": h.name, "flows": list(h.flows), "tables_json": f"/Workspace/x/hot/{h.name}.json",
+                 "source": h.source, "gateways": list(h.gateways)}
             d["id"] = hot.ensure(api, n, d, "/Workspace/x", [])
             hots.append(d)
 
@@ -65,10 +67,23 @@ PROGRAM = textwrap.dedent("""
             def sql(self, text):
                 return type("R", (), {"collect": lambda self: []})()
 
-        deploy = {"catalog": n["catalog"], "control": n["control"], "hot": hots}
-        synced = hot.hot_sync(None, Session(), deploy, [{"target": x} for d in hots for x in d["flows"]])
+        gws = [{"name": g.name, "id": f"id-{g.name}", "tenants": list(g.tenants)} for g in p.gateways]
+        deploy = {"catalog": n["catalog"], "control": n["control"], "database": "db", "log": n["log"],
+                  "hot": hots, "gateways": gws, "absent": []}
+        cols = [["id", "INT", "c1"], ["v", "STRING", "c2"]]
+        entries = lambda root: {("db", t, x): {"id": f"{t}{x}", "keys": ["id"], "columns": cols}
+                                for g in gws if root.endswith(g["id"]) for t in g["tenants"] for x in ("a", "b")}
+        with mock.patch("lfc_watch.core.staging_root", side_effect=lambda api, gid: f"/Volumes/cat/st/{gid}"), \
+             mock.patch("lfc_change_source.gateway_staging.schemas", side_effect=lambda s, root: entries(root)), \
+             mock.patch("lfc_change_source.jobs.upload_file", side_effect=lambda a, p, b: written.append(json.loads(b))):
+            written = []
+            synced = hot.hot_up(None, Session(), deploy)   # no round: the lists from staging alone
     loaded = sorted(m for m in sys.modules if any(m == a or m.startswith(a + ".") for a in ABSENT))
+    logs = sorted({x["gateway_root"] for lst in written for e in lst for x in e["logs"]})
+    snaps = sorted({x["path"] for lst in written for e in lst for x in e["snapshot"]["staging"]})
     print(json.dumps({"hot": [list(h.flows) for h in p.hot], "made": [s["name"] for s in made],
+                      "source": sorted({h.source for h in p.hot}), "gateways": len(gws), "logs": logs,
+                      "snapshots": len(snaps), "sources": sorted({s["configuration"]["cdc.source"] for s in made}),
                       "started": sorted(k for k, v in synced.items() if v["started"]), "loaded": loaded}))
 """)
 
@@ -85,6 +100,10 @@ class HotWithoutMergeAndTest(unittest.TestCase):
         self.assertEqual(sorted(x for flows in got["hot"] for x in flows), ["a", "b"])
         self.assertEqual(len(got["made"]), len(got["hot"]))
         self.assertEqual(got["started"], got["made"])
+        # the gateway route: every hot pipeline on the gateways' staging, its snapshot and change files, no land job
+        self.assertEqual((got["source"], got["sources"]), (["staging"], ["staging"]))
+        self.assertEqual(len(got["logs"]), got["gateways"])
+        self.assertEqual(got["snapshots"], 4)                                    # t1, t2 x a, b
 
 
 class ImportedAlone(unittest.TestCase):

@@ -1,10 +1,16 @@
 """lfc_flowthrough.hot: FlowThrough's hot tier, part (b) of docs/flowthrough-parts.md: the n:1 AUTO CDC apply. Each hot
-pipeline is serverless AUTO CDC (lfc-log-silver pipelines/auto_cdc_from_log.py) over the change log into the silver
-schema, one flow a table name with every tenant's rows in it; its table list is a JSON file each round writes.
+pipeline is serverless AUTO CDC (lfc-log-silver pipelines/auto_cdc_from_log.py) into the silver schema, one flow a
+table name with every tenant's rows in it; its table list is a JSON file. On a route a gateway stages (source
+"staging": flowthrough_plan.hot_source) it reads the gateways' staging volumes where they wrote them, the snapshot
+then the change files, with no land job between; on the others (debezium_zerobus, crdb_changefeed) the change log.
 
-  spec(n, h, base)              a hot pipeline's spec (made triggered: no list yet)
-  ensure(api, n, h, base, ids)  the pipeline made, or its spec brought up to date: its id
-  hot_sync(w, session, d, ...)  each pipeline on its current table list, (re)started only when the list changed
+  spec(n, h, base)                   a hot pipeline's spec (made triggered: no list yet)
+  ensure(api, n, h, base, ids)       the pipeline made, or its spec brought up to date: its id
+  staging_roots(w, session, d)       each gateway's staging root, schema entries and keys
+  staging_logs(entries, roots)       table list entries on the gateways' staging instead of the change log
+  staging_entries(d, roots)          the hot tables' entries from staging alone (no round: a hot-only deployment)
+  hot_sync(w, session, d, ...)       each pipeline on its current table list, (re)started only when the list changed
+  hot_up(w, session, d)              a hot-only deployment's step: staging_entries, then hot_sync
 
 It imports nothing from the merge tier (lfc_flowthrough.rounds, lfc_log_silver.flowthrough) or the test code
 (lfc_gateway_control, the harness): the parts check in docs/flowthrough-parts.md checks it.
@@ -45,8 +51,88 @@ def spec(n: dict, h: dict, base: str) -> dict:
             "continuous": False, "development": False, "channel": "CURRENT",
             "libraries": [{"file": {"path": f"{ws}/skills/lfc-log-silver/pipelines/auto_cdc_from_log.py"}}],
             "configuration": {"cdc.logs": n["log"].replace("`", ""), "cdc.tables": h["tables_json"],
-                              "cdc.package": f"{base}/skills/lfc-change-source"},
+                              "cdc.package": f"{base}/skills/lfc-change-source",
+                              # what its entries read: the gateways' staging, or the change log (cdc.logs)
+                              "cdc.source": h.get("source") or "change_log"},
             "tags": {"flowthrough": n["control"]}}
+
+
+def staging_roots(w, session, d: dict) -> list:
+    """[{"name", "root", "schemas", "keys"}]: each of the deployment's gateways with an id, its staging folder (from
+    its pipeline's gateway definition), its schema files' entries (gateway_staging.schemas) and their keys
+    (land.gateway_keys); a gateway with no staging yet left out. [x]"""
+    from lfc_change_source import gateway_staging as gs
+    from lfc_change_source import land
+    from lfc_rest import Rest
+    from lfc_watch.core import staging_root
+    api, out = Rest.of(w), []
+    for g in d.get("gateways") or []:
+        root = g.get("id") and staging_root(api, g["id"])
+        if not root:
+            continue
+        entries = gs.schemas(session, root)
+        out.append({"name": g["name"], "root": root, "tenants": list(g.get("tenants") or []), "schemas": entries,
+                    "keys": land.gateway_keys(entries)})
+    return out
+
+
+def _ids(roots: list, destinations: list) -> set:
+    """The table ids of these destinations (catalog.schema.table) in the gateways' schema files."""
+    want = {tuple(x.split(".", 2)) for x in destinations}
+    return {e["id"] for r in roots for k, e in r["schemas"].items() if k in want}
+
+
+def staging_logs(entries: list, roots: list) -> list:
+    """Table list entries (silver.auto_cdc_tables') with their logs on the gateways' staging: one gateway_root entry a
+    gateway, its keys only for the entry's own tables; replays_s dropped (a gateway's replay keeps its cursor)."""
+    out = []
+    for e in entries:
+        ids = _ids(roots, e.get("destinations") or [e["destination"]])
+        logs = [{"gateway_root": r["root"], "gateway": r["name"],
+                 "keys": {i: k for i, k in r["keys"].items() if i in ids}} for r in roots]
+        out.append({**{k: v for k, v in e.items() if k != "replays_s"}, "logs": logs})
+    return out
+
+
+def staging_snapshot(members: list) -> dict:
+    """A table group's snapshot entry read from staging (pipelines/auto_cdc_from_log.py's "staging"): members
+    [(member, root, schema entry)], each member's snapshot files, its columns typed as the first member's schema
+    file gives them, each row at its own cursor (__sequence; empty for change tracking: before every change)."""
+    from lfc_change_source.group_log import SOURCE
+    cols = [(c, t) for c, t, _ in members[0][2]["columns"]]
+    return {"staging": [{"path": f"{root}/snapshot/{e['id']}/", "source": m,
+                         "columns": [[cid, c] for c, _, cid in e["columns"]]} for m, root, e in members],
+            "columns": [SOURCE] + [c for c, _ in cols],
+            "exprs": [f"CAST({_q(SOURCE)} AS STRING) AS {_q(SOURCE)}"] + [f"CAST({_q(c)} AS {t}) AS {_q(c)}"
+                                                                         for c, t in cols],
+            "position_sql": "nullif(__sequence, '')"}
+
+
+def staging_entries(d: dict, roots: list) -> list:
+    """The hot tables' table list entries from the gateways' staging alone, with no round (a hot-only deployment):
+    each table name's tenants as one group (n:1, _source then its keys), every gateway's change files, its snapshot
+    from staging; a (tenant, table) the schema files don't have yet left out until they do."""
+    from lfc_change_source import gateway_log
+    from lfc_change_source.group_log import GroupLog
+    from lfc_log_silver import silver
+    absent = {tuple(k) for k in d.get("absent") or []}
+    out = []
+    for x in sorted(hot_tables(d)):
+        members, snap = {}, []
+        for r in roots:
+            for t in r["tenants"]:
+                e = r["schemas"].get((d["database"], t, x))
+                if e is None or (t, x) in absent:
+                    continue
+                m = f"{d['database']}.{t}"
+                members[m] = gateway_log.from_gateway(m, d["log"], e, f"{d['database']}.{t}.{x}")
+                snap.append((m, r["root"], e))
+        if not members:
+            continue
+        item = silver.auto_cdc_tables({x: silver.Table(GroupLog.of(members), "auto_cdc")})[0][0]
+        item["snapshot"] = staging_snapshot(snap)
+        out.append(item)
+    return staging_logs(out, roots)
 
 
 def ensure(api, n: dict, h: dict, base: str, ids: list) -> str:
@@ -73,15 +159,26 @@ def _hot_state(session, d: dict) -> dict:
     return {r[0]: json.loads(r[1]) for r in rows}
 
 
-def hot_sync(w, session, d: dict, lists: list) -> dict:
-    """Each hot pipeline on its tables' entries (lists: auto_cdc_tables', flattened): written, then (re)started
-    when they changed: {pipeline: {flows, started, refresh}}."""
+def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dict:
+    """Each hot pipeline on its tables' entries (lists: auto_cdc_tables', flattened; a staging pipeline's moved onto
+    its gateways' staging, roots: staging_roots', read when not given): written, then (re)started when they changed:
+    {pipeline: {flows, started, refresh}}."""
     from lfc_change_source import jobs, pipeline
     from lfc_log_silver import silver as sv
     from lfc_rest import Rest
     api, old, out = Rest.of(w), _hot_state(session, d), {}
+    staged = [h for h in d.get("hot") or [] if h.get("source") == "staging"]
+    if staged and roots is None:
+        roots = staging_roots(w, session, d)
     for h in d.get("hot") or []:
         mine = [x for x in lists if x["target"] in h["flows"]]
+        if h.get("source") == "staging":   # the round's entries (change log) onto its gateways' staging
+            own = set(h.get("gateways") or [g["name"] for g in d.get("gateways") or []])
+            mine_roots = [r for r in roots if r["name"] in own]
+            if not mine_roots:   # no gateway staged yet: an entry without logs would read the change log instead
+                out[h["name"]] = {"flows": len(mine), "started": False, "waiting": "no gateway staging yet"}
+                continue
+            mine = staging_logs(mine, mine_roots)
         was = old.get(h["name"])
         if was == mine:
             out[h["name"]] = {"flows": len(mine), "started": False}
@@ -101,3 +198,10 @@ def hot_sync(w, session, d: dict, lists: list) -> dict:
         session.sql(f"INSERT INTO {t} VALUES ({_lit(h['name'])}, {_lit(json.dumps(mine))}, current_timestamp())").collect()
         out[h["name"]] = {"flows": len(mine), "started": True, "refresh": refresh}
     return out
+
+
+def hot_up(w, session, d: dict) -> dict:
+    """A hot-only deployment's step (no round, no land job): the hot tables' entries from the gateways' staging
+    (staging_entries), then hot_sync. Run again when tenants or tables change; the data needs no run. [x]"""
+    roots = staging_roots(w, session, d)
+    return hot_sync(w, session, d, staging_entries(d, roots), roots=roots)

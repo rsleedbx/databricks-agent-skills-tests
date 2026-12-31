@@ -8,6 +8,7 @@ dependencies = [
   "lfc-fanin",
   "lfc-gateway-control",
   "lfc-log-silver",
+  "lfc-pipeline-watch",
   "lfc-rest",
   "zerobus-debezium",
 ]

@@ -30,11 +30,11 @@ the MERGE cells (c).
 ## What a hot-only deployment needs
 
 Parts (a) and (b) import nothing from (c) or (d): the plan and the hot pipelines' specs and table lists are built with
-those packages absent (`skills/lfc-flowthrough/tests/test_parts.py`). A whole hot deployment through `apply` still
-needs:
+those packages absent, the lists from the gateways' staging alone (`hot.hot_up`: no round, no land job;
+`skills/lfc-flowthrough/tests/test_parts.py`). A whole hot deployment through `apply` still needs:
 
-- the change log the land job writes, which the hot pipelines read today: T1 (the hot path reads gateway staging) takes
-  the land job out of the hot path;
+- `apply` to run `hot.hot_up` when every table is hot (today the rounds job gives the hot pipelines their lists, moved
+  onto staging by `hot.hot_sync`);
 - gateways made through `lfc_gateway_control` (our task files): Lakeflow Connect makes its own gateways from the
   standard gateway spec;
 - `apply`'s functions moved by part, so a hot deployment composes (a) and (b) alone.

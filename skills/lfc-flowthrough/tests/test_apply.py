@@ -573,6 +573,89 @@ def dbz(tenants=("t1",), conf=None) -> dict:
 DBZ_CONFIG = dbz()
 
 
+def schema_entry(uid: str, cols=(("id", "INT", "c1"), ("v", "STRING", "c2"))) -> dict:
+    """A gateway_staging.schemas() entry: table id, keys, columns (name, SQL type, column id)."""
+    return {"id": uid, "keys": ["id"], "columns": [list(c) for c in cols]}
+
+
+ROOTS = [{"name": "gw1", "root": "/Volumes/cat/st/g1", "tenants": ["t1", "t2"],
+          "schemas": {("db", "t1", "a"): schema_entry("u1a"), ("db", "t2", "a"): schema_entry("u2a"),
+                      ("db", "t1", "b"): schema_entry("u1b")},
+          "keys": {"u1a": ["c1"], "u2a": ["c1"], "u1b": ["c1"]}},
+         {"name": "gw2", "root": "/Volumes/cat/st/g2", "tenants": ["t3"],
+          "schemas": {("db", "t3", "a"): schema_entry("u3a")}, "keys": {"u3a": ["c1"]}}]
+
+
+@unittest.skipIf(fp is None, "the tests repo checkout has no flowthrough_plan")
+class HotStaging(unittest.TestCase):
+    """T1: on a route a gateway stages, the hot pipelines read the gateways' staging, not the change log."""
+
+    def test_the_record_and_the_spec_name_the_source(self):
+        h = fa.record_of(a_plan(hot=["a"]))["hot"][0]
+        self.assertEqual(h["source"], "staging")
+        self.assertEqual(h["gateways"], [g.name for g in a_plan(hot=["a"]).gateways])
+        s = fh.spec(fp.names(a_plan(hot=["a"])), {**h, "tables_json": "/j"}, "/Workspace/x")
+        self.assertEqual(s["configuration"]["cdc.source"], "staging")
+        d = fa.record_of(a_plan(hot=["a"], route="debezium_zerobus", source_type="POSTGRESQL", capture="cdc"))
+        self.assertEqual(d["hot"][0]["source"], "change_log")
+
+    def test_staging_logs_one_entry_a_gateway_its_own_keys_no_replays(self):
+        e = {"target": "a", "destinations": ["db.t1.a", "db.t3.a"], "logs": ["`cat`.`ctl`.cdc_log"], "replays_s": 30}
+        got = fh.staging_logs([e], ROOTS)[0]
+        self.assertEqual(got["logs"], [{"gateway_root": "/Volumes/cat/st/g1", "gateway": "gw1", "keys": {"u1a": ["c1"]}},
+                                       {"gateway_root": "/Volumes/cat/st/g2", "gateway": "gw2", "keys": {"u3a": ["c1"]}}])
+        self.assertNotIn("replays_s", got)
+        self.assertEqual(e["logs"], ["`cat`.`ctl`.cdc_log"])                     # the round's entry left as it was
+
+    def test_staging_entries_need_no_round(self):
+        d = {"database": "db", "log": "`cat`.`ctl`.cdc_log", "absent": [["t2", "a"]],
+             "hot": [{"name": "hp", "flows": ["a"], "source": "staging"}]}
+        got = fh.staging_entries(d, ROOTS)
+        self.assertEqual([x["target"] for x in got], ["a"])
+        a = got[0]
+        self.assertEqual(a["destinations"], ["db.t1.a", "db.t3.a"])               # t2 lacks a
+        self.assertEqual(a["keys"], ["_source", "id"])
+        self.assertEqual([x["gateway"] for x in a["logs"]], ["gw1", "gw2"])
+        snap = a["snapshot"]
+        self.assertEqual([(x["path"], x["source"]) for x in snap["staging"]],
+                         [("/Volumes/cat/st/g1/snapshot/u1a/", "db.t1"), ("/Volumes/cat/st/g2/snapshot/u3a/", "db.t3")])
+        self.assertEqual(snap["staging"][0]["columns"], [["c1", "id"], ["c2", "v"]])
+        self.assertEqual(snap["position_sql"], "nullif(__sequence, '')")
+        self.assertIn("CAST(`id` AS INT) AS `id`", snap["exprs"])
+
+    def test_hot_sync_moves_a_staging_pipelines_list_and_waits_without_staging(self):
+        d = {"catalog": "cat", "control": "ctl", "gateways": [{"name": "gw1"}, {"name": "gw2"}],
+             "hot": [{"name": "hp", "id": "h", "flows": ["a"], "tables_json": "/j", "source": "staging",
+                      "gateways": ["gw1"]}]}
+        entry = {"target": "a", "destinations": ["db.t1.a"], "keys": ["_source", "id"], "logs": ["`cat`.`ctl`.cdc_log"]}
+        api = mock.MagicMock()
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch("lfc_change_source.jobs.upload_file") as up, \
+             mock.patch("lfc_change_source.pipeline.spec", return_value={"name": "hp", "continuous": True}), \
+             mock.patch("lfc_change_source.pipeline.edit"), \
+             mock.patch("lfc_change_source.pipeline.newest_update", return_value=None), \
+             mock.patch("lfc_change_source.pipeline.start_update") as st:
+            got = fh.hot_sync(None, Recorder(), d, [entry], roots=ROOTS)
+            self.assertTrue(got["hp"]["started"])
+            written = json.loads(up.call_args.args[2])
+            self.assertEqual([x["gateway_root"] for x in written[0]["logs"]], ["/Volumes/cat/st/g1"])   # its gateway only
+            st.reset_mock()
+            got = fh.hot_sync(None, Recorder(), d, [entry], roots=[])
+            self.assertEqual(got["hp"], {"flows": 1, "started": False, "waiting": "no gateway staging yet"})
+            st.assert_not_called()                                               # no fallback to the change log
+
+    def test_staging_roots_reads_each_gateways_schema_files(self):
+        d = {"gateways": [{"name": "gw1", "id": "g1", "tenants": ["t1"]}, {"name": "gw2", "id": None}]}
+        with mock.patch("lfc_rest.Rest.of"), \
+             mock.patch("lfc_watch.core.staging_root", return_value="/Volumes/cat/st/g1"), \
+             mock.patch("lfc_change_source.gateway_staging.schemas",
+                        return_value={("db", "t1", "a"): schema_entry("u1a")}) as sc:
+            got = fh.staging_roots(None, "session", d)
+        self.assertEqual([(r["name"], r["root"], r["keys"]) for r in got],
+                         [("gw1", "/Volumes/cat/st/g1", {"u1a": ["c1"]})])
+        sc.assert_called_once_with("session", "/Volumes/cat/st/g1")               # a gateway with no id: not made yet
+
+
 @unittest.skipIf(fp is None or not hasattr(fp, "debezium"), "the tests repo checkout has no configuration reader")
 class Debezium(unittest.TestCase):
     def test_run_in_ws_arguments(self):

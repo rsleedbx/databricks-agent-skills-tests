@@ -20,6 +20,9 @@
 #                A table group's entry (n:1, keys _source then the table's) has "destinations", every member's, for
 #                "destination", and its snapshot a "where" (its members' rows of a shared table) and a
 #                "position_sql" (each row's member's position, by _source) for "position"
+#                A snapshot with "staging": [{"path": <root>/snapshot/<table id>/, "source": <member>, "columns":
+#                [[<column id>, <name>], ...]}] reads each member's snapshot files where the gateway wrote them (Auto
+#                Loader, parquet), not a Delta copy; its "position_sql" may name __sequence (each row's cursor)
 #                A "logs" entry {"gateway_root": <staging root>, "gateway": <name>, "keys": <land.gateway_keys>}
 #                (keys optional: without them each row's key is NULL, as an unkeyed landing) reads that gateway's change files
 #                where it wrote them (Auto Loader, lfc_change_source.autoloader.gateway_stream: the log's columns), not
@@ -93,10 +96,26 @@ def snapshot(t: dict):
         v = f"CAST({s['position_sql']} AS {t.get('seq_type', 'STRING')})"
     # a column the snapshot table lacks (added since) comes as its default (the entry's exprs, silver.snapshot_exprs)
     cols = s.get("exprs") or ["`" + c.replace("`", "``") + "`" for c in s["columns"]]
+    if s.get("staging"):   # the gateway's snapshot files where it wrote them (module doc)
+        return staged_snapshot(s).selectExpr(*cols, f"'{UPSERT}' AS {OP}", f"named_struct('v', {v}, 'o', 0) AS {SEQ}")
     rows = spark.readStream.option("skipChangeCommits", "true").table(s["table"])  # noqa: F821
     if s.get("where"):   # a shared table's: these members' rows
         rows = rows.where(s["where"])
     return (rows.selectExpr(*cols, f"'{UPSERT}' AS {OP}", f"named_struct('v', {v}, 'o', 0) AS {SEQ}"))
+
+
+def staged_snapshot(s: dict):
+    """A snapshot entry's "staging" parts as one stream: each part's parquet files (Auto Loader), its columns by id
+    renamed, its member as _source, and __sequence (the cursor the snapshot was taken at, empty for change tracking)."""
+    from functools import reduce
+
+    def part(x: dict):
+        cols = [f"`{cid}` AS `{name.replace('`', '``')}`" for cid, name in x["columns"]]
+        src = x["source"].replace("'", "")
+        return (spark.readStream.format("cloudFiles").option("cloudFiles.format", "parquet")  # noqa: F821
+                .option("pathGlobFilter", "*.parquet").load(x["path"])
+                .selectExpr(*cols, f"'{src}' AS `_source`", "CAST(__sequence AS STRING) AS __sequence"))
+    return reduce(lambda a, b: a.unionByName(b, allowMissingColumns=True), [part(x) for x in s["staging"]])
 
 
 def define(t: dict) -> None:

@@ -43,7 +43,8 @@ def define(entries: list, extra: dict | None = None) -> tuple:
         view=lambda name: lambda fn: defs.append(("view", name, fn)),
         create_streaming_table=lambda name, **k: defs.append(("table", name, k)),
         create_auto_cdc_flow=lambda **k: defs.append(("flow", k["name"], k)))
-    stream = types.SimpleNamespace(option=lambda *a: stream, table=lambda t: Frame(t, reads))
+    stream = types.SimpleNamespace(option=lambda *a: stream, table=lambda t: Frame(t, reads),
+                                   format=lambda *a: stream, load=lambda path: Frame(f"files:{path}", reads))
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "tables.json")
         with open(path, "w") as f:
@@ -103,8 +104,26 @@ class AutoCdcSource(unittest.TestCase):
                                                  "AND operation <> 'resolved'"), reads)
 
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_staging_snapshot_reads_each_members_files_at_each_rows_cursor(self):
+        snap = {"staging": [{"path": "/Volumes/c/s/gw1/snapshot/u1/", "source": "db.t1",
+                             "columns": [["c1", "id"], ["c2", "name"]]},
+                            {"path": "/Volumes/c/s/gw2/snapshot/u2/", "source": "db.t2",
+                             "columns": [["d1", "id"], ["d2", "name"]]}],
+                "columns": ["_source", "id", "name"], "position_sql": "nullif(__sequence, '')",
+                "exprs": ["CAST(`_source` AS STRING) AS `_source`", "CAST(`id` AS INT) AS `id`",
+                          "CAST(`name` AS STRING) AS `name`"]}
+        defs, reads = define([{**ENTRY, "destinations": ["db.t1.trade", "db.t2.trade"], "keys": ["_source", "id"],
+                               "seq_type": "STRING", "snapshot": snap}])
+        self.assertEqual([n for k, n, _ in defs if k == "flow"], ["t_changes", "t_snapshot"])
+        files = [r for r in reads if r[1].startswith("files:")]
+        self.assertEqual([r[1] for r in files if r[0] == "select" and "`c1` AS `id`" in r[2]],
+                         ["files:/Volumes/c/s/gw1/snapshot/u1/"])
+        self.assertIn("'db.t2' AS `_source`", next(r[2] for r in files if r[1].endswith("/u2/")))
+        last = [r[2] for r in reads if r[0] == "select" and any("named_struct" in c for c in r[2])
+                and "CAST(`id` AS INT) AS `id`" in r[2]]
+        self.assertTrue(any("named_struct('v', CAST(nullif(__sequence, '') AS STRING), 'o', 0) AS _seq" in c
+                            for c in last[0]), last)
+        self.assertFalse([r for r in reads if r[1] == "`c`.`snap`.`t`"])   # no Delta copy read
 
 
 class GatewayStaging(unittest.TestCase):
@@ -139,3 +158,7 @@ class GatewayStaging(unittest.TestCase):
                            "tbl = 'trade' AND destination = 'db.t1.trade' AND operation <> 'resolved'"), got)
             with self.assertRaisesRegex(ValueError, "replays_s 30 with a gateway_root log"):
                 define([{**ENTRY, "destination": "db.t1.trade", "logs": [gw], "replays_s": 30, "history": "h"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

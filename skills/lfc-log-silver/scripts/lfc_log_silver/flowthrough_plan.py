@@ -85,6 +85,8 @@ class Gateway:
 class Pipeline:
     name: str
     flows: list
+    source: str = "change_log"       # what it reads: "staging" (its gateways' staging: hot_source) or "change_log"
+    gateways: list = field(default_factory=list)   # the gateways whose staging it reads (source "staging")
 
 
 @dataclass
@@ -164,6 +166,11 @@ class Plan:
         for p in self.hot:
             out.append(f"  hot pipeline {p.name} (AUTO CDC, continuous): {len(p.flows)} flows (a silver table each, "
                        f"every tenant's changes): {', '.join(p.flows)}")
+            if p.source == "staging":
+                out.append(f"    reads the staging volume of {len(p.gateways)} gateway(s), snapshot then change files, "
+                           f"no land job between ({', '.join(p.gateways[:5])}{' ...' if len(p.gateways) > 5 else ''})")
+            else:
+                out.append(f"    reads the change log {self.change_log} (route {s.route}: no gateway staging)")
         out.append("")
         out.append("Grants:")
         out += [f"  {w}: {g}" for w, g in self.grants]
@@ -620,7 +627,9 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
     if hot_names:
         n = min(s.flows_per_pipeline, s.max_flows_per_pipeline)
         chunks = [hot_names[k:k + n] for k in range(0, len(hot_names), n)]
-        p.hot = [Pipeline(_named(b, e, "hot", i, len(chunks)), ch) for i, ch in enumerate(chunks)]
+        src = hot_source(s.route)
+        gws = [g.name for g in p.gateways] if src == "staging" else []
+        p.hot = [Pipeline(_named(b, e, "hot", i, len(chunks)), ch, src, gws) for i, ch in enumerate(chunks)]
 
     _grants(p)
     _prerequisites(p)
@@ -636,6 +645,12 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         elif ceiling and dbu is None:
             p.warnings.append("flowthrough.max_dbu_per_hour is set but DBU an hour isn't estimated (a coefficient is missing)")
     return p
+
+
+def hot_source(route: str) -> str:
+    """What the hot pipelines read on a route: a gateway's staging where a gateway stages the changes (gateway,
+    integrated_cdc), else the change log (debezium_zerobus, crdb_changefeed: no staging)."""
+    return "staging" if route in STAGED else "change_log"
 
 
 def table_methods(s: Settings, tables: list, presence: dict, tenants: int, known: bool = False) -> list:
