@@ -1088,6 +1088,13 @@ class Debezium(unittest.TestCase):
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
         self.assertTrue(any("cluster: required" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
 
+    def test_several_tenants_need_the_classic_snapshot(self):
+        two = fp.plan(dbz(tenants=("t1", "t2")), epoch=1000)
+        with mock.patch.object(fa, "debezium_of", return_value={"snapshot": "qbc"}):
+            self.assertTrue(any("classic snapshot" in w for w in fa.refusals(two)))
+        with mock.patch.object(fa, "debezium_of", return_value={"snapshot": "jdbc"}):
+            self.assertFalse(any("classic snapshot" in w for w in fa.refusals(two)))
+
     def test_package_url_is_a_pushed_commit(self):
         def run(cmd, **_):
             out = {"rev-parse": "abc123", "branch": "  origin/x", "remote": "https://github.com/o/r.git"}[cmd[3]]
@@ -1186,6 +1193,16 @@ class OneApplier(unittest.TestCase):
         self.assertEqual(sorted(members["a"]), [f"dbz_pg.{t}" for t in self.TENANTS])
         self.assertEqual(sorted(extra["a"]["snapshot_table"]), sorted(members["a"]))
         self.assertEqual(to["dbz_pg.t002"].value, "250")
+
+    def test_a_keyless_tenant_is_its_own_source(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        cdc = CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", [], {"v": "STRING"}, seq="lsn")
+        got = self._step({"a": {"dbz_pg.t1": cdc}},
+                         {"a": {"snapshot_table": {"dbz_pg.t1": "`c`.`s`.`a`"}, "position": {"dbz_pg.t1": Position("lsn", "5")}}},
+                         {"dbz_pg.t1": Position("lsn", "7")})
+        self.assertIs(got["srcs"]["a"], cdc)
+        self.assertEqual(got["extra"]["a"], {"snapshot_table": "`c`.`s`.`a`", "position": Position("lsn", "5")})
 
     def test_gateway_and_debezium_feed_the_same_applier(self):
         from lfc_change_source import gateway_log

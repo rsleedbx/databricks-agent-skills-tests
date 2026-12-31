@@ -23,8 +23,11 @@ def inputs(w, session, d: dict) -> tuple:
     members, extra = {}, {}
     for s in srcs:
         for t, cdc in s["sources"].items():
-            members.setdefault(t, {})[s["label"]] = cdc
+            if t in d["tables"]:
+                members.setdefault(t, {})[s["label"]] = cdc
         for t, e in s["extra"].items():   # the position always; the snapshot table when the Volume has one
+            if t not in d["tables"]:
+                continue
             ex = extra.setdefault(t, {"snapshot_table": {}, "position": {}})
             ex["position"][s["label"]] = e["position"]
             if e["snapshot_table"]:
@@ -51,5 +54,5 @@ def silver(w, session, d: dict) -> dict:
     if "auto_cdc" in chosen(d).values():
         raise ValueError("debezium_zerobus: an AUTO CDC table (flowthrough.method auto_cdc) has no pipeline in this round")
     members, extra, to = inputs(w, session, d)
-    ran = apply_round(session, d, members, extra, to)
+    ran = apply_round(session, d, members, extra, {**to}, history=d.get("history", True))   # a record without the key keeps it
     return {"silver_s": ran["silver_s"], "routes": ran.get("routes"), "moves": len(ran.get("moves") or [])}

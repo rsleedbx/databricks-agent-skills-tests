@@ -61,7 +61,7 @@ def _one_source(x: str, mem: dict):
     return GroupLog.of(mem)
 
 
-def apply_round(session, d: dict, members: dict, extra: dict, to: dict) -> dict:
+def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history: bool | None = None) -> dict:
     """The one FlowThrough silver round, whichever route landed the changes. members: {table: {member: its change log
     reader}} (lfc_change_source's CdcLog or GatewayLog); extra: {table: {"snapshot_table": {member: table}, "position":
     {member: Position}}}, a member with no snapshot table built from the log alone; to: {member: Position}, each
@@ -81,8 +81,15 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict) -> dict:
             if m not in to or seq_key(to[m].value) < seq_key(p.value):
                 to[m] = p
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
+    keep = d.get("history") if history is None else history
     pol = zsnaps.policy(d.get("source_type", "sqlserver"), "files", d["log"],
-                        history="all" if d.get("history") else (), silver_chosen=chosen(d))
+                        history="all" if keep else (), silver_chosen=chosen(d))
     t0 = time.time()
+    for x, src in srcs.items():   # a keyless table of one member: its own source, with that member's snapshot and position
+        if not hasattr(src, "members"):
+            m = next(iter(members[x]))
+            ex = ex_all[x]
+            ex_all[x] = {k: v for k, v in (("snapshot_table", ex["snapshot_table"].get(m)),
+                                            ("position", ex["position"].get(m))) if v is not None}
     ran = flowthrough.step(session, silver_schema(d), srcs, to, pol, extra=ex_all)
     return {**ran, "silver_s": round(time.time() - t0, 1)}
