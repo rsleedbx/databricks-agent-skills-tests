@@ -49,42 +49,62 @@ def marks_of(text: str) -> dict:
 
 def stage_seconds(marks: dict, stages: list) -> dict:
     """Each stage's seconds from the marks: `from` is a mark, or a list of marks whose latest present one starts the
-    stage; `to` is a mark. None when either is missing (a route that doesn't run the stage, or a partial run)."""
+    stage; `to` is a mark. None when either is missing (a route that doesn't run the stage, or a partial run). A `to`
+    before its `from` is an error (a retried step or a clock change), not a negative time."""
     out = {}
     for st in stages:
         src = st["from"] if isinstance(st["from"], list) else [st["from"]]
         present = [m for m in src if m in marks]
         a = max(present, key=lambda m: marks[m]) if present else None
-        out[st["name"]] = marks[st["to"]] - marks[a] if a and st["to"] in marks else None
+        if not (a and st["to"] in marks):
+            out[st["name"]] = None
+            continue
+        if marks[st["to"]] < marks[a]:
+            raise ValueError(f"stage {st['name']}: mark {st['to']} comes before {a}")
+        out[st["name"]] = marks[st["to"]] - marks[a]
     return out
 
 
-def _last_json(path: Path) -> dict:
-    lines = [x for x in path.read_text().splitlines() if x.strip().startswith("{")]
-    try:
-        d = json.loads(lines[-1]) if lines else {}
-    except ValueError:
+def _json_lines(path: Path) -> list:
+    """The JSON objects on a log's lines, last first."""
+    out = []
+    for x in reversed(path.read_text().splitlines()):
+        if x.strip().startswith("{"):
+            try:
+                d = json.loads(x)
+            except ValueError:
+                continue
+            if isinstance(d, dict):
+                out.append(d)
+    return out
+
+
+def _snapshots(path: Path) -> dict:
+    """A snapshot poll's JSON (the last one on its log): {copied, failed, s, ...}."""
+    js = _json_lines(path)
+    if not js:
         return {}
-    return d if isinstance(d, dict) else {}
+    snap = js[0].get("snapshots", js[0])
+    return snap if isinstance(snap, dict) else {}
 
 
 def parts_of(folder: Path, run: str) -> dict:
-    """A run's sub-steps, for the adjustments: the apply log's timings (its last JSON line, each *_s seconds) and the
-    first snapshot copy poll's seconds (snapshot_first_copy_s), when that poll has them."""
+    """A run's sub-steps, for the adjustments: the apply log's timings (the last line with a `timings` object: each
+    *_s seconds) and the first snapshot copy poll that copied rows (snapshot_first_copy_s, its seconds)."""
     parts: dict = {}
     log = folder / f"{run}.apply.log"
     if log.exists():
-        j = _last_json(log)
-        timings = j.get("timings", j) if isinstance(j.get("timings", j), dict) else {}
+        timings = next((d["timings"] for d in _json_lines(log) if isinstance(d.get("timings"), dict)), {})
         for k, v in timings.items():
             if k.endswith("_s") and isinstance(v, (int, float)):
                 parts[k] = float(v)
     polls = sorted((p for p in folder.glob(f"{run}.snapshots.s*.log") if POLL.search(p.name)),
                    key=lambda p: int(POLL.search(p.name).group(1)))
-    if polls:
-        snap = _last_json(polls[0]).get("snapshots", _last_json(polls[0]))
-        if isinstance(snap, dict) and isinstance(snap.get("s"), (int, float)):
+    for p in polls:
+        snap = _snapshots(p)
+        if (snap.get("copied") or 0) > 0 and isinstance(snap.get("s"), (int, float)):
             parts["snapshot_first_copy_s"] = float(snap["s"])
+            break
     return parts
 
 
@@ -97,17 +117,21 @@ def runs_in(folder: Path, stages: list, exclusions: list, iteration: int, change
         if not m:
             continue
         route, n, name = m.group("route"), int(m.group("n")), f"{m.group('route')}-n{m.group('n')}"
-        secs = stage_seconds(marks_of(f.read_text()), stages)
+        try:
+            secs = stage_seconds(marks_of(f.read_text()), stages)
+        except ValueError as e:
+            raise SystemExit(f"{f.name}: {e}")
         cell: dict = {"route": route, "n": n, "stages": {k: v for k, v in secs.items() if v is not None},
                       "parts": parts_of(folder, name)}
+        exc: dict = {}
         for ex in exclusions:
             if ex["iteration"] == iteration and ex["run"] == name and ex["stage"] in cell["stages"]:
-                exc = cell.setdefault("excluded", {})
                 exc[ex["stage"]] = {"measured_s": cell["stages"].pop(ex["stage"]), "reason": ex["reason"]}
-                if "total" in cell["stages"]:   # the end-to-end time holds the excluded stage's time too
-                    tot = exc.get("total", {"measured_s": cell["stages"].pop("total"), "reason": ""})
-                    tot["reason"] = "; ".join(x for x in (tot["reason"], f"includes the excluded {ex['stage']}") if x)
-                    exc["total"] = tot
+        if exc:
+            cell["excluded"] = exc
+            if "total" in cell["stages"]:   # the end-to-end time holds the excluded stages' time too
+                inc = ", ".join(exc)
+                exc["total"] = {"measured_s": cell["stages"].pop("total"), "reason": f"includes the excluded {inc}"}
         runs[name] = cell
     return {"iteration": iteration, "date": date, "change_load_s": change_load_s, "runs": runs}
 
@@ -124,9 +148,11 @@ def estimate(route: str, n: int, parts: dict, stage: str, base: float, adjustmen
     for a in adjustments:
         if a.get("for_iteration") != for_iter or a["stage"] != stage:
             continue
-        if a.get("routes") and route not in a["routes"]:
+        routes = [a["routes"]] if isinstance(a.get("routes"), str) else list(a.get("routes") or [])
+        ns = [int(x) for x in ([a["n"]] if isinstance(a.get("n"), (int, str)) else (a.get("n") or []))]
+        if routes and route not in routes:
             continue
-        if a.get("n") and n not in a["n"]:
+        if ns and n not in ns:
             continue
         used = False
         if "part" in a and parts.get(a["part"]) is not None:
@@ -149,16 +175,28 @@ def band_of(lo: float, hi: float, slack: dict) -> dict:
             "high": int(math.ceil(max(hi * slack["ratio"], hi + slack["seconds"])))}
 
 
-def _basis(based: int, ids: list, what: str = "") -> str:
-    head = f"iteration {based}" + (f" + {', '.join(ids)}" if ids else ", carried")
-    return f"{what}; {head}" if what else head
+def _basis(based: int, ids: list) -> str:
+    return f"iteration {based}" + (f" + {', '.join(ids)}" if ids else ", carried")
+
+
+def _stage_band(st: str, c: dict, per: dict, by_n: dict, slack: dict, based: int):
+    """One stage's band in a cell: its own estimate; an excluded cell borrows the nearest measured N's value (ties to the
+    higher N), carried as measured; any other cell has no band (the stage wasn't reached). -> (band or None, basis)."""
+    n = c["n"]
+    if n in per:
+        lo, hi, ids = per[n]
+        return band_of(lo, hi, slack), _basis(based, ids)
+    if st in c.get("excluded", {}) and per:
+        donor = min(per, key=lambda k: (abs(k - n), -k))
+        v = by_n[donor]["stages"][st]
+        return band_of(v, v, slack), f"borrowed from n{donor}: its measured value, carried; excluded in iteration {based}"
+    return None, "not measured at this N: no band"
 
 
 def expectations(meas: dict, stages: list, adjustments: list, slack: dict, route_status: dict, for_iter: int) -> dict:
     """The bands for iteration for_iter from the measurement it's based on: {route: {n<N>: {stage: {measured_s, low,
-    high, basis}}}}. An excluded cell takes the band of the nearest N of its route (ties to the higher N), marked
-    borrowed. A stage a run didn't reach (no mark, not excluded) gets no band. The total is the sum of its stages'
-    bands' estimates (own or borrowed), so it agrees with them. A partial route gets no band."""
+    high, basis}}}}. A stage's band is its own estimate, borrowed for an excluded cell, or none when the run didn't reach
+    it. The total's band is the sum of its stages' bands, so it can't disagree with them. A partial route has no band."""
     based = meas["iteration"]
     cl = meas.get("change_load_s")
     names = [s["name"] for s in stages if s["name"] != "total"]
@@ -166,29 +204,26 @@ def expectations(meas: dict, stages: list, adjustments: list, slack: dict, route
     out: dict = {}
     for route in sorted({c["route"] for c in meas["runs"].values()}):
         cells = sorted((c for c in meas["runs"].values() if c["route"] == route), key=lambda c: c["n"])
+        by_n = {c["n"]: c for c in cells}
         partial = route_status.get(route) == "partial"
         table: dict = {f"n{c['n']}": {} for c in cells}
-        est: dict = {}   # stage -> {n: (low, high, ids)} for the cells measured
+        est: dict = {}   # stage -> {n: (low, high, ids)} for the cells that measured it
         for st in names:
             if not any(st in c["stages"] or st in c.get("excluded", {}) for c in cells):
                 continue
             est[st] = {c["n"]: estimate(route, c["n"], c["parts"], st, c["stages"][st], adjustments, for_iter, cl)
                        for c in cells if st in c["stages"]}
+        nobands = "partial route: no band until a complete run"
+        for st, per in est.items():
             for c in cells:
                 entry: dict = {"measured_s": c["stages"].get(st)}
                 if st in c.get("excluded", {}):
                     entry["excluded"] = True
                 if partial:
-                    entry |= {"low": None, "high": None, "basis": "partial route: no band until a complete run"}
-                elif c["n"] in est[st]:
-                    lo, hi, ids = est[st][c["n"]]
-                    entry |= band_of(lo, hi, slack) | {"basis": _basis(based, ids)}
-                elif st in c.get("excluded", {}) and est[st]:
-                    donor = min(est[st], key=lambda k: (abs(k - c["n"]), -k))
-                    lo, hi, ids = est[st][donor]
-                    entry |= band_of(lo, hi, slack) | {"basis": f"borrowed from n{donor}: excluded in iteration {based}"}
+                    entry |= {"low": None, "high": None, "basis": nobands}
                 else:
-                    entry |= {"low": None, "high": None, "basis": "not measured at this N: no band"}
+                    band, basis = _stage_band(st, c, per, by_n, slack, based)
+                    entry |= (band or {"low": None, "high": None}) | {"basis": basis}
                 table[f"n{c['n']}"][st] = entry
         if has_total and est:
             for c in cells:
@@ -197,21 +232,15 @@ def expectations(meas: dict, stages: list, adjustments: list, slack: dict, route
                 entry = {"measured_s": c["stages"].get("total")}
                 if "total" in c.get("excluded", {}):
                     entry["excluded"] = True
-                parts_ = []   # each stage's own estimate, or the nearest N's when this run's was excluded
-                for st in est:
-                    if c["n"] in est[st]:
-                        parts_.append(est[st][c["n"]])
-                    elif est[st]:
-                        parts_.append(est[st][min(est[st], key=lambda k: (abs(k - c["n"]), -k))])
                 if partial:
-                    entry |= {"low": None, "high": None, "basis": "partial route: no band until a complete run"}
-                elif parts_ and len(parts_) == len(est):
-                    lo = sum(p[0] for p in parts_)
-                    hi = sum(p[1] for p in parts_)
-                    ids = sorted({i for p in parts_ for i in p[2]})
-                    entry |= band_of(lo, hi, slack) | {"basis": _basis(based, ids, "sum of its stages")}
+                    entry |= {"low": None, "high": None, "basis": nobands}
                 else:
-                    entry |= {"low": None, "high": None, "basis": "not every stage measured: no band"}
+                    bands = [(_stage_band(st, c, per, by_n, slack, based)) for st, per in est.items()]
+                    if all(b is not None for b, _ in bands):
+                        entry |= {"low": sum(b["low"] for b, _ in bands), "high": sum(b["high"] for b, _ in bands),
+                                  "basis": f"sum of its stages' bands; iteration {based}"}
+                    else:
+                        entry |= {"low": None, "high": None, "basis": "not every stage reached in this run: no band"}
                 table[f"n{c['n']}"]["total"] = entry
         out[route] = table
     return out
@@ -375,7 +404,11 @@ def main(argv: list | None = None) -> int:
     n = a.n if a.n is not None else (int(m.group("n")) if m else None)
     if route is None or n is None:
         p.error("the file name must be <route>-n<N>.times, or give --route and --n")
-    seconds = stage_seconds(marks_of(Path(a.times).read_text()), data["stages"])
+    try:
+        seconds = stage_seconds(marks_of(Path(a.times).read_text()), data["stages"])
+    except ValueError as e:
+        print(f"{a.times}: {e}")
+        return 2
     exp = latest_expectation(data, a.iteration)
     if route not in exp["cells"] or f"n{n}" not in exp["cells"][route]:
         print(f"no expectation for {route} n{n} in iteration {exp['for_iteration']}: nothing to compare")
@@ -385,8 +418,8 @@ def main(argv: list | None = None) -> int:
     over = [r["stage"] for r in rows if r["status"] == "OVER"]
     if not over:
         return 0
-    if data.get("route_status", {}).get(route) != "complete":
-        print(f"over the high end: {', '.join(over)} (route not marked complete: not gating)")
+    if data.get("route_status", {}).get(route) in ("comparison", "partial"):
+        print(f"over the high end: {', '.join(over)} (a {data['route_status'][route]} route: not gating)")
         return 0
     print(f"over the high end: {', '.join(over)}: investigate before scaling up")
     return 1

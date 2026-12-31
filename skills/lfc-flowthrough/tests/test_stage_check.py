@@ -48,9 +48,10 @@ class Reading(unittest.TestCase):
     def test_parts_from_apply_log_and_first_copy_poll(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
-            (p / "gateway-n3.apply.log").write_text('noise\n{"code_s": 117.5, "schemas_s": 13.2}\n')
-            (p / "gateway-n3.snapshots.s1.log").write_text('{"snapshots": {"copied": 149, "s": 104.3}}\n')
-            (p / "gateway-n3.snapshots.s2.log").write_text('{"snapshots": {"copied": 31, "s": 39.2}}\n')
+            (p / "gateway-n3.apply.log").write_text('noise\n{"timings": {"code_s": 117.5, "schemas_s": 13.2}}\n')
+            (p / "gateway-n3.snapshots.s1.log").write_text('{"snapshots": {"copied": 0, "s": 15.1}}\n')
+            (p / "gateway-n3.snapshots.s2.log").write_text('{"snapshots": {"copied": 149, "s": 104.3}}\n')
+            (p / "gateway-n3.snapshots.summary.log").write_text('{"x": 1}\n')
             parts = sc.parts_of(p, "gateway-n3")
             self.assertEqual(parts, {"code_s": 117.5, "schemas_s": 13.2, "snapshot_first_copy_s": 104.3})
 
