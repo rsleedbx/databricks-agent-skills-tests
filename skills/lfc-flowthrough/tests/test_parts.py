@@ -79,13 +79,14 @@ PROGRAM = textwrap.dedent("""
                         side_effect=lambda s, root: {e["id"]: "100" for e in entries(root).values()}), \
              mock.patch("lfc_change_source.jobs.upload_file", side_effect=lambda a, p, b: written.append(json.loads(b))):
             written = []
-            synced = hot.hot_up(None, Session(), deploy)   # no round: the lists from staging alone
+            up = hot.hot_up(None, Session(), deploy)   # no round: the lists from staging alone
+            synced = up["pipelines"]
     loaded = sorted(m for m in sys.modules if any(m == a or m.startswith(a + ".") for a in ABSENT))
     logs = sorted({x["gateway_root"] for lst in written for e in lst for x in e["logs"]})
     snaps = sorted({x["path"] for lst in written for e in lst for x in e["snapshot"]["staging"]})
     print(json.dumps({"hot": [list(h.flows) for h in p.hot], "made": [s["name"] for s in made],
                       "source": sorted({h.source for h in p.hot}), "gateways": len(gws), "logs": logs,
-                      "snapshots": len(snaps), "sources": sorted({s["configuration"]["cdc.source"] for s in made}),
+                      "snapshots": len(snaps), "skipped": up["not_auto_cdc"], "sources": sorted({s["configuration"]["cdc.source"] for s in made}),
                       "started": sorted(k for k, v in synced.items() if v["started"]), "loaded": loaded}))
 """)
 
@@ -106,6 +107,7 @@ class HotWithoutMergeAndTest(unittest.TestCase):
         self.assertEqual((got["source"], got["sources"]), (["staging"], ["staging"]))
         self.assertEqual(len(got["logs"]), got["gateways"])
         self.assertEqual(got["snapshots"], 4)                                    # t1, t2 x a, b
+        self.assertEqual(got["skipped"], [])
 
 
 class ImportedAlone(unittest.TestCase):

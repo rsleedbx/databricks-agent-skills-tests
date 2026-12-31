@@ -86,48 +86,56 @@ def staging_roots(w, session, d: dict) -> list:
     return out
 
 
-def _ids(roots: list, destinations: list) -> set:
-    """The table ids of these destinations (catalog.schema.table) in the gateways' schema files."""
+def _ids(r: dict, destinations: list) -> set:
+    """The table ids of these destinations (catalog.schema.table) in one gateway's schema files."""
     want = {tuple(x.split(".", 2)) for x in destinations}
-    return {e["id"] for r in roots for k, e in r["schemas"].items() if k in want}
+    return {e["id"] for k, e in r["schemas"].items() if k in want}
 
 
 def staging_logs(entries: list, roots: list) -> list:
-    """Table list entries (silver.auto_cdc_tables') with their logs on the gateways' staging: one gateway_root entry a
-    gateway, its keys only for the entry's own tables; replays_s dropped (a gateway's replay keeps its cursor)."""
+    """Table list entries (silver.auto_cdc_tables') with their logs on the gateways' staging: one gateway_root entry
+    for each gateway that stages one of the entry's tables (every gateway, while none is known to: never no logs, which
+    reads the change log), its keys only for those tables; replays_s dropped (a gateway's replay keeps its cursor)."""
     out = []
     for e in entries:
-        ids = _ids(roots, e.get("destinations") or [e["destination"]])
+        dests = e.get("destinations") or [e["destination"]]
+        ids = {r["name"]: _ids(r, dests) for r in roots}
+        mine = [r for r in roots if ids[r["name"]]] or roots
         logs = [{"gateway_root": r["root"], "gateway": r["name"],
-                 "keys": {i: k for i, k in r["keys"].items() if i in ids}} for r in roots]
+                 "keys": {i: k for i, k in r["keys"].items() if i in ids[r["name"]]}} for r in mine]
         out.append({**{k: v for k, v in e.items() if k != "replays_s"}, "logs": logs})
     return out
 
 
-def staging_snapshot(members: list) -> dict:
-    """A table group's snapshot entry read from staging (pipelines/auto_cdc_from_log.py's "staging"): members
-    [(member, root, schema entry, newest snapshot folder)], each member's newest snapshot's files, its columns typed as
-    the first member's schema file gives them, each row at its own cursor (__sequence, text as the change flow's
-    cursor; empty for change tracking: before every change)."""
+def staging_snapshot(columns: dict, members: list) -> dict:
+    """A table group's snapshot entry read from staging (pipelines/auto_cdc_from_log.py's "staging"): columns, the
+    group's {name: SQL type} (GroupLog.columns: every member's); members [(member, root, schema entry, newest snapshot
+    folder)], each member's newest snapshot's files, a column its schema file lacks NULL, each row at its own cursor
+    (__sequence, text as the change flow's cursor; empty for change tracking: before every change)."""
     from lfc_change_source.group_log import SOURCE
-    cols = [(c, t) for c, t, _ in members[0][2]["columns"]]
-    return {"staging": [{"path": f"{root}/snapshot/{e['id']}/{at}/", "source": m,
-                         "columns": [[cid, c] for c, _, cid in e["columns"]]} for m, root, e, at in members],
-            "columns": [SOURCE] + [c for c, _ in cols],
-            "exprs": [f"CAST({_q(SOURCE)} AS STRING) AS {_q(SOURCE)}"] + [f"CAST({_q(c)} AS {t}) AS {_q(c)}"
-                                                                         for c, t in cols],
+    own = [c for c in columns if c != SOURCE]
+    parts = []
+    for m, root, e, at in members:
+        ids = {c: cid for c, _, cid in e["columns"]}
+        parts.append({"path": f"{root}/snapshot/{e['id']}/{at}/", "source": m,
+                      "columns": [[ids.get(c), c] for c in own]})
+    return {"staging": parts, "columns": [SOURCE, *own],
+            "exprs": [f"CAST({_q(SOURCE)} AS STRING) AS {_q(SOURCE)}"] + [f"CAST({_q(c)} AS {columns[c]}) AS {_q(c)}"
+                                                                         for c in own],
             "position_sql": "nullif(__sequence, '')"}
 
 
-def staging_entries(d: dict, roots: list) -> list:
+def staging_entries(d: dict, roots: list, skipped: list | None = None) -> list:
     """The hot tables' table list entries from the gateways' staging alone, with no round (a hot-only deployment):
     each table name's tenants as one group (n:1, _source then its keys), every gateway's change files, its snapshot
     from the members whose newest snapshot is staged (a member snapshotted later: its next list, a refresh). A
     (tenant, table) the schema files don't have yet is left out until they do. Names match the schema files exactly,
-    as the rounds' (rounds._entries)."""
+    as the rounds' (rounds._entries). A table silver doesn't keep with AUTO CDC (silver.method_of: keyless, a collated
+    or whole-row key) is left out, (table, its method) added to skipped."""
     from lfc_change_source import gateway_log
     from lfc_change_source.group_log import GroupLog
     from lfc_log_silver import silver
+    skipped = [] if skipped is None else skipped
     absent = {tuple(k) for k in d.get("absent") or []}
     out = []
     for x in sorted(hot_tables(d)):
@@ -143,9 +151,18 @@ def staging_entries(d: dict, roots: list) -> list:
                     snap.append((m, r["root"], e, r["snapshots"][e["id"]]))
         if not members:
             continue
-        item = silver.auto_cdc_tables({x: silver.Table(GroupLog.of(members), "auto_cdc")})[0][0]
+        try:
+            src = silver.keyed(GroupLog.of(members))
+        except ValueError as e:   # a keyless table (appended a source each), members that disagree on keys or types
+            skipped.append((x, "append" if not all(m.keys for m in members.values()) else str(e)[:200]))
+            continue
+        method, _ = silver.method_of(src, "auto_cdc")
+        if method != "auto_cdc":   # keyless, a collated or whole-row key: not an AUTO CDC flow (as the rounds decide)
+            skipped.append((x, method))
+            continue
+        item = silver.auto_cdc_tables({x: silver.Table(src, "auto_cdc")})[0][0]
         if snap:
-            item["snapshot"] = staging_snapshot(snap)
+            item["snapshot"] = staging_snapshot(src.columns, snap)
         out.append(item)
     return staging_logs(out, roots)
 
@@ -222,9 +239,17 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
 
 def hot_up(w, session, d: dict) -> dict:
     """A hot-only deployment's step (no round, no land job): the hot tables' entries from the gateways' staging
-    (staging_entries), then hot_sync. Run again when tenants or tables change; the data needs no run. [x]"""
+    (staging_entries), then hot_sync: {"pipelines": hot_sync's, "not_auto_cdc": [{table, method}] (the tables left
+    out)}. Run again when tenants or tables change; the data needs no run. Refused where a hot pipeline reads the change
+    log, and on integrated_cdc. [x]"""
     if d.get("route") == "integrated_cdc":   # its gateway stages only when a validate-only update runs: a round's
         raise ValueError("hot_up: on integrated_cdc the gateway stages changes only when the land job starts its next "
                          "validate-only update; run the rounds job (its hot_sync reads staging too)")
-    roots = staging_roots(w, session, d)
-    return hot_sync(w, session, d, staging_entries(d, [r for r in roots if not r.get("error")]), roots=roots)
+    other = [h["name"] for h in d.get("hot") or [] if h.get("source") != "staging"]
+    if other:   # a change_log pipeline's list comes from the rounds: an empty one here would drop its flows
+        raise ValueError(f"hot_up: {', '.join(other)} read the change log (route {d.get('route')}): their lists come "
+                         "from the rounds job")
+    roots, skipped = staging_roots(w, session, d), []
+    lists = staging_entries(d, [r for r in roots if not r.get("error")], skipped)
+    return {"pipelines": hot_sync(w, session, d, lists, roots=roots),
+            "not_auto_cdc": [{"table": x, "method": m} for x, m in skipped]}

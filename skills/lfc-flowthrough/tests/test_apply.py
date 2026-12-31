@@ -648,9 +648,36 @@ class HotStaging(unittest.TestCase):
             self.assertEqual(got["hp"]["waiting"], "staging not readable yet: gw1")   # its flows kept as they run
             st.assert_not_called()
 
-    def test_hot_up_refuses_integrated_cdc(self):
+    def test_hot_up_refuses_integrated_cdc_and_change_log_pipelines(self):
         with self.assertRaisesRegex(ValueError, "validate-only update"):
             fh.hot_up(None, None, {"route": "integrated_cdc", "hot": []})
+        with self.assertRaisesRegex(ValueError, "hp read the change log .route debezium_zerobus.: their lists come"):
+            fh.hot_up(None, None, {"route": "debezium_zerobus", "hot": [{"name": "hp", "source": "change_log"}]})
+
+    def test_staging_logs_only_the_gateways_that_stage_the_table(self):
+        got = fh.staging_logs([{"target": "b", "destination": "db.t1.b", "logs": ["l"]}], ROOTS)[0]
+        self.assertEqual([x["gateway"] for x in got["logs"]], ["gw1"])
+        got = fh.staging_logs([{"target": "z", "destination": "db.t9.z", "logs": ["l"]}], ROOTS)[0]
+        self.assertEqual([x["gateway"] for x in got["logs"]], ["gw1", "gw2"])   # none known yet: never no logs
+
+    def test_a_staging_snapshot_has_every_members_columns(self):
+        roots = [{**ROOTS[0], "schemas": {**ROOTS[0]["schemas"],
+                                          ("db", "t2", "a"): schema_entry("u2a", (("id", "INT", "c1"), ("v", "STRING", "c2"),
+                                                                                  ("w", "BIGINT", "c3")))}}]
+        d = {"database": "db", "log": "l", "hot": [{"name": "hp", "flows": ["a"], "source": "staging"}]}
+        snap = fh.staging_entries(d, roots)[0]["snapshot"]
+        self.assertEqual(snap["columns"], ["_source", "id", "v", "w"])           # t2 added w
+        self.assertEqual([x["columns"] for x in snap["staging"]],
+                         [[["c1", "id"], ["c2", "v"], [None, "w"]], [["c1", "id"], ["c2", "v"], ["c3", "w"]]])
+        self.assertIn("CAST(`w` AS BIGINT) AS `w`", snap["exprs"])
+
+    def test_staging_entries_leave_out_a_table_auto_cdc_cant_keep(self):
+        keyless = {**schema_entry("u1b"), "keys": []}
+        roots = [{**ROOTS[0], "schemas": {("db", "t1", "b"): keyless}}]
+        d = {"database": "db", "log": "l", "hot": [{"name": "hp", "flows": ["b"], "source": "staging"}]}
+        skipped = []
+        self.assertEqual(fh.staging_entries(d, roots, skipped), [])
+        self.assertEqual(skipped, [("b", "append")])
 
     def test_staging_roots_reads_each_gateways_schema_files(self):
         d = {"gateways": [{"name": "gw1", "id": "g1", "tenants": ["t1"]}, {"name": "gw2", "id": None},
