@@ -646,7 +646,7 @@ def status(config, w, session) -> dict:
     dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
     if not dep:
         return {"deployed": False}
-    d, out = dep["deploy"], {"deployed": True, "gateways": {}, "jobs": {}}
+    d, out = dep["deploy"], {"deployed": True, "code": dep.get("src"), "gateways": {}, "jobs": {}}
     for r in rows:
         if r["kind"] == "gateway":
             pl = pipeline.get(api, r["id"]) if r["id"] else {"state": "not started"}

@@ -46,6 +46,8 @@ differ, and what each one's gateway was seen to do: [lfc-gateway-control](../lfc
    shared by every deployment of the same files: uploaded (in parallel) only when its `.complete.json` marker is
    missing, so a redeploy of unchanged code uploads nothing. `remove` keeps it; the deployment's own files (hot
    table lists, Debezium's notebook) are in `/Workspace/Users/<you>/.flowthrough/<control>`, which `remove` deletes.
+   Old code versions stay until deleted by hand: `status` shows each deployment's `code` folder; a folder under
+   `.flowthrough/code/` that no deployment's `status` shows can be deleted (the next deploy of it uploads it again).
 5. Hot pipelines: one serverless AUTO CDC pipeline per `flowthrough.hot.flows_per_pipeline` hot tables (table objects
    with `flowthrough.method: auto_cdc`), triggered until its first round gives it a table list.
 6. Jobs: `<base>_land_<epoch>` (gateway transports) and `<base>_silver_<epoch>`, serverless Python tasks.

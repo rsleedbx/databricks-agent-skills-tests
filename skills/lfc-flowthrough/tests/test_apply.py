@@ -543,7 +543,7 @@ class Remove(unittest.TestCase):
         self.assertEqual(order.cancel.call_args.args[1], 9)
         self.assertEqual(sorted(c.args[1] for c in order.stop.call_args_list), ["hid", "pid1"])
         dep = {"deploy": {"gateways": [], "hot": [], "tables": [], "log": "`c`.`s`.cdc_log"}}
-        rows = [("deploy", "src_conn_5", "src_conn_5", True, json.dumps({**dep, "epoch": 5})), ("gateway", "g1", "pid1", True, '{"tables": 10}'),
+        rows = [("deploy", "src_conn_5", "src_conn_5", True, json.dumps({**dep, "epoch": 5, "src": "/Workspace/c/abc"})), ("gateway", "g1", "pid1", True, '{"tables": 10}'),
                 ("job", "j", "7", True, "{}")]
         s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
         with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
@@ -552,6 +552,7 @@ class Remove(unittest.TestCase):
             got = fa.status(CONFIG, mock.MagicMock(), s)
         self.assertEqual(got["gateways"]["g1"]["state"], "IDLE")
         self.assertEqual(got["jobs"]["j"]["last"], "SUCCESS")
+        self.assertEqual(got["code"], "/Workspace/c/abc")                         # the code folder it runs from
 
     def test_another_configs_deployment_refused(self):
         rows = [("deploy", "other_conn_5", "other_conn_5", True, "{}"), ("job", "j", "1", True, "{}")]
