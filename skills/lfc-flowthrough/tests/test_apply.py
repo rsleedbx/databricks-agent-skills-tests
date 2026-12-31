@@ -647,6 +647,9 @@ class HotStaging(unittest.TestCase):
             got = fh.hot_sync(None, Recorder(), d, [entry], roots=[{"name": "gw1", "error": "no schema files"}])
             self.assertEqual(got["hp"]["waiting"], "staging not readable yet: gw1")   # its flows kept as they run
             st.assert_not_called()
+            got = fh.hot_sync(None, Recorder(), d, [], roots=ROOTS)   # staging read, no hot table in it yet
+            self.assertEqual(got["hp"], {"flows": 0, "started": False, "waiting": "no hot table staged yet"})
+            st.assert_not_called()                                               # not started on an empty list
 
     def test_roots_of_a_rounds_entries(self):
         ent = {("t1", "a"): ({"name": "gw1", "tenants": ["t1"]}, "/r1", schema_entry("u1a")),
@@ -704,6 +707,21 @@ class HotStaging(unittest.TestCase):
         self.assertEqual([(r["name"], r.get("error")) for r in got[1:]],
                          [("gw2", "not made yet"), ("gw3", "staging laid out by name")])   # said, not fatal
         self.assertEqual(sc.call_count, 2)
+
+    def test_staging_roots_reads_a_synthetic_gateways_own_root_as_is(self):
+        d = {"gateways": [{"name": "syn-gw1", "id": None, "root": "/Volumes/cat/run/gw_staging_1/syn-gw1",
+                           "tenants": ["t1"]},
+                          {"name": "gw2", "id": "g2", "root": "/Volumes/ignored", "tenants": []}]}
+        with mock.patch("lfc_rest.Rest.of"), \
+             mock.patch("lfc_watch.core.staging_root", side_effect=lambda api, gid: f"/Volumes/cat/st/{gid}") as sr, \
+             mock.patch("lfc_change_source.gateway_staging.schemas",
+                        return_value={("db", "t1", "a"): schema_entry("u1a")}), \
+             mock.patch("lfc_change_source.gateway_staging.newest_snapshots", return_value={}):
+            got = fh.staging_roots(None, "session", d)
+        self.assertEqual([(r["name"], r["root"], r.get("error")) for r in got],
+                         [("syn-gw1", "/Volumes/cat/run/gw_staging_1/syn-gw1", None),
+                          ("gw2", "/Volumes/cat/st/g2", None)])   # a real gateway's id wins over a root
+        self.assertEqual([c.args[1] for c in sr.call_args_list], ["g2"])   # no pipeline asked for the synthetic one
 
     def test_newest_snapshots_one_listing_a_gateway(self):
         from lfc_change_source import gateway_staging as gs

@@ -919,8 +919,12 @@ def round_(v: Vm, n: int, part: str = "before") -> None:
     """model-sql.py's changes for round n on every source; manifests m<n><part>-<i>.json. Each source's values
     are its own (--tenant), so a change applied to another source shows in that source's digest. --round-tables: only
     those tables (and their foreign key parents) change. The sources at once (on_sources): each one's changes are its
-    own, in its own transaction. --synth: synth_source's events, every source's in one statement a table."""
+    own, in its own transaction. --synth: synth_source's events, every source's in one statement a table. When it's
+    done is kept (v.written_at[n]: a round hook's latency counts from it), unless the source stamped it first."""
+    before = getattr(v, "written_at", {}).get(n)
     sources_of(v).round_(v, n, part)
+    if getattr(v, "written_at", {}).get(n) == before:   # the source didn't stamp it (synth's: before landing)
+        v.written_at = {**getattr(v, "written_at", {}), n: time.time()}
 
 
 def vm_round(v: Vm, n: int, part: str) -> None:
@@ -2534,28 +2538,52 @@ def silver_rounds(v: Vm) -> None:
     for name, fn in steps:
         with round_trace(v, name):
             fn(v)
-            if name in HOOKED:
-                hook(v, int(name[-1]))
+            if name in HOOKED or (name.startswith("round-") and getattr(getattr(v, "round_hook", None), "wants_vm",
+                                                                           False)):
+                hook(v, int(name.split("-")[1]))
     with round_trace(v, "end"):
         source_check(v)   # the rounds' kept source digests against the sources read in full
         settle(v)   # the last gold check
 
 
-HOOKED = ("round-1", "round-2", "round-3")   # the rounds a --round-hook follows
+HOOKED = ("round-1", "round-2", "round-3")   # the rounds a --round-hook follows (one with wants_vm: every round)
 
 
 def hook(v: Vm, n: int) -> None:
     """main's round_hook after round n's checks, while the source and Debezium still run: another reader of the same
     log and Volume (lfc-fanin's fanin_test.py runs its bundle there), called with (round, catalog, run schema). What
-    it returns, or raises, is recorded (round-hook-<n>), not a claim of this test."""
+    it returns, or raises, is recorded (round-hook-<n>), not a claim of this test. A function with wants_vm = True
+    follows every round (--synth-rounds' too) and gets the run itself (v=): lfc-flowthrough's hot check reads its
+    gateways, warehouse and digests."""
     fn = getattr(v, "round_hook", None)
     if not fn:
         return
+    if getattr(fn, "wants_vm", False):   # once a round (a synth run's later rounds can name round-3 again)
+        if getattr(v, "hooked", None) is None:
+            v.hooked = set()
+        if n in v.hooked:
+            return
+        v.hooked.add(n)
     try:
-        got = f"returned {fn(n, v.s.catalog, v.n.schema)!r}"
+        kw = {"v": v} if getattr(fn, "wants_vm", False) else {}
+        got = f"returned {fn(n, v.s.catalog, v.n.schema, **kw)!r}"
     except Exception as x:  # noqa: BLE001 -- the hook's failure is its own; the run goes on
         got = f"raised {type(x).__name__}: {x}"
     v.observe(f"round-hook-{n}", f"{getattr(fn, '__name__', 'round_hook')} {got[:300]}")
+
+
+def close_hook(v: Vm) -> None:
+    """A wants_vm round hook's close(v), when it has one, before the run's cleanup (what it made reads the run's schema): what
+    it returns, or raises, said."""
+    h = getattr(v, "round_hook", None)
+    fn = getattr(h, "close", None) if getattr(h, "wants_vm", False) else None   # a wants_vm hook's own close only
+    if not fn:
+        return
+    try:
+        got = fn(v)
+    except Exception as x:  # noqa: BLE001 -- the hook's failure is its own; the cleanup still runs
+        got = f"raised {type(x).__name__}: {x}"
+    v.log(f"round hook closed: {str(got)[:500]}")
 
 
 def round_trace(v: Vm, name: str):
@@ -3299,7 +3327,8 @@ def leftovers(v: Vm) -> None:
 
 
 def main(argv: list[str] | None = None, round_hook=None) -> int:
-    """round_hook: a function (round, catalog, run schema) called after rounds 1 to 3 (hook)."""
+    """round_hook: a function (round, catalog, run schema) called after rounds 1 to 3 (hook); with wants_vm, after
+    every round and given v= too; its close(v), if it has one, before the cleanup (close_hook)."""
     sys.stdout.reconfigure(line_buffering=True)   # each claim as it's made, piped or redirected too
     argv = list(sys.argv[1:] if argv is None else argv)
     epoch = None
@@ -3372,6 +3401,7 @@ def main(argv: list[str] | None = None, round_hook=None) -> int:
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # cleanup isn't cut short
             signal.signal(sig, signal.SIG_IGN)
+        close_hook(v)   # first: what the hook made reads the run's schema, and its lines go in the report
         out = report(v)
         print(out)
         if s.out:

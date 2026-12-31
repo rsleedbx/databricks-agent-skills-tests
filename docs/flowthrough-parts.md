@@ -9,7 +9,7 @@ function is in. [skills/lfc-flowthrough/parts.yaml](../skills/lfc-flowthrough/pa
 | (a) spec | YAML -> the plan: gateways, tenants, tables, the hot tier's pipelines, jobs, checks, the deployment's names | `lfc_log_silver.flowthrough_config`, `lfc_log_silver.flowthrough_plan` |
 | (b) hot | the n:1 AUTO CDC apply: each hot pipeline's spec, made or updated, and its table list kept current | `lfc_flowthrough.hot`, `pipelines/auto_cdc_from_log.py` |
 | (c) merge | the merge tier: land job, snapshots, change log rounds, MERGE silver | `lfc_log_silver.flowthrough`, `lfc_log_silver.flowthrough_run`, `lfc_flowthrough.rounds` |
-| (d) test | gateway control, synthetic sources, the test harness and ladder | `lfc_gateway_control`, `lfc_flowthrough.harness`, `lfc_flowthrough.ladder` |
+| (d) test | gateway control, synthetic sources, the test harness and ladder | `lfc_gateway_control`, `lfc_flowthrough.harness`, `lfc_flowthrough.hot_check`, `lfc_flowthrough.ladder` |
 | compose | a deployment: makes what the plan lists, from every part, and keeps its record | `lfc_flowthrough.apply` |
 
 Not in a part: the libraries every part may use (`lfc_rest`, `lfc_change_source`, `lfc_log_silver.silver`, the

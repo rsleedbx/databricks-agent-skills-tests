@@ -1904,6 +1904,51 @@ class RoundHook(unittest.TestCase):
         vm.hook(v, 1)
         self.assertEqual(notes, [])
 
+    def test_a_hook_that_wants_the_run_follows_every_round(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from zerobus_debezium import names
+        seen, notes = [], []
+
+        def check(rnd, catalog, schema, v=None):
+            seen.append((rnd, v is run))
+            return "ok"
+        check.wants_vm = True
+        n = names.of("rlee", "cockroachdb", "tpch", 1764400000)
+        run = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--phase", "2"), n=n,
+                              round_hook=check, observe=lambda name, text: notes.append(name), claim=None)
+        later = SimpleNamespace(later_rounds=lambda v: [("round-3", lambda v: None), ("round-3", lambda v: None),
+                                                        ("round-4", lambda v: None)])   # round-3 twice: hooked once
+        with mock.patch.object(vm, "round_trace", lambda v, name: nullcontext()), \
+                mock.patch.object(vm, "settle", lambda v: None), mock.patch.object(vm, "source_check", lambda v: None), \
+                mock.patch.object(vm, "silver_round1", lambda v: None), \
+                mock.patch.object(vm, "silver_round2", lambda v: None), \
+                mock.patch.object(vm, "sources_of", lambda v: later):
+            vm.silver_rounds(run)
+        self.assertEqual(seen, [(1, True), (2, True), (3, True), (4, True)])   # the synth rounds too, given the run
+        self.assertEqual(notes, ["round-hook-1", "round-hook-2", "round-hook-3", "round-hook-4"])
+
+    def test_close_hook_before_the_cleanup_its_failure_said(self):
+        from types import SimpleNamespace
+        logged = []
+
+        class Hook:
+            wants_vm = True
+
+            def __call__(self, *a, **k):
+                return None
+
+            def close(self, v):
+                raise RuntimeError("pipeline busy")
+        v = SimpleNamespace(round_hook=Hook(), log=logged.append)
+        vm.close_hook(v)   # raises nothing: the cleanup still runs
+        self.assertEqual(logged, ["round hook closed: raised RuntimeError: pipeline busy"])
+        v.round_hook = lambda *a: None   # a plain function: nothing to close
+        vm.close_hook(v)
+        self.assertEqual(len(logged), 1)
+
 
 class Yugabyte(unittest.TestCase):
     """YugabyteDB through Debezium Server's PostgreSQL connector: every table REPLICA IDENTITY FULL and the run's own

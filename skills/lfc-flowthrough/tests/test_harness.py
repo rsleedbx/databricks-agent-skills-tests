@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 from lfc_flowthrough import _skills as skills
@@ -247,6 +248,111 @@ class Harness(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("--profile", out.split("harness:")[1])
         self.assertIn("the harness picks a running warehouse", out)
+
+
+class FakeHotCheck:
+    """lfc_flowthrough.hot_check.HotCheck's stand-in: what the harness gives it and reads back."""
+    made: list = []
+
+    def __init__(self, tables, keep=False):
+        self.tables, self.keep, self.torn = tables, keep, 0
+        FakeHotCheck.made.append(self)
+
+    def result(self):
+        return {"pipelines": [{"name": "run_hot", "source": "staging"}], "rounds": [], "ok": self.ok,
+                "measured": {"latency_s": 12.0 if self.ok else None, "steady_rounds": int(self.ok)},
+                "teardown": ["stopped and deleted hot pipeline hp-1"] if self.torn else []}
+
+    def teardown_quietly(self):
+        self.torn += 1
+        return [] if self.torn > 1 else ["stopped and deleted hot pipeline hp-1"]
+
+
+class Hot(unittest.TestCase):
+    """configuration flowthrough.mode auto_cdc (or hot tables): the hot check as the harness's round hook."""
+    TEST = GATE + """
+  synth: {shape: SHAPE, master: cat.lfc_synth_masters, tenants: 3, gateways: 2}
+  warehouse: [{id: abc123}]
+  rounds: 4"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.shape = os.path.join(self.d, "shape.tsv")
+        with open(self.shape, "w") as f:
+            f.write(SHAPE)
+        self.hooks = []
+        FakeHotCheck.made = []
+
+    def write(self, mode="auto_cdc"):
+        p = os.path.join(self.d, "ft.yaml")
+        text = yaml_text(self.TEST.replace("SHAPE", self.shape))
+        if mode:
+            text = text.replace("  flowthrough.transport: gateway\n",
+                                f"  flowthrough.transport: gateway\n  flowthrough.mode: {mode}\n")
+        with open(p, "w") as f:
+            f.write(text)
+        return p
+
+    def vm(self, argv, round_hook=None):
+        self.hooks.append((argv, round_hook))
+        print(OUTPUT)
+        return 0
+
+    def main(self, argv, ok=True):
+        FakeHotCheck.ok = ok
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                mock.patch("lfc_flowthrough.hot_check.HotCheck", FakeHotCheck):
+            rc = h.main(argv, vm_main=self.vm, connect=lambda p: Api())
+        return rc, out.getvalue()
+
+    def test_plan_names_the_hot_pipeline_its_staging_and_gateways_and_no_land_job(self):
+        rc, out = self.main(["plan", self.write(), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("hot pipeline <run schema>_hot (AUTO CDC, continuous, CAN_VIEW for users): 60 table(s): t0, t1,", out)
+        self.assertIn("  source: staging (each gateway's snapshot, then its change files)", out)
+        self.assertIn("  gateways: <prefix>-gw1-<epoch>, <prefix>-gw2-<epoch> (synthetic", out)
+        self.assertIn("  no land job is made", out)
+        self.assertIn("--synth-engine sqlserver", out)   # the snapshot in staging too
+        self.assertEqual(self.hooks, [])
+
+    def test_no_hot_check_without_a_mode_or_hot_tables(self):
+        rc, out = self.main(["plan", self.write(mode=None), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("hot pipeline", out)
+        self.assertNotIn("--synth-engine", out)
+        from lfc_log_silver import flowthrough_config as fc
+        with open(self.write("merge")) as f:
+            self.assertEqual(h.hot_of(fc.settings(fc.load(f.read())), self.shape), [])
+        with open(self.write("hybrid")) as f:   # every synth tenant has every table: all on AUTO CDC
+            self.assertEqual(len(h.hot_of(fc.settings(fc.load(f.read())), self.shape)), 60)
+
+    def test_run_hooks_the_check_and_records_its_latency(self):
+        rc, out = self.main(["run", self.write(), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(rc, 0, out)
+        (argv, hook), = self.hooks
+        self.assertIs(hook, FakeHotCheck.made[0])
+        self.assertEqual((len(hook.tables), hook.tables[0], hook.keep), (60, "t0", False))   # every table; not kept
+        self.assertIn("--synth-engine", argv)
+        self.assertEqual(hook.torn, 1)   # once after the run (its own last round tore it down already)
+        with open(os.path.join(self.d, "results.jsonl")) as f:
+            r = json.loads(f.readline())
+        self.assertEqual((r["status"], r["hot"]["measured"]["latency_s"], r["hot"]["ok"]), ("run", 12.0, True))
+        self.assertEqual(r["hot"]["teardown"], ["stopped and deleted hot pipeline hp-1"])
+        self.assertIn("hot silver caught up every round; steady latency 12.0s (1 round(s)); teardown: stopped", out)
+
+    def test_a_round_not_caught_up_fails_the_run(self):
+        rc, out = self.main(["run", self.write(), "--profile", "P", "--out-dir", self.d], ok=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("hot silver NOT caught up; steady latency none (0 round(s))", out)
+
+    def test_a_run_that_raises_still_tears_the_check_down(self):
+        def boom(argv, round_hook=None):
+            raise KeyboardInterrupt
+        self.vm = boom
+        with self.assertRaises(KeyboardInterrupt):
+            self.main(["run", self.write(), "--profile", "P", "--out-dir", self.d])
+        self.assertEqual(FakeHotCheck.made[0].torn, 1)
 
 
 class Ladder(unittest.TestCase):

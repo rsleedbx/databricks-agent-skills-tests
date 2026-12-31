@@ -54,6 +54,7 @@
     "lfc-fanin",
     "lfc-gateway-control",
     "lfc-log-silver",
+    "lfc-medallion",
     "lfc-pipeline-watch",
     "lfc-rest",
     "zerobus-debezium"

@@ -6,7 +6,7 @@ then the change files, with no land job between; on the others (debezium_zerobus
 
   spec(n, h, base)                   a hot pipeline's spec (made triggered: no list yet)
   ensure(api, n, h, base, ids)       the pipeline made, or its spec brought up to date: its id
-  staging_roots(w, session, d)       each gateway's staging root, schema entries and keys
+  staging_roots(w, session, d)       each gateway's staging root (its pipeline's, or a synthetic one's own), entries, keys
   roots_of(d, entries)               the same from schema entries a round already read
   staging_logs(entries, roots)       table list entries on the gateways' staging instead of the change log
   staging_entries(d, roots)          the hot tables' entries from staging alone (no round: a hot-only deployment)
@@ -61,9 +61,11 @@ def spec(n: dict, h: dict, base: str) -> dict:
 def staging_roots(w, session, d: dict) -> list:
     """[{"name", "root", "tenants", "schemas", "keys", "snapshots"}]: each of the deployment's gateways with an id, its
     staging folder (from its pipeline's gateway definition), its schema files' entries (gateway_staging.schemas), their
-    keys (land.gateway_keys) and each table's newest snapshot folder (gateway_staging.newest_snapshots). A gateway not
-    made yet, with no staging folder yet, or whose staging can't be read yet (no schema files, laid out by name, a
-    failed call) has "error" instead, so a list isn't built without its tenants. [x]"""
+    keys (land.gateway_keys) and each table's newest snapshot folder (gateway_staging.newest_snapshots). A gateway
+    entry with no id but its own "root" (a synthetic gateway: staging written in a volume folder, no pipeline behind
+    it) reads that root as it is. A gateway not made yet, with no staging folder yet, or whose staging can't be read
+    yet (no schema files, laid out by name, a failed call) has "error" instead, so a list isn't built without its
+    tenants. [x]"""
     from lfc_change_source import gateway_staging as gs
     from lfc_change_source import land
     from lfc_rest import Rest
@@ -72,11 +74,11 @@ def staging_roots(w, session, d: dict) -> list:
     for g in d.get("gateways") or []:
         r = {"name": g["name"], "tenants": list(g.get("tenants") or [])}
         out.append(r)
-        if not g.get("id"):
+        if not g.get("id") and not g.get("root"):
             r["error"] = "not made yet"
             continue
         try:
-            r["root"] = staging_root(api, g["id"])
+            r["root"] = staging_root(api, g["id"]) if g.get("id") else g["root"]
             if not r["root"]:
                 r["error"] = "no staging yet"
                 continue
@@ -209,7 +211,8 @@ def _hot_state(session, d: dict) -> dict:
 def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dict:
     """Each hot pipeline on its tables' entries (lists: auto_cdc_tables', flattened; a staging pipeline's moved onto
     its gateways' staging, roots: staging_roots', read when not given): written, then (re)started when they changed:
-    {pipeline: {flows, started, refresh}}."""
+    {pipeline: {flows, started, refresh}}. A staging pipeline never started isn't started on an empty list (waiting:
+    no hot table staged yet)."""
     from lfc_change_source import jobs, pipeline
     from lfc_log_silver import silver as sv
     from lfc_rest import Rest
@@ -229,6 +232,9 @@ def hot_sync(w, session, d: dict, lists: list, roots: list | None = None) -> dic
                 continue
             if not mine_roots:   # no gateway at all: an entry without logs would read the change log instead
                 out[h["name"]] = {"flows": len(mine), "started": False, "waiting": "no gateway staging yet"}
+                continue
+            if not mine and h["name"] not in old:   # nothing staged yet: not started on an empty list
+                out[h["name"]] = {"flows": 0, "started": False, "waiting": "no hot table staged yet"}
                 continue
             mine = staging_logs(mine, mine_roots)
         was = old.get(h["name"])
