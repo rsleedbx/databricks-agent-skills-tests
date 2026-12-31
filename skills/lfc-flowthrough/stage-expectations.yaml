@@ -544,26 +544,11 @@ expectations:
           low: 4
           high: 16
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 28.8
-          low: 7
-          high: 22
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 48.7
-          low: 34
-          high: 64
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 128.1
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 7.3
-          low: 5
-          high: 18
-          basis: iteration 1, carried
+        apply:
+          measured_s: 226.0
+          low: 56
+          high: 124
+          basis: iteration 1 + code-upload, apply-schema
         snapshot:
           measured_s: 282.0
           low: 197
@@ -613,8 +598,8 @@ expectations:
         total:
           measured_s: null
           excluded: true
-          low: 470
-          high: 949
+          low: 480
+          high: 944
           basis: sum of its stages' bands; iteration 1
       n2:
         plan:
@@ -622,26 +607,11 @@ expectations:
           low: 4
           high: 17
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 17.1
-          low: 7
-          high: 21
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 73.3
-          low: 51
-          high: 96
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 119.3
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 6.2
-          low: 4
-          high: 17
-          basis: iteration 1, carried
+        apply:
+          measured_s: 226.0
+          low: 69
+          high: 150
+          basis: iteration 1 + code-upload, apply-schema
         snapshot:
           measured_s: 99.0
           low: 69
@@ -691,8 +661,8 @@ expectations:
         total:
           measured_s: null
           excluded: true
-          low: 298
-          high: 641
+          low: 305
+          high: 632
           basis: sum of its stages' bands; iteration 1
       n3:
         plan:
@@ -700,26 +670,11 @@ expectations:
           low: 4
           high: 16
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 16.0
-          low: 6
-          high: 20
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 46.3
-          low: 32
-          high: 61
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 116.8
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 6.3
-          low: 4
-          high: 17
-          basis: iteration 1, carried
+        apply:
+          measured_s: 195.0
+          low: 50
+          high: 114
+          basis: iteration 1 + code-upload, apply-schema
         snapshot:
           measured_s: 186.0
           low: 78
@@ -767,8 +722,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 711.0
-          low: 285
-          high: 630
+          low: 293
+          high: 621
           basis: sum of its stages' bands; iteration 1
     gateway_classic:
       n1:
@@ -777,26 +732,11 @@ expectations:
           low: 4
           high: 16
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 16.1
-          low: 6
-          high: 20
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 406.0
-          low: 284
-          high: 528
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 119.3
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 6.3
-          low: 4
-          high: 17
-          basis: iteration 1, carried
+        apply:
+          measured_s: 559.0
+          low: 303
+          high: 583
+          basis: iteration 1 + code-upload, apply-schema
     integrated_cdc:
       n1:
         plan:
@@ -804,26 +744,11 @@ expectations:
           low: 4
           high: 17
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 16.5
-          low: 6
-          high: 20
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 7.2
-          low: 5
-          high: 18
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 123.9
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 6.3
-          low: 4
-          high: 17
-          basis: iteration 1, carried
+        apply:
+          measured_s: 164.0
+          low: 23
+          high: 63
+          basis: iteration 1 + code-upload, apply-schema
         snapshot:
           measured_s: 148.0
           low: 103
@@ -876,8 +801,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 738.0
-          low: 348
-          high: 753
+          low: 356
+          high: 736
           basis: sum of its stages' bands; iteration 1
       n2:
         plan:
@@ -885,26 +810,11 @@ expectations:
           low: 4
           high: 17
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 15.8
-          low: 6
-          high: 20
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 7.3
-          low: 5
-          high: 18
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 122.3
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 8.1
-          low: 5
-          high: 19
-          basis: iteration 1, carried
+        apply:
+          measured_s: 167.0
+          low: 27
+          high: 70
+          basis: iteration 1 + code-upload, apply-schema
         snapshot:
           measured_s: 198.0
           low: 138
@@ -957,8 +867,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 828.0
-          low: 410
-          high: 868
+          low: 421
+          high: 856
           basis: sum of its stages' bands; iteration 1
       n3:
         plan:
@@ -966,26 +876,11 @@ expectations:
           low: 3
           high: 15
           basis: iteration 1, carried
-        apply_schema:
-          measured_s: 16.5
-          low: 6
-          high: 20
-          basis: iteration 1 + apply-schema
-        apply_gateways:
-          measured_s: 7.5
-          low: 5
-          high: 18
-          basis: iteration 1, carried
-        apply_code:
-          measured_s: 120.2
-          low: 0
-          high: 25
-          basis: iteration 1 + code-upload
-        apply_jobs:
-          measured_s: 6.0
-          low: 4
-          high: 16
-          basis: iteration 1, carried
+        apply:
+          measured_s: 160.0
+          low: 23
+          high: 63
+          basis: iteration 1 + code-upload, apply-schema
         snapshot:
           measured_s: 237.0
           low: 157
@@ -1038,8 +933,8 @@ expectations:
           basis: iteration 1, carried
         total:
           measured_s: 902.0
-          low: 457
-          high: 968
+          low: 465
+          high: 952
           basis: sum of its stages' bands; iteration 1
   measured_in: 2
 - for_iteration: 3

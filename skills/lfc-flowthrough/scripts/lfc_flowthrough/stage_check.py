@@ -82,16 +82,21 @@ def with_parts(secs: dict, stages: list, parts: dict) -> dict:
     return out
 
 
+def last_result(path: Path) -> dict:
+    """A results.jsonl's last line (a JSON object): ValueError when it has none."""
+    lines = [x for x in path.read_text().splitlines() if x.strip().startswith("{")]
+    if not lines:
+        raise ValueError(f"{path.name}: no results line")
+    return json.loads(lines[-1])
+
+
 def read_marks(path: Path) -> str:
     """A run's marks as times-file text: the file itself, or a results line's (`marks`, a .jsonl: its last line,
     conn_check's marks written as <mark> <hh:mm:ss> <epoch> lines)."""
     if path.suffix != ".jsonl":
         return path.read_text()
-    lines = [x for x in path.read_text().splitlines() if x.strip().startswith("{")]
-    if not lines:
-        raise ValueError(f"{path.name}: no results line")
-    marks = json.loads(lines[-1]).get("marks") or {}
-    return "".join(f"{k} {'x'} {float(v)}\n" for k, v in marks.items())
+    marks = last_result(path).get("marks") or {}
+    return "".join(f"{k} x {float(v)}\n" for k, v in marks.items())
 
 
 def _json_lines(path: Path) -> list:
@@ -359,13 +364,9 @@ def build(folder, path, iteration: int, change_load_s, date: str) -> dict:
     latest = meas[-1]
     measured = {m["iteration"] for m in meas}
     kept = [e for e in data.get("expectations", []) if e["for_iteration"] <= latest["iteration"]]
-    by_iter = {m["iteration"]: m for m in meas}
-    for e in kept:
+    for e in kept:   # a prediction is kept as it was made; measured_in says which iteration measured it
         if e["for_iteration"] in measured:
             e["measured_in"] = e["for_iteration"]
-        if e["based_on"] in by_iter:   # the same prediction, its stages named as the list has them now
-            e["cells"] = expectations(filled(by_iter[e["based_on"]], stages), stages, data.get("adjustments", []),
-                                      data.get("slack", SLACK), data.get("route_status", {}), e["for_iteration"])
     nxt = latest["iteration"] + 1
     adj = [a for a in data.get("adjustments", []) if a.get("for_iteration") == nxt]
     cl = next((a["change_load_s"] for a in adj if "change_load_s" in a), None)
@@ -400,7 +401,7 @@ def check_rows(seconds: dict, cells: dict, route: str, n: int, stages: list) -> 
     OVER (above the high end), no band, or - (not measured in this run)."""
     cell = cells.get(route, {}).get(f"n{n}", {})
     rows = []
-    for st in [s["name"] for s in stages]:
+    for st in [s["name"] for s in stages if s["name"] != "total"] + ["total"]:
         v = seconds.get(st)
         e = cell.get(st)
         if v is None and e is None:
@@ -414,6 +415,15 @@ def check_rows(seconds: dict, cells: dict, route: str, n: int, stages: list) -> 
             status = "OVER" if v > high else "under" if v < low else "ok"
         rows.append({"stage": st, "seconds": v, "low": low, "high": high, "status": status,
                      "basis": (e or {}).get("basis")})
+    # the total's band is the sum of the bands of the stages this run has (a run that makes no land_2 has none for it)
+    total = rows[-1] if rows and rows[-1]["stage"] == "total" else None
+    if total and total["seconds"] is not None:
+        have = [r for r in rows[:-1] if r["seconds"] is not None]
+        if have and all(r["high"] is not None for r in have):
+            total["low"], total["high"] = sum(r["low"] for r in have), sum(r["high"] for r in have)
+            total["status"] = "OVER" if total["seconds"] > total["high"] else \
+                "under" if total["seconds"] < total["low"] else "ok"
+            total["basis"] = f"sum of the bands of the {len(have)} stage(s) this run has"
     return rows
 
 
@@ -472,13 +482,16 @@ def main(argv: list | None = None) -> int:
     m = RUN_FILE.match(Path(a.times).name)
     route = a.route if a.route is not None else (m.group("route") if m else None)
     n = a.n if a.n is not None else (int(m.group("n")) if m else None)
-    if Path(a.times).suffix == ".jsonl" and (route is None or n is None):   # a results line names its route and N
-        last = json.loads([x for x in Path(a.times).read_text().splitlines() if x.strip().startswith("{")][-1])
-        route, n = route or last.get("route"), n or last.get("n")
-    if route is None or n is None:
-        p.error("the file name must be <route>-n<N>.times, or give --route and --n")
+    src = Path(a.times)
     try:
-        seconds = with_parts(stage_seconds(marks_of(read_marks(Path(a.times))), data["stages"]), data["stages"], {})
+        if src.suffix == ".jsonl" and (route is None or n is None):   # a results line names its route and N
+            last = last_result(src)
+            route, n = route or last.get("route"), n or last.get("n")
+        if route is None or n is None:
+            p.error("the file name must be <route>-n<N>.times, or give --route and --n")
+        # the apply log beside the marks (a driver's run): the split apply stages it gives, when they have no marks
+        parts = parts_of(src.resolve().parent, f"{route}-n{n}")
+        seconds = with_parts(stage_seconds(marks_of(read_marks(src)), data["stages"]), data["stages"], parts)
     except (OSError, ValueError) as e:
         print(f"{a.times}: {e}")
         return 2

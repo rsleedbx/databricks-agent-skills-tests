@@ -296,6 +296,14 @@ def gws_of(pts: list) -> int:
                default=0)
 
 
+def run_name(p, test: dict) -> str:
+    """The route a source connection run is named by (its times file, its results line): the config's transport; with
+    _hot a deployment with no jobs (hot-only: no stage expectations of its own); with _<variant> the label
+    flowthrough_test.variant gives (a login granted only the tenant schemas: scoped), so its stages are judged against
+    its own bands."""
+    return p.settings.route + ("" if p.jobs else "_hot") + (f"_{test['variant']}" if test.get("variant") else "")
+
+
 def connection_refusals(test: dict, p, runner) -> list:
     """Why flowthrough_test run would refuse a source connection config (the gate, the warehouse form, the plan's
     refusals (conn_check.refusals), the rounds, the source command): plan prints these too and exits 2 for them, so
@@ -313,6 +321,8 @@ def connection_refusals(test: dict, p, runner) -> list:
         why.append(f"rounds {rounds}: {cc.MIN_ROUNDS} or more (round 3 is the first delete)")
     if runner is None:
         why.append("no source command: --source-sql, --source-contract or SRC_SQL (the source's SQL command)")
+    if test.get("variant") and not re.fullmatch(r"[a-z]+", str(test["variant"])):
+        why.append(f"flowthrough_test.variant {test['variant']!r}: lowercase letters only (a label, no names)")
     return why
 
 
@@ -335,7 +345,8 @@ def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> s
               f"{cc.ID_GAP:,}, the round before's updated, one of two rounds before deleted)",
               "expected state: through the UC connection (remote_query), a count and digest a (tenant, table)",
               "teardown: apply remove --delete (hot pipelines stopped idle, then deleted; gateways; schemas), then "
-              "the check's rows deleted from the source"]
+              "the check's rows deleted from the source",
+              f"stage marks: {run_name(p, test)}-n{len(p.tenants)}.times"]
     if test.get("results"):
         lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
     return "\n".join(lines)
@@ -390,15 +401,16 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
         print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
         rc = 1
+    name = run_name(p, test)
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
-         "route": p.settings.route, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
+         "route": name, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
          "wall_s": round(time.time() - t), "hot": chk.result()}
     r["marks"] = r["hot"].get("marks", {})
     rc = rc or (0 if r["hot"]["ok"] else 1)
     m = r["hot"]["measured"]
     print(f"hot silver {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
           f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
-    times = os.path.join(out_dir, f"{p.settings.route}-n{len(p.tenants)}.times")
+    times = os.path.join(out_dir, f"{name}-n{len(p.tenants)}.times")
     with open(times, "w") as f:
         f.write(chk.times_text())
     print(f"stage marks: {times}")

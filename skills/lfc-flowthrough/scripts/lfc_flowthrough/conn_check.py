@@ -40,10 +40,10 @@ MIN_ROUNDS = 3   # round 3 is the first with a delete
 # the stage marks a run writes (stage_check's stage-expectations.yaml names them), in the order a run makes them
 MARKS = ("start", "plan_ok", "schema_done", "gateways_up", "code_up", "applied", "snapshot_landed", "silver1", "check1",
          "churned", "landed_c1", "silver2", "check2", "removed")
-# apply's timings (its parts, seconds) -> the marks after each: the parts in the order apply makes them
+# apply's timings (its parts, seconds) -> the marks after each, in the order apply makes them. applied is apply's
+# real end (the clock when it returns): the hot pipelines' start and wait and the jobs fall between code_up and it.
 APPLY_MARKS = (("plan_ok", ("plan_check_s",)), ("schema_done", ("schemas_s", "change_log_s")),
-               ("gateways_up", ("gateways_up_s",)), ("code_up", ("code_s",)),
-               ("applied", ("hot_s", "jobs_s", "hot_up_s")))
+               ("gateways_up", ("gateways_up_s",)), ("code_up", ("code_s",)))
 CHUNK = 40   # (tenant, table) pairs a remote_query UNION ALL
 NOT_MADE = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 FAILED = "lfc-change-failed "   # a table's changes that failed print this (its TRY/CATCH), then the error
@@ -189,6 +189,7 @@ class ConnCheck:
         self.marks: dict = {}    # stage marks (MARKS): each one's epoch, the first time it's set
         self.timings: dict = {}  # apply's parts, seconds (apply's timings dict)
         self.pumps: list = []    # each silver round here: its mark and seconds
+        self.gone = False        # apply.remove ran (the removed mark)
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -205,19 +206,26 @@ class ConnCheck:
         why = refusals(p)
         if why:
             raise ValueError("ConnCheck: " + "; ".join(why))
-        self.jobs = apply.jobs_of(p)
         self.applied = True   # from here a teardown removes what apply recorded, even after a failure
         t0 = self.clock()
-        apply.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s,
-                    timings=self.timings)
-        at = t0   # the parts in the order apply makes them: each one's mark after the one before
-        for name, keys in APPLY_MARKS:
-            at += sum(float(self.timings.get(k) or 0) for k in keys)
-            self.mark(name, at)
-        dep = next((r["detail"] for r in apply.mine(self.session, c) if r["kind"] == "deploy"), None)
+        try:
+            apply.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s,
+                        timings=self.timings)
+        finally:   # the parts apply got through: marks, a failed apply's too
+            at = t0
+            for name, keys in APPLY_MARKS:
+                if any(k not in self.timings for k in keys):
+                    break
+                at += sum(float(self.timings[k]) for k in keys)
+                self.mark(name, at)
+        self.mark("applied")
+        rows = apply.mine(self.session, c)
+        dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
         if not dep or dep.get("complete") is False:
             raise RuntimeError("ConnCheck: apply recorded no complete deployment")
         self.d = dep["deploy"]
+        # what apply made, from its record (not a plan made again): land and silver when the deployment has jobs
+        self.jobs = sorted({r["detail"].get("what") for r in rows if r["kind"] == "job"} - {None})
 
     def connection_of(self, tenant: str) -> str:
         return next(g["connection"] for g in self.d["gateways"] if tenant in g["tenants"])
@@ -321,19 +329,23 @@ class ConnCheck:
                 got[(str(g).split(".", 1)[-1], x)] = (int(n), int(dg or 0))
         return got, missing
 
-    def wait(self, n: int, written: float, want: dict, wait_s: float) -> dict:
-        """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. Only a
-        deployment with hot pipelines is polled: its silver moves on its own; a merge round's silver is final once
-        the round has run."""
+    def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2") -> dict:
+        """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. A
+        deployment with jobs runs its land and silver again between polls (a gateway's changes not staged yet land on
+        the next pass); one with hot pipelines waits for them to catch up."""
         t0, polls = self.clock(), 0
         while True:
             got, missing = self.silver_digests()
             polls += 1
             diff = sorted([f"{t}.{x}" for k in set(want) | set(got) if got.get(k) != want.get(k) for t, x in [k]]
                           + [f"{x} (not made)" for x in missing])
-            if not diff or self.clock() - t0 > wait_s or not self.d.get("hot"):
+            if not diff or self.clock() - t0 > wait_s:
                 break
-            self.sleep(self.every_s)
+            if self.jobs:
+                self.land()
+                self.silver(silver_mark)
+            else:
+                self.sleep(self.every_s)
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10]}
@@ -366,12 +378,18 @@ class ConnCheck:
             self.read_layout()
             if not self.tables:
                 raise ValueError("ConnCheck: none of the tables is in the tenants' schemas on the source")
+            tenants = [t for g in self.d["gateways"] for t in g["tenants"]]
+            gone = sorted(set(fr.pairs(self.d, tenants)) - set(self.tables))
+            if gone:
+                raise RuntimeError("the deployment's tables the source doesn't have: "
+                                   + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
             if self.jobs:
                 self.snapshot_all()
                 self.silver("silver1")
             want = self.source_digests()
-            self.rows.append(self.wait(0, self.clock(), want, self.snapshot_wait_s))
-            self.mark("check1")
+            self.rows.append(self.wait(0, self.clock(), want, self.snapshot_wait_s, "silver1"))
+            if self.rows[-1]["caught_up"]:
+                self.mark("check1")
             self.out(f"round 0 (snapshot): {'caught up' if self.rows[-1]['caught_up'] else 'NOT caught up'}")
             if not self.rows[-1]["caught_up"]:
                 raise RuntimeError(f"snapshot not in silver after {self.snapshot_wait_s:.0f} s: "
@@ -379,8 +397,8 @@ class ConnCheck:
             for r in range(1, self.rounds + 1):
                 ch = self.write(r)
                 written = self.clock()
-                self.mark("churned", written)
                 new = self.source_digests()
+                self.mark("churned")   # after the writes and their digest read: land_1 is the land alone
                 moved = sum(new.get(k) != want.get(k) for k in set(new) | set(want))
                 ch["pairs_changed"] = moved
                 if not moved:
@@ -390,8 +408,9 @@ class ConnCheck:
                     self.land("landed_c1")
                     self.silver("silver2")
                 self.rows.append(self.wait(r, written, want, self.wait_s))
-                self.mark("check2")
                 row = self.rows[-1]
+                if row["caught_up"]:
+                    self.mark("check2")
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
                 if not row["caught_up"]:
@@ -403,7 +422,7 @@ class ConnCheck:
         finally:
             for line in self.teardown():
                 self.out(f"teardown: {line}")
-            if self.torn and not self.keep:
+            if self.gone:
                 self.mark("removed")
         return self.result()
 
@@ -422,6 +441,7 @@ class ConnCheck:
                     apply.stop(self.config, self.w, self.session, out=out.append)
                 else:
                     apply.remove(self.config, self.w, self.session, delete=True, out=out.append)
+                    self.gone = True
             except Exception as e:  # noqa: BLE001 -- said; the source's rows still go
                 out.append(f"{'stop' if self.keep else 'remove'} failed: {type(e).__name__}: {str(e)[:300]}")
         if self.written:

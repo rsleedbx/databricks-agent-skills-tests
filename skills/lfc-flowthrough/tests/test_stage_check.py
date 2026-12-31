@@ -255,6 +255,31 @@ class Split(unittest.TestCase):
             self.assertEqual(marks, {"plan_ok": 1006.0, "applied": 1226.0})
 
 
+class Totals(unittest.TestCase):
+    def test_total_band_is_the_bands_of_the_stages_the_run_has(self):
+        stages = [{"name": "a"}, {"name": "b"}, {"name": "total"}]
+        cells = {"gateway": {"n1": {"a": {"low": 10, "high": 20, "basis": "x"},
+                                    "b": {"low": 30, "high": 40, "basis": "x"},
+                                    "total": {"low": 40, "high": 60, "basis": "x"}}}}
+        rows = sc.check_rows({"a": 15, "total": 15}, cells, "gateway", 1, stages)
+        total = rows[-1]
+        self.assertEqual((total["stage"], total["low"], total["high"], total["status"]), ("total", 10, 20, "ok"))
+        rows = sc.check_rows({"a": 15, "b": 35, "total": 50}, cells, "gateway", 1, stages)
+        self.assertEqual((rows[-1]["low"], rows[-1]["high"], rows[-1]["status"]), (40, 60, "ok"))
+
+
+class ResultsLine(unittest.TestCase):
+    def test_check_reads_a_results_line_and_its_apply_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "results.jsonl"
+            p.write_text('{"route": "gateway", "n": 2, "marks": {"plan_ok": 1006.0, "applied": 1226.0}}\n')
+            rc = sc.main(["check", str(p), "--expect", str(sc.DEFAULT_EXPECT)])
+            self.assertEqual(rc, 0)
+            empty = Path(d) / "empty.jsonl"
+            empty.write_text("nothing\n")
+            self.assertEqual(sc.main(["check", str(empty), "--route", "gateway", "--n", "2"]), 2)
+
+
 class RealFile(unittest.TestCase):
     def test_real_file_has_bands_for_gateway_rows(self):
         data = sc.load(sc.DEFAULT_EXPECT)
@@ -267,9 +292,10 @@ class RealFile(unittest.TestCase):
                 self.assertIsNotNone(cell["high"], (n, st))
                 self.assertLess(cell["low"], cell["high"])
         # the iteration 2 prediction, kept and relabelled with the split stages, still has the partial route's no band
-        two = sc.latest_expectation(data, 2)
+        two = sc.latest_expectation(data, 2)   # kept as it was predicted: the apply stage under its old name
         self.assertIsNone(two["cells"]["debezium_zerobus"]["n1"]["churn"]["high"])
-        self.assertIsNotNone(two["cells"]["gateway"]["n1"]["apply_gateways"]["high"])
+        self.assertIsNotNone(two["cells"]["gateway"]["n1"]["apply"]["high"])
+        self.assertEqual(two["cells"]["gateway"]["n1"]["total"]["high"], 944)
 
 
 if __name__ == "__main__":

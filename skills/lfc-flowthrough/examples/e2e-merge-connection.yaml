@@ -43,4 +43,6 @@ flowthrough_test:
   rounds: 3                      # 3 or more: round 3 is the first delete
   warehouse: {id: <warehouse-id>}  # optional: without it the harness picks a running warehouse
   keep: false                    # true: stop the deployment and keep its objects (no remove)
+  # variant: scoped                # a label (lowercase letters) when the login sees only the tenant schemas: the marks
+                                   # are gateway_scoped-n<N>.times, judged against that variant's own bands
   # results: /Volumes/<catalog>/<schema>/<volume>/ft-e2e/   # optional: results.jsonl uploaded there

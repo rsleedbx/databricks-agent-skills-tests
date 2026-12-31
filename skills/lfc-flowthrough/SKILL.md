@@ -94,14 +94,15 @@ connection only reads. At the end: `remove --delete` (`keep`: stopped), then its
 
 Each run writes its stage marks as `<route>-n<N>.times` next to `results.jsonl` (the driver's marks, in the stage
 names of [stage-expectations.yaml](stage-expectations.yaml)); `stage_check.py check` reads that file or the results
-line. Examples: [examples/e2e-merge-connection.yaml](examples/e2e-merge-connection.yaml) (the full end-to-end test,
+line. The route is `gateway`; a hot-only deployment (no jobs) is `gateway_hot`, which has no stage bands; a
+`flowthrough_test.variant` label (lowercase letters) is appended: `gateway_<variant>`. Examples: [examples/e2e-merge-connection.yaml](examples/e2e-merge-connection.yaml) (the full end-to-end test,
 merge mode, N = 2 tenants: placeholders for the catalog, database, connection and warehouse) and
 [examples/hot-real-gateways.yaml](examples/hot-real-gateways.yaml) (hot-only).
 
 Run the source connection test with a login granted only the tenant schemas (the schemas the test reads and writes),
-not a login that sees the whole server. In the iteration-2 runs that login explored 180 tables instead of 10,143, and
-the plan's CT/DDL check took 20-26 s instead of 41-171 s. Its stage times are kept apart as the `gateway_scoped`
-route in the expectations.
+not a login that sees the whole server, and set `variant: scoped` on it. In the iteration-2 runs that login explored
+180 tables instead of 10,143, and the plan's CT/DDL check took 20-26 s instead of 41-171 s. Its stage times are kept
+apart as the `gateway_scoped` route in the expectations.
 
 How to grow a test from small runs (the gate, a tenant ladder, each phase's growth for 2x N, when the ladder stops or
 skips a step): [lfc-perf-method](../lfc-perf-method/SKILL.md).

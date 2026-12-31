@@ -265,7 +265,23 @@ class Harness(unittest.TestCase):
             line = json.loads(f.read())
         self.assertEqual(line["hot"]["measured"]["latency_s"], 40.0)
         self.assertIn("caught up every round; steady latency 40.0s (2 round(s))", out)
-        self.assertTrue(os.path.exists(os.path.join(self.d, "gateway-n2.times")))   # <route>-n<tenants>.times
+        self.assertTrue(os.path.exists(os.path.join(self.d, "gateway_hot-n2.times")))   # <route>[_hot]-n<tenants>.times
+
+    def test_run_names_its_route_by_variant_and_hot_only(self):
+        # a merge run is named by its transport; a variant label (a login granted only the tenant schemas) and a
+        # hot-only deployment (no stage expectations of its own) get their own names; a label with digits is refused
+        rc, out = self.main(["plan", self.write(config(mode="merge").replace("  source: connection",
+                                                                           "  source: connection\n  variant: scoped")),
+                             "--source-sql", "x"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("stage marks: gateway_scoped-n2.times", out)
+        rc, out = self.main(["plan", self.write(config(mode="merge").replace("  source: connection",
+                                                                           "  source: connection\n  variant: S1")),
+                             "--source-sql", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("'S1' does not match", out)   # the schema's pattern: lowercase letters only
+        rc, out = self.main(["plan", self.write(config()), "--source-sql", "x"])
+        self.assertIn("stage marks: gateway_hot-n2.times", out)
 
     def test_plan_refuses_what_run_refuses(self):
         # plan exits 2 (and says why) for a config run would refuse: one tenant on hot-only; and no gate
@@ -281,12 +297,39 @@ class Harness(unittest.TestCase):
         self.assertIn("no source command", out)
 
 
+MINE = [{"kind": "deploy", "detail": {"deploy": RECORD}}, {"kind": "job", "detail": {"what": "land"}},
+        {"kind": "job", "detail": {"what": "silver"}}]   # apply's record of a merge deployment: its two jobs
+
+
 class MergeRun(unittest.TestCase):
     """A merge deployment on fakes: the rounds (fr.run, fr.done) and apply's timings are stand-ins; the marks, the
     order of land and silver, and the times file are what is checked."""
 
     def record(self):
         return {**RECORD, "hot": []}
+
+    def test_land_and_silver_again_when_the_source_is_not_caught_up(self):
+        from lfc_flowthrough import rounds as fr
+        src = Source(stuck=True)   # silver stays behind the source until a silver round after the lag
+        c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1, wait_s=10 ** 9,
+                         out=lambda *_: None, clock=lambda: 0.0, sleep=lambda s: None)
+        calls = []
+
+        def fake_run(w, session, d, what):
+            calls.append(what)
+            if what == "silver" and len([x for x in calls if x == "silver"]) >= 4:
+                src.stuck = False   # the gateway's changes staged by the next pass
+            return {"missing": 0, "silver_s": 1.0} if what == "silver" else {}
+        pairs = fr.pairs(self.record(), ["t1", "t2"])
+        with mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]), \
+             mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
+             mock.patch.object(fa, "_plan_mod"), mock.patch.object(cc, "refusals", return_value=[]), \
+             mock.patch.object(fr, "run", side_effect=fake_run), \
+             mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
+            got = c.run()
+        self.assertTrue(got["ok"], got)
+        self.assertGreater(calls.count("silver"), 4)   # the round's silver ran again between the polls
+        self.assertIn("check2", c.marks)
 
     def test_marks_follow_the_driver_and_apply_parts(self):
         from lfc_flowthrough import rounds as fr
@@ -309,8 +352,7 @@ class MergeRun(unittest.TestCase):
         pairs = fr.pairs(self.record(), ["t1", "t2"])
         with mock.patch.object(fa, "apply", side_effect=fake_apply), \
              mock.patch.object(fa, "remove", return_value=[]), \
-             mock.patch.object(fa, "mine", return_value=[{"kind": "deploy", "detail": {"deploy": self.record()}}]), \
-             mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
+             mock.patch.object(fa, "mine", return_value=MINE), \
              mock.patch.object(fa, "settings"), mock.patch.object(fa, "_plan_mod") as pm, \
              mock.patch.object(cc, "refusals", return_value=[]), \
              mock.patch.object(fr, "run", side_effect=fake_run), \
