@@ -93,8 +93,10 @@ The tested starting point is this repo's FlowThrough code:
 | T2 modes | `lfc_log_silver.flowthrough_config` (the one reader of the YAML), `flowthrough_plan` (per-table method), the app's `shared/ftc/config.ts` and Tables step |
 | T3 module split | `lfc_log_silver.flowthrough_*`, `lfc_flowthrough` (`apply`, `rounds`, `harness`), `lfc_gateway_control` |
 | T4 agent test | `flowthrough_plan.plan(check=True)` (each check says what failed), `bin/test_scripts.py`, the unit tests |
+| T5 staging cassette | `lfc_change_source.gateway_staging` (the file layout), `lfc_change_source.synth_source` (`--synth-producer gateway`) |
+| T6 staging reader | `gateway_staging`; the community framework's `LakeflowConnect` interface and ingestion pipeline |
 
-Where to start: T1, then T2, T3, T4.
+Where to start: T1, then T2, T3, T4. T5 and T6 follow the [community-connector shape](#the-community-connector-shape).
 
 #### T1. The hot path reads gateway staging
 
@@ -175,6 +177,59 @@ output, but confirming the fix needs a live run.
 Omnigent is in Beta: it needs the Omnigent preview on the workspace and a region with Unity Gateway; a sandboxed
 session also needs the Sandbox preview. It runs harnesses such as Claude Code or Codex with shared tools, skills and
 policies.
+
+## The community-connector shape
+
+[Lakeflow community connectors](https://github.com/databrickslabs/lakeflow-community-connectors) already solve parts
+of goals 2 and 3 for other sources, and come with a support model: maintained in the open, reviewed by maintainers,
+without official SLAs. FlowThrough built the same way could use that model.
+
+| Their technique | For FlowThrough |
+|---|---|
+| A spec translated into SDP `apply_changes` flows (`pipeline/ingestion_pipeline.py`), several named flows into one target (the delete flow) | Parts (a) and (b) of [the module split](#t3-the-module-split), on public APIs |
+| A source simulator: record a cassette from the live source, replay it, or simulate from a spec and synthesized records | A staging cassette: one round of a real gateway's staging files, replayed with no source database ([T5](#t5-a-staging-cassette)) |
+| Two phases split at the credential boundary: develop and test with no credentials, then validate live | The test ladder's small steps run on the cassette or synthetic staging; a short live run confirms |
+| A scored self-review that CI requires before a merge | How an agent's fix is accepted with no one driving it ([T4](#t4-the-agent-test)) |
+| Semantic versions by what an existing pipeline needs (major: a full refresh or a config change) | The same rules for the FlowThrough YAML and its code |
+| A `COMMUNITY` connection type, prebuilt wheels, an Add data tile | A way to install FlowThrough with no Lakeflow Connect change ([T6](#t6-a-staging-reader-as-a-community-connector)) |
+
+Limits:
+
+- Their simulator intercepts HTTP calls made with `requests`. A gateway reads the database log inside a managed
+  service, so the replay boundary is staging, not the source: a cassette tests everything after the gateway, not the
+  gateway's capture.
+- A gateway's capture still needs a real source database. PostgreSQL can run on classic compute in the workspace
+  ([lfc-source-classic](../skills/lfc-source-classic/SKILL.md)); SQL Server and its availability groups need a server.
+- The staging files are the gateway's internal format ([gateway contract](../skills/lfc-gateway-control/SKILL.md)), so
+  a cassette is tied to the gateway release that recorded it.
+- Genie Code's community-connector skill builds each connector in a new Git folder and doesn't edit an existing one;
+  [T4](#t4-the-agent-test) needs an agent that edits existing code.
+
+#### T5. A staging cassette
+
+**Why:** a customer without cloud databases can test FlowThrough's landing, silver and AUTO CDC inside Databricks.
+
+**Effort:** Medium.
+
+**Change:** record one round of a real gateway's staging files (the snapshot and the change files after it) into a
+volume, with the gateway release and the source type; a replay copies them into a run's staging location in order, so
+FlowThrough reads them as from a gateway. Synthetic gateway staging (`--synth-producer gateway`) stays for sizes no recording has.
+
+**Done when:** a run on a replayed cassette passes the same checks as the run that recorded it, with no source
+database.
+
+#### T6. A staging reader as a community connector
+
+**Why:** FlowThrough's hot path through the community framework's ingestion pipeline: 60 flows for 60 table names,
+not one per tenant and table, and installed like any community connector.
+
+**Effort:** Large.
+
+**Change:** a `LakeflowConnect` source whose tables are the gateway staging of every tenant's gateways, one table per
+table name with a tenant column in the key; the framework's pipeline runs one AUTO CDC flow per destination table.
+
+**Done when:** the reader keeps up within a round at N = 2, 4, 8 and grows sublinearly with N (each
+doubling of N less than doubles a round); before that, its throughput at 1,000 tenants a table is unknown.
 
 ## Not part of this work
 
