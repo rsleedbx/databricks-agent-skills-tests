@@ -741,7 +741,7 @@ class Round(unittest.TestCase):
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/Volumes/cat/ctl/debezium",
              "gateways": []}
         members = {"a": {"dbz_pg.t1": CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", ["id"], {"id": "INT"})}}
-        with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=(members, {}, {})) as inp, \
+        with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=(members, {}, {}, {})) as inp, \
              mock.patch("lfc_log_silver.flowthrough.step", return_value={"routes": 1, "moves": []}) as step, \
              mock.patch("lfc_fanin.fanin.create") as no_fanin:
             got = job.run("w", mock.MagicMock(), d, "silver")
@@ -753,7 +753,9 @@ class Round(unittest.TestCase):
     def test_debezium_round_takes_the_deployments_history_and_method(self):   # as the gateway route's chosen()
         d = {**self.D, "route": "debezium_zerobus", "source_type": "postgresql", "volume": "/v", "gateways": [],
              "history": False, "method": "merge_changed"}
-        with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=({}, {}, {})), \
+        from lfc_change_source.cdc_log import CdcLog
+        members = {"a": {"db.t1": CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", ["id"], {"id": "INT"})}}
+        with mock.patch("lfc_flowthrough.dbz_landing.inputs", return_value=(members, {}, {}, {})), \
              mock.patch("lfc_log_silver.flowthrough.step", return_value={}) as step:
             job.run("w", mock.MagicMock(), d, "silver")
         pol = step.call_args.args[4]
@@ -1162,14 +1164,14 @@ class OneApplier(unittest.TestCase):
         from unittest import mock
 
         from lfc_flowthrough import applier
-        seen = {}
+        calls = []
 
-        def step(session, schema, srcs, to_, pol, extra=None):
-            seen.update(srcs=srcs, to=to_, extra=extra)
+        def step(session, schema, srcs, to_, pol, extra=None, **kw):
+            calls.append({"schema": schema, "srcs": srcs, "to": to_, "extra": extra})
             return {"routes": {}, "moves": []}
         with mock.patch("lfc_log_silver.flowthrough.step", step):
             applier.apply_round(mock.MagicMock(), self.D, members, extra, to)
-        return seen
+        return calls
 
     def test_debezium_landing_gives_each_tenant_its_source_and_position(self):
         from unittest import mock
@@ -1189,19 +1191,21 @@ class OneApplier(unittest.TestCase):
                 return types.SimpleNamespace(collect=lambda: rows)
         d = {**self.D, "volume": "/Volumes/cat/ctl/debezium", "source_type": "postgresql"}
         with mock.patch("lfc_fanin.fanin.dbz_sources", return_value=srcs):
-            members, extra, to = dbz_landing.inputs("w", Session(), d)
-        self.assertEqual(sorted(members["a"]), [f"dbz_pg.{t}" for t in self.TENANTS])
+            members, extra, to, edges = dbz_landing.inputs("w", Session(), d)
+        self.assertEqual(sorted(members["a"]), [f"db.{t}" for t in self.TENANTS])   # the gateway's member label
         self.assertEqual(sorted(extra["a"]["snapshot_table"]), sorted(members["a"]))
-        self.assertEqual(to["dbz_pg.t002"].value, "250")
+        self.assertEqual(to["db.t002"].value, "250")
+        self.assertEqual(edges, {})
 
-    def test_a_keyless_table_is_refused(self):
+    def test_a_keyless_table_is_applied_per_member_in_its_own_schema(self):
         from lfc_change_source.cdc_log import CdcLog
         from lfc_change_source.contract import Position
         cdc = CdcLog("dbz_pg.t1", "cat.ctl.cdc_log", "a", "dbz_pg.t1.a", [], {"v": "STRING"}, seq="lsn")
-        with self.assertRaises(ValueError):
-            self._step({"a": {"dbz_pg.t1": cdc}},
-                       {"a": {"snapshot_table": {"dbz_pg.t1": "`c`.`s`.`a`"}, "position": {"dbz_pg.t1": Position("lsn", "5")}}},
-                       {"dbz_pg.t1": Position("lsn", "7")})
+        calls = self._step({"a": {"dbz_pg.t1": cdc}},
+                           {"a": {"snapshot_table": {"dbz_pg.t1": "`c`.`s`.`a`"}, "position": {"dbz_pg.t1": Position("lsn", "5")}}},
+                           {"dbz_pg.t1": Position("lsn", "7")})
+        self.assertEqual([c["schema"] for c in calls], ["`cat`.`silver_dbz_pg_t1`"])   # no grouped table: the member's own
+        self.assertEqual(list(calls[0]["srcs"]), ["a"])
 
     def test_gateway_and_debezium_feed_the_same_applier(self):
         from lfc_change_source import gateway_log
@@ -1213,13 +1217,13 @@ class OneApplier(unittest.TestCase):
                                                                     f"db.{t}.a") for t in self.TENANTS}
         gw_ex = {"snapshot_table": {rounds.member(self.D, t): f"cat.ctl_snap.{t}__a" for t in self.TENANTS},
                  "position": {rounds.member(self.D, t): Position("gateway_cursor", "100") for t in self.TENANTS}}
-        gw = self._step({"a": gw_mem}, {"a": gw_ex}, {m: Position("gateway_cursor", "200") for m in gw_mem})
+        gw = self._step({"a": gw_mem}, {"a": gw_ex}, {m: Position("gateway_cursor", "200") for m in gw_mem})[-1]
 
-        dbz_mem = {f"dbz_pg.{t}": CdcLog(f"dbz_pg.{t}", "cat.ctl.cdc_log", "a", f"dbz_pg.{t}.a", ["id"],
-                                         {"id": "INT", "v": "STRING"}, seq="ts_ns") for t in self.TENANTS}
-        dbz_ex = {"snapshot_table": {f"dbz_pg.{t}": f"cat.ctl_snap.{t}__a" for t in self.TENANTS},
-                  "position": {f"dbz_pg.{t}": Position("ts_ns", "100") for t in self.TENANTS}}
-        dbz = self._step({"a": dbz_mem}, {"a": dbz_ex}, {f"dbz_pg.{t}": Position("ts_ns", "200") for t in self.TENANTS})
+        dbz_mem = {f"db.{t}": CdcLog(f"dbz_pg.{t}", "cat.ctl.cdc_log", "a", f"dbz_pg.{t}.a", ["id"],
+                                     {"id": "INT", "v": "STRING"}, seq="ts_ns") for t in self.TENANTS}
+        dbz_ex = {"snapshot_table": {f"db.{t}": f"cat.ctl_snap.{t}__a" for t in self.TENANTS},
+                  "position": {f"db.{t}": Position("ts_ns", "100") for t in self.TENANTS}}
+        dbz = self._step({"a": dbz_mem}, {"a": dbz_ex}, {f"db.{t}": Position("ts_ns", "200") for t in self.TENANTS})[-1]
 
         for got in (gw, dbz):
             self.assertEqual(sorted(got["srcs"]), ["a"])
@@ -1229,6 +1233,7 @@ class OneApplier(unittest.TestCase):
         tenant = lambda label: label.split(".")[-1]   # noqa: E731
         self.assertEqual(sorted(map(tenant, gw["srcs"]["a"].members)), self.TENANTS)
         self.assertEqual(sorted(map(tenant, dbz["srcs"]["a"].members)), self.TENANTS)
+        self.assertEqual(sorted(gw["srcs"]["a"].members), sorted(dbz["srcs"]["a"].members))   # the same _source values
         self.assertEqual(list(gw["srcs"]["a"].keys), list(dbz["srcs"]["a"].keys))   # _source, id
         self.assertEqual(list(gw["srcs"]["a"].columns), list(dbz["srcs"]["a"].columns))
 

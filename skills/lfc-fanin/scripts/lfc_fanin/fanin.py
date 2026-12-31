@@ -213,17 +213,16 @@ def _dbz_policy(p: dict, tables, **kw):
 def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
     """One FlowThrough step for every source (by_group): each table a table group (lfc-change-source GroupLog), every
     source a member under its prefix (_source), its one silver table and history in the fan-in's schema."""
-    from lfc_change_source.group_log import GroupLog
-    from lfc_log_silver import flowthrough
+    from lfc_log_silver import round as silver_round
     tables = list(dict.fromkeys(t for s in srcs for t in s["sources"]))
-    groups = {t: GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]}) for t in tables}
+    members = {t: {s["label"]: s["sources"][t] for s in srcs if t in s["sources"]} for t in tables}
     extra = {t: {k: {s["label"]: s["extra"][t][k] for s in srcs if t in s["extra"]}
                  for k in ("snapshot_table", "position")} for t in tables if any(t in s["extra"] for s in srcs)}
     policy = _dbz_policy(p, tables, snapshot_method=srcs[0]["snapshot_method"])
     silver = f"{_q(p['catalog'])}.{_q(p['schema'])}"
     check_group_layout(spark, silver, tables)
-    got = flowthrough.step(spark, silver, groups,
-                           {s["label"]: to for s in srcs}, policy, extra=extra)
+    got = silver_round.apply_round(spark, silver, members, {s["label"]: to for s in srcs}, policy,
+                                   extra=extra)["grouped"]
     if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
         raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
     return {"_groups": {k: got[k] for k in ("routes", "moves", "held", "silver") if k in got}}
@@ -237,7 +236,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
     schema, with _source (lfc-medallion stack_sql)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT, position_of
     from lfc_change_source.contract import Position
-    from lfc_log_silver import fk, flowthrough, history
+    from lfc_log_silver import fk, history
+    from lfc_log_silver import round as silver_round
     from lfc_medallion.stack import stack_sql
     seq = DBZ_SEQ[p["parts"]["source_type"]]
     newest = spark.sql(f"SELECT max({SEQUENCES[seq]}) FROM {p['log']} WHERE operation <> 'resolved'").collect()[0][0]
@@ -251,19 +251,17 @@ def _dbz_land(w, spark, p: dict) -> dict:
     for src in [] if group else srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
-        snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
-                 if e["snapshot_table"]}
-        sources = fk.with_actions(src["sources"], src["edges"], snaps)
         policy = _dbz_policy(p, src["sources"], snapshot_method=src["snapshot_method"],
                              own_table={t: "foreign key actions" for t in src["edges"]})
-        got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"],
-                               observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))
+        got = silver_round.apply_round(spark, f"{_q(p['catalog'])}.{_q(sch)}", src["sources"], to, policy,
+                                       extra=src["extra"], edges={None: src["edges"]},
+                                       observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))["plain"]
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver", "left_out", "observing")
                              if k in got}
         waiting |= set(got.get("left_out", ()))
-        observed |= set(sources) if "observing" in got else set()
+        observed |= set(src["sources"]) if "observing" in got else set()
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [p["schema"]] if group or not many else [f"{p['schema']}_{s['tag']}" for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)

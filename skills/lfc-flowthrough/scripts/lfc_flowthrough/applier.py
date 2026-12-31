@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import time
 
+from lfc_log_silver.flowthrough_plan import base_name
+
 from .hot import hot_tables
 
 SEQ_WIDTH = 40   # a cursor's sequence zero-padded to this width orders as a number (decimal) and as itself (hex)
@@ -51,27 +53,23 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     return name
 
 
-def _one_source(x: str, mem: dict):
-    """A table's members as one log source: the group (GroupLog.of, a column _source). A keyless table can't be
-    grouped, and this round doesn't apply one (fan-in did); GroupLog.of says so."""
-    from lfc_change_source.group_log import GroupLog
-    return GroupLog.of(mem)
-
-
-def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history: bool | None = None) -> dict:
+def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history: bool | None = None,
+                edges: dict | None = None) -> dict:
     """The one FlowThrough silver round, whichever route landed the changes. members: {table: {member: its change log
     reader}} (lfc_change_source's CdcLog or GatewayLog); extra: {table: {"snapshot_table": {member: table}, "position":
     {member: Position}}}, a member with no snapshot table built from the log alone; to: {member: Position}, each
-    member's newest landed. Returns flowthrough.step's result with silver_s."""
-    from lfc_log_silver import flowthrough
+    member's newest landed; edges: {member: {child: foreign keys with ON DELETE actions}}. lfc_log_silver's round
+    decides each table's layout (grouped, or per member for a keyless table or one with edges). Returns the round's
+    results with silver_s."""
+    from lfc_log_silver import round as silver_round
     from lfc_routing.routing import Policy
-    hot, srcs, ex_all = hot_tables(d), {}, {}
+    hot, ex_all, members = hot_tables(d), {}, dict(members)
     for x, mem in members.items():
         ex = extra.get(x) or {"snapshot_table": {}, "position": {}}
         if x in hot and ex["snapshot_table"]:   # its AUTO CDC flow streams one snapshot table, every member's rows
             one = group_snapshot(session, d, x, ex["snapshot_table"])
             ex = {"snapshot_table": {m: one for m in ex["snapshot_table"]}, "position": ex["position"]}
-        srcs[x], ex_all[x] = _one_source(x, mem), ex
+        ex_all[x] = ex
     to = dict(to)
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
         for m, p in ex["position"].items():
@@ -79,8 +77,15 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
                 to[m] = p
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
-    pol = Policy(shared_log=d["log"], engine=d.get("source_type", "sqlserver"), snapshot_method="volume",
-                 snapshot_small="", history="all" if keep else (), silver_chosen=chosen(d))   # the files snapshot
+    chosen_cells = chosen(d)
+
+    def policy_for(tables, own):
+        return Policy(shared_log=d["log"], engine=d.get("source_type", "sqlserver"), snapshot_method="volume",
+                      snapshot_small="", history="all" if keep else (), silver_chosen=chosen_cells, own_table=own)
     t0 = time.time()
-    ran = flowthrough.step(session, silver_schema(d), srcs, to, pol, extra=ex_all)
+    base = f"{_q(d['catalog'])}.{_q(d['silver'])}"
+    names = {m for x in members.values() if isinstance(x, dict) for m in x}
+    own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
+    ran = silver_round.apply_round(session, base, members, to, policy_for([], {}), extra=ex_all, edges=edges,
+                                   schema_of=own, policy_for=policy_for)
     return {**ran, "silver_s": round(time.time() - t0, 1)}

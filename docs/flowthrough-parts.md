@@ -45,10 +45,14 @@ tier's gateway rounds call it in production. `debezium_zerobus` is `lfc_fanin.fa
 `lfc_flowthrough.applier` (its `apply_round`, which routes call) and `lfc_log_silver.flowthrough` (whose `step` is the guarded entry). The check
 fails on a route reaching another route, the applier reaching a route, a call of `step` outside the applier, and (with
 `--changed`) a diff that changes a route's adapter and the applier together unless a commit in the range has the trailer
-`Applier-change: <why it applies to every route>`. Named exceptions in `parts-baseline.txt` (six): `lfc_fanin.fanin`'s two `step` calls (the fan-in connector's own silver, used by
-lfc-fanin's users, not by FlowThrough any more); `zerobus_debezium.vm`'s two and `zerobus_debezium.workspace`'s one (the test
-routes' own silver harness, with their own group shapes); and `lfc_gateway_control.fanin_cdc` importing `lfc_fanin.fanin` for
-its create, land, load and quoted helpers. Each is removed when its caller goes through `apply_round`.
+`Applier-change: <why it applies to every route>`. `parts-baseline.txt` is empty: every route's round calls `lfc_log_silver.round.apply_round` (parts.yaml
+`route_entries:`, validated by the check: a function of an applier module), never the engine `step` (`applier_entries:`).
+
+Two silver layouts, both from that one round. A table group (keyed members, no foreign key ON DELETE edges) is one table
+in the silver schema with `_source` = the member. A table with a keyless member, or with foreign key ON DELETE edges, is
+per member: each member's tables in their own schema (`<silver>_<member tag>`, a `_source`-free table), with its foreign
+key actions (`fk.with_actions`). A silver schema built in the earlier layout (no `_source`) is refused with the tables to
+drop (`lfc_change_source.fanin_state.check_group_layout`).
 
 ## What a hot-only deployment needs
 

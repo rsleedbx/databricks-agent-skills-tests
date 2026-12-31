@@ -1,9 +1,3 @@
 # parts-baseline.txt: findings the parts and routes check allows until they're removed (its --baseline prints them;
 # docs/flowthrough-parts.md). Each is a current violation; a line that no longer matches fails, so the list only shrinks.
-# call <module>:<function> -> <applier entry>: a call of the applier's entry outside the applier modules. The one applier
-#   (lfc_log_silver.flowthrough.step) is called from each route's own code; the refactor makes its callers one.
-call lfc_fanin.fanin:_dbz_group -> lfc_log_silver.flowthrough.step
-call lfc_fanin.fanin:_dbz_land -> lfc_log_silver.flowthrough.step
-call zerobus_debezium.vm:group_round -> lfc_log_silver.flowthrough.step
-call zerobus_debezium.vm:part -> lfc_log_silver.flowthrough.step
-call zerobus_debezium.workspace:silver_step -> lfc_log_silver.flowthrough.step
+# Empty: every route's round calls lfc_log_silver.round.apply_round (parts.yaml route_entries:), never the engine.

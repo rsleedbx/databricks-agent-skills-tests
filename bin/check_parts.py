@@ -10,7 +10,8 @@ edge (lfc_packages.smoke.module_imports). Four rules; each finding is a baseline
   applier  a module of the applier (parts.yaml applier:) reaches a route's module: `applier <module> -> <module>`.
   routes   a route's module reaches a module of a route it isn't in: `route <route> <module> -> <module>`. A module in
            several routes (lfc_gateway_control serves gateway and integrated_cdc) may reach only modules of all of them.
-  calls    a call of an applier entry (parts.yaml applier_entries:, found with ast after the file's import aliases)
+  calls    a call of an applier entry (parts.yaml applier_entries:, the engine: applier modules only; routes call the
+           route_entries: function of an applier module instead, which parts.yaml names and this check validates)
            outside the applier modules: `call <module>:<function> -> <entry>`.
 
 Reaches go through library modules (in no part or route), as a crossing does. A finding fails unless the baseline has
@@ -226,6 +227,21 @@ def lane_findings(route_of: dict, applier: set, graph: dict, name: dict) -> list
     return out
 
 
+def route_entries_problems(spec: dict, mods: dict, root: Path, applier: set) -> list:
+    """Problems with parts.yaml's route_entries: the entries a route may call (the one sanctioned route entry, a
+    function of an applier module; the engine behind it, applier_entries, stays the applier's own)."""
+    out = []
+    for e in spec.get("route_entries") or []:
+        mod, _, fn = e.rpartition(".")
+        if mod not in mods:
+            out.append(f"{PARTS}: route_entries: {e} names no module")
+        elif mods[mod] not in applier:
+            out.append(f"{PARTS}: route_entries: {e}: {mod} is not an applier module (parts.yaml applier:)")
+        elif fn not in _top_level(root / mods[mod]):
+            out.append(f"{PARTS}: route_entries: {e}: {mod} has no top-level {fn}")
+    return out
+
+
 def call_findings(root: Path, name: dict, entries: dict, applier: set) -> list:
     """[(baseline line, problem)] for the applier entries called outside the applier modules."""
     out, names = [], set(entries)
@@ -256,6 +272,7 @@ def analyse(root: Path) -> tuple:
     of, route_of, applier, problems = owners(spec, mods)
     entries, more = entries_of(spec, mods, root)
     problems += more
+    problems += route_entries_problems(spec, mods, root, applier)
     graph = edges(root, mods)
     found = []   # (baseline line, problem, strict)
     for part, a, b, at, via in crossings(order, of, graph, name):

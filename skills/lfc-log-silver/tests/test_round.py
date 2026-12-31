@@ -1,0 +1,86 @@
+"""round.apply_round: a plain table goes to the schema as one step; a table group is one GroupLog (with _source) in
+the schema, unless a member is keyless or has foreign key ON DELETE edges, then each member is its own step in its
+own schema with its foreign key actions. Offline: flowthrough.step is replaced by a recorder."""
+import os
+import sys
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _s in ("lfc-log-silver", "lfc-change-source"):
+    sys.path.insert(0, os.path.join(HERE, "..", "..", _s, "scripts"))
+from lfc_change_source.cdc_log import CdcLog  # noqa: E402
+from lfc_change_source.contract import Position  # noqa: E402
+from lfc_log_silver import round as silver_round  # noqa: E402
+
+
+def cdc(prefix, keys=("id",)):
+    return CdcLog(prefix, "c.s.cdc_log", "a", f"{prefix}.a", list(keys), {"id": "INT", "v": "STRING"}, seq="lsn")
+
+
+class Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, session, schema, srcs, to, pol, **kw):
+        self.calls.append({"schema": schema, "srcs": srcs, "to": to, "kw": kw})
+        return {"routes": {}, "moves": [], "auto_cdc": []}
+
+
+class Rounds(unittest.TestCase):
+    def run_round(self, tables, **kw):
+        rec = Recorder()
+        with mock.patch("lfc_log_silver.flowthrough.step", rec):
+            out = silver_round.apply_round(object(), "`c`.`silver`", tables, kw.pop("to", {}), object(), **kw)
+        return out, rec.calls
+
+    def test_a_plain_table_is_one_step_in_the_schema(self):
+        out, calls = self.run_round({"a": cdc("p")}, to=Position("lsn", "9"))
+        self.assertEqual([c["schema"] for c in calls], ["`c`.`silver`"])
+        self.assertIsNotNone(out["plain"])
+        self.assertIsNone(out["grouped"])
+
+    def test_keyed_members_are_one_group_in_the_schema(self):
+        members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
+        out, calls = self.run_round(members, to={"db.t1": Position("lsn", "1"), "db.t2": Position("lsn", "2")})
+        self.assertEqual([c["schema"] for c in calls], ["`c`.`silver`"])
+        group = calls[0]["srcs"]["a"]
+        self.assertEqual(sorted(group.members), ["db.t1", "db.t2"])   # _source = the member
+        self.assertEqual(out["members"], {})
+
+    def test_a_keyless_member_is_its_own_step_in_its_own_schema(self):
+        members = {"a": {"db.t1": cdc("p1", keys=()), "db.t2": cdc("p2")}}
+        schema_of = {"db.t1": "`c`.`silver_db_t1`", "db.t2": "`c`.`silver_db_t2`"}
+        out, calls = self.run_round(members, to={"db.t1": Position("lsn", "1"), "db.t2": Position("lsn", "2")},
+                                    schema_of=schema_of, policy_for=lambda tables, own: object())
+        self.assertEqual(sorted(c["schema"] for c in calls), ["`c`.`silver_db_t1`", "`c`.`silver_db_t2`"])
+        self.assertIsNone(out["grouped"])
+        self.assertEqual(sorted(out["members"]), ["db.t1", "db.t2"])
+
+    def test_a_member_with_foreign_key_edges_needs_its_own_schema_and_policy(self):
+        members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
+        edges = {"db.t1": {"a": [{"parent": "x", "on_delete": "CASCADE"}]}}   # the table splits: every member its own
+        with self.assertRaises(ValueError) as e:
+            self.run_round(members, to={"db.t1": Position("lsn", "1"), "db.t2": Position("lsn", "2")}, edges=edges,
+                           policy_for=lambda t, o: object())
+        self.assertIn("schema_of", str(e.exception))
+
+    def test_a_member_with_edges_gets_the_foreign_key_actions_wrapper(self):
+        members = {"a": {"db.t1": cdc("p1"), "db.t2": cdc("p2")}}
+        seen = {}
+
+        def with_actions(sources, edges, snaps=None, depth=4):
+            seen["edges"] = edges
+            return sources
+        with mock.patch.object(silver_round.fk, "with_actions", with_actions):
+            out, calls = self.run_round(members, to={"db.t1": Position("lsn", "1"), "db.t2": Position("lsn", "2")},
+                                        edges={"db.t1": {"a": [{"parent": "x", "on_delete": "CASCADE"}]}},
+                                        schema_of={"db.t1": "`c`.`s_t1`", "db.t2": "`c`.`s_t2`"},
+                                        policy_for=lambda t, o: object())
+        self.assertEqual(seen["edges"], {"a": [{"parent": "x", "on_delete": "CASCADE"}]})   # db.t1's only
+        self.assertEqual(sorted(c["schema"] for c in calls), ["`c`.`s_t1`", "`c`.`s_t2`"])   # the table is per member
+        self.assertEqual(sorted(out["members"]), ["db.t1", "db.t2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

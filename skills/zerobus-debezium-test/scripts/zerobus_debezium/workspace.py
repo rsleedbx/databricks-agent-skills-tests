@@ -20,7 +20,8 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing
 
 from lfc_change_source import SNAPSHOTS, debezium, intake, pipeline  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
-from lfc_log_silver import dashboard, flowthrough  # noqa: E402
+from lfc_log_silver import dashboard  # noqa: E402
+from lfc_log_silver import round as silver_round  # noqa: E402
 from lfc_rest import uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_source_contract import federation, jdbc  # noqa: E402
@@ -194,8 +195,8 @@ def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str
     snapshot method; extra: {table: {"snapshot_table", "position"}}; observe: --observe (snaps.OBSERVE);
     source_columns: {table: the source's columns now}, for a drop its schema shows (silver.drift_statements);
     routes: {table: routing.Route}, the routing round's (routing.from_plan), carried out instead of a plan made here."""
-    return flowthrough.step(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra, observe_rounds=observe,
-                            source_columns=source_columns, routes=routes)
+    return silver_round.apply_round(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra,
+                                    observe_rounds=observe, source_columns=source_columns, routes=routes)["plain"]
 
 
 def producer_params(engine: str, package: str, catalog: str, schema: str, volume: str, login: dict, db_name: str,

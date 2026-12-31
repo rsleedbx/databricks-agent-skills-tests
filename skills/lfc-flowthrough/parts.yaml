@@ -40,9 +40,12 @@ parts:
 
 applier:
   - lfc_log_silver.flowthrough
+  - lfc_log_silver.round
   - lfc_flowthrough.applier
 applier_entries:
   - lfc_log_silver.flowthrough.step
+route_entries:
+  - lfc_log_silver.round.apply_round
 
 routes:
   gateway:

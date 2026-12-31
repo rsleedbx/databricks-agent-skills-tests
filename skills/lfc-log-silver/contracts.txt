@@ -173,3 +173,4 @@ lfc_log_silver.flowthrough_run.run: the run notebook's one run: the config from 
 lfc_log_silver.flowthrough_run.explorer_url: Catalog Explorer's page of a silver schema's volume flowthrough | workspace, catalog, schema -> url
 lfc_log_silver.flowthrough_run.missing_line: the one line a run without its config shows: where to upload flowthrough.yaml, with the Catalog Explorer link | path, workspace -> text
 lfc_log_silver.flowthrough_run.ensure_volume: a silver schema and its volume flowthrough created when missing and the user may | session, catalog, schema [x] -> -
+lfc_log_silver.round.apply_round: the one silver round a route calls (the sanctioned entry; flowthrough.step is its engine): plain tables as one step in the schema, a keyed table group as one GroupLog (_source), a keyless or foreign-key table per member in its own schema with fk.with_actions | session, schema, tables, to, policy, extra, edges, schema_of, policy_for -> {plain, grouped, members}
