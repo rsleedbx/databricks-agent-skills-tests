@@ -69,7 +69,7 @@ JOB_FILE = "flowthrough_job.py"
 JOB_SOURCE = ("import os, sys\nsrc = sys.argv[sys.argv.index('--src') + 1]\n"
               "for s in sorted(os.listdir(os.path.join(src, 'skills'))):   # each uploaded skill's packages\n"
               "    sys.path.insert(0, os.path.join(src, 'skills', s))\n"
-              "from lfc_flowthrough import rounds\nrc = rounds.job_main(sys.argv[1:])\n"
+              "from lfc_flowthrough import job\nrc = job.job_main(sys.argv[1:])\n"
               "if rc:   # sys.exit(0) in a job's Python task fails the run (SystemExit: 0)\n    sys.exit(rc)\n")
 
 
@@ -114,8 +114,12 @@ def gateway_route(p) -> bool:
     return p.settings.route in STAGED
 
 
-ENGINE = {"postgresql": "postgres", "mysql": "mysql", "sqlserver": "sqlserver", "cockroachdb": "cockroachdb",
-          "oracle": "oracle", "db2": "db2"}   # Settings.type as zerobus_debezium's engine
+
+
+def snapshot_engine(source_type: str) -> str:
+    """A source type's snapshot engine (flowthrough_plan.SNAPSHOT_ENGINE), zerobus_debezium's name for it."""
+    from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE
+    return SNAPSHOT_ENGINE[source_type]
 NOTEBOOK = "skills/zerobus-debezium-test/notebooks/debezium-server-zerobus.py"   # in the tests repo
 
 
@@ -140,8 +144,8 @@ def debezium_args(p, notebook: str, package: str, profile: str | None = None) ->
     capture on, its own snapshot, no silver rounds of its own (the silver job runs them), left running."""
     s, n, d = p.settings, _plan_mod().names(p), debezium_of(p.settings)
     out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", _plan_mod().DBZ_VOLUME,
-           "--engine", ENGINE[s.type], "--slot-name", producer_name(p),
-           "--database", s.database, "--source-schema", p.tenants[0], "--tables", ",".join(p.tables),
+           "--engine", snapshot_engine(s.type), "--slot-name", producer_name(p),
+           "--database", s.database, "--source-schema", ",".join(p.tenants), "--tables", ",".join(p.tables),
            "--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
            "--classic-snapshot", d["snapshot"], "--notebook", notebook, "--package", package,
            "--zb-client-id", d["zerobus.client_id"], "--scope", d["zerobus.secret_scope"],
@@ -301,8 +305,12 @@ def refusals(p) -> list:
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
-        if dbz and len(p.tenants) != 1:
-            out.append(f"flowthrough.debezium.* (a source on a classic cluster): one tenant, not {len(p.tenants)}")
+        if dbz and len(p.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
+            if dbz["snapshot"] != "debezium":
+                out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "
+                           f"(the jdbc snapshot writes no per-tenant contract yet), not {dbz['snapshot']}")
+            if snapshot_engine(p.settings.type) == "oracle":
+                out.append(f"{len(p.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
     if route not in ROUTES:
         out.append(f"transport {route}: apply makes the {' and '.join(ROUTES)} routes")
     if route == "debezium_zerobus" and p.hot:
@@ -407,7 +415,7 @@ def upload_code(api, files: dict, workers: int = UPLOAD_WORKERS, sleep=time.slee
 
 
 def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
-    """A deployment job's settings: serverless, one spark_python_task running rounds.job_main."""
+    """A deployment job's settings: serverless, one spark_python_task running job.job_main."""
     n, m = _plan_mod().names(p), p.settings.round_minutes
     name = next(j["name"] for j in p.jobs if j["name"].startswith(f"{p.base}_{'land' if what == 'land' else 'silver'}_"))
     s = {"name": name, "max_concurrent_runs": 1,
@@ -665,7 +673,7 @@ def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out)
 
 def producer_folder(p) -> str:
     """Debezium Server's folder in the deployment's Volume (offsets, schema history, STOP file): run_in_ws's."""
-    return f"{_plan_mod().names(p)['volume']}/dbz-{ENGINE[p.settings.type]}-{producer_name(p)}"
+    return f"{_plan_mod().names(p)['volume']}/dbz-{snapshot_engine(p.settings.type)}-{producer_name(p)}"
 
 
 def active_runs(api, prefix: str) -> list:
@@ -799,6 +807,19 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
                 steps.append(("gateway", f"{r['name']} {pid}", lambda pid=pid: pipeline.delete(api, pid)))
     silver = state_table(c).rsplit(".", 1)[0]
     schemas = [r for r in ours if r["kind"] == "schema"]
+    # the per-member schemas of a keyless or foreign-key table (the round makes <silver>_<member>, one a tenant): not
+    # in the record, so computed from the plan and dropped where they exist. The silver schema's name is this
+    # deployment's own (the names are only dropped when this deployment made the silver schema).
+    ours_silver = any(r["name"] == silver and r["created"] for r in schemas)   # made by this deployment, not kept
+    p = _plan_mod().plan(config) if ours_silver and rows else None
+    n = _plan_mod().names(p) if p else {}
+    there = {str(r[0]) for r in session.sql(f"SHOW SCHEMAS IN {_q(n['catalog'])}").collect()} if p else set()
+    for t in p.tenants if p else []:
+        member = _plan_mod().base_name(f"{p.settings.database}.{t}")
+        name = f"{_q(n['catalog'])}.{_q(n['silver'] + '_' + member)}"
+        if n["silver"] + "_" + member in there and name not in {r["name"] for r in schemas}:
+            steps.append(("schema", f"{name} (CASCADE)",
+                          lambda name=name: session.sql(f"DROP SCHEMA IF EXISTS {name} CASCADE").collect()))
     for r in sorted(schemas, key=lambda r: r["name"] == silver):
         steps.append(("schema", f"{r['name']} (CASCADE)",
                       lambda r=r: session.sql(f"DROP SCHEMA IF EXISTS {r['name']} CASCADE").collect()))
@@ -847,13 +868,13 @@ def stop(config, w, session, out=print) -> list:
 
 
 def run_work(config, w, session, what: str) -> dict:
-    """A job's work run here (the laptop): the deployment's record read, rounds.run."""
-    from . import rounds as fr
+    """A job's work run here (the laptop): the deployment's record read, job.run."""
+    from . import job
     c = settings(config)
     dep = next((r["detail"] for r in mine(session, c) if r["kind"] == "deploy"), None)
     if not dep or dep.get("complete") is False:
         raise Refused("not deployed (or an apply stopped part way): run apply first")
-    return fr.run(w, session, dep["deploy"], what)
+    return job.run(w, session, dep["deploy"], what)
 
 
 def main(argv=None) -> int:

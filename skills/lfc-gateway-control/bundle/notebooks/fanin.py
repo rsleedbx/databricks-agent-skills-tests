@@ -22,7 +22,7 @@ import sys
 
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", f"lfc-packages @ {archive}#subdirectory=skills/lfc-packages/scripts"])
 import lfc_packages  # noqa: E402
-lfc_packages.install(["lfc-gateway-control"], ref=archive)   # with the siblings it uses (lfc-fanin, lfc-change-source), from the same archive
+lfc_packages.install(["lfc-fanin", "lfc-gateway-control"], ref=archive)   # with the siblings they use (lfc-change-source), from the same archive
 
 # COMMAND ----------
 
@@ -58,7 +58,8 @@ def objects(tables: str) -> list:
 
 from databricks.sdk import WorkspaceClient
 
-from lfc_gateway_control import fanin_cdc as fanin  # noqa: E402  (lfc-fanin with the fanin_cdc connector type added)
+from lfc_fanin import fanin  # noqa: E402
+from lfc_gateway_control import fanin_cdc  # noqa: E402,F401  (registers the fanin_cdc connector type)
 
 w = WorkspaceClient()
 

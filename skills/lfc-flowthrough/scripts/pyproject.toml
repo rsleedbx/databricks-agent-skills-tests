@@ -10,6 +10,7 @@ dependencies = [
   "lfc-log-silver",
   "lfc-medallion",
   "lfc-pipeline-watch",
+  "lfc-routing",
   "lfc-rest",
   "lfc-source-contract",
   "zerobus-debezium",

@@ -13,6 +13,10 @@ file lists the applier and the routes (below), and `bin/check_parts.py --changed
 | (d) test | synthetic sources, the test harness and ladder | `lfc_flowthrough.harness`, `lfc_flowthrough.hot_check`, `lfc_flowthrough.conn_check`, `lfc_flowthrough.ladder` |
 | compose | a deployment: makes what the plan lists, from every part, and keeps its record | `lfc_flowthrough.apply` |
 
+The landing is the only route-specific part: `rounds.silver` (the gateway: copies and staged entries) and
+`dbz_landing.inputs` (debezium_zerobus: the change log Debezium writes, the Volume's snapshot) each feed `applier.apply_round`,
+the one silver round for both routes. The applier reaches no route's module, and no route reaches another's.
+
 Not in a part: the libraries every part may use (`lfc_rest`, `lfc_change_source`, `lfc_log_silver.silver`, the
 routing and watch packages). `lfc_log_silver.silver` holds both the AUTO CDC cell (b uses its `auto_cdc_refresh`) and
 the MERGE cells (c).
@@ -25,7 +29,10 @@ the MERGE cells (c).
 | | `job_settings` (the land and silver jobs) | (c) merge |
 | | `integrated_up`, `producer_folder`, `active_runs`, `start_debezium`, `stop_debezium` | (d) test: gateway control, Debezium Server on a cluster |
 | | `apply`, `status`, `stop`, `remove`, `run_work`, the shared code folder (`code_hash`, `code_folder`, `upload_code`, `upload`), the deployment record (`manifest`, `mine`, `_record`, ...) | compose |
-| `lfc_flowthrough.rounds` | `producer`, `land` (through `lfc_gateway_control`'s producer and task files) | (c) merge: the driver that dispatches to each route's landing |
+| `lfc_flowthrough.rounds` | `silver` (the gateway's landing: copies and staged entries), `producer`, `land` (through `lfc_gateway_control`'s producer and task files) | (c) merge, using (d) for `producer` and `land`: listed in `parts-baseline.txt` |
+| `lfc_flowthrough.applier` | `apply_round` (the one silver round, the only caller of `flowthrough.step`), `group_snapshot`, `chosen`, `silver_schema` | (c) merge |
+| `lfc_flowthrough.dbz_landing` | `inputs`, `newest`, `silver` (debezium_zerobus's landing: the change log per source, its snapshot and positions) | (c) merge |
+| `lfc_flowthrough.job` | `run` (dispatch to a route's landing), `job_main` (the job task's entry point) | compose |
 | `lfc_log_silver.flowthrough_plan` | `estimate` and the warehouse sizing | (c) merge content in an (a) module |
 
 ## One applier, a landing adapter per route
@@ -34,12 +41,18 @@ Each route gets its changes into the change log through its own landing adapter,
 its entry `step`) makes the silver from the log: the applier reaches no route's module, and a route's module reaches no other
 route's. parts.yaml's `routes:` lists them: `gateway` and `integrated_cdc` share `lfc_gateway_control` (its producer, its task
 files, the staging reads and the integrated pipeline's capture); it's a route's landing, not a test part, because the merge
-tier's gateway rounds call it in production. `debezium_zerobus` is `lfc_fanin.fanin` and the `zerobus_debezium` package. The check
+tier's gateway rounds call it in production. `debezium_zerobus` is `lfc_fanin.fanin`, the `zerobus_debezium` package and `lfc_flowthrough.dbz_landing`. The applier is
+`lfc_flowthrough.applier` (its `apply_round`, which routes call) and `lfc_log_silver.flowthrough` (whose `step` is the guarded entry). The check
 fails on a route reaching another route, the applier reaching a route, a call of `step` outside the applier, and (with
 `--changed`) a diff that changes a route's adapter and the applier together unless a commit in the range has the trailer
-`Applier-change: <why it applies to every route>`. Today's findings are in `parts-baseline.txt`: one gateway module reaching
-`lfc_fanin`, and six call sites of `step` (two in `lfc_fanin.fanin`, one in `rounds.silver`, three in `zerobus_debezium`). Each
-line is removed when its call goes through the one applier (the refactor that moves the callers into `lfc_flowthrough`).
+`Applier-change: <why it applies to every route>`. `parts-baseline.txt` is empty: every route's round calls `lfc_log_silver.round.apply_round` (parts.yaml
+`route_entries:`, validated by the check: a function of an applier module), never the engine `step` (`applier_entries:`).
+
+Two silver layouts, both from that one round. A table group (keyed members, no foreign key ON DELETE edges) is one table
+in the silver schema with `_source` = the member. A table with a keyless member, or with foreign key ON DELETE edges, is
+per member: each member's tables in their own schema (`<silver>_<member tag>`, a `_source`-free table), with its foreign
+key actions (`fk.with_actions`). A silver schema built in the earlier layout (no `_source`) is refused with the tables to
+drop (`lfc_change_source.fanin_state.check_group_layout`).
 
 ## What a hot-only deployment needs
 

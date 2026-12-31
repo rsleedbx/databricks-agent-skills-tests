@@ -40,6 +40,17 @@ from zerobus_debezium import snaps as snap_rules  # noqa: E402
 RUN_ONLY = ("slot-host", "source-schema", "tables", "connection")   # a run's; --cleanup needs only the names
 
 
+def schemas_of(text: str | None) -> list:
+    """--source-schema's schemas: a comma-separated list, in order (one schema is a list of one)."""
+    return [s.strip() for s in (text or "").split(",") if s.strip()]
+
+
+def schema_table(dest: str) -> tuple:
+    """(schema, table) of a destination in the log: its last two parts, prefix.schema.table."""
+    parts = dest.rsplit(".", 2)
+    return parts[-2], parts[-1]
+
+
 def add_args(ap) -> None:
     """The flags both routes take: the workspace, the source and its tables, the snapshot, the rounds."""
     for k in ("profile", "schema", "engine", "slot-name"):
@@ -140,25 +151,30 @@ def check(wh, silver_schema: str, srcs: dict, snaps: dict, to, at: dict) -> dict
     return out
 
 
-def landed(wh, log: str, prefix: str, tables: list, max_lag_s: int, catch_up_s: int, alive=None,
+def landed(wh, log: str, prefix: str, targets: list, max_lag_s: int, catch_up_s: int, alive=None,
            first_s: int = 600, sleep=time.sleep, lag=None) -> tuple[dict, list]:
-    """({table: its destination in the log}, the tables with no event yet): the source's first event (up to first_s),
-    then everything it had sent once the producer caught up (caught_up). A table with no change yet gets its
-    destination by name, beside a landed one (one source schema, one path), and no event: its snapshot's position is
-    the start of its log, every later change applied over it (a whole row; a keyless table's kept as a set). No event
-    at all: {}."""
+    """({key: its destination in the log}, the keys with no event yet) for targets [(key, schema, table)]: the source's
+    first event (up to first_s), then everything it had sent once the producer caught up (caught_up). A table with no
+    change yet gets its destination beside a landed one of its schema (one source schema, one path), and no event: its
+    snapshot's position is the start of its log, every later change applied over it (a whole row; a keyless table's
+    kept as a set). No event at all: {}."""
     end, dests = time.time() + first_s, {}
     while not dests and time.time() < end:
-        dests = workspace.destinations(wh, log, prefix, tables)
+        dests = workspace.destinations(wh, log, prefix, targets)
         if not dests:
             sleep(20)
-    if dests and len(dests) < len(tables):
+    if dests and len(dests) < len(targets):
         caught_up(wh, log, prefix, max_lag_s, catch_up_s, alive=alive, sleep=sleep, lag=lag)
-        dests = workspace.destinations(wh, log, prefix, tables)
-    quiet = [t for t in tables if t not in dests]
+        dests = workspace.destinations(wh, log, prefix, targets)
+    quiet = [k for k, _, _ in targets if k not in dests]
     if dests and quiet:
-        path = next(iter(dests.values())).rsplit(".", 1)[0]
-        dests.update({t: f"{path}.{t}" for t in quiet})
+        path = {}
+        for k, sc, _ in targets:
+            if k in dests:
+                path.setdefault(sc, dests[k].rsplit(".", 1)[0])
+        for k, sc, t in targets:
+            if k in quiet:
+                dests[k] = f"{path.get(sc, f'{prefix}.{sc}')}.{t}"
     return dests, quiet
 
 
@@ -246,6 +262,15 @@ class Route:
         if snap_rules.observe_refused(a.observe, a.rounds):
             raise SystemExit(snap_rules.observe_refused(a.observe, a.rounds))
         self.a, self.kind, self.entry = a, kind, entry
+        self.schemas = schemas_of(getattr(a, "source_schema", None))   # --cleanup names none
+        self.schema = self.schemas[0] if self.schemas else ""   # the readers that take one schema (columns, introspection)
+        if len(self.schemas) > 1 and not a.cleanup:
+            if getattr(a, "classic_snapshot", None) not in ("debezium", "jdbc"):
+                raise SystemExit(f"{entry}: several --source-schema need --classic-snapshot (debezium or jdbc: each reads "
+                                 "every schema; a snapshot through a connection reads one schema)")
+            if getattr(a, "rounds", 0):
+                raise SystemExit(f"{entry}: several --source-schema need --rounds 0 (the route's own silver reads one "
+                                 "schema; fan-in builds the silver from the log)")
         self.e = engines.get(a.engine)
         try:   # checked before Debezium starts
             self.how = engines.snapshot_method(self.e.name, a.change_source_package, a.snap)
@@ -322,7 +347,7 @@ class Route:
                   f"{', '.join(t for t in self.tables if t not in self.keys) or 'none'}", flush=True)
         if cols is not None:   # each temporal column's digits, where the events' unit depends on them (--precision wins)
             got = {} if self.catalog_file() else remote_schema.precision(   # a file's dialect: microseconds
-                self.wh, e.name, a.connection, a.database or a.service, a.source_schema, pdb=a.service)
+                self.wh, e.name, a.connection, a.database or a.service, self.schema, pdb=a.service)
             for (t, c), p in got.items():
                 if t in self.tables:
                     self.table_precision.setdefault(t, {})[c.lower()] = p
@@ -332,14 +357,15 @@ class Route:
         else:
             info = slot.up(a.engine, over_limit=True)   # running already: up only gives its login
             conn = {"host": info["host"], "port": info["port"], "user": info["user"], "password": info.pop("password")}
-        for k, v in (("database", a.database), ("service", a.service), ("owner", a.source_schema),
+        for k, v in (("database", a.database), ("service", a.service), ("owner", self.schema),
                      ("publication", a.publication)):
             if v:
                 conn[k] = v
         if a.capture:
-            slot.setup(e.capture(conn, a.source_schema, self.tables, restart=a.restart_ok), admin_key=a.admin_key,
-                       owner=a.owner)
-            self.claim("capture", True, f"change capture on {a.source_schema}.{','.join(self.tables)}")
+            slot.setup([s for sc in self.schemas for s in e.capture(conn, sc, self.tables, restart=a.restart_ok)],
+                       admin_key=a.admin_key, owner=a.owner)
+            self.claim("capture", True, "change capture on " + ", ".join(f"{sc}.{','.join(self.tables)}"
+                                                                         for sc in self.schemas))
         login = dict(conn, user="c##dbzuser") if a.engine == "oracle" and not a.user else conn   # LogMiner's user
         return conn, login
 
@@ -362,7 +388,7 @@ class Route:
             for q in control.ddl(self.control):
                 wh.sql(q)
             runs = control.introspect(wh, self.control, self.source_name, self.e.name,
-                                      a.database or a.service, a.source_schema, a.service,
+                                      a.database or a.service, self.schema, a.service,
                                       by=self.api.me()["userName"], doc=self.catalog_file())
             bad = [r for r in runs if r.get("status") != "ok"]
             if bad:
@@ -380,12 +406,18 @@ class Route:
         if a.dashboard:
             self.deploy_dashboard()
 
+    def scope_prefix(self) -> str:
+        """The destinations' prefix the plan reads: each schema's own (one schema: "<prefix>.<schema>.")."""
+        if len(self.schemas) == 1:
+            return f"{self.names['prefix']}.{self.schema}."
+        return f"{self.names['prefix']}."
+
     def replan(self) -> dict:
         """The next routing round (control.plan): the source's latest introspection and the events its log showed
         since the last round, under the run's policy (plan_policy). The plan in force, the one silver carries out."""
         pol = self.plan_policy() or None
         plan = control.plan(self.wh, self.control, self.source_name, self.log,
-                            f"{self.names['prefix']}.{self.a.source_schema}.", policy=pol,
+                            self.scope_prefix(), policy=pol,
                             tables=list(self.tables))   # the run's tables in scope, not every one in the schema
         summary, problems = rounds.plan_check(plan, self.tables, pol)   # checked before anything is built on it
         self.claim(f"plan-{plan.get('round')}", not problems, summary + "".join(f"; {p}" for p in problems))
@@ -445,16 +477,23 @@ class Route:
             self._catalog_doc = source_file.loads(text)
         return self._catalog_doc
 
-    def columns_read(self, tables=None) -> dict | None:
-        """{table: [{"name", "type", "pk", "default"}]} of the source: from --source-catalog's file, else through the
-        connection (remote_schema); None through a TYPE JDBC one (it can't run remote_query)."""
-        a, doc = self.a, self.catalog_file()
-        if doc is not None:
-            return remote_schema.columns_of(remote_schema.file_rows(doc, a.source_schema), tables)
+    def columns_read(self, tables=None, schema: str | None = None) -> dict | None:
+        """{table: [{"name", "type", "pk", "default"}]} of the source's schema (default: the first): from --source-catalog's
+        file, else through the connection (remote_schema); None through a TYPE JDBC one (it can't run remote_query)."""
+        a, doc, sc = self.a, self.catalog_file(), schema or self.schema
+        if doc is not None:   # another tenant's schema than the file's: its tables share the file's columns
+            shared = len(self.schemas) > 1 and str(doc["schema"]) != sc
+            return remote_schema.columns_of(remote_schema.file_rows(doc, None if shared else sc), tables)
         if self.how == "jdbc":
             return None
-        return remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, a.source_schema,
+        return remote_schema.columns(self.wh, self.e.name, a.connection, a.database or a.service, sc,
                                      tables=tables, pdb=a.service)
+
+    def targets(self) -> list:
+        """(key, schema, table) of each table of each schema. The key is the table's name for one schema, else
+        schema__table (the gateway route's name for a tenant's table)."""
+        many = len(self.schemas) > 1
+        return [(f"{s}__{t}" if many else t, s, t) for s in self.schemas for t in self.tables]
 
     def source_columns(self) -> dict | None:
         """{table: the source's columns now} (columns_read: a catalog file's are as it was read): a column the
@@ -502,7 +541,7 @@ class Route:
         claim."""
         a, e, n, wh, log = self.a, self.e, self.names, self.wh, self.log
         silver_schema = destination.q(self.catalog, n["silver"])
-        dests, quiet = landed(wh, log, n["prefix"], self.tables, a.max_lag_s, a.catch_up_s, alive, lag=self.lag)
+        dests, quiet = landed(wh, log, n["prefix"], self.targets(), a.max_lag_s, a.catch_up_s, alive, lag=self.lag)
         self.claim("changes-landed", bool(dests), f"destinations {dests}" + (
             f"; no change yet, so their snapshot is at the start of their log: {quiet}" if quiet else ""))
         if not dests:
@@ -524,7 +563,7 @@ class Route:
                 raise SystemExit(f"the {how} snapshot reads through --connection; with --source-catalog alone, the "
                                  "producer's own snapshot (run_cdf without --snap: its export)")
             got_s = workspace.snapshot(self.api, wh, e.name, how, a.connection, self.catalog, n["snap"], n["pipeline"],
-                                       {t: (a.database or a.service, a.source_schema, t) for t in group}, self.keys,
+                                       {t: (a.database or a.service, self.schema, t) for t in group}, self.keys,
                                        a.jdbc_notebook or f"{os.path.dirname(notebook)}/jdbc_snapshot",
                                        a.change_source_package)
             ev = workspace.pipeline_events(wh, got_s["pipeline_id"]) if got_s.get("pipeline_id") else None

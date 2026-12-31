@@ -4,7 +4,8 @@ connection (connection_name: a name, a comma list, a list or {name: connection})
 the same objects in its own task (task; schema objects listed through the connection), landed into
 <catalog>.<schema>.cdc_log with keys (lfc-change-source land). Importing this module registers it:
 
-    from lfc_gateway_control import fanin_cdc as fanin   # lfc_fanin with fanin_cdc added
+    from lfc_fanin import fanin
+    from lfc_gateway_control import fanin_cdc  # noqa: F401  (registers the fanin_cdc connector type)
     p = fanin.create(w, spark, name="orders-fanin", catalog="<catalog>", schema="orders_fanin",
                      ingestion_definition={"connection_name": "lob1_sql,lob2_sql", "connector_type": "fanin_cdc",
                                            "objects": [{"table": {"source_catalog": "orders", "source_schema": "dbo",
@@ -17,14 +18,12 @@ import json
 import time
 import uuid
 
-from lfc_fanin import (
-    fanin as _pub,
-)
+from lfc_change_source import fanin_state as _pub
 from lfc_rest import Rest, not_found
 
 from . import task as g
 
-create, land, load, fq = _pub.create, _pub.land, _pub.load, _pub.fq
+load, fq = _pub.load, _pub.fq
 
 # the task's protocol version when no gateway has a task yet: what a real ingestion pipeline wrote (2026-11-24)
 TASK_VERSION = {"major": 6, "gitHash": "2819f769d8bfef24daffb521ccd79bb870f66b2b"}

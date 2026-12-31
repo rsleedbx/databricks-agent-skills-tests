@@ -20,7 +20,8 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-routing
 
 from lfc_change_source import SNAPSHOTS, debezium, intake, pipeline  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
-from lfc_log_silver import dashboard, flowthrough  # noqa: E402
+from lfc_log_silver import dashboard  # noqa: E402
+from lfc_log_silver import round as silver_round  # noqa: E402
 from lfc_rest import uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_source_contract import federation, jdbc  # noqa: E402
@@ -28,11 +29,19 @@ from lfc_source_contract import federation, jdbc  # noqa: E402
 from zerobus_debezium import destination, remote_schema, snaps  # noqa: E402
 
 
-def destinations(wh, log: str, prefix: str, tables: list) -> dict:
-    """{table: its destination in the log}, matched on the destination's last part (case folded)."""
+def destinations(wh, log: str, prefix: str, targets: list) -> dict:
+    """{key: its destination in the log} for targets [(key, schema, table)]: a destination is prefix.schema.table,
+    matched on its last two parts (case folded)."""
     rows = [r[0] for r in wh.sql(f"SELECT DISTINCT destination FROM {log} WHERE startswith(destination, '{prefix}.')")
             .collect()]
-    return {t: d for t in tables for d in rows if d.rsplit(".", 1)[-1].lower() == t.lower()}
+    out = {}
+    one = len({sc for _, sc, _ in targets}) == 1   # one schema: its table's name, as before (a MySQL topic's schema is its database)
+    for key, schema, table in targets:
+        for d in rows:
+            parts = d.rsplit(".", 2)
+            if len(parts) == 3 and parts[2].lower() == table.lower() and (one or parts[1].lower() == schema.lower()):
+                out[key] = d
+    return out
 
 
 def columns_of(wh, table: str) -> dict:
@@ -186,8 +195,8 @@ def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str
     snapshot method; extra: {table: {"snapshot_table", "position"}}; observe: --observe (snaps.OBSERVE);
     source_columns: {table: the source's columns now}, for a drop its schema shows (silver.drift_statements);
     routes: {table: routing.Route}, the routing round's (routing.from_plan), carried out instead of a plan made here."""
-    return flowthrough.step(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra, observe_rounds=observe,
-                            source_columns=source_columns, routes=routes)
+    return silver_round.apply_round(wh, schema, srcs, to, snaps.policy(engine, how, log), extra=extra,
+                                    observe_rounds=observe, source_columns=source_columns, routes=routes)["plain"]
 
 
 def producer_params(engine: str, package: str, catalog: str, schema: str, volume: str, login: dict, db_name: str,

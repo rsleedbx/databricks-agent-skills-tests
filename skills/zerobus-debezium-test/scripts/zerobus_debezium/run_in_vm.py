@@ -94,7 +94,7 @@ def main(argv=None) -> int:
     with open(os.path.expanduser(a.zb_secret_file)) as f:
         go(f"umask 077; mkdir -p {rd} && cat > {rd}/zb.secret", f.read().strip())   # on stdin: no command line has it
     go(f"umask 077; cat > {rd}/src.pw", login["password"])
-    tables = e.include(a.source_schema, r.tables, a.database)
+    tables = e.include_schemas(r.schemas, r.tables, a.database)
     src = {**login, "host": host_of(a), "password": "@SRC_PW@", "slot": n["tag"],
            "publication": a.publication or "dbz_publication",
            **({"diff": r.before, "server_name": n["prefix"]} if a.engine == "cockroachdb" else {})}

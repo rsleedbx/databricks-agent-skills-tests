@@ -87,6 +87,15 @@ Informix JDBC driver and change-stream client (`Engine.jars`, downloaded by the 
 use, Db2's archive-logging backup can fail on their connections and leave the database in backup pending (SQL1116N),
 refusing connections until an offline backup succeeds.
 
+`--source-schema` takes a comma-separated list of schemas (SQL Server, PostgreSQL, MySQL, as their connectors allow): the
+include list is each schema's tables, and each schema's changes are captured and streamed. With more than one schema the
+snapshot is `--classic-snapshot` (`debezium`, Debezium's own through the log, or `jdbc`, each schema's table read by
+spark.read.jdbc), and `--rounds 0`: the silver is fan-in's, built from the log. Each destination is keyed by its schema
+and table: a table's key is its name for one schema, else `schema__table` (the gateway route's tenant naming), its
+snapshot table is named the same, and the producer contract lists one source a schema (`<prefix>.<schema>`), so fan-in
+stacks each schema's rows with `_source` set to that prefix. Oracle's connector takes one database schema (its
+`db_schema`, the first one listed).
+
 Each run takes its snapshot from scratch (a QBC full refresh) and builds its silver anew. A temporal column is decoded in Debezium's unit for 6 digits of fraction unless `--precision col=digits` says otherwise (milliseconds for 0-3, nanoseconds for 7-9). PostgreSQL capture gives a keyless table with the default replica identity `REPLICA IDENTITY FULL` before adding it to the publication, as PostgreSQL refuses updates and deletes on a published table without one.
 
 It keeps what it made. `--cleanup`, with the same `--profile`, `--catalog`, `--schema`, `--engine`, `--slot-name`, `--scope` and `--snap`, removes that producer's own: the dashboard on its silver schema, the query-based snapshot pipeline, the snapshot and silver schemas, its offsets folder in the Volume and its password in the scope. The change log stays, because other producers write to it, and so does `--connection`. The shared steps are `zerobus_debezium.workspace`'s.

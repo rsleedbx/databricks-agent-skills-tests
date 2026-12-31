@@ -28,6 +28,13 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(p["debezium.source.snapshot.mode"], "no_data")
             self.assertEqual(p["debezium.source.table.include.list"], e.table)
 
+    def test_include_list_covers_each_schema(self):
+        e = engines.get("postgres")
+        self.assertEqual(e.include_schemas(["s1", "s2"], ["a", "b"]), "s1.a,s1.b,s2.a,s2.b")
+        self.assertEqual(e.include_schemas(["s1"], ["a", "b"]), e.include("s1", ["a", "b"]))
+        i = engines.get("informix")
+        self.assertEqual(i.include_schemas(["s1", "s2"], ["a"], "d1"), "d1.s1.a,d1.s2.a")
+
     def test_schema_history_where_asked(self):
         """A Volume refuses appends ("Illegal seek"): the notebook puts the history on local disk."""
         p = engines.get("mysql").source_properties(CONN, "/Volumes/c/s/v/x", "x", history_folder="/tmp/run")

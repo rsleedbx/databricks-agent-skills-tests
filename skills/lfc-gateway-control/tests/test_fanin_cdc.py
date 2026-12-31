@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..")
 for _s in ("lfc-gateway-control", "lfc-fanin", "lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
     sys.path.insert(0, os.path.join(SKILLS, _s, "scripts"))
+from lfc_fanin import fanin as lfc_fanin  # noqa: E402
 from lfc_gateway_control import fanin_cdc as fanin  # noqa: E402
 
 
@@ -112,7 +113,7 @@ class Changefeed(unittest.TestCase):
                           ([{"table": {**t, "primary_keys": ["id"]}},
                             {"table": {**t, "source_schema": "x", "primary_keys": ["id"]}}], "share a changefeed folder")):
             with self.assertRaises(ValueError) as e:
-                fanin.create(None, spark, "f", "c", "s", {**base, "objects": objs})
+                lfc_fanin.create(None, spark, "f", "c", "s", {**base, "objects": objs})
             self.assertIn(why, str(e.exception))
 
 

@@ -30,6 +30,8 @@ from __future__ import annotations
 import json
 import re
 
+from lfc_change_source.fanin_state import CONNECTORS, _q, check_group_layout, fq, load, not_yet, quoted, save
+
 # each source_type's position in its Debezium events (lfc-change-source cdc_log SEQUENCES); MySQL: binary values as
 # hex text. YugabyteDB: its Debezium Server's log (zerobus_debezium.vm --sink zerobus), by ts_ns as the skill's
 DBZ_SEQ = {"SQLSERVER": "change_lsn", "POSTGRESQL": "lsn", "MYSQL": "binlog", "ORACLE": "scn_rs", "DB2": "db2_lsn",
@@ -40,45 +42,10 @@ DBZ_BINHEX = {"MYSQL"}
 DBZ_FK_ACTIONS = {"MYSQL"}   # a log without its foreign keys' ON DELETE actions: silver derives them (lfc-log-silver fk)
 
 
-def _q(name: str) -> str:
-    return "`" + name.replace("`", "``") + "`"
-
-
-def fq(catalog: str, schema: str, table: str) -> str:
-    return f"{_q(catalog)}.{_q(schema)}.{_q(table)}"
-
-
-def quoted(name: str) -> str:
-    """catalog.schema.table quoted part by part (a name already in backticks is kept)."""
-    return name if "`" in name else ".".join(_q(x) for x in name.split("."))
-
-
 def ensure_state(spark, catalog: str, schema: str) -> None:
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(catalog)}.{_q(schema)}")
     spark.sql(f"CREATE TABLE IF NOT EXISTS {fq(catalog, schema, '_fanin')} (name STRING, connector_type STRING, "
               "spec STRING, parts STRING, updated_at TIMESTAMP) COMMENT 'lfc_fanin: each ingestion and what it created'")
-
-
-def load(spark, catalog: str, schema: str, name: str) -> dict:
-    """The parts an earlier run of this fan-in recorded ({} the first time)."""
-    rows = spark.sql(f"SELECT parts FROM {fq(catalog, schema, '_fanin')} WHERE name = :n", args={"n": name}).collect()
-    return json.loads(rows[0][0]) if rows and rows[0][0] else {}   # a Row or a tuple (a warehouse session)
-
-
-def save(spark, p: dict) -> None:
-    spark.sql(f"MERGE INTO {fq(p['catalog'], p['schema'], '_fanin')} s USING (SELECT :n AS name, :c AS ct, :s AS spec, "
-              ":p AS parts) n ON s.name = n.name WHEN MATCHED THEN UPDATE SET s.connector_type = n.ct, s.spec = n.spec, "
-              "s.parts = n.parts, s.updated_at = current_timestamp() WHEN NOT MATCHED THEN INSERT (name, connector_type, "
-              "spec, parts, updated_at) VALUES (n.name, n.ct, n.spec, n.parts, current_timestamp())",
-              args={"n": p["name"], "c": p["connector_type"], "s": json.dumps(p["ingestion_definition"]),
-                    "p": json.dumps(p["parts"])})
-
-
-def not_yet(e: Exception) -> bool:
-    """A Volume folder not written yet (not a missing table, schema or pipeline)."""
-    t = str(e)
-    return ("PATH_NOT_FOUND" in t or "CF_PATH_DOES_NOT_EXIST" in t   # read_files on a folder not written yet
-            or (type(e).__name__ in ("NotFound", "ResourceDoesNotExist") and "/Volumes/" in t))
 
 
 def _read_yaml(w, path: str):
@@ -246,15 +213,16 @@ def _dbz_policy(p: dict, tables, **kw):
 def _dbz_group(spark, p: dict, srcs: list, to) -> dict:
     """One FlowThrough step for every source (by_group): each table a table group (lfc-change-source GroupLog), every
     source a member under its prefix (_source), its one silver table and history in the fan-in's schema."""
-    from lfc_change_source.group_log import GroupLog
-    from lfc_log_silver import flowthrough
+    from lfc_log_silver import round as silver_round
     tables = list(dict.fromkeys(t for s in srcs for t in s["sources"]))
-    groups = {t: GroupLog.of({s["label"]: s["sources"][t] for s in srcs if t in s["sources"]}) for t in tables}
+    members = {t: {s["label"]: s["sources"][t] for s in srcs if t in s["sources"]} for t in tables}
     extra = {t: {k: {s["label"]: s["extra"][t][k] for s in srcs if t in s["extra"]}
                  for k in ("snapshot_table", "position")} for t in tables if any(t in s["extra"] for s in srcs)}
     policy = _dbz_policy(p, tables, snapshot_method=srcs[0]["snapshot_method"])
-    got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(p['schema'])}", groups,
-                           {s["label"]: to for s in srcs}, policy, extra=extra)
+    silver = f"{_q(p['catalog'])}.{_q(p['schema'])}"
+    check_group_layout(spark, silver, tables)
+    got = silver_round.apply_round(spark, silver, members, {s["label"]: to for s in srcs}, policy,
+                                   extra=extra)["grouped"]
     if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
         raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
     return {"_groups": {k: got[k] for k in ("routes", "moves", "held", "silver") if k in got}}
@@ -268,7 +236,8 @@ def _dbz_land(w, spark, p: dict) -> dict:
     schema, with _source (lfc-medallion stack_sql)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT, position_of
     from lfc_change_source.contract import Position
-    from lfc_log_silver import fk, flowthrough, history
+    from lfc_log_silver import fk, history
+    from lfc_log_silver import round as silver_round
     from lfc_medallion.stack import stack_sql
     seq = DBZ_SEQ[p["parts"]["source_type"]]
     newest = spark.sql(f"SELECT max({SEQUENCES[seq]}) FROM {p['log']} WHERE operation <> 'resolved'").collect()[0][0]
@@ -282,19 +251,17 @@ def _dbz_land(w, spark, p: dict) -> dict:
     for src in [] if group else srcs:
         sch = f"{p['schema']}_{src['tag']}" if many else p["schema"]
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {_q(p['catalog'])}.{_q(sch)}")
-        snaps = {t: (f"SELECT * FROM {e['snapshot_table']}", e["position"]) for t, e in src["extra"].items()
-                 if e["snapshot_table"]}
-        sources = fk.with_actions(src["sources"], src["edges"], snaps)
         policy = _dbz_policy(p, src["sources"], snapshot_method=src["snapshot_method"],
                              own_table={t: "foreign key actions" for t in src["edges"]})
-        got = flowthrough.step(spark, f"{_q(p['catalog'])}.{_q(sch)}", sources, to, policy, extra=src["extra"],
-                               observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))
+        got = silver_round.apply_round(spark, f"{_q(p['catalog'])}.{_q(sch)}", src["sources"], to, policy,
+                                       extra=src["extra"], edges={None: src["edges"]},
+                                       observe_rounds=int(p["ingestion_definition"].get("observe_rounds") or 0))["plain"]
         if got["auto_cdc"]:   # its flows need a continuous pipeline, which this job doesn't run yet
             raise RuntimeError(f"fanin_dbz_zbus: AUTO CDC routes need their pipeline: {sum(map(len, got['auto_cdc']))} tables")
         out[src["label"]] = {k: got[k] for k in ("routes", "moves", "held", "silver", "left_out", "observing")
                              if k in got}
         waiting |= set(got.get("left_out", ()))
-        observed |= set(sources) if "observing" in got else set()
+        observed |= set(src["sources"]) if "observing" in got else set()
     wh = p["ingestion_definition"].get("dashboard_warehouse")
     every = [p["schema"]] if group or not many else [f"{p['schema']}_{s['tag']}" for s in srcs]
     # create()'s: every one deployed, kept in _fanin (one of a schema no longer this fan-in's too: its dashboard stays)
@@ -361,7 +328,7 @@ def _crdb_land(w, spark, p: dict) -> dict:
 
 
 # connector type -> (create(w, spark, p, d): fills p["parts"], land(w, spark, p): what it landed)
-CONNECTORS = {"fanin_dbz_zbus": (_dbz_create, _dbz_land), "fanin_crdb_cdf": (_crdb_create, _crdb_land)}
+CONNECTORS.update({"fanin_dbz_zbus": (_dbz_create, _dbz_land), "fanin_crdb_cdf": (_crdb_create, _crdb_land)})
 
 
 def create(w, spark, name: str, catalog: str, schema: str, ingestion_definition: dict) -> dict:

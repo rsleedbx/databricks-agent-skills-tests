@@ -64,6 +64,35 @@ class ClassicRoute(unittest.TestCase):
         self.assertEqual(r.source_host, "203.0.113.10")
 
 
+    def test_several_schemas_need_the_log_snapshot(self):
+        with self.assertRaisesRegex(SystemExit, "need --classic-snapshot"):
+            route_of(args(source_schema="t1,t2", classic_cluster="c1"))
+        with self.assertRaisesRegex(SystemExit, "need --rounds 0"):
+            route_of(args(source_schema="t1,t2", classic_cluster="c1", classic_snapshot="debezium"))
+        r = route_of(args(source_schema=" t1, t2 ,", classic_cluster="c1", classic_snapshot="debezium", rounds=0))
+        self.assertEqual((r.schemas, r.schema), (["t1", "t2"], "t1"))
+        self.assertEqual(r.scope_prefix(), f"{r.names['prefix']}.")
+        one = route_of(args(source_schema="public", classic_cluster="c1"))
+        self.assertEqual((one.schemas, one.schema), (["public"], "public"))
+        self.assertEqual(one.scope_prefix(), f"{one.names['prefix']}.public.")
+
+    def test_another_tenant_schema_takes_the_catalog_files_columns(self):
+        from zerobus_debezium import remote_schema
+        rows = [("customer", 1, "id", "INTEGER", 1, "")]
+
+        def file_rows(doc, schema=None):   # the file's check, as remote_schema.file_rows makes it
+            if schema is not None and schema != doc["schema"]:
+                raise ValueError(f"the catalog file is schema {doc['schema']}'s, not {schema}'s")
+            return rows
+        r = route_of(args(engine="postgres", source_schema="t1,t2", classic_cluster="c1", classic_snapshot="debezium",
+                          rounds=0, source_catalog="/Volumes/c/s/io/x.json"))
+        r._catalog_doc = {"engine": "postgres", "schema": "app"}
+        with mock.patch.object(remote_schema, "file_rows", file_rows):
+            self.assertEqual(sorted(r.columns_read({"customer"}, "t2")), ["customer"])
+            r.schemas = ["t1"]
+            with self.assertRaisesRegex(ValueError, "catalog file is schema"):
+                r.columns_read({"customer"}, "t2")
+
     def test_files_in_place_said_without_copy_times(self):
         from zerobus_debezium import run_cdf
         st = {"files": 7, "bytes": 1_700_000, "get_s": 0.0, "put_s": 0.0, "get_mb_s": None, "put_mb_s": None}

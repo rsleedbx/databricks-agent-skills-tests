@@ -151,6 +151,7 @@ from lfc_change_source.group_log import GroupLog  # noqa: E402
 from lfc_change_source import gateway_log  # noqa: E402
 from lfc_change_source.synth_sql import gateway_cursor  # noqa: E402
 from lfc_log_silver import dashboard, fk, flowthrough, silver  # noqa: E402
+from lfc_log_silver import round as silver_round  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402  (vm.history is the history check)
 from lfc_log_silver import log_slice  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
@@ -1966,8 +1967,8 @@ def group_round(v: Vm, tos: dict, refresh: list | None = None, todo: dict | None
                                                                {t: x.fq for t, x in srcs.items()})
     sch = silver_of(v, 0)
     landing = getattr(v, "landing", {}).pop(getattr(v, "synth_round", None), None)   # the round this step applies
-    ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
-                           source_columns=group_columns(v), routes=routes, landing=landing)
+    ran = silver_round.apply_round(v.wh, sch, srcs, to, policy(v, srcs), extra=extra,
+                                   source_columns=group_columns(v), routes=routes, landing=landing)["plain"]
     work = ran.get("silver") or {}   # each kind's statements run, of its tables: the rest idle (lfc_log_silver silver.idle)
     v.observe(f"silver-work-{getattr(v, 'rname', '')}", "; ".join(
         f"{k} {x['done']} run of {x['tables']} table(s)" for k, x in work.items() if x.get("tables")) or "none")
@@ -2013,8 +2014,8 @@ def run_silver(v: Vm, refresh: list | None = None, with_gold: bool = True) -> tu
                              f"zerobus_debezium.vm run {v.n.epoch})'")
                 routes = None if v.plan_now is None else routing.from_plan(
                     v.plan_now.get("tables") or {}, {t: x.fq for t, x in srcs.items()})   # each table's group's route
-                ran = flowthrough.step(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
-                                       observe_rounds=v.s.observe, source_columns=cols, routes=routes)
+                ran = silver_round.apply_round(v.wh, sch, srcs, to, policy(v, srcs), extra=v.extra[db.i],
+                                               observe_rounds=v.s.observe, source_columns=cols, routes=routes)["plain"]
                 if "observing" in ran:   # decided a schema: another (pinned, or keyless only) takes its route
                     v.observed |= set(srcs)
                     v.left_out |= set(ran["left_out"])

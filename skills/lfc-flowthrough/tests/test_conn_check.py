@@ -20,6 +20,7 @@ from lfc_flowthrough import _skills as skills
 skills.add()
 from lfc_flowthrough import apply as fa  # noqa: E402
 from lfc_flowthrough import conn_check as cc  # noqa: E402
+from lfc_flowthrough import job  # noqa: E402
 from lfc_flowthrough import harness as h  # noqa: E402
 from lfc_flowthrough import stage_check as sc  # noqa: E402
 
@@ -325,7 +326,7 @@ class MergeRun(unittest.TestCase):
              mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
              mock.patch.object(fa, "_plan_mod"), mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
              mock.patch.object(cc, "refusals", return_value=[]), \
-             mock.patch.object(fr, "run", side_effect=fake_run), \
+             mock.patch.object(job, "run", side_effect=fake_run), \
              mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
             got = c.run()
         self.assertTrue(got["ok"], got)
@@ -357,7 +358,7 @@ class MergeRun(unittest.TestCase):
              mock.patch.object(fa, "settings"), mock.patch.object(fa, "_plan_mod") as pm, \
              mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
              mock.patch.object(cc, "refusals", return_value=[]), \
-             mock.patch.object(fr, "run", side_effect=fake_run), \
+             mock.patch.object(job, "run", side_effect=fake_run), \
              mock.patch.object(fr, "done", return_value={p: ("snap", "pos") for p in pairs}):
             pm.return_value.plan.return_value = mock.MagicMock(jobs=[{}], hot=[], tenants=["t1", "t2"])
             got = c.run()
