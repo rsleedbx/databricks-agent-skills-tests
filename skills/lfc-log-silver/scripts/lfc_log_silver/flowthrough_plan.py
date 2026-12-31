@@ -331,14 +331,16 @@ def _lit(n: str) -> str:
 
 def tables_query(source_type: str, schemas: list):
     """One catalog query over every tenant schema (one batched source query): per table schema_name, table_name,
-    has_pk, ct_enabled, cdc_enabled, can_read_changes; None for a source type plan can't read."""
+    has_pk, ct_enabled, cdc_enabled, can_read_changes, visible_tables (every table the login sees in the database,
+    which a gateway's schema exploration reads); None for a source type plan can't read."""
     inlist = ",".join(_lit(s) for s in schemas)
     if source_type == "sqlserver":
         return ("SELECT s.name AS schema_name, t.name AS table_name, "
                 "CASE WHEN EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = t.object_id AND i.is_primary_key = 1) "
                 "THEN 1 ELSE 0 END AS has_pk, CASE WHEN ct.object_id IS NOT NULL THEN 1 ELSE 0 END AS ct_enabled, "
                 "CAST(t.is_tracked_by_cdc AS int) AS cdc_enabled, ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name) + '.' + "
-                "QUOTENAME(t.name), 'OBJECT', 'VIEW CHANGE TRACKING'), 0) AS can_read_changes "
+                "QUOTENAME(t.name), 'OBJECT', 'VIEW CHANGE TRACKING'), 0) AS can_read_changes, "
+                "(SELECT count(*) FROM sys.tables v WHERE v.is_ms_shipped = 0) AS visible_tables "
                 "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id "
                 "LEFT JOIN sys.change_tracking_tables ct ON ct.object_id = t.object_id "
                 f"WHERE t.is_ms_shipped = 0 AND s.name IN ({inlist})")
@@ -348,7 +350,10 @@ def tables_query(source_type: str, schemas: list):
                 "THEN 1 ELSE 0 END AS has_pk, 0 AS ct_enabled, CASE WHEN c.relreplident IN ('f','i') OR "
                 "(c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND "
                 "k.contype = 'p')) THEN 1 ELSE 0 END AS cdc_enabled, CASE WHEN has_table_privilege(c.oid, 'SELECT') "
-                "THEN 1 ELSE 0 END AS can_read_changes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "THEN 1 ELSE 0 END AS can_read_changes, (SELECT count(*) FROM pg_class v JOIN pg_namespace m ON "
+                "m.oid = v.relnamespace WHERE v.relkind IN ('r','p') AND m.nspname NOT IN ('pg_catalog', "
+                "'information_schema') AND has_table_privilege(v.oid, 'SELECT')) AS visible_tables "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 f"WHERE c.relkind IN ('r','p') AND n.nspname IN ({inlist})")
     return None
 
@@ -406,7 +411,7 @@ def _check(p: Plan, session) -> None:
     ok = [_connection_check(p, session, conn, rf, i == 0) for i, (conn, rf, _) in enumerate(groups)]
     if not ok[0]:
         return
-    rows, read, unread = [], False, []
+    rows, read, unread, seen = [], False, [], []
     for (conn, _, tenants), good in zip(groups, ok):
         q = tables_query(s.type, tenants) if s.type and good and tenants else None
         if not s.type or not good or not tenants:
@@ -416,15 +421,38 @@ def _check(p: Plan, session) -> None:
             p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
             break
         try:
-            rows += [tuple(r) for r in _sql(session, "SELECT * FROM remote_query(:conn, database => :db, query => :q)",
-                                            st, {"conn": conn, "db": s.database, "q": q}).collect()]
+            got = [tuple(r) for r in _sql(session, "SELECT * FROM remote_query(:conn, database => :db, query => :q)",
+                                          st, {"conn": conn, "db": s.database, "q": q}).collect()]
+            rows += got
+            seen.append((conn, tenants, got))
             read = True
         except Exception as e:  # noqa: BLE001
             unread += tenants
             p.checks.append(("FAIL", f"source catalog read on {conn}: {str(e).splitlines()[0][:160]}"))
     if read:
         _table_checks(p, rows, unread)
+        _visible_check(p, seen)
     _catalog_check(p, session)
+
+
+VISIBLE_SLACK = 100   # tables a login may see beyond the run's before plan says so
+
+
+def _visible_check(p: Plan, seen: list) -> None:
+    """A connection whose login sees far more tables than the run captures: each gateway on it reads every one
+    at its start (schema exploration), however few the run lists."""
+    for conn, tenants, got in seen:
+        visible = max((int(r[6]) for r in got if len(r) > 6 and r[6] is not None), default=None)
+        mine = len(tenants) * len(p.tables)
+        if visible is None or visible <= max(2 * mine, mine + VISIBLE_SLACK):
+            continue
+        p.checks.append(("NOTE", f"connection {conn}: its login sees {visible:,} tables in {p.settings.database}, "
+                                 f"the run captures {mine:,}"))
+        p.warnings.append(f"connection {conn}'s login sees {visible:,} tables, the run captures {mine:,}: a gateway "
+                          "reads the metadata of every table its login can see when it starts (schema exploration), so "
+                          "its start grows with the database, not the run. A login granted only the tenants' schemas "
+                          "keeps it to the run's tables (SQL Server: GRANT SELECT, VIEW CHANGE TRACKING ON "
+                          "SCHEMA::<tenant>; no database-wide role such as db_datareader)")
 
 
 # A classic slot's source type (cockroachdb: POSTGRESQL with flowthrough.source.engine)

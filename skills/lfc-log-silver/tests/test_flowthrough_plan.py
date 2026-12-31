@@ -488,6 +488,20 @@ class Check(unittest.TestCase):
                     (r"^SHOW SCHEMAS", [("silver",), ("other",)]),
                     (r"estimate_coefficients", [("tables_per_gateway", 2)])])
 
+    def test_a_login_that_sees_the_whole_database_is_said(self):
+        self.assertIn("visible_tables", fp.tables_query("sqlserver", ["t001"]))
+        self.assertIn("visible_tables", fp.tables_query("postgresql", ["t001"]))
+        p = fp.plan(cfg(), self.session(), check=True, epoch=1)
+        self.assertFalse(any("login sees" in w for w in p.warnings))                 # old rows: no count, nothing said
+        rows = [r + (5000,) for r in self.ROWS]
+        s = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                 (r"remote_query", rows), (r"^SHOW SCHEMAS", [("silver",)])])
+        p = fp.plan(cfg(), s, check=True, epoch=1)
+        self.assertTrue(any("login sees 5,000 tables" in w and "SCHEMA::<tenant>" in w for w in p.warnings))
+        s = Rec([(r"^DESCRIBE CONNECTION", [("Type", "SQLSERVER"), ("Options", "applicationIntent -> ReadOnly")]),
+                 (r"remote_query", [r + (12,) for r in self.ROWS]), (r"^SHOW SCHEMAS", [("silver",)])])
+        self.assertFalse(any("login sees" in w for w in fp.plan(cfg(), s, check=True, epoch=1).warnings))
+
     def test_reads_only(self):
         s = self.session()
         p = flowthrough.plan(BASE, s, check=True, coefficients="main.ft.estimate_coefficients", epoch=1)

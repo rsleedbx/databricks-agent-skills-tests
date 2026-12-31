@@ -369,6 +369,27 @@ class Land(unittest.TestCase):
         self.assertEqual((got["rows"], got["how"]), (4, "gateway snapshot copied"))
         self.assertIn("position", got)
 
+    def test_known_folder_one_read_and_positions_batched(self):
+        from lfc_change_source import gateway_staging as gs
+        from lfc_change_source import intake
+        entry = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}
+        st = gs.Staging("gw_1", "/V/g", entry, folder="100")
+        self.assertIn("read_files('/V/g/snapshot/T1/100/'", st.snapshot_sql())
+        self.assertNotIn("SELECT max(", st.snapshot_sql())                          # no search for the newest folder
+        seen = []
+        s = types.SimpleNamespace(sql=lambda q: seen.append(q) or types.SimpleNamespace(
+            collect=lambda: [("T1", "s1"), ("T2", "s2"), ("T3", None)]))
+        got = gs.snapshot_positions(s, "/V/g", {"T1": "100", "T2": "7", "T3": "9"}, chunk=2)
+        self.assertEqual(len(seen), 2)                                                # 2 tables a statement
+        self.assertIn("UNION ALL", seen[0])
+        self.assertIn("/V/g/snapshot/T2/7/'", seen[0])
+        self.assertEqual(got["T2"].value, "s2")
+        self.assertNotIn("T3", got)                                                   # no __sequence: it waits
+        seen.clear()
+        got = intake.gateway(s, st, "c.s_snap.t", position=got["T1"], measure=False)
+        self.assertEqual(len(seen), 1)                                                # the copy alone
+        self.assertEqual((got["position"].value, got["rows"]), ("s1", None))
+
 
 class Comments(unittest.TestCase):
     """comments: a table made before its comments gets them once, in as few statements as Databricks SQL takes."""

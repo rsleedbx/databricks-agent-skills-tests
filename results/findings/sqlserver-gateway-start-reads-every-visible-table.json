@@ -1,0 +1,23 @@
+{
+  "id": "sqlserver-gateway-start-reads-every-visible-table",
+  "title": "SQL Server: a gateway's start reads every table its login can see, not the tables it captures",
+  "kind": "connector-behavior",
+  "status": "open",
+  "applies": {
+    "source": ["sqlserver"],
+    "route": ["lfc-scdc"],
+    "layer": ["source"],
+    "topology": ["n:1"]
+  },
+  "found": {
+    "date": "2026-12-31",
+    "by": "FlowThrough end-to-end runs on a SQL Server AG primary: one gateway carrying one to three tenant schemas of a database of many tenant schemas, the connection's login granted the whole database, change tracking"
+  },
+  "symptom": "Schema Exploration reported every table of the database (\"Found N table(s) in connection\"), many times the run's tables. Then, before \"Replication tables: <n> CT tables, 0 CDC tables\", the gateway checked the database's change tracking DDL support objects (\"Non-trigger-based DDL for Change Tracking is active and CT DDL support objects were detected for catalog ...\"). Then each table's snapshot sink was defined one after another. The time from the update's start to the first flow barely changed between one and three tenants.",
+  "cause": "Discovery reads the whole connection (sqlserver-schema-scope-does-not-reduce-discovery): every table the login can see. SQL Server shows a login only the objects it has a permission on (metadata visibility), so a login with database-wide grants (db_datareader, VIEW DEFINITION) sees every tenant's tables. Not yet known: whether the setup check before the replication tables grows with the visible tables or is fixed.",
+  "effect": "A small run pays a gateway start sized by the database. The per-table sink setup grows with the tables a gateway carries.",
+  "fix": "Grant the connection's login only the run's tenant schemas (GRANT SELECT, VIEW CHANGE TRACKING ON SCHEMA::<tenant>, no database-wide role); flowthrough_plan --check reads how many tables the login sees in the same one source query and warns when it is far more than the run captures. Not tested yet: the same run with a schema-scoped login, to show which start steps shrink. Trade-off: one login per set of tenants to keep up; a tenant added later needs its grant first.",
+  "where": ["skills/lfc-log-silver/scripts/lfc_log_silver/flowthrough_plan.py"],
+  "versions": ["SQL Server 2022 CU27"],
+  "notes": "Splitting tenants over more gateways (tables_per_gateway) runs the per-table sink setup in parallel, for more gateway compute."
+}

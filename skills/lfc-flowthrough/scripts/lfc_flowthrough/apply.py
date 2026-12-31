@@ -44,6 +44,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import _skills as skills
 from . import hot
@@ -197,8 +198,14 @@ def state_table(config) -> str:
 
 
 def _exists_schema(session, catalog: str, schema: str) -> bool:
-    rows = session.sql(f"SHOW SCHEMAS IN {_q(catalog)} LIKE {_lit(schema)}").collect()
-    return any(str(r[0]).lower() == schema.lower() for r in rows)
+    return schema.lower() in _existing_schemas(session, catalog, [schema])
+
+
+def _existing_schemas(session, catalog: str, schemas: list) -> set:
+    """Which of the schemas exist (lower case), in one SHOW SCHEMAS (its LIKE takes a|b alternatives)."""
+    rows = session.sql(f"SHOW SCHEMAS IN {_q(catalog)} LIKE {_lit('|'.join(schemas))}").collect()
+    want = {x.lower() for x in schemas}
+    return {str(r[0]).lower() for r in rows} & want
 
 
 def manifest(session, config) -> list:
@@ -247,18 +254,27 @@ def _ensure_state(session, config) -> None:
 
 def _record(session, config, kind: str, name: str, id_, created: bool, detail: dict | None = None) -> None:
     """One row a (kind, name): written again when made again, created kept true once true."""
+    _records(session, config, [(kind, name, id_, created, detail)])
+
+
+def _records(session, config, rows: list) -> None:
+    """_record for many rows ((kind, name, id, created, detail)), in one MERGE."""
+    if not rows:
+        return
     t = state_table(config)
-    session.sql(f"MERGE INTO {t} AS t USING (SELECT {_lit(kind)} AS kind, {_lit(name)} AS name, "
-                f"{'CAST(NULL AS STRING)' if id_ is None else _lit(id_)} AS id, "
-                f"{'true' if created else 'false'} AS created, {_lit(json.dumps(detail or {}, default=str))} AS detail, "
-                "current_timestamp() AS at) AS s ON t.kind = s.kind AND t.name = s.name "
+    src = " UNION ALL ".join(
+        f"SELECT {_lit(kind)} AS kind, {_lit(name)} AS name, {'CAST(NULL AS STRING)' if id_ is None else _lit(id_)} AS id, "
+        f"{'true' if created else 'false'} AS created, {_lit(json.dumps(detail or {}, default=str))} AS detail, "
+        "current_timestamp() AS at" for kind, name, id_, created, detail in rows)
+    session.sql(f"MERGE INTO {t} AS t USING ({src}) AS s ON t.kind = s.kind AND t.name = s.name "
                 "WHEN MATCHED THEN UPDATE SET t.id = s.id, t.created = t.created OR s.created, t.detail = s.detail, "
                 "t.at = s.at WHEN NOT MATCHED THEN INSERT *").collect()
 
 
-def previous_epoch(session, config) -> int | None:
-    """The epoch of an earlier apply of this config (its deploy row), so a rerun keeps the names."""
-    for r in manifest(session, config):
+def previous_epoch(session, config, rows: list | None = None) -> int | None:
+    """The epoch of an earlier apply of this config (its deploy row), so a rerun keeps the names. rows: manifest()'s,
+    when read already."""
+    for r in manifest(session, config) if rows is None else rows:
         if r["kind"] == "deploy":
             return int(r["detail"]["epoch"])
     return None
@@ -412,6 +428,17 @@ def grant_job_view(api, job_id) -> None:
     grant(api, "jobs", job_id, "CAN_VIEW", "users")
 
 
+GATEWAY_STARTS = 8   # gateways started at once by apply
+
+
+def _start(pr) -> tuple:
+    """(the task written, None) or (None, what start raised): one gateway's start, for a pool."""
+    try:
+        return pr.start(), None
+    except Exception as e:  # noqa: BLE001  raised by the caller, in the gateways' order
+        return None, e
+
+
 def apply(config, w, session, yes: bool = False, scheduled: bool = False, coefficients=None, out=print,
           ask=input, profile: str | None = None, package: str | None = None) -> list:
     """The config's plan checked, shown, confirmed (yes=True: no question), then made: the deployment's rows.
@@ -422,7 +449,8 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     c = fp.load(config)   # the config as given: kept in the deploy row
     api = Rest.of(w)
     t0 = time.time()
-    p = fp.plan(c, session, check=True, coefficients=coefficients, epoch=previous_epoch(session, c))
+    rows = manifest(session, c)   # read once: the epoch, then what an earlier apply made
+    p = fp.plan(c, session, check=True, coefficients=coefficients, epoch=previous_epoch(session, c, rows))
     out(p.summary())
     why = refusals(p)
     if why:
@@ -431,7 +459,6 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     dbz = debezium_of(cs) if cs.route == "debezium_zerobus" else None
     if dbz and not package:
         package = package_url()
-    rows = manifest(session, cs)
     other = others(rows, p.base, p.epoch)
     if other:   # one deployment a silver schema: its table's rows have no deployment column
         raise Refused(f"silver schema {p.settings.schema} holds another deployment ({', '.join(other)}): "
@@ -447,24 +474,22 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     timings = {"plan_check_s": round(time.time() - t0, 1)}
 
     t = time.time()   # 1. schemas (the silver one first: the deployment's table lives there)
-    made = {}
-
-    def schema(sch):   # recorded before it's made, so remove() finds it; made by us = as first recorded
-        key = f"{_q(n['catalog'])}.{_q(sch)}"
-        r = have.get(("schema", key))
-        made[sch] = r["created"] if r else not _exists_schema(session, n["catalog"], sch)
-        if sch != n["silver"]:
-            _record(session, cs, "schema", key, sch, made[sch])
-        session.sql(f"CREATE SCHEMA IF NOT EXISTS {key}").collect()
-
-    schema(n["silver"])
+    every = schemas_of(p)   # snap: the gateway rounds' snapshot copies (rounds)
+    key = {sch: f"{_q(n['catalog'])}.{_q(sch)}" for sch in every}
+    unknown = [sch for sch in every if ("schema", key[sch]) not in have]
+    there = _existing_schemas(session, n["catalog"], unknown) if unknown else set()
+    # made by us = as first recorded; each recorded before it's made, so remove() finds it
+    made = {sch: have[("schema", key[sch])]["created"] if sch not in unknown else sch.lower() not in there
+            for sch in every}
+    session.sql(f"CREATE SCHEMA IF NOT EXISTS {key[n['silver']]}").collect()
     _ensure_state(session, cs)
-    _record(session, cs, "schema", f"{_q(n['catalog'])}.{_q(n['silver'])}", n["silver"], made[n["silver"]])
+    rows = [("schema", key[sch], sch, made[sch], None) for sch in every]
     if ("deploy", n["control"]) not in have:   # the epoch first: a rerun after a failure further on keeps the names
-        _record(session, cs, "deploy", n["control"], n["control"], True,
-                {"epoch": p.epoch, "deploy": d, "config": c, "src": None, "complete": False})
-    for sch in schemas_of(p)[1:]:   # snap: the gateway rounds' snapshot copies (rounds)
-        schema(sch)
+        rows.append(("deploy", n["control"], n["control"], True,
+                     {"epoch": p.epoch, "deploy": d, "config": c, "src": None, "complete": False}))
+    _records(session, cs, rows)   # one MERGE for every schema and the deploy row
+    for sch in every[1:]:
+        session.sql(f"CREATE SCHEMA IF NOT EXISTS {key[sch]}").collect()
     timings["schemas_s"] = round(time.time() - t, 1)
 
     t = time.time()   # 2. the change log
@@ -492,6 +517,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     from . import rounds as fr
     for gw in d["gateways"] if cs.route == "integrated_cdc" else ():
         integrated_up(api, session, cs, d, n, gw, have, out)
+    ups = []
     for gw in d["gateways"] if cs.route == "gateway" else ():
         tables = tuple(f"{tn}.{x}" for tn, x in fr.pairs(d, gw["tenants"]))   # rounds' producer's list
         pr = GatewayProducer(Spec(gw["name"], n["log"], tables), w, session, gw["connection"], n["catalog"],
@@ -500,13 +526,26 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         new = r["created"] if r else not fanin.named(api, gw["name"])   # reused by name: not ours to delete
         if not r:   # recorded before it's made, so a start that fails part way still leaves it to remove()
             _record(session, cs, "gateway", gw["name"], None, new, {"tenants": gw["tenants"]})
-        task = pr.start()
+        ups.append((gw, pr, new, tables))
+    # every gateway started at once (each start waits for its gateway to be up); the records written one at a
+    # time after, as a MERGE on the deployment table at once would conflict
+    with ThreadPoolExecutor(max(1, min(GATEWAY_STARTS, len(ups)))) as ex:
+        started = list(ex.map(lambda u: _start(u[1]), ups))
+    errors = []
+    for (gw, pr, new, tables), (task, err) in zip(ups, started):
+        if err is not None:   # the others still recorded (their ids: stop() and remove() find them), then raised
+            errors.append((gw["name"], err))
+            continue
         gw["id"] = pr.gateway_id
         if new:   # one there before is someone else's: its permissions left as they are
             g.grant_view(api, pr.gateway_id)
         _record(session, cs, "gateway", gw["name"], pr.gateway_id, new,
                 {"tenants": gw["tenants"], "tables": len(tables), "task_written": task.get("written")})
         out(f"gateway {gw['name']} {pr.gateway_id}: up, {len(tables)} tables")
+    if len(errors) == 1:
+        raise errors[0][1]
+    if errors:
+        raise RuntimeError("gateways not up: " + "; ".join(f"{n}: {e}" for n, e in errors)) from errors[0][1]
     timings["gateways_up_s"] = round(time.time() - t, 1)
 
     t = time.time()   # 4. the code (shared, uploaded once a version), the deployment's own folder, the deploy row
