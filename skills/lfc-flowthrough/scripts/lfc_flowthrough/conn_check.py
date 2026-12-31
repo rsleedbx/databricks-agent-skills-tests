@@ -602,7 +602,7 @@ class ConnCheck:
 
 def refusals(p) -> list:
     """Why a config's plan can't run the check: not SQL Server, not the gateway or debezium_zerobus route, no tenant, a
-    hot-only plan with fewer than two tenants (n:1), or a debezium_zerobus plan without its flowthrough.debezium.*
+    hot-only plan with fewer than two tenants (n:1), or a debezium_zerobus plan without any flowthrough.debezium.*
     settings (apply starts Debezium Server with them; without them Debezium is yours to run). A plan with jobs (merge,
     hybrid) runs with one tenant or more. [x]"""
     out = []
@@ -613,11 +613,10 @@ def refusals(p) -> list:
     if p.settings.route == "debezium_zerobus":
         from . import apply
         try:
-            if apply.debezium_of(p.settings) is None:
-                # TODO(B14): apply.debezium_args takes only a classic cluster's source; an outside source's keys
-                # come with the ft-dbz-route-bugs branch. Until then the check needs apply to start the producer.
-                out.append("flowthrough.debezium.cluster: missing: the check runs Debezium Server through apply, which "
-                           "takes its source from flowthrough.debezium.* (an outside source: TODO(B14), not in apply yet)")
+            if apply.debezium_of(p.settings) is None:   # no flowthrough.debezium.* at all: apply starts no producer
+                out.append("flowthrough.debezium.zerobus.client_id: missing: the check runs Debezium Server through "
+                           "apply, which starts it from flowthrough.debezium.* (an outside source needs host, port, "
+                           "user and password_key there, or the connection's)")
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key, named
             out.append(str(e).replace("\n", "; "))
     if not p.tenants:

@@ -216,12 +216,18 @@ class Run(unittest.TestCase):
         # debezium_zerobus: allowed with its flowthrough.debezium.* settings (apply starts Debezium with them); without
         # them the missing key is named (B14: an outside source's shape is not in apply yet)
         dbz = config(mode="merge", route="debezium_zerobus")
-        self.assertIn("flowthrough.debezium.cluster: missing", " ".join(cc.refusals(fp.plan(dbz))))
-        given = dbz.replace("  flowthrough.capture: ct", "  flowthrough.capture: ct\n"
-                            "  flowthrough.debezium.cluster: c1\n  flowthrough.debezium.slot: sqlserver\n"
-                            "  flowthrough.debezium.zerobus.client_id: cid\n"
-                            "  flowthrough.debezium.zerobus.secret_scope: sc")
-        self.assertEqual(cc.refusals(fp.plan(given)), [])
+        self.assertIn("flowthrough.debezium.zerobus.client_id: missing", " ".join(cc.refusals(fp.plan(dbz))))
+        # an outside source (no cluster: the connection's) with the zerobus keys; a classic cluster's source too
+        outside = dbz.replace("  flowthrough.capture: ct", "  flowthrough.capture: ct\n"
+                              "  flowthrough.debezium.password_key: pw\n"
+                              "  flowthrough.debezium.zerobus.client_id: cid\n"
+                              "  flowthrough.debezium.zerobus.secret_scope: sc")
+        self.assertEqual(cc.refusals(fp.plan(outside)), [])
+        classic = dbz.replace("  flowthrough.capture: ct", "  flowthrough.capture: ct\n"
+                              "  flowthrough.debezium.cluster: c1\n  flowthrough.debezium.slot: sqlserver\n"
+                              "  flowthrough.debezium.zerobus.client_id: cid\n"
+                              "  flowthrough.debezium.zerobus.secret_scope: sc")
+        self.assertEqual(cc.refusals(fp.plan(classic)), [])
         with self.assertRaisesRegex(ValueError, "rounds 2: 3 or more"):
             cc.ConnCheck(config(), None, None, None, rounds=2)
 
