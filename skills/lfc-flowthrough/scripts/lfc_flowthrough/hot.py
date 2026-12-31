@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import json
 
-from lfc_change_source.contract import quote as _q
-
 HOT_TABLE = "_hot"
 ACTIVE = ("QUEUED", "CREATED", "WAITING_FOR_RESOURCES", "INITIALIZING", "RESETTING", "SETTING_UP_TABLES", "RUNNING",
           "STOPPING")   # an update's states before it ends
+
+
+def _q(name: str) -> str:
+    # imported when called: apply and rounds import this module before _skills.add() puts the siblings on the path
+    from lfc_change_source.contract import quote
+    return quote(name)
 
 
 def _lit(v: str) -> str:
