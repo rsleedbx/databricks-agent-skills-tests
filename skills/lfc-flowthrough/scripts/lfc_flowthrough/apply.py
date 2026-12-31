@@ -531,15 +531,21 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     # time after, as a MERGE on the deployment table at once would conflict
     with ThreadPoolExecutor(max(1, min(GATEWAY_STARTS, len(ups)))) as ex:
         started = list(ex.map(lambda u: _start(u[1]), ups))
+    errors = []
     for (gw, pr, new, tables), (task, err) in zip(ups, started):
-        if err is not None:
-            raise err
+        if err is not None:   # the others still recorded (their ids: stop() and remove() find them), then raised
+            errors.append((gw["name"], err))
+            continue
         gw["id"] = pr.gateway_id
         if new:   # one there before is someone else's: its permissions left as they are
             g.grant_view(api, pr.gateway_id)
         _record(session, cs, "gateway", gw["name"], pr.gateway_id, new,
                 {"tenants": gw["tenants"], "tables": len(tables), "task_written": task.get("written")})
         out(f"gateway {gw['name']} {pr.gateway_id}: up, {len(tables)} tables")
+    if len(errors) == 1:
+        raise errors[0][1]
+    if errors:
+        raise RuntimeError("gateways not up: " + "; ".join(f"{n}: {e}" for n, e in errors)) from errors[0][1]
     timings["gateways_up_s"] = round(time.time() - t, 1)
 
     t = time.time()   # 4. the code (shared, uploaded once a version), the deployment's own folder, the deploy row

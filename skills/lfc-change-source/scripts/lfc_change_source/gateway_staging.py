@@ -81,14 +81,14 @@ def snapshot_positions(session, root: str, folders: dict, chunk: int = POSITIONS
     """{table id: Position}: the cursor each table's newest snapshot was taken at (folders: newest_snapshots'
     {table id: folder}), `chunk` tables a statement, each read from its newest folder only (one statement for a
     gateway's tables, where Staging.snapshot_position is one a table). The one column read is named (no schema
-    inference of each table's files)."""
+    inference of each table's files). A table whose files carry no __sequence (NULL) is left out: it waits."""
     out, ids = {}, sorted(folders)
     for i in range(0, len(ids), chunk):
         q = " UNION ALL ".join(f"SELECT '{t}' AS id, CAST(max(__sequence) AS STRING) AS p FROM read_files("
                                f"'{root}/snapshot/{t}/{folders[t]}/', format => 'parquet', pathGlobFilter => '*.parquet', "
                                "schema => '__sequence STRING')"
                                for t in ids[i:i + chunk])
-        out.update({r[0]: Position(KIND, str(r[1])) for r in session.sql(q).collect()})
+        out.update({r[0]: Position(KIND, str(r[1])) for r in session.sql(q).collect() if r[1] is not None})
     return out
 
 

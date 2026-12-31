@@ -378,12 +378,13 @@ class Land(unittest.TestCase):
         self.assertNotIn("SELECT max(", st.snapshot_sql())                          # no search for the newest folder
         seen = []
         s = types.SimpleNamespace(sql=lambda q: seen.append(q) or types.SimpleNamespace(
-            collect=lambda: [("T1", "s1"), ("T2", "s2")]))
+            collect=lambda: [("T1", "s1"), ("T2", "s2"), ("T3", None)]))
         got = gs.snapshot_positions(s, "/V/g", {"T1": "100", "T2": "7", "T3": "9"}, chunk=2)
         self.assertEqual(len(seen), 2)                                                # 2 tables a statement
         self.assertIn("UNION ALL", seen[0])
         self.assertIn("/V/g/snapshot/T2/7/'", seen[0])
         self.assertEqual(got["T2"].value, "s2")
+        self.assertNotIn("T3", got)                                                   # no __sequence: it waits
         seen.clear()
         got = intake.gateway(s, st, "c.s_snap.t", position=got["T1"], measure=False)
         self.assertEqual(len(seen), 1)                                                # the copy alone

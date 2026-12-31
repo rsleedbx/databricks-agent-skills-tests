@@ -289,6 +289,24 @@ class Apply(unittest.TestCase):
             fa.apply(cfg, mock.MagicMock(), Recorder(), yes=True, out=lambda *_: None)
         ed.assert_not_called()
 
+    def test_a_failed_gateway_start_keeps_the_others_ids(self):
+        s = Recorder()
+        made = []
+
+        def producer(spec, *a, **k):
+            pr = mock.MagicMock(gateway_id=f"id-{len(made)}")
+            pr.start.side_effect = RuntimeError("boom") if not made else None
+            pr.start.return_value = {"written": "v1"}
+            made.append(pr)
+            return pr
+        with self._patches(a_plan())[0], self._patches(a_plan())[1], \
+             mock.patch("lfc_gateway_control.producer.GatewayProducer", side_effect=producer), \
+             mock.patch("lfc_gateway_control.task.grant_view"), mock.patch("lfc_change_source.land.ensure_log"), \
+             self.assertRaises(RuntimeError) as e:
+            fa.apply(CONFIG, mock.MagicMock(), s, yes=True, out=lambda *_: None)
+        self.assertEqual(str(e.exception), "boom")
+        self.assertTrue(any("'id-1' AS id" in x for x in s.statements))           # the one that started: its id kept
+
     def test_order_and_rerun_keeps_epoch(self):
         s = Recorder()
         prod = mock.MagicMock()
