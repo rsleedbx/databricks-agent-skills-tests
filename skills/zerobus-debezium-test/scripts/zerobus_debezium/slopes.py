@@ -29,8 +29,9 @@ PHASES = {
 }
 FLAT, RISING = 1.25, 1.5   # flat: the largest run's time under FLAT times the smallest's; rising: the last step's
 # slope at least RISING times the first's
-# a step's growth class from its ratio for 2x N: under LOG_MAX log/flat, up to LINEAR_MAX linear, above superlinear
-LOG_MAX, LINEAR_MAX = 1.5, 2.5
+# a step's growth class from its ratio for 2x N (to 2 decimals, as shown): under LOG_MAX log/flat, up to LINEAR_MAX
+# linear, above superlinear (2x N giving more than 2x time)
+LOG_MAX, LINEAR_MAX = 1.5, 2.0
 _MARK = re.compile(r"^(?:PASS|FAIL|OBSERVED|LINK) ([a-z0-9-]+)[: ].*\[\+(\d+)s\]$")
 _RUN = re.compile(r"^run (\d+):.*?; (\d+) source", re.M)
 
@@ -93,6 +94,7 @@ def growth_class(ratio: float | None) -> str:
     problem: stop before the next N); "-" without a ratio."""
     if ratio is None:
         return "-"
+    ratio = round(ratio, 2)
     return "log/flat" if ratio < LOG_MAX else "linear" if ratio <= LINEAR_MAX else "superlinear"
 
 

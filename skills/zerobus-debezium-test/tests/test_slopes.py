@@ -63,8 +63,8 @@ class Growth(unittest.TestCase):
         self.assertAlmostEqual(slopes.ratio_2x(10, 5, 20, 10), 2.0)
         self.assertAlmostEqual(slopes.ratio_2x(10, 5, 40, 20), 2.0)     # 4x N scaled to 2x
         self.assertIsNone(slopes.ratio_2x(20, 5, 10, 10))                # N must grow
-        self.assertEqual([slopes.growth_class(r) for r in (1.0, 1.49, 1.5, 2.5, 2.51, None)],
-                         ["log/flat", "log/flat", "linear", "linear", "superlinear", "-"])
+        self.assertEqual([slopes.growth_class(r) for r in (1.0, 1.49, 1.5, 2.0, 2.004, 2.01, 2.5, None)],
+                         ["log/flat", "log/flat", "linear", "linear", "linear", "superlinear", "superlinear", "-"])
 
 
 if __name__ == "__main__":

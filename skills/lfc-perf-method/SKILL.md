@@ -57,8 +57,8 @@ For each phase (land, silver, the round as a whole), the ratio of its time when 
 | Ratio for 2x N | Class | What to do |
 |---|---|---|
 | under 1.5 | log/flat | the goal |
-| 1.5 to 2.5 | linear | accepted; track its slope (seconds per added tenant) and lower it |
-| over 2.5 | superlinear | a design problem: stop and fix it before the next N |
+| 1.5 to 2.0 | linear | accepted; track its slope (seconds per added tenant) and lower it |
+| over 2.0 | superlinear | a design problem (2x N gave more than 2x time): stop and fix it before the next N |
 
 - Class only from two or more N steps; one step has no class.
 - Steady rounds only. The first round builds silver and the first measured round runs slow (caches, compiled plans,

@@ -356,7 +356,7 @@ class Ladder(unittest.TestCase):
         self.assertEqual(self.runs, [r["step"]["value"] for r in rows[:stop + 1]])
         self.assertTrue(all(r["status"] == "not run" and "design problem" in r["reason"] for r in rows[stop + 1:]))
         self.assertTrue(rows[stop + 1:])
-        self.assertIn("ladder stopped: silver grew superlinearly from 50 to 100 tenants", out)
+        self.assertIn("ladder stopped: silver, round grew superlinearly from 50 to 100 tenants", out)
         self.runs = []
         rc, out = self.main(["run", self.ladder(", continue_on_superlinear: true, budget_s: 5000"), "--profile", "P", "--out-dir", self.d])
         self.assertEqual((rc, self.runs), (0, [50, 100, 200, 400]))
