@@ -188,9 +188,10 @@ class Build(unittest.TestCase):
             (folder / "gateway-n1.times").write_text(TIMES)
             expect = Path(d) / "expect.yaml"
             sc.save(expect, sc.load(sc.DEFAULT_EXPECT))
-            sc.build(folder, expect, 2, 30, "2027-01-02")
+            newest = max(m["iteration"] for m in sc.load(expect)["measurements"])
+            sc.build(folder, expect, newest + 1, 30, "2027-01-02")
             with self.assertRaises(SystemExit):
-                sc.build(folder, expect, 1, 120, "2026-12-31")
+                sc.build(folder, expect, newest, 120, "2026-12-31")
 
     def test_round_trip_and_rebuild_is_stable(self):
         with tempfile.TemporaryDirectory() as d:
@@ -325,8 +326,10 @@ class ResultsLine(unittest.TestCase):
 class RealFile(unittest.TestCase):
     def test_real_file_has_bands_for_gateway_rows(self):
         data = sc.load(sc.DEFAULT_EXPECT)
-        self.assertEqual(data["route_status"]["debezium_zerobus"], "partial")
-        exp = sc.latest_expectation(data)
+        self.assertEqual(data["route_status"]["debezium_zerobus"], "complete")   # iteration 7: its first complete run
+        self.assertEqual(sc.latest_expectation(data)["for_iteration"], 8)   # iteration 7 measured debezium_zerobus only
+        self.assertIn("n3", sc.latest_expectation(data)["cells"]["debezium_zerobus"])
+        exp = sc.latest_expectation(data, route="gateway", n=1)                 # the gateway's newest: iteration 3's
         self.assertEqual(exp["for_iteration"], 3)
         for n in ("n1", "n2", "n3"):
             for st in ("apply_schema", "apply_gateways", "apply_code", "apply_jobs", "snapshot", "churn", "silver_2", "total"):
@@ -340,5 +343,19 @@ class RealFile(unittest.TestCase):
         self.assertEqual(two["cells"]["gateway"]["n1"]["total"]["high"], 944)
 
 
+class SaveIsStable(unittest.TestCase):
+    def test_a_rebuild_changes_only_what_it_measured(self):   # B18: no re-wrap of the text already there
+        import tempfile
+        data = sc.load(sc.DEFAULT_EXPECT)
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "e.yaml")
+            sc.save(p, data)
+            first = open(p).read()
+            sc.save(p, sc.load(p))
+            self.assertEqual(open(p).read(), first)
+            self.assertLessEqual(max(len(x) for x in first.splitlines()), 120)
+
+
 if __name__ == "__main__":
     unittest.main()
+
