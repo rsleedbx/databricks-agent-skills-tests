@@ -92,7 +92,8 @@ def _round(session, tables: dict, schema: str, to, threads: int = 16, first: boo
     quiet = set() if first else idle(session, {
         **(cell_targets(by["shared"]) if by["shared"] else {}),
         **{n: [t.src] for n, t in by["merge"].items() if t.only_changed},
-        **{n + SUFFIX: [t.src] for n, t in hist.items()}}, to, kept)
+        # a history on the version bound is never quiet: its reads are by version, which idle()'s sequence query doesn't read
+        **{n + SUFFIX: [t.src] for n, t in hist.items() if not getattr(t.src, "by_version", False)}}, to, kept)
     done = (build_shared(session, by["shared"], schema, to, threads) if first else
             apply_shared(session, by["shared"], schema, to, threads, rejoin, quiet)) if by["shared"] else {}
     ran = {SHARED.format(group=g) for g in done}   # the quiet targets left as they are: positions moved after

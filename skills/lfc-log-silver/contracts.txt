@@ -65,6 +65,11 @@ lfc_log_silver.history.unreplayed: change events without a producer's replays (a
 lfc_log_silver.silver.at_position: the snapshot as of its position: a key changed since takes its row before its first change (before images), else the snapshot | silver spec, sql text -> sql text
 lfc_log_silver.history.build_sql: a versions table built from the snapshot's rows and every change after its position up to `to` | silver spec, versions table, position -> sql text
 lfc_log_silver.history.merge_sql: a round's MERGE into a versions table: new versions inserted, each touched key's open version ended (a late source's: each version still open at its lookback) | silver spec, versions table, position -> sql text
+lfc_log_silver.history._bound: whether a change source is read on the version bound (its by_version) | change source -> bool
+lfc_log_silver.history._cursor_lit: a cursor position (the source's own kind) as a SQL literal, for a snapshot's floor or start | change source, position -> sql text
+lfc_log_silver.history.cursor_map: a change row's cursor literal by its member (a table group's by _source), from a member's position map | silver spec, {destination: position} -> sql text
+lfc_log_silver.history.floored: the change rows above each snapshot's cursor (a read from the log's first version on the bound) | silver spec, sql text -> sql text
+lfc_log_silver.history.not_replayed: the change rows past each touched key's newest kept point (its versions' ends and starts in the history): a replay landed later starts no version | silver spec, sql text, touched keys sql, versions table, condition -> sql text
 lfc_log_silver.history.reads_after: where a history round's read of the log starts, its lookback below its position for a late source | silver spec, position -> position
 lfc_log_silver.history.split: whether a spec's versions table is kept as an append-only versions part and a narrow ends part under a view (ENDS, a keyed source without replays) | silver spec -> -
 lfc_log_silver.history.key_filter_sql: the condition each touched key meets on a versions table's key columns (an IN list a column) | silver spec, keys -> sql text

@@ -111,12 +111,12 @@ class Table:
     snapshot_columns: tuple | dict = ()
 
     def __post_init__(self):
-        # the version bound: a table is kept by its own MERGE only (its reads are by commit version; shared and history
-        # read by sequence). Checked here, so every path that makes a Table (from_route, a rebuild) is refused alike.
-        if getattr(self.src, "by_version", False) and (self.method not in ("merge", "shared") or self.history):
+        # the version bound: a table is kept by its own MERGE or its group's (shared), its history too (history.py reads
+        # the change data feed by version, its versions ordered by the cursor). Checked here, so every path that makes a
+        # Table (from_route, a rebuild) is refused alike.
+        if getattr(self.src, "by_version", False) and self.method not in ("merge", "shared"):
             raise ValueError(f"{getattr(self.src, 'table', '?')}: on the version bound a table is kept by its own MERGE or its "
-                             f"group's (shared); the {self.method}{' with history' if self.history else ''} method isn't on "
-                             "it yet")
+                             f"group's (shared); the {self.method} method isn't on it yet")
 
     def current_sql(self, to=None) -> str:
         # silver's one rule: the snapshot table and the log's changes after it (up to `to`)

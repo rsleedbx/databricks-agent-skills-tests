@@ -1537,10 +1537,34 @@ class VersionBoundRefusals(unittest.TestCase):
         with self.assertRaises(ValueError) as got:
             applier.apply_round(session, d, members, extra, {"db1.t1": Position("log_version", "9")})
         msg = str(got.exception)
-        for part in ("history: false", "b: a keyless table"):
+        for part in ("b: a keyless table",):
             self.assertIn(part, msg)
         self.assertNotIn("table group", msg)   # groups are on the bound now: read by version, member by member
+        self.assertNotIn("history", msg)   # history is kept on the bound (history.py): not a refusal
         session.sql.assert_not_called()   # refused before the schema is made or any statement runs
+
+class HistoryOnTheBound(unittest.TestCase):
+    """History (SCD type 2) is kept on the version bound: a gateway round with history on is not refused, per landing too
+    (landing_refusals), and its landings' rounds run with the history their own setting gives."""
+
+    def test_history_is_not_refused_for_a_round_or_a_landing_on_the_bound(self):
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import applier
+        d = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "cat.x.cdc_log", "tables": ["a"],
+             "history": True}
+        one = {"db1.t1": gateway_src("db1.t1.a", log="cat.x.cdc_log")}
+        two = {"db1.t2": gateway_src("db1.t2.a", log="cat.y.cdc_log")}
+        to1, to2 = {"db1.t1": Position("log_version", "9")}, {"db1.t2": Position("log_version", "9")}
+        landings = {"x": {"members": {"a": one}, "extra": {}, "to": to1, "history": True},
+                    "y": {"members": {"a": two}, "extra": {}, "to": to2, "history": True}}
+        self.assertEqual(applier.landing_refusals(d, landings), [])
+        self.assertEqual(applier.version_refusals(d, {"a": one}, None, set()), [])
+
+    def test_a_gateway_round_with_history_runs_on_the_bound(self):
+        calls = RoundSource().run_round({"a": {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")}},
+                                        d={"history": True}, to={"db.t1": _pos("log_version", "9")})
+        self.assertIs(calls[-1]["bound"], True)
+
 
 class RoundSource(unittest.TestCase):
     """The version bound is decided by each round's sources (applier.apply_round): a gateway round is on it, refused
@@ -1592,7 +1616,6 @@ class RoundSource(unittest.TestCase):
         from lfc_flowthrough import applier
         gw = {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")}
         cases = [
-            ({"members": {"a": gw}, "d": {"history": True}}, "history: false"),
             ({"members": {"a": gw}, "d": {"method": "view"}}, "flowthrough.method: merge_round"),
             ({"members": {"a": {"db.t1": gateway_src("db.t1.a", keys=())}}}, "a: a keyless table"),
         ]
@@ -1653,7 +1676,7 @@ class RoundSource(unittest.TestCase):
             members = {f"t{i:03d}": {f"db.tenant{n}": gateway_src(f"db.tenant{n}.t{i:03d}")
                                      for n in range(tenants)} for i in range(60)}
             split = set()
-            self.assertEqual(applier.version_refusals(dict(self.D, tables=list(members)), members, None, False, split),
+            self.assertEqual(applier.version_refusals(dict(self.D, tables=list(members)), members, None, split),
                              [], tenants)
             self.assertEqual(len(self.run_round(members, d={"tables": list(members)})), 1)
 
@@ -1667,7 +1690,7 @@ class PerMemberOnTheBound(unittest.TestCase):
     """The version bound keeps a keyed table per member (one-member group); keyless and FK ON DELETE stay refused."""
     def refusals(self, members, edges=None, split=()):
         from lfc_flowthrough import applier
-        return applier.version_refusals({"tables": {}}, members, edges, False, set(split))
+        return applier.version_refusals({"tables": {}}, members, edges, set(split))
 
     def src(self, keys=("id",)):
         return types.SimpleNamespace(fq="c.s.cdc_log", keys=list(keys))
