@@ -315,6 +315,18 @@ class GroupSnapshot(Bound):
                                                ("_m2", 1, "y1", cur(100), cur(120)), ("_m2", 1, "y2", cur(120), None)})
 
 
+class NoLookback(unittest.TestCase):
+    """The version bound reads a history from its kept version, never a version back: a keyed bound source is late (silver.
+    late_of), and its history's read and MERGE still start where the round's kept position is."""
+
+    def test_the_bound_history_reads_from_its_kept_version(self):
+        t = T(Src(bound=True))
+        self.assertTrue(silver.late_of(t.src))   # the bound's late_of is 1 (the table's own MERGE re-reads one version)
+        self.assertEqual(history.reads_after(t, vpos(5)), vpos(5))
+        sql = history.merge_sql(t, "h_nolb", vpos(5), vpos(6))
+        self.assertNotIn("__END_AT >", sql)   # no lookback filter over the versions
+
+
 class Refusals(unittest.TestCase):
     """history is kept on the bound for a merge or shared table: silver.Table accepts it; the other methods stay refused."""
 

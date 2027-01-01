@@ -218,9 +218,11 @@ def build_sql(t, target: str, to) -> str:
 
 def reads_after(t, after):
     """Where a round's read of the log starts: after its kept position, or for a late source (CdcLog.late) `late`
-    below it, never below the snapshot's (silver.lookback)."""
+    below it, never below the snapshot's (silver.lookback). Not on the version bound: a replay there is dropped by its
+    key's newest cursor (not_replayed), and a version can't be read back by `late` (a cursor is not a version)."""
     from . import silver
-    return silver.lookback(t.src, after, t.position) if silver.late_of(t.src) and after is not None else after
+    late = silver.late_of(t.src) and after is not None and not _bound(t)
+    return silver.lookback(t.src, after, t.position) if late else after
 
 
 def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
@@ -241,7 +243,7 @@ def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     keys = [_q(k) for k in t.src.keys]
     cols = ", ".join(_q(c) for c in t.src.columns)
     from .silver import late_of
-    late = bool(late_of(t.src)) and after is not None   # a late source: read again from its lookback
+    late = bool(late_of(t.src)) and after is not None and not _bound(t)   # a late source: read again from its lookback
     after = reads_after(t, after)
     new = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(after, to)})"
     if _bound(t):   # the version bound: above each snapshot's cursor (floored); each key's own later changes only
