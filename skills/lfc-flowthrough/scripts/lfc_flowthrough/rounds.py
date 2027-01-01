@@ -291,7 +291,7 @@ def silver(w, session, d: dict) -> dict:
             mem[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
             ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
         members[x], extra[x] = mem, ex
-    bound = round_bound(d, members)   # a gateway round (no AUTO CDC table): the bound, its position the log's newest
+    bound = round_bound(members)   # a gateway round: the bound, its position the log's newest (hot tables stream it)
     ran = apply_round(session, d, members, extra, newest(session, d, bound))
     out = {"snapshots": snap, "silver_s": ran["silver_s"], "routes": ran.get("routes"),
            "moves": len(ran.get("moves") or []), "missing": 0}

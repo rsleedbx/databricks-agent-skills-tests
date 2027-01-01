@@ -57,7 +57,7 @@ member positions: a position for each member of a table group ({_source: positio
 table group: one source table across every source of a run that has it (the routing plan's group, classify_many): one silver table and one history, keyed by _source and the table's key (not: shared group)
 member: one source's copy of a table in a table group: its destination and its _source (the destination's prefix)
 group change source: a change source over a table group's members: _source and the members' columns, each member read from its own position (lfc_change_source.group_log.GroupLog)
-gateway-staged: a change source whose events a gateway staged (a GatewayLog, or a table group of them, GatewayGroupLog): a round of only these is on the version bound (group_log.staged_by_gateway); Debezium's and other transports' rounds keep the sequence path (not: gateway route)
+gateway-staged: a change source whose events a gateway staged (a GatewayLog, or a table group of them, GatewayGroupLog): a round of only these is on the version bound (group_log.staged_by_gateway), its AUTO CDC tables included (their pipelines stream the log, not read by version); Debezium's and other transports' rounds keep the sequence path (not: gateway route)
 cursor family: a gateway cursor's family, cdc or ct: positions order only against their own family's
 producer contract: the files a producer's Volume holds for lfc-fanin's fanin_dbz_zbus: _sources.yaml (each source's destination prefix, T, database, snapshot schema, snapshot method) and _schema/schema.yaml (zerobus_debezium.sources_file)
 producer: what writes a source's change events into a change log: a Debezium Server or a gateway (lfc_change_source.producer)
