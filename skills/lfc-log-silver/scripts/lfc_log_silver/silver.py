@@ -949,7 +949,7 @@ def _version_group_sql(members: list, after, to, floors: dict) -> str:
     > its version: a member's newer version, or one not yet read, is its own), and past its snapshot's sequence where it
     has one (the snapshot handoff: a change at or below the snapshot's sequence is in the snapshot). A destination with
     no position for `to` has nothing landed for it and is left out."""
-    from lfc_change_source.cdc_log import EVENT, SEQUENCES, TEXT, VERSION_KIND
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES, TEXT, VERSION_KIND, ordered, ordered_value
     from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT, Position
     from lfc_change_source.group_log import member_at
     one = members[0]
@@ -973,11 +973,11 @@ def _version_group_sql(members: list, after, to, floors: dict) -> str:
                    + "), destination), -1)")
     fl = {d: p.value for d, p in floors.items() if p is not None and d in dict(dests)}
     if fl:
-        lit = (lambda v: _lit(v)) if one.seq in TEXT else (lambda v: str(int(v)))
+        lit = (lambda v: _lit(ordered_value(one.seq, v))) if one.seq in TEXT else (lambda v: str(int(v)))
         fmap = "map(" + ", ".join(f"{_lit(d)}, {lit(v)}" for d, v in fl.items()) + ")"
-        seq = SEQUENCES[one.seq]
+        seq = ordered(one.seq, SEQUENCES[one.seq])
         clauses.append(f"(try_element_at({fmap}, destination) IS NULL OR {seq} > try_element_at({fmap}, destination))")
-    seq = SEQUENCES[one.seq]
+    seq = ordered(one.seq, SEQUENCES[one.seq])
     return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
             f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
             f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
@@ -1084,10 +1084,10 @@ def shared_view_sql(t: Table, schema: str, target: str) -> str:
 
 def _empty_group_sql(one) -> str:
     """shared_changes_sql's rows as none: the same columns and types (_seq's v is the sequence's own), the log not read."""
-    from lfc_change_source.cdc_log import SEQUENCES
+    from lfc_change_source.cdc_log import SEQUENCES, ordered
     from lfc_change_source.contract import OP, SEQ, UPSERT
     return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, '{UPSERT}' AS {OP}, "
-            f"named_struct('v', {SEQUENCES[one.seq]}, 'o', 1) AS {SEQ} FROM {one.fq} WHERE false")
+            f"named_struct('v', {ordered(one.seq, SEQUENCES[one.seq])}, 'o', 1) AS {SEQ} FROM {one.fq} WHERE false")
 
 
 def _member_dests(src) -> list:

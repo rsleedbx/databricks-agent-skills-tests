@@ -44,6 +44,17 @@ SEQUENCES = {
     "hlc": "value:updated::STRING",
 }
 TEXT = {"gateway_cursor", "hlc", "scn_rs"}   # positions compared as text
+ORDER_WIDTH = 40   # a gateway cursor's text, zero-padded to this width, orders as its number ('9' before '10')
+
+
+def ordered(kind: str, expr: str) -> str:
+    """A position's SQL expression in its order: a gateway cursor's text padded to ORDER_WIDTH, the rest as they are."""
+    return f"lpad({expr}, {ORDER_WIDTH}, '0')" if kind == "gateway_cursor" else expr
+
+
+def ordered_value(kind: str, v: str) -> str:
+    """A position's value (a Python string) in the order ordered() gives its SQL expression."""
+    return str(v).zfill(ORDER_WIDTH) if kind == "gateway_cursor" else str(v)
 
 
 def complete_sql(fq: str, seq_sql: str, group_sql: str, producer_sql: str = "", where: str = "true") -> str:

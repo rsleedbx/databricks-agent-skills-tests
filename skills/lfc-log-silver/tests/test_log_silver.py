@@ -1856,6 +1856,18 @@ class VersionGroup(unittest.TestCase):
                                       {"t1": Position("log_version", "2"), "t2": Position("log_version", "2")})
 
 
+class OrderedCursor(unittest.TestCase):
+    def test_a_gateway_cursor_orders_as_its_number_on_the_bound(self):
+        """'9' sorts before '10': the bound's group SQL pads the cursor's text on both sides of every compare."""
+        from lfc_change_source import cdc_log
+        self.assertEqual(cdc_log.ordered_value("gateway_cursor", "9"), "0" * 39 + "9")
+        self.assertLess(cdc_log.ordered_value("gateway_cursor", "9"), cdc_log.ordered_value("gateway_cursor", "10"))
+        self.assertEqual(cdc_log.ordered_value("lsn", "9"), "9")
+        self.assertEqual(cdc_log.ordered("lsn", "x"), "x")
+        q = cdc_log.ordered("gateway_cursor", cdc_log.SEQUENCES["gateway_cursor"])
+        self.assertEqual(q, "lpad(value:cursor.sequence::STRING, 40, '0')")
+
+
 class GroupSeqType(unittest.TestCase):
     def test_a_text_sequence_group_keeps_a_string_seq_value(self):
         from lfc_change_source import cdc_log

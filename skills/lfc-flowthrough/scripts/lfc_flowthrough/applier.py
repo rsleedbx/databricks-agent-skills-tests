@@ -106,12 +106,17 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     to = dict(to)
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
         from lfc_change_source import cdc_log
+        landed = [v for v in to.values() if v is not None]
+        newest = max(landed, key=lambda v: int(v.value)) if cdc_log.VERSION_BOUND and landed else None
         for m, p in ex["position"].items():   # same kind only: a snapshot's sequence and a log version don't compare
-            if m not in to:   # a member with a snapshot and no landing: its snapshot's position, of the round's kind (a
-                # round with nothing landed: the snapshot's own, unless the version bound has no version to compare with)
-                if not cdc_log.VERSION_BOUND or (to and next(iter(to.values())).kind == p.kind):
+            if m not in to:   # a member with a snapshot and no landing: its snapshot's position (flag off, as before). On
+                # the bound a snapshot's position is a sequence: nothing has landed for the member since its snapshot, so
+                # it is at the round's newest version (its snapshot's floors per key still hold)
+                if not cdc_log.VERSION_BOUND:
                     to[m] = p
-            elif to[m].kind == p.kind and seq_key(to[m].value) < seq_key(p.value):
+                elif newest is not None:
+                    to[m] = p if p is not None and p.kind == cdc_log.VERSION_KIND else newest
+            elif to[m] is not None and to[m].kind == p.kind and seq_key(to[m].value) < seq_key(p.value):
                 to[m] = p
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
