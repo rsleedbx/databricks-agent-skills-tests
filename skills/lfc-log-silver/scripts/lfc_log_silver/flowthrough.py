@@ -219,10 +219,16 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
     silver._drop_kind(session, schema, names, view=kind == "VIEW")
 
 
-def _keyed(sources: dict, bound: bool | None = None) -> dict:
+def _auto_cdc(policy) -> set:
+    """The tables the round's policy keeps by AUTO CDC (their pipelines stream the log, never read by version)."""
+    return {n for n, m in (getattr(policy, "silver_chosen", None) or {}).items() if m == "auto_cdc"}
+
+
+def _keyed(sources: dict, bound: bool | None = None, auto_cdc: set = frozenset()) -> dict:
     """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row. On the
     version bound (bound: the round's, None: group_log.staged_by_gateway over the sources) each source reads by its
     log's commit version (by_version); a keyless table isn't on it yet, and is refused rather than read by sequence.
+    A table in auto_cdc (its AUTO CDC pipeline streams the log) is not read by version: it keeps its source as it is.
     Any other round keeps the sequence path."""
     from lfc_change_source.group_log import staged_by_gateway
     out = {n: silver.keyed(s) for n, s in sources.items()}
@@ -233,7 +239,12 @@ def _keyed(sources: dict, bound: bool | None = None) -> dict:
     logs = {getattr(s, "fq", None) for s in out.values()}
     if len(logs) > 1:   # the round's position is one log's commit version: a source on another log can't share it
         raise ValueError(f"the version bound: one change log per round, not {len(logs)} ({', '.join(sorted(map(str, logs)))})")
+    # a table the policy keeps by AUTO CDC, whose method is still AUTO CDC (a collated or whole-row key resolves to MERGE:
+    # that one is read by version like any merge table)
+    exempt = {n for n in auto_cdc if n in out and silver.method_of(out[n], "auto_cdc")[0] == "auto_cdc"}
     for n, s in out.items():
+        if n in exempt:
+            continue
         if not getattr(s, "keys", None):
             raise ValueError(f"{n}: a keyless table isn't on the version bound yet (a gateway round keeps it per member, refused there)")
         out[n] = _versioned(s)
@@ -334,6 +345,42 @@ def observing(prev: dict, sources: dict, rounds: int) -> bool:
         and not any(prev[n][0].get("why") != "observing" for n in sources if n in prev)
 
 
+def _kept_message(schema: str, kept: list, prev: dict) -> str:
+    """The refusal for a position kept before the version bound. A schema with no AUTO CDC table is rebuilt whole (DROP
+    SCHEMA). One that holds AUTO CDC tables (a hybrid round's) is rebuilt table by table: the merge and shared tables,
+    their views, their groups' tables and __history, and the state rows that name them. The AUTO CDC tables the
+    pipelines publish stay. prev: the last round's routes ({name: (route, events, at)})."""
+    head = f"{schema}: {', '.join(kept)} kept before the version bound (a sequence position, the bound reads versions): "
+    if not any((r or {}).get("silver") == "auto_cdc" for r, _, _ in prev.values()):
+        return head + f"run DROP SCHEMA {schema} CASCADE, then land and run the round again (it is rebuilt on the bound)"
+    from .history import SUFFIX
+    hot = {n for n, (r, _, _) in prev.items() if (r or {}).get("silver") == "auto_cdc"}
+    routes = {n: r for n, (r, _, _) in prev.items() if r and n not in hot}
+    names = sorted((set(kept) | set(routes)) - hot)
+    views, tables, state = [], [], []
+    for n in names:
+        r = routes.get(n, {})
+        if r.get("silver") == "shared":
+            views.append(n)
+            tables.append(silver.SHARED.format(group=r.get("group") or "0"))
+        elif r.get("silver") == "view":
+            views.append(n)
+        else:
+            tables.append(n)
+        if r.get("history"):
+            tables.append(n + SUFFIX)
+        state.append(n)
+    tables = list(dict.fromkeys(tables))
+    state += [t for t in tables if t.startswith("_latest_merged_")]
+    stmts = [f"DROP VIEW IF EXISTS {schema}.{silver._q(v)}" for v in views]
+    stmts += [f"DROP TABLE IF EXISTS {schema}.{silver._q(t)}" for t in tables]
+    in_state = ", ".join(silver._lit(x) for x in dict.fromkeys(state))
+    stmts += [f"DELETE FROM {schema}.{silver.STATE} WHERE target IN ({in_state})",
+              f"DELETE FROM {schema}.{STATE} WHERE name IN ({', '.join(silver._lit(n) for n in dict.fromkeys(names))})"]
+    return head + ("rebuild these (the AUTO CDC tables stay with their pipelines): " + "; ".join(stmts) +
+                   "; then land and run the round again (it is rebuilt on the bound)")
+
+
 def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = None, reads_per_day: dict | None = None,
           extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0,
           source_columns: dict | None = None, routes: dict | None = None, landing: dict | None = None,
@@ -356,7 +403,8 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     one_gateway_a_member(sources, to)
     if bound is None:
         bound = staged_by_gateway(sources.values())
-    sources = _keyed(sources, bound)
+    unversioned = dict(sources)   # a held table's source (below): an AUTO CDC table never reads by version
+    sources = _keyed(sources, bound, _auto_cdc(policy))
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
         at = {n: (extra or {})[n].get("position") for n in ready}
@@ -374,9 +422,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
         kept += sorted(t for t, (kind, pos, _) in silver.state(session, schema).items()
                        if pos is not None and kind != cdc_log.VERSION_KIND)
         if kept:
-            raise ValueError(f"{schema}: {', '.join(kept)} kept before the version bound (a sequence position, the bound "
-                             f"reads versions): run DROP SCHEMA {schema} CASCADE, then land and run the round again (it "
-                             "is rebuilt on the bound)")
+            raise ValueError(_kept_message(schema, kept, prev))
     routes = planned(routes, sources) if routes is not None else \
         routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
@@ -403,7 +449,11 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                     held.append({"table": n, "to": new["silver"], "why": "leaving AUTO CDC: remove it from its "
                                  "pipeline's list (auto_cdc lists) and let the pipeline drop it first"})
                     routes[n] = replace(routes[n], silver="auto_cdc", group="")
-                    tables[n] = silver.from_route(sources[n], routes[n], **snapshot_of(prev, n, extra))
+                    # its source as _keyed read it: unversioned where its method is AUTO CDC, versioned where it's a MERGE
+                    # (a collated or whole-row key)
+                    held_src = unversioned[n] if silver.method_of(silver.keyed(unversioned[n]), "auto_cdc")[0] == "auto_cdc" \
+                        else sources[n]
+                    tables[n] = silver.from_route(held_src, routes[n], **snapshot_of(prev, n, extra))
                     continue
                 moves.append((n, old, new))
         _move(session, schema, tables, moves, prev, to, threads)

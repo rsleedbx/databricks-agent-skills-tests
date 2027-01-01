@@ -89,7 +89,8 @@ a log without it is refused with the rebuild. A round reads one log (one positio
 | integrated_cdc (the same gateway classes), no AUTO CDC table | all gateway-staged | the bound, by default |
 | debezium_zerobus (Debezium's change log, `CdcLog` and its groups) | not gateway-staged | today's sequence path, unchanged |
 | lsn, pg, and other `CdcLog` sources | not gateway-staged | today's sequence path, unchanged |
-| a round with an AUTO CDC (hot) table, gateway or not | the hot pipelines read the log by sequence (`pipelines/auto_cdc_from_log.py`) | today's sequence path for the whole round, untouched (B13 stays open for such a round until AUTO CDC has its `sequence_by` design) |
+| gateway route, hybrid (merge tables and an AUTO CDC (hot) table) | all gateway-staged | the merge tables on the bound (`shared`, read by version); the hot tables keep their AUTO CDC pipeline (`scripts/pipelines/auto_cdc_from_log.py`), not read by version: it streams the change log (or the gateways' staging) with no batch watermark, so it skips nothing (B13 can't reach it). A hot-only gateway round: every table on its pipeline, nothing read by sequence |
+| a round with an AUTO CDC (hot) table, not gateway-staged (debezium_zerobus, other transports) | not gateway-staged | today's sequence path, unchanged (hot cell as before) |
 | a round that mixes gateway-staged and other sources | mixed | refused: one round takes one route's changes |
 
 Refused on a gateway round (each names the setting to change; every reason in one error, before any statement):
@@ -117,5 +118,10 @@ that history (VACUUM ends that, and the table needs a rebuild).
 The gateway e2e configuration (60 TPC-E tables, each with a primary key and no foreign key, `flowthrough.mode: merge`, history
 off, 1 to 3 tenants, the bulk method `merge_round`) is on the bound with nothing refused (test_apply `RoundSource`).
 
-Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions, then history, hot (AUTO CDC) and its
-`sequence_by`. Each needs its own design (a position kind for history; a sequence column for hot).
+Hot (AUTO CDC) tables are not read by version and need no bound: their pipelines read the gateways' staging or the change log as
+streams, and AUTO CDC orders each row by its `sequence_by` (the cursor), so a late lower event still applies. A gateway round
+with hot tables is on the bound for its merge tables (applier.round_bound; `flowthrough._keyed` leaves the hot sources as they
+are, and `silver.Table` refuses a version read of any method but merge or shared).
+
+Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions, then history. Each needs its own design
+(a position kind for history).

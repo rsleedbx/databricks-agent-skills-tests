@@ -51,12 +51,13 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     return name
 
 
-def round_bound(d: dict, members: dict) -> bool:
+def round_bound(members: dict) -> bool:
     """Whether this round is on the version bound: its change sources all gateway-staged (group_log.staged_by_gateway;
-    a mix is refused there) and no AUTO CDC (hot) table in it. A hot table's pipeline reads the log by sequence, so a
-    round with one keeps today's sequence path, whole (its tables and pipelines unchanged)."""
+    a mix is refused there). An AUTO CDC (hot) table doesn't take the round off the bound: its pipeline streams the
+    change log (no batch watermark, so nothing is skipped), and the round's merge tables read by version. Its
+    sources are not read by version (apply_round's chosen cells; flowthrough._keyed)."""
     from lfc_change_source.group_log import staged_by_gateway
-    return staged_by_gateway([r for mem in members.values() for r in mem.values()]) and not hot_tables(d)
+    return staged_by_gateway([r for mem in members.values() for r in mem.values()])
 
 
 def version_refusals(d: dict, members: dict, edges: dict | None, keep, split: set) -> list:
@@ -65,7 +66,8 @@ def version_refusals(d: dict, members: dict, edges: dict | None, keep, split: se
     nothing is refused. Each line names the setting to change."""
     out = []
     fk_tables = {c for m_edges in (edges or {}).values() for c, fks in m_edges.items() if fks}
-    if keep:
+    hot = hot_tables(d)
+    if keep and any(x not in hot for x in members):   # an AUTO CDC table keeps its own history (its pipeline)
         out.append("history is on: set history: false in the FlowThrough config (history is a choice; the version bound "
                    "doesn't keep it yet)")
     logs = {getattr(r, "fq", None) for mem in members.values() for r in mem.values()}
@@ -100,7 +102,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE, base_name
     from lfc_routing.routing import Policy
     hot, ex_all, members = hot_tables(d), {}, dict(members)
-    bound = round_bound(d, members)   # a gateway round without an AUTO CDC table: the bound
+    bound = round_bound(members)   # a gateway round: the bound (its hot tables stream the log, their cells below)
     split = silver_round.split_tables(members, edges)
     if bound:
         refused = version_refusals(d, members, edges, d.get("history") if history is None else history, split)
@@ -136,8 +138,8 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
     chosen_cells = chosen(d)
-    if bound:   # the version bound: every table is kept by its group (shared)
-        chosen_cells = {x: "shared" for x in d["tables"]}   # a table group's cell (its own MERGE for a split table: refused)
+    if bound:   # the version bound: a merge table is kept by its group (shared); a hot table stays on its AUTO CDC pipeline
+        chosen_cells = {x: ("auto_cdc" if x in hot else "shared") for x in d["tables"]}
 
     def policy_for(tables, own):
         return Policy(shared_log=d["log"], engine=SNAPSHOT_ENGINE.get(d.get("source_type"), "sqlserver"), snapshot_method="volume",

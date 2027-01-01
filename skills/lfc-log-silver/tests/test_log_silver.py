@@ -1912,6 +1912,16 @@ class VersionGroup(unittest.TestCase):
         round_({"t1": 3, "t2": 3}, {"t1": 3, "t2": 3})                # re-applied: nothing moves
         self.assertEqual({k: v[0] for k, v in state.items() if v[0] != "deleted"}, live)
 
+    def test_an_auto_cdc_table_in_a_bound_round_is_not_read_by_version(self):
+        """A hybrid round: the merge table is read by version, its AUTO CDC (hot) table keeps its source as it is."""
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        srcs = flowthrough._keyed({"a": GroupLog.of({"t1": self.member("t1")}),
+                                   "h": GroupLog.of({"t1": self.member("t1")})}, True, {"h"})
+        self.assertTrue(srcs["a"].by_version)
+        self.assertFalse(getattr(srcs["h"], "by_version", False))
+        self.assertFalse(any(getattr(p, "by_version", False) for p in srcs["h"].parts.values()))
+
     def test_a_sequence_position_on_the_bound_is_refused_not_read_as_a_version(self):
         from lfc_change_source.contract import Position
         g = self.group()
@@ -1998,6 +2008,128 @@ class PerMemberModel(unittest.TestCase):
 
         self.assertEqual(old_layout(), bound_group())
         self.assertEqual(bound_group(), {1: "a", 3: "n"})
+
+
+class HybridRoundModel(unittest.TestCase):
+    """B13 in a hybrid gateway round (merge table + AUTO CDC table), pure Python: the merge table's round on the sequence
+    path (each round bounded by the max sequence it read) skips a lower-sequence event that lands between two rounds;
+    on the version bound (each round bounded by the commit version) it is applied. The hot table's stream reads every
+    commit, so it applies the same events with no batch bound."""
+
+    COMMITS = {1: [(1, 1520960, "update", "x"), (2, 1520941, "create", "a")],   # file 1 of round A
+               2: [(1, 1520950, "update", "y"), (3, 1520945, "create", "b")]}   # file 2, landed between A and B
+
+    @classmethod
+    def fold(cls, rounds_of_events):
+        state = {}
+        for events in rounds_of_events:
+            for k, seq, op, val in events:
+                have = state.get(k)
+                if have is not None and have[1] >= seq:
+                    continue   # the row's own _seq: an older change never overwrites
+                state[k] = (None if op == "delete" else val, seq)
+        return {k: v[0] for k, v in state.items() if v[0] is not None}
+
+    @classmethod
+    def ideal(cls):
+        best = {}
+        for rows in cls.COMMITS.values():
+            for k, seq, op, val in rows:
+                if k not in best or seq > best[k][1]:
+                    best[k] = (None if op == "delete" else val, seq)
+        return {k: v[0] for k, v in best.items() if v[0] is not None}
+
+    def test_b13_merge_table_on_the_sequence_path_skips_the_late_lower_events(self):
+        """The repro: round A reads commit 1 and bounds by its max sequence (1520960); commit 2 lands lower; round B
+        reads only sequences above that bound, so 'y' and 'b' are skipped for good."""
+        a = [e for c in (1,) for e in self.COMMITS[c]]
+        bound_a = max(seq for _, seq, _, _ in a)
+        b = [e for e in self.COMMITS[2] if e[1] > bound_a]
+        self.assertEqual(self.fold([a, b]), {1: "x", 2: "a"})   # 'b' (new key, below round A's max) is never applied
+        self.assertNotEqual(self.fold([a, b]), self.ideal())
+
+    def test_the_merge_table_on_the_version_bound_applies_every_event(self):
+        """On the bound: round A reads commit 1, round B reads commit 2 (each by commit version): nothing is skipped."""
+        self.assertEqual(self.fold([self.COMMITS[1], self.COMMITS[2]]), self.ideal())
+        self.assertEqual(self.ideal()[1], "x")   # the later-landed lower 'y' is refused by the row's own _seq
+
+    def test_the_hot_stream_applies_every_commit_with_no_batch_bound(self):
+        """The AUTO CDC pipeline reads the log as a stream: each commit once, in commit order, every event applied by
+        sequence_by, so the same rows as the bound's fold, whatever the round boundaries."""
+        stream = [e for c in sorted(self.COMMITS) for e in self.COMMITS[c]]
+        self.assertEqual(self.fold([stream]), self.ideal())
+
+
+class HotOnTheBound(unittest.TestCase):
+    """A hybrid round's hot table: exempt from the version read only while its method is AUTO CDC (a collated key is a
+    MERGE, read by version); a table leaving the hot list is held on its unversioned source."""
+
+    def test_a_collated_hot_table_is_read_by_version_as_a_merge(self):
+        from lfc_log_silver import flowthrough
+        plain = dict(fq="c.s.cdc_log", keys=["id"], columns={"id": "INT"}, destination="d.t1", seq="lsn")
+        collated = dict(plain, collations={"id": "UTF8_LCASE"}, columns={"id": "STRING"})
+        srcs = flowthrough._keyed({"h": types.SimpleNamespace(**plain), "c": types.SimpleNamespace(**collated)}, True,
+                                  {"h", "c"})
+        self.assertFalse(getattr(srcs["h"], "by_version", False))    # auto_cdc: the pipeline's
+        self.assertTrue(getattr(srcs["c"], "by_version", False))    # collated: a merge, by version
+
+    def test_a_table_leaving_its_hot_list_is_held_on_its_unversioned_source(self):
+        """Its cell is shared now (not in the hot list), so it is read by version; its route says AUTO CDC (held until
+        its pipeline drops it): the held Table takes the unversioned source, no version read on an AUTO CDC table."""
+        from lfc_change_source.contract import Position
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        from lfc_routing.routing import Policy, Route
+        g = GroupLog.of({"t1": VersionGroup().member("t1")})
+        prev = {"a": ({"silver": "auto_cdc", "group": "", "class": "small_fast", "log": "`c`.`s`.`cdc_log`", "shards": 1,
+                       "why": "", "snapshot_by": "qbc", "history": False, "method": "auto_cdc"}, 0, 0)}
+        route = Route(table="c.s.a", cls="small_fast", log="`c`.`s`.`cdc_log`", silver="shared", group="0")
+        policy = Policy(shared_log="`c`.`s`.`cdc_log`", engine="sqlserver", snapshot_method="volume", snapshot_small="",
+                        history=(), silver_chosen={"a": "shared"}, own_table={})
+        session = types.SimpleNamespace()
+        from unittest import mock
+        with mock.patch.object(flowthrough, "measure", lambda *a, **k: (0.0, prev, {}, {})), \
+                mock.patch.object(flowthrough, "save"), mock.patch.object(flowthrough, "record_round", lambda *a, **k: {}), \
+                mock.patch.object(flowthrough, "_move"), mock.patch.object(flowthrough, "_to_append"), \
+                mock.patch.object(flowthrough.silver, "state", lambda *a: {}), \
+                mock.patch.object(flowthrough.silver, "run", return_value={}) as run:
+            got = flowthrough.step(session, "c.s", {"a": g}, {"t1": Position("log_version", "9")}, policy,
+                                   routes={"a": route}, bound=True)
+        self.assertEqual(got["held"][0]["table"], "a")
+        tables = run.call_args.args[1]
+        self.assertEqual(tables["a"].method, "auto_cdc")
+        self.assertFalse(getattr(tables["a"].src, "by_version", False))
+
+
+    def test_a_hybrid_refusal_names_only_the_merge_tables_and_leaves_the_hot_tables_alone(self):
+        """A schema with an AUTO CDC table: the refusal names the merge and shared tables, their views, group table,
+        __history and state rows; never DROP SCHEMA, never a hot table (its pipeline publishes it)."""
+        from unittest import mock
+
+        from lfc_change_source.contract import Position
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        from lfc_routing.routing import Policy
+        prev = {"h": ({"silver": "auto_cdc", "group": "", "history": False}, 0, 0),
+                "m": ({"silver": "merge", "group": "", "history": True}, 0, 0),
+                "s": ({"silver": "shared", "group": "0", "history": False}, 0, 0)}
+        g = GroupLog.of({"m": VersionGroup().member("t1")})
+        policy = Policy(shared_log="`c`.`s`.`cdc_log`", engine="sqlserver", snapshot_method="volume", snapshot_small="",
+                        history=(), silver_chosen={}, own_table={})
+        with mock.patch.object(flowthrough, "measure", lambda *a, **k: (0.0, prev, {}, {})), \
+                mock.patch.object(flowthrough.silver, "state", lambda *a: {"m": ("gateway_cursor", "05", None)}):
+            with self.assertRaises(ValueError) as cm:
+                flowthrough.step(types.SimpleNamespace(), "c.s", {"m": g}, {"m": Position("log_version", "9")}, policy,
+                                 bound=True)
+        msg = str(cm.exception)
+        self.assertNotIn("DROP SCHEMA", msg)
+        self.assertNotIn("`h`", msg)                                      # the hot table stays
+        self.assertIn("DROP TABLE IF EXISTS c.s.`m`", msg)
+        self.assertIn("DROP TABLE IF EXISTS c.s.`m__history`", msg)
+        self.assertIn("DROP VIEW IF EXISTS c.s.`s`", msg)
+        self.assertIn("DROP TABLE IF EXISTS c.s.`_latest_merged_0`", msg)
+        self.assertIn("DELETE FROM c.s._log_silver WHERE target IN", msg)
+        self.assertIn("DELETE FROM c.s._flowthrough WHERE name IN ('m', 's')", msg)
 
 
 class OrderedCursor(unittest.TestCase):
