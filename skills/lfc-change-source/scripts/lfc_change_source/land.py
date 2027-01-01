@@ -315,3 +315,141 @@ def _filtered(session, log: str, key: str, name: str, src: str, only: list) -> i
             session.sql(f"INSERT INTO {led} (gateway, file, tbl, at) VALUES " + ", ".join(
                 f"({_lit(name)}, {_lit(f)}, {_lit(t)}, current_timestamp())" for f in part for t in need)).collect()
     return added
+
+
+
+# a bronze table's change data feed as a change log row (bronze): insert -> create, update_postimage -> update (the
+# pre-image is dropped by Bronze.changes_sql), delete -> delete
+BRONZE_OPERATION = ("CASE _change_type WHEN 'insert' THEN 'create' WHEN 'update_postimage' THEN 'update' "
+                    "ELSE 'delete' END")
+
+
+def bronze_progress(log: str) -> str:
+    """The table of each tenant's bronze table read through, <log>__bronze: a row a version landed through (destination,
+    version, commit_us: the commit's time in microseconds since the epoch, which tells a recreated table's version 9 from
+    the old one's, whatever the session's time zone)."""
+    head, _, last = log.rpartition(".")
+    return f"{head}.`{last.strip('`')}__bronze`"
+
+
+def _progress_table(session, log: str) -> None:
+    session.sql(f"CREATE TABLE IF NOT EXISTS {bronze_progress(log)} (destination STRING, version BIGINT, "
+                "commit_us BIGINT, at TIMESTAMP) COMMENT 'lfc_change_source bronze: the bronze version each tenant table "
+                "landed through'").collect()
+
+
+def landed_versions(session, log: str, destinations: list) -> dict:
+    """{destination: (the bronze version landed through, its commit_us)}: the newest progress record written for each (the
+    one a restart's recorded start made last, bronze_start, counts). Destinations with no record are left out."""
+    if not destinations:
+        return {}
+    dl = ", ".join(_lit(d) for d in destinations)
+    return {str(r[0]): (int(r[1]), r[2]) for r in session.sql(
+        f"SELECT destination, max_by(version, at), max_by(commit_us, at) FROM {bronze_progress(log)} "
+        f"WHERE destination IN ({dl}) GROUP BY destination").collect()}
+
+
+def bronze_rows_sql(src, name: str, after, to) -> str:
+    """One tenant's bronze changes after `after` up to `to` (both bronze versions) as change log rows: the destination
+    <tenant>.<table>, the operation, the key as a JSON array of the key values as text, the whole event as JSON
+    (cursor.sequence: lpad(version, 20) then o; data: the columns by name), the landing's name and the bronze table.
+    An update's pre-image is a delete (the row's old key) unless the same commit writes its key again as a post-image
+    (a same-key update: one upsert, no second version). The change feed is read twice (the pre-images and the post-images)."""
+    from .contract import quote
+    inner = src.changes_sql(after, to, pre=True)
+    same = " AND ".join(f"p.{quote(k)} <=> c.{quote(k)}" for k in src.keys)
+    feed = (f"SELECT * FROM ({inner}) c WHERE c._change_type <> 'update_preimage' OR NOT EXISTS (SELECT 1 FROM ({inner}) p "
+            f"WHERE p._change_type = 'update_postimage' AND p._seq.v = c._seq.v AND {same})")
+    key = "parse_json(to_json(array(" + ", ".join(f"CAST({quote(k)} AS STRING)" for k in src.keys) + ")))"
+    data = ", ".join(f"{_lit(c)}, {quote(c)}" for c in src.columns)
+    seq = "lpad(CAST(_seq.v AS STRING), 20, '0') || CAST(_seq.o AS STRING)"
+    # timestamps keep their microseconds (to_json's default format keeps milliseconds)
+    value = (f"parse_json(to_json(named_struct('cursor', named_struct('sequence', {seq}), 'data', named_struct({data})), "
+             "map('timestampFormat', \"yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX\")))")
+    return (f"SELECT {_lit(f'{src.name}.{src.table}')} AS destination, {BRONZE_OPERATION} AS operation, {key} AS key, "
+            f"{value} AS value, {_lit(name)} AS gateway, {_lit(src.fq)} AS file FROM ({feed})")
+
+
+def _history(session, fq: str, last: int) -> dict:
+    """One scan of a Delta table's history (DESCRIBE HISTORY): its latest and oldest retained versions, the latest's
+    commit time, and version `last`'s commit time (None when the table has no such version)."""
+    r = session.sql(
+        "SELECT max(version) AS latest, min(version) AS oldest, max_by(unix_micros(timestamp), version) AS latest_us, "
+        f"max(CASE WHEN version = {last} THEN unix_micros(timestamp) END) AS last_us FROM (DESCRIBE HISTORY {fq})"
+    ).collect()[0]
+    return {"latest": int(r[0]), "oldest": int(r[1]), "latest_us": r[2],
+            "last_us": None if r[3] is None else int(r[3])}
+
+
+def _landed_state(h: dict, last: int, at) -> str:
+    """"ok" (version `last` is the commit it was landed from: same commit time), "restarted" (the history starts again:
+    version `last` is another commit, or gone while older versions remain), "trimmed" (log retention removed `last` and
+    everything before it: the history is intact past it, so the rest is still read)."""
+    if h["last_us"] is not None:
+        return "ok" if int(h["last_us"]) == int(at) else "restarted"
+    return "trimmed" if h["oldest"] > last else "restarted"
+
+
+def bronze_start(session, log: str, src, version: int) -> None:
+    """Records the version a tenant's bronze table is landed from: the snapshot it was hydrated from. The next land reads
+    after it. Refused when the log already holds the tenant's table's rows (a restart: its old rows would sort above the
+    new ones, so they are removed first, by a re-hydrate)."""
+    dest = f"{src.name}.{src.table}"
+    if session.sql(f"SELECT 1 FROM {log} WHERE destination = {_lit(dest)} LIMIT 1").collect():
+        raise ValueError(f"{dest}: the log holds its rows: a start can't be recorded over them (a restart is re-hydrated)")
+    us = _history(session, src.fq, version)["last_us"]
+    if us is None:
+        raise ValueError(f"{dest}: no version {version} in its history")
+    _progress_table(session, log)
+    session.sql(f"INSERT INTO {bronze_progress(log)} (destination, version, commit_us, at) VALUES "
+                f"({_lit(dest)}, {version}, {us}, current_timestamp())").collect()
+
+
+def bronze(session, log: str, name: str, sources: list, changed=None) -> tuple:
+    """Each tenant's bronze table's change data feed landed into the landing's change log (lfc_bronze.Bronze, name = the
+    tenant, the table its source table name), per table: one INSERT of every tenant's rows of it, each tenant from the
+    version its newest progress record (bronze_start, or a land's) says it landed through, up to its table's latest
+    commit, then the progress written (a range with no rows moves it too). A tenant with no record is refused: its start
+    is recorded first (bronze_start). A tenant whose table's history restarted (its landed version is another commit, or
+    gone with older versions remaining: a full refresh or a recreated table) is held and named, not read. changed: the
+    table names to check (None: every table). Returns (rows added, held destinations)."""
+    from .contract import Position
+    from .lfc_bronze import KIND
+    _progress_table(session, log)
+    by_table: dict = {}
+    for s in sources:
+        by_table.setdefault(s.table, []).append(s)
+    added, held = 0, []
+    for table, group in sorted(by_table.items()):
+        if changed is not None and table not in changed:
+            continue
+        dests = [f"{s.name}.{table}" for s in group]
+        landed = landed_versions(session, log, dests)
+        parts, progress = [], []
+        for s, d in zip(group, dests):
+            if d not in landed:
+                raise ValueError(f"{d}: no start recorded: its snapshot version is recorded first (land.bronze_start)")
+            last, at = landed[d]
+            h = _history(session, s.fq, last)
+            state = _landed_state(h, last, at)
+            if state == "restarted":
+                held.append(d)
+                continue
+            if state == "trimmed" and last + 1 < h["oldest"]:
+                raise ValueError(f"{d}: its change feed is trimmed past version {last} (oldest {h['oldest']}): hydrate the "
+                                 "tenant's table again")
+            latest = h["latest"]
+            if latest < last:
+                held.append(d)
+                continue
+            if latest == last:
+                continue
+            parts.append(bronze_rows_sql(s, name, Position(KIND, str(last)), Position(KIND, str(latest))))
+            progress.append((d, latest, h["latest_us"]))
+        if parts:
+            rows = session.sql(f"INSERT INTO {log} (destination, operation, key, value, gateway, file) "
+                               + " UNION ALL ".join(parts)).collect()
+            added += _inserted(rows, "num_affected_rows") or 0
+            session.sql(f"INSERT INTO {bronze_progress(log)} (destination, version, commit_us, at) VALUES "
+                        + ", ".join(f"({_lit(d)}, {v}, {us}, current_timestamp())" for d, v, us in progress)).collect()
+    return added, held
