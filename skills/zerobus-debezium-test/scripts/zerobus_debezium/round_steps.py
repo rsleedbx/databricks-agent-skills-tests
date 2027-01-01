@@ -161,6 +161,20 @@ def silver_round1(v: harness_run.Vm) -> None:
     run_claims.gold(v, 1, observe=True)
 
 
+def history_claims(v: harness_run.Vm, n: int) -> None:
+    """After round n's silver, for each table that keeps history (an SCD type 2 run): the history's versions against
+    the source's own feed (run_claims.history) and its current versions against the source (same_hist). The feeds are
+    read here, as silver_round3 reads them, so every round that checks silver checks its history too: without it a
+    --phase 2 run (and a synthetic one) recorded no history claim at all. Nothing for a run that keeps no history."""
+    if not harness_run.hist_tables(v):
+        return
+    run_claims.feeds(v)
+    for t in v.tables:
+        if t in harness_run.hist_tables(v):
+            run_claims.history(v, t)
+            run_claims.same_hist(v, t, n)
+
+
 def silver_round2(v: harness_run.Vm) -> None:
     """Two updates of one key, a delete and reinsert of one key, a reinsert of a key deleted in round 1."""
     source_changes.round_(v, 2)
@@ -172,12 +186,13 @@ def silver_round2(v: harness_run.Vm) -> None:
         v.claim("silver-update-2", False, f"merge job: {st}")
     silver_build.optimize(v, 2)
     run_claims.same_all(v, 2)
+    history_claims(v, 2)
     run_claims.gold(v, 2, observe=True)
 
 
 def synth_round(v: harness_run.Vm, n: int) -> None:
-    """--synth-rounds: round n (3 on) as round 2: its changes, silver, every table against the expected state; no
-    gold (the sources are synthetic: no gold query to run on them)."""
+    """--synth-rounds: round n (3 on) as round 2: its changes, silver, every table against the expected state, and the
+    history claims of an SCD type 2 run; no gold (the sources are synthetic: no gold query to run on them)."""
     source_changes.round_(v, n)
     source_changes.changes_claim(v, n, source_changes.expect(v, f"{n}before"), f"{n}before", f"round {n}'s changes in the log (within {{s}}s): {{e}}")
     st, _ = silver_build.run_silver(v, with_gold=False)
@@ -185,6 +200,7 @@ def synth_round(v: harness_run.Vm, n: int) -> None:
         v.claim(f"silver-update-{n}", False, f"merge job: {st}")
     silver_build.optimize(v, n)
     run_claims.same_all(v, n)
+    history_claims(v, n)
 
 
 def silver_round3(v: harness_run.Vm) -> None:
