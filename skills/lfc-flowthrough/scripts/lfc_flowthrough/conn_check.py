@@ -342,9 +342,6 @@ class ConnCheck:
         config, name, hold=on, profile=profile), which returns what it found ("not running" / "not started" on a stop,
         "started" / "running" on a start). [x]"""
         from . import deploy
-        if not hasattr(deploy, "hold_landing"):   # the seam comes with the deploy change that starts a landing's producer
-            raise RuntimeError("flowthrough_test.hold: deploy.hold_landing is not in this checkout (the deploy change that "
-                               "adds it is not merged): run the test without hold")
         return deploy.hold_landing(self.w, self.session, self.config, name, hold=on, profile=self.profile)
 
     def waiting_tenants(self, want: dict) -> set:
@@ -419,7 +416,7 @@ class ConnCheck:
         landing: the record itself."""
         if not self.mixed:
             return [self.d]
-        return [fr.landing_view(self.d, L) for L in fr.landings_of(self.d)
+        return [fr.landing_view(self.d, L["name"]) for L in fr.landings_of(self.d)
                 if L["route"] in STAGED_ROUTES and L["name"] != self.held_landing]
 
     def land(self, mark: str | None = None) -> int:
@@ -456,9 +453,10 @@ class ConnCheck:
         got = job.run(self.w, self.session, self.d, "silver")
         if got.get("missing"):
             raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
-        self.waiting = set(got.get("waiting") or [])
+        self.waiting = set(got.get("waiting") or [])   # job.silver_landings' waiting landings (none for one landing)
+        res = (got.get("silver") or {}) if self.mixed else got   # a mixed round's result is apply_landings' under silver
         self.mark(mark)
-        self.pumps.append({"round": n, "mark": mark, "silver_s": got.get("silver_s"), "moves": got.get("moves")})
+        self.pumps.append({"round": n, "mark": mark, "silver_s": res.get("silver_s"), "moves": res.get("moves")})
 
     # -- digests
     def source_digests(self) -> dict:

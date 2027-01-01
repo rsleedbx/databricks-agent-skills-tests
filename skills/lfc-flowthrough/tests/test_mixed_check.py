@@ -145,7 +145,9 @@ class Fake:
                 self.passes[t] += 1
                 if self.passes[t] >= self.delay[landing]:
                     self.silver[t], self.passes[t] = target, 0
-            return {"missing": 0, "silver_s": 1.0, "waiting": sorted(self.waiting)}
+            # job.silver_landings' shape: the waiting landings, their snapshots, apply_landings' result
+            return {"waiting": sorted(self.waiting), "snapshots": {}, "silver": {"silver_s": 1.0, "landings": sorted(
+                set(LAND.values()) - self.waiting)}}
         return {}
 
 

@@ -89,7 +89,7 @@ def tenants_of(d: dict) -> list:
     connection it's read through, in the record's order. Every route's record has "tenants" (apply's record_of, from
     the plan's connection groups); a record from before that has only its gateways, so its tenants come from them.
     A record with landings (tenants on different routes): every landing's tenants, the config's own landing first."""
-    if d.get("landings"):
+    if d.get("landings") and "landing" not in d:   # a landing's view ("landing" set) has its own tenants only
         return [row for L in d["landings"] for row in landing_tenants(L)]
     if d.get("tenants") is not None:
         return d["tenants"]
