@@ -1566,6 +1566,32 @@ class PerMemberOnTheBound(unittest.TestCase):
         self.assertTrue(any("ON DELETE" in r for r in fk), fk)
 
 
+class OldPerMemberLayout(unittest.TestCase):
+    def test_a_member_schema_built_before_the_bound_is_refused_with_the_drop(self):
+        from lfc_flowthrough import applier
+        from lfc_log_silver import round as silver_round
+        from lfc_change_source import cdc_log
+        d = {"catalog": "cat", "silver": "silver", "tables": {}, "log": "cat.cdc.log", "control": "ctl", "history": False}
+        session = mock.MagicMock()
+
+        def sql(q):
+            rows = [("cat", "t1__seen")] if "SHOW TABLES IN `cat`.`silver_db_t1`" in q else []
+            return mock.MagicMock(collect=mock.MagicMock(return_value=rows))
+        session.sql.side_effect = sql
+        members = {"t": {"db.t1": types.SimpleNamespace(fq="c.s.cdc_log", keys=["id"])}}
+        cdc_log.VERSION_BOUND = True
+        try:
+            with mock.patch.object(applier, "version_refusals", return_value=[]), \
+                    mock.patch.object(applier, "hot_tables", return_value=set()), \
+                    mock.patch.object(silver_round, "split_tables", return_value={"t"}), \
+                    mock.patch.object(silver_round, "apply_round", return_value={}), \
+                    mock.patch.object(silver_round, "merged", return_value={}):
+                with self.assertRaisesRegex(ValueError, "DROP SCHEMA .*silver_db_t1.* CASCADE"):
+                    applier.apply_round(session, d, members, {}, {})
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+
 class ShowTablesOncePerRound(unittest.TestCase):
     def test_split_tables_check_one_show_tables(self):
         """The built-table set is read once per round, not once per split table (SHOW TABLES is a workspace call)."""
