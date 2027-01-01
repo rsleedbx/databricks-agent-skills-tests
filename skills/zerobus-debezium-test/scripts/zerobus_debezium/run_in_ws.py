@@ -124,7 +124,7 @@ def main(argv=None) -> int:
     pw_key = a.password_key or n["pw_key"]
     if not a.password_key:   # the source login's password goes to the scope (an outside source's is there already)
         destination.put_secret(r.api, a.scope, pw_key, login["password"])
-    log = r.change_log(a.zb_client_id)
+    log = r.change_log(a.zb_client_id, a.log_table)
     r.wh.sql(f"CREATE VOLUME IF NOT EXISTS {destination.q(r.catalog, a.schema, a.volume)}")   # once, before the producer
     r.configure()
     opts = {**({"diff": True} if a.engine == "cockroachdb" and r.before else {}),
