@@ -33,6 +33,7 @@ import yaml
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX
 
 from zerobus_debezium import settings
+from zerobus_debezium.harness_run import Stop, counts, hist_tables, silver_of
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
@@ -47,14 +48,6 @@ PORT0 = 18100   # the first web port a source tries
 
 def app_dir(app: str) -> str:
     return os.path.join(SKILLS, f"{app}-source", "scripts")
-
-
-def placeholder(work: str) -> str:
-    """The model before the app makes it: no tables (collect() writes the real one)."""
-    path = os.path.join(work, "app-model.yaml")
-    with open(path, "w") as f:
-        f.write("tables: []\n")
-    return path
 
 
 # --- the source: the app installs itself -------------------------------------------------------------------------------
@@ -116,7 +109,6 @@ def make_source(v) -> None:
     """--app: MySQL, the app into each database (installer), its model collected from the first, the rows counted:
     model-fill (an app leaves most of its tables empty until they're used: none need rows)."""
     from zerobus_debezium import source
-    from zerobus_debezium.vm import Stop, counts
     s = v.s
     try:
         src = source.start(v.go, s, v.n, "", v.model_yaml, log=v.log, install=installer(v))
@@ -209,7 +201,6 @@ def digests(v, step: str) -> None:
     """app-tables-<step>: per source, each silver target's rows and digest against the source table's (history: its
     current versions). An appended table keeps the rows as inserted, so one the source updated since differs there
     by design: observed (app-appended-<step>), not failed."""
-    from zerobus_debezium.vm import hist_tables
     tg = targets((getattr(v, "plan", None) or {}).get("tables") or {}, v.tables, hist_tables(v), v.hs)
     schema = v.file("schema.yaml")
     bad, obs, nt, nr = [], [], 0, 0
@@ -301,7 +292,6 @@ def plan_change(v, run_silver) -> None:
     history dropped; a fact given history: added), what plan.py diff says it takes (plan-diff), then applied by a
     silver round (plan-apply): the rebuild and the new history are lfc_log_silver's; a dropped history table stays,
     no longer kept (observed)."""
-    from zerobus_debezium.vm import counts, silver_of
     plan = v.plan
     tb = plan["tables"]
     v.use(1)

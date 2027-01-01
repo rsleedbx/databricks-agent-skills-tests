@@ -54,6 +54,14 @@ def hook_of(spec: str | None):
     return command
 
 
+def app_placeholder(work: str) -> str:
+    """The model before a --app source makes it: no tables (vm_app.collect writes the real one)."""
+    path = os.path.join(work, "app-model.yaml")
+    with open(path, "w") as f:
+        f.write("tables: []\n")
+    return path
+
+
 def mix_model(n: int, work: str, schemas: str = SCHEMAS) -> str:
     """mix-models.py's N tables as <work>/mix<N>.yaml."""
     out = os.path.join(work, f"mix{n}.yaml")

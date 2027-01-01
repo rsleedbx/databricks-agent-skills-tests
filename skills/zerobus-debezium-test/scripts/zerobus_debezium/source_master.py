@@ -27,6 +27,7 @@ NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # fullmatch: no leading dot
 FILES = re.compile(r"^(counts|state|snapT|digest)-\d+(-.+)?\.tsv$")   # the checks' read-backs a master keeps
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILL = os.path.join(HERE, "..", "..", "..", "lfc-source-datagen", "scripts", "python")
+AG = os.path.join(HERE, "..", "..", "..", "lfc-source-podman", "scripts", "ag.py")   # the availability group T-SQL (source.py imports it as ag)
 ENGINES = ("sqlserver",)
 
 
@@ -68,10 +69,10 @@ def setup_code() -> str:
     setup and capture, and the availability group's T-SQL (a change there makes another source, not other rows)."""
     import inspect
 
-    from zerobus_debezium import audit, engines, source
+    from zerobus_debezium import audit, engines
     parts = [audit.SQLSERVER, inspect.getsource(audit.triggers), inspect.getsource(engines._mssql_setup),
              inspect.getsource(engines._mssql_capture)]
-    with open(source.always_on.__file__) as f:
+    with open(AG) as f:
         parts.append(f.read())
     return _sha("\0".join(parts))
 
