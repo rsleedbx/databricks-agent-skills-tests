@@ -24,7 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import routing_policy  # noqa: E402
+from zerobus_debezium import producers, routing_policy  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -163,7 +163,7 @@ class HostModes(unittest.TestCase):
             set_sources(v)
             with mock.patch.object(uc, "create_schema"), mock.patch.object(destination, "new_principal") as new, \
                     mock.patch.object(destination, "change_log") as log:
-                self.assertEqual(vm.make_destination(v), "app-1")
+                self.assertEqual(producers.make_destination(v), "app-1")
             new.assert_not_called()
             self.assertEqual(log.call_args[0][3], "app-1")
             self.assertEqual(sent, [("umask 077; mkdir -p /tmp/rd && cat > /tmp/rd/zb.secret", "s3cr3t")])
@@ -1530,7 +1530,7 @@ class Composite(unittest.TestCase):
                             r=SimpleNamespace(conn=lambda db: {"database": db.database}, box=SimpleNamespace(alias="m")))
         set_sources(v)
         db = SimpleNamespace(i=1, database="shop1", schema="shop1")
-        ids = {pk: vm.source_props(v, db, ["customers"], pk)[1]["debezium.source.database.server.id"]
+        ids = {pk: producers.source_props(v, db, ["customers"], pk)[1]["debezium.source.database.server.id"]
                for pk in ("", "-s0", "-s1")}
         self.assertEqual(ids, {"": "5401", "-s0": "5401", "-s1": "5501"})
 
@@ -2336,7 +2336,7 @@ class OneDatabase(unittest.TestCase):
         run_in_vm.host_producer = Server
         run_in_vm.zerobus_sink = lambda *a: {}
         try:
-            vm.start_producers(v, "app")
+            producers.start_producers(v, "app")
         finally:
             run_in_vm.host_producer, run_in_vm.zerobus_sink = old
         self.assertEqual([x[1] for x in started], [n.producer(1)])
