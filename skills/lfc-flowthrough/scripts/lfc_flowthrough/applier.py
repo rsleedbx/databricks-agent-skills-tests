@@ -66,14 +66,17 @@ def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, ke
     if len(logs) > 1:
         out.append(f"{len(logs)} change logs in one round ({', '.join(sorted(map(str, logs)))}): one log per round")
     for x, mem in members.items():
-        if x in split and x not in fk_tables:
-            out.append(f"{x}: kept per member (keyless or foreign keys in its round) isn't on the version bound yet")
         if x in hot:
             out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet")
         if x in fk_tables:
             out.append(f"{x}: foreign key ON DELETE actions aren't on the version bound yet")
         if any(not getattr(r, "keys", None) for r in mem.values()):
             out.append(f"{x}: a keyless table isn't on the version bound yet")
+        if x in split and x not in fk_tables and any(
+                set(getattr(r, "collations", None) or {}) or getattr(r, "whole_row", False)
+                or not getattr(r, "shareable", True) for r in mem.values()):
+            out.append(f"{x}: a per-member table with collated keys, a whole-row or a non-shareable source isn't on the "
+                       "version bound yet")
     return out
 
 
@@ -135,6 +138,15 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     base = f"{_q(d['catalog'])}.{_q(d['silver'])}"
     names = {m for x in members.values() if isinstance(x, dict) for m in x}
     own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
+    if cdc_log.VERSION_BOUND and split:   # a member's schema built before the bound (a __seen side table): not read by version
+        for m in sorted(names):
+            try:
+                shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {own[m]}").collect()}
+            except Exception:  # noqa: BLE001  the member's schema isn't made yet: nothing built before the bound
+                shown = set()
+            if any(t.endswith("__seen") for t in shown):
+                raise ValueError(f"{own[m]}: built without the version bound (a __seen side table): run DROP SCHEMA {own[m]} "
+                                 "CASCADE, then land and run the round again (it is rebuilt on the bound)")
     if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
         shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()}   # once per round
         built = sorted(t for t in split if t in shown)

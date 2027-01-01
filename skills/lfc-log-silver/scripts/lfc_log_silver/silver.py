@@ -775,7 +775,8 @@ def schema_changed(session, tables: dict, schema: str, objs: dict | None = None)
     out = []
     for n, t in tables.items():
         cur = have.get(n.lower())
-        want = {c.lower(): _norm_type(ty) for c, ty in t.src.columns.items()}
+        own = getattr(t.src, "own_view", False)   # a per-member table's view has the member's columns: no _source
+        want = {c.lower(): _norm_type(ty) for c, ty in t.src.columns.items() if not (own and c == "_source")}
         if cur is not None and cur != want:
             out.append(n)
     return out
@@ -1116,10 +1117,12 @@ def _group_view_sql(t: Table, schema: str, target: str) -> str:
     from lfc_change_source.group_log import SOURCE
     g = _target(schema, SHARED.format(group=t.group or "0"))
     dests = _member_dests(t.src)
+    own = getattr(t.src, "own_view", False)   # a per-member table: the member's columns only (no _source)
     case = "CASE destination " + " ".join(f"WHEN {_lit(d)} THEN {_lit(sname)}" for d, sname in dests) + \
         f" END AS {_q(SOURCE)}"
     cols = ", ".join(f"{e} AS {_q(c)}" for c, e in t.src.stored_values("data").items())
-    live = (f"SELECT {case}, {cols} FROM {g} WHERE destination IN ({', '.join(_lit(d) for d, _ in dests)}) "
+    head = cols if own else f"{case}, {cols}"
+    live = (f"SELECT {head} FROM {g} WHERE destination IN ({', '.join(_lit(d) for d, _ in dests)}) "
             "AND NOT coalesce(deleted, false)")
     snaps = t.snapshot_table if isinstance(t.snapshot_table, dict) else {}
     by: dict = {}   # {snapshot table: [(destination, _source)]}: a table the members share read in one branch
@@ -1127,7 +1130,7 @@ def _group_view_sql(t: Table, schema: str, target: str) -> str:
         if snaps.get(sname):
             by.setdefault(snaps[sname], []).append((d, sname))
     same = " AND ".join(f"{e} <=> s.{_q(c)}" for c, e in t.src.stored_key_values("x.k").items())
-    typed = ", ".join(f"CAST(s.{_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
+    typed = ", ".join(f"CAST(s.{_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items() if not (own and c == SOURCE))
     parts = [live]
     for table, ms in by.items():
         snap = t._member_snapshot(ms[0][1] if len(ms) == 1 else [s for _, s in ms], table)

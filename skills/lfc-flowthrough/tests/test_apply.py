@@ -1534,6 +1534,64 @@ class VersionBoundRefusals(unittest.TestCase):
         self.assertNotIn("table group", msg)   # groups are on the bound now: read by version, member by member
         session.sql.assert_not_called()   # refused before the schema is made or any statement runs
 
+class PerMemberOnTheBound(unittest.TestCase):
+    """The version bound keeps a keyed table per member (one-member group); keyless and FK ON DELETE stay refused."""
+    def refusals(self, members, edges=None, split=()):
+        from lfc_change_source import cdc_log
+        from lfc_flowthrough import applier
+        cdc_log.VERSION_BOUND = True
+        try:
+            return applier.version_refusals({"tables": {}}, members, {}, edges, False, set(), set(split))
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+    def src(self, keys=("id",)):
+        return types.SimpleNamespace(fq="c.s.cdc_log", keys=list(keys))
+
+    def test_keyed_per_member_is_allowed(self):
+        members = {"a": {"m1": self.src()}}
+        self.assertEqual(self.refusals(members, split={"a"}), [])
+
+    def test_collated_whole_row_and_non_shareable_per_member_are_refused_up_front(self):
+        for extra in ({"whole_row": True}, {"shareable": False}, {"collations": {"id": "UTF8"}}):
+            src = types.SimpleNamespace(fq="c.s.cdc_log", keys=["id"], **extra)
+            msgs = self.refusals({"a": {"m1": src}}, split={"a"})
+            self.assertTrue(any("isn't on the version bound yet" in r and "collated" in r for r in msgs), (extra, msgs))
+
+    def test_keyless_and_foreign_key_stay_refused(self):
+        keyless = self.refusals({"a": {"m1": self.src(keys=())}}, split={"a"})
+        self.assertTrue(any("keyless table" in r for r in keyless), keyless)
+        fk = self.refusals({"a": {"m1": self.src()}}, edges={"m1": {"a": [{"parent": "b", "on_delete": "CASCADE"}]}},
+                           split={"a"})
+        self.assertTrue(any("ON DELETE" in r for r in fk), fk)
+
+
+class OldPerMemberLayout(unittest.TestCase):
+    def test_a_member_schema_built_before_the_bound_is_refused_with_the_drop(self):
+        from lfc_flowthrough import applier
+        from lfc_log_silver import round as silver_round
+        from lfc_change_source import cdc_log
+        d = {"catalog": "cat", "silver": "silver", "tables": {}, "log": "cat.cdc.log", "control": "ctl", "history": False}
+        session = mock.MagicMock()
+
+        def sql(q):
+            rows = [("cat", "t1__seen")] if "SHOW TABLES IN `cat`.`silver_db_t1`" in q else []
+            return mock.MagicMock(collect=mock.MagicMock(return_value=rows))
+        session.sql.side_effect = sql
+        members = {"t": {"db.t1": types.SimpleNamespace(fq="c.s.cdc_log", keys=["id"])}}
+        cdc_log.VERSION_BOUND = True
+        try:
+            with mock.patch.object(applier, "version_refusals", return_value=[]), \
+                    mock.patch.object(applier, "hot_tables", return_value=set()), \
+                    mock.patch.object(silver_round, "split_tables", return_value={"t"}), \
+                    mock.patch.object(silver_round, "apply_round", return_value={}), \
+                    mock.patch.object(silver_round, "merged", return_value={}):
+                with self.assertRaisesRegex(ValueError, "DROP SCHEMA .*silver_db_t1.* CASCADE"):
+                    applier.apply_round(session, d, members, {}, {})
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+
 class ShowTablesOncePerRound(unittest.TestCase):
     def test_split_tables_check_one_show_tables(self):
         """The built-table set is read once per round, not once per split table (SHOW TABLES is a workspace call)."""

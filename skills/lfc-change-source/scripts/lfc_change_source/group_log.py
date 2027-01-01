@@ -67,6 +67,10 @@ class GroupLog(CdcLog):
     [_source, then the table's key]. members: {_source: destination}. Made with of()."""
     members: dict = field(default_factory=dict)
     parts: dict = field(default_factory=dict)   # {_source: the member's own CdcLog}: its columns and defaults (drift_sql)
+    # a one-member group made for a per-member table (the bound's layout for a keyed table kept per member): its view
+    # is the member's table, without _source. Trade-off: the silver table is a view over the group's table, so a reader
+    # that streams or reads the change data feed of the silver table itself sees the group's table instead.
+    own_view: bool = False
 
     def __repr__(self) -> str:
         return f"GroupLog({self.table!r}, {len(self.members)} members: {list(self.members)[:3]})"

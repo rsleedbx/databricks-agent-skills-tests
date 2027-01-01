@@ -37,6 +37,7 @@ def split_tables(tables: dict, edges: dict | None = None) -> set:
 
 def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict | None = None,
                 edges: dict | None = None, schema_of: dict | None = None, policy_for=None, **kw) -> dict:
+    from lfc_change_source import cdc_log
     extra, edges = extra or {}, edges or {}
     plain = {t: s for t, s in tables.items() if not isinstance(s, dict)}
     out = {"plain": None, "grouped": None, "members": {}}
@@ -61,15 +62,36 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
         if not (schema_of or {}).get(m):
             raise ValueError(f"apply_round: {m} has tables in its own schema (keyless or foreign keys): schema_of names it")
         own_edges = {c: [f for f in fks if f["parent"] in mine] for c, fks in edges.get(m, {}).items() if c in mine}
-        srcs = dict(mine)
+        srcs, step_to = dict(mine), to[m] if isinstance(to, dict) else to
+        if cdc_log.VERSION_BOUND and not own_edges:
+            # the version bound: a keyed table kept per member is a one-member group in the member's schema (its rows'
+            # _seq and delete markers in the group's table, its view the member's table): the groups' reads and guard
+            srcs = {t: _own_group(m, s) for t, s in mine.items()}
+            ex = {t: {"snapshot_table": {m: e["snapshot_table"]} if e["snapshot_table"] else {},
+                      "position": {m: e["position"]}} for t, e in ex.items()}
+            step_to = {m: step_to} if step_to is not None else {}   # a group's position is keyed by its member, as a group's
         if own_edges:
             srcs = fk.with_actions(srcs, own_edges, _snapshots(ex))
         own = {t: "foreign key actions" for t in mine if own_edges.get(t)}
         pol = policy_for(list(mine), own) if policy_for else policy
         session.sql(f"CREATE SCHEMA IF NOT EXISTS {schema_of[m]}")   # the member's own schema (a round makes it)
-        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, to[m] if isinstance(to, dict) else to, pol,
-                                             extra=ex, **kw)
+        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, step_to, pol, extra=ex, **kw)
     return out
+
+
+def _own_group(member: str, src):
+    """A keyed table's source for its member's own schema on the version bound: a one-member group whose view is the
+    member's table (GroupLog.own_view)."""
+    from lfc_change_source.group_log import GroupLog
+    if not src.keys:
+        raise ValueError(f"{member}: a keyless table isn't on the version bound yet")
+    if set(getattr(src, "collations", None) or {}) or getattr(src, "whole_row", False) or not getattr(src, "shareable", True):
+        # method_of would make these a MERGE table, built from the group's columns (_source included): not on the bound yet
+        raise ValueError(f"{member}: a per-member table with collated keys, a whole-row or a non-shareable source isn't on "
+                         "the version bound yet")
+    g = GroupLog.of({member: src})
+    g.own_view = True
+    return g
 
 
 def results(ran: dict) -> list:

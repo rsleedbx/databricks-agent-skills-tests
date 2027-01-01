@@ -79,12 +79,16 @@ writes skipped the lower sequences for good.
 
 One change log per round. A round the flag would not run is refused before any SQL, with every reason in one error;
 the key to set for history is `history: false` in the FlowThrough config. Refused on the bound (for now): history,
-AUTO CDC (hot) tables, keyless tables, tables kept per member (keyless or foreign key rounds: their own merge with
-__seen, not read by version yet), foreign key ON DELETE actions, checkpoint, upkeep, and observe rounds.
+AUTO CDC (hot) tables, keyless tables, foreign key ON DELETE actions, checkpoint, upkeep, and observe rounds.
+
+A keyed table kept per member (a keyless or foreign key round) is on the bound as a one-member group in its member's
+schema: its rows keep `_seq` and delete markers like a group's, and its view is the member's table with the member's
+own columns (no `_source`). Trade-off: the silver table is a view over the group's table, so a streaming or
+change-data-feed reader of the silver table itself reads the group's table instead.
 
 Accepted restrictions:
-- A per-member table (not in a group) keeps its `__seen` side table, which keeps every key's newest sequence, deleted
-  keys included: it grows with the keys a table has ever changed. Groups keep no side table (the row's `_seq`).
+- Keyed per-member tables keep no side table (the row's `_seq`). Keyless per-member tables and foreign key rounds are
+  still refused on the bound (their `__seen` path isn't read by version).
 - A source whose sequence resets lower (a re-initialized source, a new gateway whose cursors sort lower) has its later
   changes to a key skipped, since the guard compares sequences. Such a source needs a rebuild.
 - A backfill (land.backfill_keys) updates rows in place; the feed shows those as update postimages in a later window,
@@ -92,5 +96,5 @@ Accepted restrictions:
 - A full read (a build, no position yet) reads the feed from the log's version 0, so the log's history must still be
   there: Delta's log retention (VACUUM, deleted log files) ends that, and the table needs a rebuild.
 
-Next: per-row `_seq` for per-member tables in place of `__seen` (deletes as markers), and the migration, history, hot
+Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions, then the migration, history, hot
 and the flag's default.
