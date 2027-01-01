@@ -1749,23 +1749,127 @@ class VersionBound(unittest.TestCase):
         finally:
             cdc_log.VERSION_BOUND = False
 
-    def test_a_version_table_is_kept_by_its_own_merge_only(self):   # shared and history read by sequence: refused
+    def test_a_version_table_is_kept_by_its_merge_or_its_group_not_by_a_view_or_history(self):
         route = types.SimpleNamespace(silver="merge_round", group="", history=False)
         self.assertEqual(silver.from_route(self.src(by_version=True), route).method, "merge")
         shared = types.SimpleNamespace(silver="shared", group="0", history=False)
-        with self.assertRaisesRegex(ValueError, "its own MERGE only|own MERGE"):
-            silver.from_route(self.src(by_version=True), shared)
+        self.assertEqual(silver.from_route(self.src(by_version=True), shared).method, "shared")
+        view = types.SimpleNamespace(silver="view", group="", history=False)
+        with self.assertRaisesRegex(ValueError, "view"):
+            silver.from_route(self.src(by_version=True), view)
         hist = types.SimpleNamespace(silver="merge_round", group="", history=True)
         with self.assertRaisesRegex(ValueError, "with history"):
             silver.from_route(self.src(by_version=True), hist)
 
-    def test_a_table_group_of_one_member_is_refused_on_the_bound(self):   # round.apply_round groups every keyed table
+    def test_a_table_group_is_read_by_version_member_by_member(self):
         from lfc_change_source import cdc_log
         from lfc_change_source.group_log import GroupLog
         from lfc_log_silver import flowthrough
         cdc_log.VERSION_BOUND = True
         try:
-            with self.assertRaisesRegex(ValueError, "table group"):
-                flowthrough._keyed({"t": GroupLog.of({"p1": self.src()})})
+            got = flowthrough._keyed({"t": GroupLog.of({"p1": self.src()})})["t"]
+            self.assertTrue(got.by_version)
+            self.assertTrue(all(p.by_version for p in got.parts.values()))
+            self.assertEqual(silver.late_of(got), 1)   # its rows keep a _seq (the late group guard), no side table
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+
+class VersionGroup(unittest.TestCase):
+    """A table group (N=2 tenants) on the version bound: the B13 repro at group level, on fakes. Each tenant's events
+    land in log commits (files), interleaved in sequence; a round reads the commits it hasn't applied, each tenant
+    bounded by its own version, with its snapshot's sequence as the floor; a row keeps its seq (the group's late
+    guard: an event applies only when newer than the row's), a delete as a marker. The rule is modelled row by row
+    here (the SQL's shape is asserted in test_shape); the Spark run is the late group test (test_late.py)."""
+
+    def member(self, tenant: str):
+        from lfc_change_source.cdc_log import CdcLog
+        return CdcLog(tenant, "`c`.`s`.`cdc_log`", "t001", f"{tenant}.public.t001", keys=["id"],
+                      columns={"id": "BIGINT", "v": "STRING"}, seq="lsn")
+
+    def group(self):
+        from lfc_change_source import cdc_log
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        cdc_log.VERSION_BOUND = True
+        try:
+            return flowthrough._keyed({"t001": GroupLog.of({"t1": self.member("t1"), "t2": self.member("t2")})})["t001"]
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+    def test_shape(self):
+        from lfc_change_source.contract import Position
+        g = self.group()
+        v = lambda n: Position("log_version", str(n))   # noqa: E731
+        s = silver.shared_changes_sql([g], {"t1": v(1), "t2": v(1)}, {"t1": v(2), "t2": v(2)},
+                                      {"t2.public.t001": Position("lsn", "100")})
+        self.assertIn("table_changes('`c`.`s`.`cdc_log`', 2, 2)", s)
+        self.assertIn("_commit_version > coalesce(try_element_at(map(", s)
+        self.assertIn("try_element_at(map('t2.public.t001', 100), destination)", s)
+        self.assertNotIn("_seq > ", s.split("FROM ", 1)[1].split("WHERE", 1)[0])   # no sequence cut on the feed's rows
+
+    def test_b13_two_tenants_every_event_applied_and_the_guard_holds(self):
+        # (commit, tenant, key, seq, operation, value), in landing order; commit 1 = round A's files, commit 2 = round B
+        commits = {1: [("t1", 1, 1520960, "update", "x"), ("t1", 2, 1520941, "create", "a"),
+                       ("t2", 2, 150, "create", "q")],
+                   2: [("t1", 1, 1520950, "update", "y"),       # older than t1/1's 1520960: must not overwrite
+                       ("t1", 3, 1520945, "create", "b"),       # below round A's max, a new key: must apply
+                       ("t2", 1, 100, "create", "p"),           # at t2's snapshot floor: in the snapshot already
+                       ("t2", 7, 300, "create", "z"),           # past the floor, new: applies
+                       ("t2", 2, 200, "delete", None)],         # t2/2's delete
+                   3: [("t2", 2, 120, "create", "late")]}       # older than t2/2's delete: must not resurrect it
+        snapshot = {("t2", 1): ("snap", None)}                   # a row at the floor (seq None: its rows are the snapshot's)
+        floor = {"t2": 100}
+        state = {k: v for k, v in snapshot.items()}
+
+        def round_(lo, hi):   # one group round: each tenant's commits after lo[t] up to hi, over its floor, guarded
+            staged = {}
+            for c, rows in commits.items():
+                for t, k, seq, op, val in rows:
+                    if c <= lo[t] or c > hi[t]:
+                        continue
+                    if t in floor and seq <= floor[t]:
+                        continue
+                    if (t, k) not in staged or seq > staged[(t, k)][0]:
+                        staged[(t, k)] = (seq, op, val)
+            for key, (seq, op, val) in staged.items():
+                have = state.get(key)
+                if have is not None and have[1] is not None and have[1] >= seq:
+                    continue                                       # the row's own seq: a late older event changes nothing
+                state[key] = (("deleted" if op == "delete" else val), seq)
+
+        # the repro: round A reads commit 1 (t1 to 1; t2 to 1); land; round B reads commit 2 (both to 2); round C commit 3
+        round_({"t1": 0, "t2": 0}, {"t1": 1, "t2": 1})
+        round_({"t1": 1, "t2": 1}, {"t1": 2, "t2": 2})
+        round_({"t1": 2, "t2": 2}, {"t1": 3, "t2": 3})
+        live = {k: v[0] for k, v in state.items() if v[0] != "deleted"}
+        self.assertEqual(live, {("t1", 1): "x", ("t1", 2): "a", ("t1", 3): "b", ("t2", 1): "snap", ("t2", 7): "z"})
+        self.assertEqual(state[("t2", 2)][0], "deleted")
+        round_({"t1": 3, "t2": 3}, {"t1": 3, "t2": 3})                # re-applied: nothing moves
+        self.assertEqual({k: v[0] for k, v in state.items() if v[0] != "deleted"}, live)
+
+    def test_a_sequence_position_on_the_bound_is_refused_not_read_as_a_version(self):
+        from lfc_change_source.contract import Position
+        g = self.group()
+        with self.assertRaisesRegex(ValueError, "rebuild the table group"):
+            silver.shared_changes_sql([g], {"t1": Position("lsn", "5"), "t2": Position("lsn", "5")},
+                                      {"t1": Position("log_version", "2"), "t2": Position("log_version", "2")})
+
+
+class GroupSeqType(unittest.TestCase):
+    def test_a_text_sequence_group_keeps_a_string_seq_value(self):
+        from lfc_change_source import cdc_log
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        from lfc_log_silver.silver import Table, _seq_type
+        cdc_log.VERSION_BOUND = True
+        try:
+            m = VersionGroup().member("t1")
+            m.seq = "gateway_cursor"   # a text sequence (the gateway's), its own log
+            g = flowthrough._keyed({"t": GroupLog.of({"t1": m})})["t"]
+            self.assertEqual(_seq_type([Table(g, "shared", group="0")]), "STRING")
+            m2 = VersionGroup().member("t2")
+            g2 = flowthrough._keyed({"t": GroupLog.of({"t2": m2})})["t"]
+            self.assertEqual(_seq_type([Table(g2, "shared", group="0")]), "BIGINT")
         finally:
             cdc_log.VERSION_BOUND = False

@@ -231,14 +231,21 @@ def _keyed(sources: dict) -> dict:
     if len(logs) > 1:   # the round's position is one log's commit version: a source on another log can't share it
         raise ValueError(f"the version bound: one change log per round, not {len(logs)} ({', '.join(sorted(map(str, logs)))})")
     for n, s in out.items():
-        if hasattr(s, "members"):   # a table group (of one member too: round.apply_round groups every keyed table)
-            raise ValueError(f"{n}: a table group (n:1) isn't on the version bound yet (cdc_log.VERSION_BOUND is off for it)")
         if not getattr(s, "keys", None):
             raise ValueError(f"{n}: a keyless table isn't on the version bound yet (cdc_log.VERSION_BOUND is off for it)")
-        new = replace(s, by_version=True)   # a gateway's attributes set after construction (alike, gateway) come along
-        new.__dict__.update({k: v for k, v in s.__dict__.items() if k not in new.__dict__})
-        out[n] = new
+        out[n] = _versioned(s)
     return out
+
+
+def _versioned(s):
+    """A source read by its log's commit version: a copy with by_version, every attribute kept (a gateway's alike and
+    gateway are set after construction); a table group's member logs too (the group reads each member by version)."""
+    import copy   # not replace(): a group's name and destination raise when read, and replace reads every field
+    new = copy.copy(s)
+    new.by_version = True
+    if hasattr(s, "parts"):   # a table group: its members, each by version (the group's reads and positions are theirs)
+        new.parts = {k: _versioned(p) for k, p in s.parts.items()}
+    return new
 
 
 def measure(session, schema: str, sources: dict, now: float | None = None) -> tuple:

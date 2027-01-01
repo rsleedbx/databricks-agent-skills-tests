@@ -356,8 +356,9 @@ class CdcLog:
         lo, hi = self._kind(after), self._kind(to)
         if hi is None:   # an open end: the latest commit isn't known here (round_position gives the round's)
             raise ValueError(f"{self.destination}: an open end on the version bound: give the round's position")
-        if lo is not None and int(hi) <= int(lo):   # nothing after `after` up to `to`: the log's own rows, none
-            return f"(SELECT * FROM {self.fq} WHERE false)"
+        if lo is not None and int(hi) <= int(lo):   # nothing after `after` up to `to`: the feed's columns, no rows
+            return (f"(SELECT *, CAST(NULL AS BIGINT) AS _commit_version, CAST(NULL AS STRING) AS _change_type "
+                    f"FROM {self.fq} WHERE false)")
         raw = self.fq.replace("'", "''")
         start = 0 if lo is None else int(lo) + 1
         end = f", {int(hi)}"

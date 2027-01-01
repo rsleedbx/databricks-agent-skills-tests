@@ -174,6 +174,22 @@ class GroupLog(unittest.TestCase):
         one = g.changes_sql(Position("lsn", "3"), None)   # one position: every member at it
         self.assertIn(f"destination IN ('p1.d.s1.t', 'p2.d.s2.t') AND {SEQ} > 3 AND operation", one)
 
+    def test_drift_on_the_version_bound_reads_the_feed_by_version(self):
+        """On the bound the group's drift read (and its one feed) is bounded by commit version, not by each member's seq."""
+        import copy
+        from lfc_change_source.contract import Position as P
+        g = self.group()
+        g.by_version = True
+        g.parts = {k: copy.copy(m) for k, m in g.parts.items()}
+        for m in g.parts.values():
+            m.by_version = True
+        v = lambda n: P("log_version", str(n))  # noqa: E731
+        q = g.drift_sql({"p1.d.s1": v(3), "p2.d.s2": v(5)}, {"p1.d.s1": v(9), "p2.d.s2": v(9)})
+        self.assertIn("table_changes('`c`.`s`.`cdc_log`', 4, 9)", q)   # lowest member's version up to the newest
+        self.assertIn("_commit_version > coalesce(try_element_at(map('p1.d.s1.t', 3, 'p2.d.s2.t', 5), destination), -1)", q)
+        self.assertNotIn(f"{SEQ} >", q)   # no sequence bounds on the bound (SEQ is the output column only)
+        self.assertNotIn(f"{SEQ} <=", q)
+
     def test_its_sql_grows_by_a_name_a_member_not_a_clause(self):
         from lfc_change_source.cdc_log import CdcLog as Log
         from lfc_change_source.group_log import GroupLog as G
@@ -605,7 +621,7 @@ class Comments(unittest.TestCase):
             make(by_version=True).changes_sql(Position("lsn", "3"), v(9))   # a snapshot's sequence: refused
         self.assertNotIn("table_changes", make().changes_sql(Position("lsn", "3"), Position("lsn", "9")))
         empty = make(by_version=True).changes_sql(v(9), v(9))   # nothing after 9 up to 9: no range read
-        self.assertIn("(SELECT * FROM `c`.`s`.`cdc_log` WHERE false)", empty)   # the log's own rows, none: no feed read
+        self.assertIn("WHERE false)", empty)   # the feed's columns, no rows: no feed read
 
     def test_round_position_is_the_newest_commit_as_a_log_version_and_refuses_a_log_without_the_feed(self):
         from lfc_change_source import cdc_log

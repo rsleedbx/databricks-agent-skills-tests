@@ -1516,9 +1516,29 @@ class VersionBoundRefusals(unittest.TestCase):
         finally:
             cdc_log.VERSION_BOUND = False
         msg = str(got.exception)
-        for part in ("history: false", "a: a table group (n:1)", "a: a snapshot", "b: a keyless table"):
+        for part in ("history: false", "b: a keyless table"):
             self.assertIn(part, msg)
+        self.assertNotIn("table group", msg)   # groups are on the bound now: read by version, member by member
         session.sql.assert_not_called()   # refused before the schema is made or any statement runs
+
+class ShowTablesOncePerRound(unittest.TestCase):
+    def test_split_tables_check_one_show_tables(self):
+        """The built-table set is read once per round, not once per split table (SHOW TABLES is a workspace call)."""
+        from lfc_flowthrough import applier
+        from lfc_log_silver import round as silver_round
+        d = {"catalog": "cat", "silver": "silver", "tables": {}, "log": "cat.cdc.log", "control": "ctl", "history": False}
+        session = mock.MagicMock()
+        session.sql.return_value.collect.return_value = [("cat", "keep_me")]
+        split = {"a", "b", "c", "d"}
+        with mock.patch.object(applier, "version_refusals", return_value=[]), \
+                mock.patch.object(applier, "hot_tables", return_value=set()), \
+                mock.patch.object(silver_round, "split_tables", return_value=split), \
+                mock.patch.object(silver_round, "apply_round", return_value={}), \
+                mock.patch.object(silver_round, "merged", return_value={}):
+            applier.apply_round(session, d, {x: {} for x in split}, {}, {})
+        show = [c for c in session.sql.call_args_list if "SHOW TABLES" in str(c.args[0])]
+        self.assertEqual(len(show), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

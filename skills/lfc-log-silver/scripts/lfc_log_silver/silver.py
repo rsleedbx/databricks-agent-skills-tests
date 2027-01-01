@@ -105,10 +105,10 @@ class Table:
     def __post_init__(self):
         # the version bound: a table is kept by its own MERGE only (its reads are by commit version; shared and history
         # read by sequence). Checked here, so every path that makes a Table (from_route, a rebuild) is refused alike.
-        if getattr(self.src, "by_version", False) and (self.method != "merge" or self.history):
-            raise ValueError(f"{getattr(self.src, 'table', '?')}: on the version bound a table is kept by its own MERGE; the "
-                             f"{self.method}{' with history' if self.history else ''} method isn't on it yet (its reads "
-                             "and bounds are by sequence)")
+        if getattr(self.src, "by_version", False) and (self.method not in ("merge", "shared") or self.history):
+            raise ValueError(f"{getattr(self.src, 'table', '?')}: on the version bound a table is kept by its own MERGE or its "
+                             f"group's (shared); the {self.method}{' with history' if self.history else ''} method isn't on "
+                             "it yet")
 
     def current_sql(self, to=None) -> str:
         # silver's one rule: the snapshot table and the log's changes after it (up to `to`)
@@ -917,6 +917,8 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
     if bad:
         raise ValueError(f"shared: every table in a group needs keys and the same log, position kind and transport: "
                          f"{bad[:5]}")
+    if one.by_version:   # the version bound: the feed's rows, each destination bounded by its own version (_version_group_sql)
+        return _version_group_sql(members, after, to, floors or {})
     seq = SEQUENCES[one.seq]
     dests = [x for m in members for x in _member_dests(m)]
     log = read_table(members, after, to)
@@ -939,6 +941,47 @@ def shared_changes_sql(members: list, after, to, floors: dict | None = None) -> 
             f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
             f"FROM {log} WHERE {' AND '.join(where)}")
 
+
+
+def _version_group_sql(members: list, after, to, floors: dict) -> str:
+    """shared_changes_sql on the version bound: the changes of one log's commits, read once from the lowest member's
+    version (after) up to the round's (to, one log), each destination kept past its own member's version (_commit_version
+    > its version: a member's newer version, or one not yet read, is its own), and past its snapshot's sequence where it
+    has one (the snapshot handoff: a change at or below the snapshot's sequence is in the snapshot). A destination with
+    no position for `to` has nothing landed for it and is left out."""
+    from lfc_change_source.cdc_log import EVENT, SEQUENCES, TEXT, VERSION_KIND
+    from lfc_change_source.contract import DELETE, OP, SEQ, UPSERT, Position
+    from lfc_change_source.group_log import member_at
+    one = members[0]
+    for p in [member_at(to, s) for _, s in _member_dests(one)] + [member_at(after, s) for _, s in _member_dests(one)]:
+        if p is not None and p.kind != VERSION_KIND:   # a group kept before the bound: its sequence positions aren't versions
+            raise ValueError(f"{one.table}: a position of kind {p.kind} on the version bound (a sequence kept before it): "
+                             "rebuild the table group")
+    dests = [x for m in members for x in _member_dests(m) if member_at(to, x[1]) is not None]
+    if not dests:   # nothing landed for any of them: no rows (the feed not read)
+        return _empty_group_sql(one)
+    hi = max(int(member_at(to, s).value) for _, s in dests)
+    lows = {d: member_at(after, s) for d, s in dests}
+    lo = None if any(p is None for p in lows.values()) else min(int(p.value) for p in lows.values())
+    if lo is not None and hi <= lo:   # nothing past every member's version: the feed's shape, no rows
+        return _empty_group_sql(one)
+    feed = one._feed(Position("log_version", str(lo)) if lo is not None else None, Position("log_version", str(hi)))
+    names = ", ".join(_lit(d) for d, _ in dests)
+    clauses = [f"destination IN ({names})", "_commit_version <= " + str(hi)]
+    ver = {d: (int(p.value) if p is not None else -1) for d, p in lows.items()}
+    clauses.append("_commit_version > coalesce(try_element_at(map(" + ", ".join(f"{_lit(d)}, {v}" for d, v in ver.items())
+                   + "), destination), -1)")
+    fl = {d: p.value for d, p in floors.items() if p is not None and d in dict(dests)}
+    if fl:
+        lit = (lambda v: _lit(v)) if one.seq in TEXT else (lambda v: str(int(v)))
+        fmap = "map(" + ", ".join(f"{_lit(d)}, {lit(v)}" for d, v in fl.items()) + ")"
+        seq = SEQUENCES[one.seq]
+        clauses.append(f"(try_element_at({fmap}, destination) IS NULL OR {seq} > try_element_at({fmap}, destination))")
+    seq = SEQUENCES[one.seq]
+    return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, "
+            f"CASE operation WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END AS {OP}, "
+            f"named_struct('v', {seq}, 'o', CASE operation WHEN 'delete' THEN 0 ELSE 1 END) AS {SEQ} "
+            f"FROM {feed} WHERE {' AND '.join(clauses)} AND {EVENT}")
 
 
 def _group_where(one, dests: list, after, to, floors: dict) -> str:
@@ -1037,6 +1080,14 @@ def shared_view_sql(t: Table, schema: str, target: str) -> str:
             f"(SELECT 1 FROM {g} x WHERE x.destination = {d} AND {same})")
     return f"CREATE OR REPLACE VIEW {target} COMMENT {about} AS {live} UNION ALL {snap}"
 
+
+
+def _empty_group_sql(one) -> str:
+    """shared_changes_sql's rows as none: the same columns and types (_seq's v is the sequence's own), the log not read."""
+    from lfc_change_source.cdc_log import SEQUENCES
+    from lfc_change_source.contract import OP, SEQ, UPSERT
+    return (f"SELECT destination, key::STRING AS k, {one.row_sql()} AS data, '{UPSERT}' AS {OP}, "
+            f"named_struct('v', {SEQUENCES[one.seq]}, 'o', 1) AS {SEQ} FROM {one.fq} WHERE false")
 
 
 def _member_dests(src) -> list:
@@ -1228,10 +1279,10 @@ def _member_views(session, tables: dict, schema: str, to, threads: int) -> None:
     _save(session, schema, [(n, *_at(to), 0, s, tables[n].snapshot_table) for n, (_, s) in done.items()])
 
 
-def _ensure_deleted(session, target: str, late: bool = False) -> set:
+def _ensure_deleted(session, target: str, late: str | None = None) -> set:
     """A group's table given the columns a round writes: deleted (a table built before delete markers), and _seq
-    for a late group (a table built without late: NULL, its keys' next changes apply). Its columns, lowercase
-    (empty: not built yet, the build makes them)."""
+    for a late group (late: its v's SQL type, BIGINT or STRING for a text sequence; a table built without it: NULL, its
+    keys' next changes apply). Its columns, lowercase (empty: not built yet, the build makes them)."""
     from lfc_change_source.contract import SEQ
     try:
         cols = {r[0].lower() for r in session.sql(f"DESCRIBE {target}").collect()}
@@ -1240,7 +1291,7 @@ def _ensure_deleted(session, target: str, late: bool = False) -> set:
     if cols and "deleted" not in cols:
         session.sql(f"ALTER TABLE {target} ADD COLUMNS (deleted BOOLEAN)").collect()
     if cols and late and SEQ.strip("`").lower() not in cols:
-        session.sql(f"ALTER TABLE {target} ADD COLUMNS ({SEQ} STRUCT<v: BIGINT, o: INT>)").collect()
+        session.sql(f"ALTER TABLE {target} ADD COLUMNS ({SEQ} STRUCT<v: {late}, o: INT>)").collect()
         cols.add(SEQ.strip("`").lower())
     return cols
 
@@ -1248,6 +1299,15 @@ def _ensure_deleted(session, target: str, late: bool = False) -> set:
 def _late_group(members) -> int:
     """How far below its kept position a group's events can land: its members' largest CdcLog.late (0: none)."""
     return max([late_of(m.src) for m in members] or [0])
+
+
+def _seq_type(members) -> str | None:
+    """The SQL type of a late group's _seq value (v): STRING for a text sequence (a gateway's cursor), BIGINT for a
+    number; None for a group that isn't late."""
+    from lfc_change_source.cdc_log import TEXT
+    if not _late_group(members):
+        return None
+    return "STRING" if any(m.src.seq in TEXT for m in members) else "BIGINT"
 
 
 def _build_group(session, schema: str, g: str, members: dict, to) -> tuple:
@@ -1291,7 +1351,7 @@ def apply_shared(session, tables: dict, schema: str, to, threads: int = 16, rejo
     if quiet is None:
         quiet = idle(session, cell_targets(tables), to, kept)
     groups = {g: ms for g, ms in groups.items() if SHARED.format(group=g) not in quiet or set(ms) & set(again)}
-    cols = {g: _ensure_deleted(session, _target(schema, SHARED.format(group=g)), bool(_late_group(ms.values())))
+    cols = {g: _ensure_deleted(session, _target(schema, SHARED.format(group=g)), _seq_type(ms.values()))
             for g, ms in groups.items()}   # a group built before delete markers or late: the columns added
     for g, members in groups.items():   # events landed without a key would never match their row: refused
         n = missing_keys(session, [m.src for m in members.values()])

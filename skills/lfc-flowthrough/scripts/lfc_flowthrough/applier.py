@@ -66,17 +66,14 @@ def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, ke
     if len(logs) > 1:
         out.append(f"{len(logs)} change logs in one round ({', '.join(sorted(map(str, logs)))}): one log per round")
     for x, mem in members.items():
-        if x not in split:   # every keyed table of a round is a group (one member too: round.apply_round)
-            out.append(f"{x}: a table group (n:1) isn't on the version bound yet")
+        if x in split and x not in fk_tables:
+            out.append(f"{x}: kept per member (keyless or foreign keys in its round) isn't on the version bound yet")
         if x in hot:
             out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet")
         if x in fk_tables:
             out.append(f"{x}: foreign key ON DELETE actions aren't on the version bound yet")
         if any(not getattr(r, "keys", None) for r in mem.values()):
             out.append(f"{x}: a keyless table isn't on the version bound yet")
-        ex = extra.get(x) or {}
-        if ex.get("snapshot_table") or any(p is not None for p in (ex.get("position") or {}).values()):
-            out.append(f"{x}: a snapshot position (a sequence) isn't on the version bound yet: it can't bound the version reads")
     return out
 
 
@@ -108,15 +105,20 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
         ex_all[x] = ex
     to = dict(to)
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
+        from lfc_change_source import cdc_log
         for m, p in ex["position"].items():   # same kind only: a snapshot's sequence and a log version don't compare
-            if m not in to or (to[m].kind == p.kind and seq_key(to[m].value) < seq_key(p.value)):
+            if m not in to:   # a member with a snapshot and no landing: its snapshot's position, of the round's kind (a
+                # round with nothing landed: the snapshot's own, unless the version bound has no version to compare with)
+                if not cdc_log.VERSION_BOUND or (to and next(iter(to.values())).kind == p.kind):
+                    to[m] = p
+            elif to[m].kind == p.kind and seq_key(to[m].value) < seq_key(p.value):
                 to[m] = p
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
     chosen_cells = chosen(d)
     from lfc_change_source import cdc_log
-    if cdc_log.VERSION_BOUND:   # the version bound: every table is kept by its own MERGE (routing's merge_round)
-        chosen_cells = {x: "merge_round" for x in d["tables"]}
+    if cdc_log.VERSION_BOUND:   # the version bound: every table is kept by its group (shared)
+        chosen_cells = {x: "shared" for x in d["tables"]}   # a table group's cell (its own MERGE for a split table: refused)
 
     def policy_for(tables, own):
         return Policy(shared_log=d["log"], engine=SNAPSHOT_ENGINE.get(d.get("source_type"), "sqlserver"), snapshot_method="volume",
@@ -126,7 +128,8 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     names = {m for x in members.values() if isinstance(x, dict) for m in x}
     own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
     if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
-        built = sorted(t for t in split if t in {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()})
+        shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()}   # once per round
+        built = sorted(t for t in split if t in shown)
         if built:
             raise ValueError(f"{silver_schema(d)}: {', '.join(built)} grouped here by an earlier round; a keyless or "
                              "foreign-key table is kept per member now. Drop those tables (and their __history) and land again.")
