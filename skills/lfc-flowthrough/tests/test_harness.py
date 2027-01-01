@@ -75,6 +75,18 @@ def output(n: int, land, silver, warm: float = 1.5, rounds: int = 4) -> str:
     return "\n".join(lines) + "\n"
 
 
+# the fakes run no producer: this interpreter's packages (runs.need_python) are not what these tests check
+_no_producer_check = mock.patch("zerobus_debezium.runs.need_python", return_value="")
+
+
+def setUpModule():
+    _no_producer_check.start()
+
+
+def tearDownModule():
+    _no_producer_check.stop()
+
+
 class Api:
     def __init__(self, have=()):
         self.whs = [{"name": n, "id": f"id-{n}"} for n in have]
@@ -243,6 +255,20 @@ class Harness(unittest.TestCase):
         rc, out = self.main(["plan", p, "--profile", "P"], api)
         self.assertEqual(rc, 2)
         self.assertIn("no flowthrough_test section", out)
+
+    def test_plan_and_run_refuse_a_python_without_the_packages(self):   # before any connect or apply
+        from zerobus_debezium import runs
+        p = self.write(self.SWEEP, 500)
+        for cmd in ("plan", "run"):
+            connect = mock.Mock()
+            out = io.StringIO()
+            with mock.patch.object(runs, "need_python", return_value="python x can't import sqlglot"), \
+                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = h.main([cmd, p, "--profile", "P", "--out-dir", self.d], vm_main=self.vm, connect=connect)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("can't import sqlglot", out.getvalue())
+            connect.assert_not_called()
+            self.assertEqual(self.runs, [])
 
     def test_no_profile_in_a_workspace(self):
         from lfc_log_silver import flowthrough_config as fc

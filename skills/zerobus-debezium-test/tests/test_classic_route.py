@@ -147,3 +147,31 @@ class RunInWsFlowThrough(unittest.TestCase):   # B16, B21 and D9 (run_in_ws)
             got = classic_snap.log_snapshot(r)({})
         self.assertEqual(got["tables"], {})
         r.wh.sql.assert_not_called()                                    # no snap schema, no snapshot tables
+
+
+class ConfigureKeepsMissingModules(unittest.TestCase):
+    """configure() makes each failure a claim and goes on without silver, but a missing package is this interpreter's
+    (flowthrough_test and the producer check it first): it must stop the run, not become a claim."""
+
+    def fake(self):
+        return types.SimpleNamespace(a=args(database="db", service="", under_flowthrough=True), catalog="c",
+                                     names={"name": "n", "prefix": "p", "silver": "s_silver"},
+                                     wh=mock.MagicMock(), control="`c`.`s`", source_name="conn", schema="s",
+                                     e=types.SimpleNamespace(name="cockroachdb"), api=mock.MagicMock(),
+                                     catalog_file=lambda: None, claims=[], log="`c`.`s`.`cdc_log`",
+                                     claim=lambda cid, ok, detail: None)
+
+    def test_a_missing_module_stops_configure(self):
+        r = self.fake()
+        with mock.patch.object(route.control, "introspect", side_effect=ModuleNotFoundError("No module named 'sqlglot'")):
+            with self.assertRaises(ModuleNotFoundError):
+                route.Route.configure(r)
+
+    def test_another_failure_is_still_a_claim(self):
+        r = self.fake()
+        r.claim = lambda cid, ok, detail: r.claims.append((cid, ok, detail))
+        with mock.patch.object(route.control, "introspect", side_effect=RuntimeError("source down")):
+            route.Route.configure(r)
+        self.assertEqual(r.claims[0][:2], ("config", False))
+        self.assertIn("source down", r.claims[0][2])
+

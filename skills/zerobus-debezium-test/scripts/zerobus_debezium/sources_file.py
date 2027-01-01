@@ -7,7 +7,7 @@
     <volume>/_schema/schema.yaml    the sources' tables and columns, statschema's canonical form
 
     text(entries, source_key, note)    the _sources.yaml text
-    schema_text(doc)                   a source catalog file's schema.yaml text
+    schema_text(schema)                the source's canonical schema as schema.yaml text
     read(api, volume) / write(api, volume, sources, schema)    the files in a Volume (lfc_rest.Rest's Files API)
 """
 from __future__ import annotations
@@ -34,13 +34,10 @@ def text(entries: list, source_key: bool, note: str) -> str:
             f"source_key: {_b(source_key)}\nsources:\n{''.join(rows)}")
 
 
-def schema_text(doc: dict) -> str:
-    """_schema/schema.yaml from a source catalog file (lfc_source_catalog.source_file.loads): its canonical schema,
-    dumped as statschema's canonical.write does."""
+def schema_text(schema: dict) -> str:
+    """_schema/schema.yaml from a source's canonical schema (route.Route.schema_doc: a source catalog file's, or
+    introspect's through a connection), dumped as statschema's canonical.write does."""
     import yaml
-
-    from lfc_source_catalog import source_file
-    schema = source_file.documents(doc)[0]
     return yaml.safe_dump(schema, sort_keys=False, allow_unicode=True)
 
 

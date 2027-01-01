@@ -56,6 +56,18 @@ flowthrough_test:
 """
 
 
+# the fakes run no producer: this interpreter's packages (runs.need_python) are not what these tests check
+_no_producer_check = mock.patch("zerobus_debezium.runs.need_python", return_value="")
+
+
+def setUpModule():
+    _no_producer_check.start()
+
+
+def tearDownModule():
+    _no_producer_check.stop()
+
+
 class Layout(unittest.TestCase):
     def test_columns_keys_identity_and_bump(self):
         got = cc.layout(COLS)
