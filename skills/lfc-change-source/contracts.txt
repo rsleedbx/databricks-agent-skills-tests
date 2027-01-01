@@ -153,3 +153,4 @@ lfc_change_source.fanin_state.save: keeps a fan-in's parts and spec in its _fani
 lfc_change_source.fanin_state.not_yet: whether an error is a Volume folder not written yet (not a missing table, schema or pipeline): the missing folder, no data file to infer from, or `path` unresolved; the one test every staging read uses | exception -> bool
 lfc_change_source.fanin_state.fq: a backquoted catalog.schema.table name | catalog, schema, table -> str
 lfc_change_source.fanin_state.quoted: a catalog.schema.table name quoted part by part (a name already in backticks is kept) | name -> str
+lfc_change_source.fanin_state.lit: a value as a Spark SQL literal: NULL, true or false, a number, or text in single quotes with \ and ' escaped | value -> sql literal

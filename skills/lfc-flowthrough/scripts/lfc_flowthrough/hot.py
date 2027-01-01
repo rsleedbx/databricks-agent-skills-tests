@@ -37,8 +37,9 @@ def _q(name: str) -> str:
     return quote(name)
 
 
-def _lit(v: str) -> str:
-    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+def _lit(v) -> str:
+    from lfc_change_source.fanin_state import lit   # imported when called (see _q)
+    return lit(v)
 
 
 def hot_tables(d: dict) -> set:

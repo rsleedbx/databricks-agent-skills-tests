@@ -30,6 +30,7 @@ from lfc_rest import Rest
 from lfc_source_contract.slot import Slot
 
 from zerobus_debezium import destination, engines, snaps, workspace
+from zerobus_debezium.route import claim
 
 
 def landed(wh, log: str, prefix: str, key: str, seq: str, ids: range | None = None) -> list:
@@ -176,8 +177,7 @@ def main(argv=None) -> int:
     results = []
 
     def claim(cid, ok, detail):
-        results.append({"claim": cid, "ok": bool(ok), "detail": detail})
-        print(f"{'PASS' if ok else 'FAIL'} {a.engine} {cid}: {detail}", flush=True)
+        claim(results, a.engine, cid, ok, detail)
 
     if not a.skip_setup:
         slot.setup(e.setup(conn), admin_key=a.admin_key, owner=a.owner)

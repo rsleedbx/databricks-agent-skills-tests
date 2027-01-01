@@ -249,6 +249,13 @@ def login_password(a, slot) -> str:
     raise SystemExit("--user needs --password-file, --password-env or --password-container-env")
 
 
+def claim(results: list, engine: str, cid: str, ok, detail: str) -> None:
+    """One claim's record in results ({claim, ok, detail}, the run's report) and its PASS or FAIL line on stdout. The
+    route's claims and run's (run.py) are made here, so both print the same line."""
+    results.append({"claim": cid, "ok": bool(ok), "detail": detail})
+    print(f"{'PASS' if ok else 'FAIL'} {engine} {cid}: {detail}", flush=True)
+
+
 class Route:
     """One producer's run, whichever host runs Debezium: the settings checked, the workspace signed in, and the names
     of what it makes (kind: the producer's name's prefix, "dbz" in the workspace, "dbzvm" on a host)."""
@@ -295,8 +302,7 @@ class Route:
         self.before_images: bool | None = None   # the transport's own say (run_cdf: diff), else the snapshot's
 
     def claim(self, cid: str, ok, detail: str) -> None:
-        self.results.append({"claim": cid, "ok": bool(ok), "detail": detail})
-        print(f"{'PASS' if ok else 'FAIL'} {self.a.engine} {cid}: {detail}", flush=True)
+        claim(self.results, self.a.engine, cid, ok, detail)
 
     def slot(self):
         """The source's slot database: on --classic-cluster's driver (ClassicSlot, its files in a Volume), else on

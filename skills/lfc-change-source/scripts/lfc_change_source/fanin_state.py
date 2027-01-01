@@ -58,6 +58,18 @@ def quoted(name: str) -> str:
     return name if "`" in name else ".".join(_q(x) for x in name.split("."))
 
 
+def lit(v) -> str:
+    """A value as a Spark SQL literal: NULL, true or false, a number as it prints, else text in single quotes with \\
+    and ' escaped (Spark's default escapes)."""
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 GROUP_SOURCE = "_source"   # the column a table group's silver keeps each member's label in
 
 

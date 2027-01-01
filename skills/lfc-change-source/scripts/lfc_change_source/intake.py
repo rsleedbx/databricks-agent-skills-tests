@@ -33,19 +33,11 @@ from __future__ import annotations
 import time
 
 from . import debezium
+from .fanin_state import lit as _lit, quoted
 
 
 def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
-
-
-def quoted(name: str) -> str:
-    """catalog.schema.table quoted part by part (a name already in backticks is kept)."""
-    return name if "`" in name else ".".join(_q(x) for x in name.split("."))
-
-
-def _lit(s: str) -> str:
-    return "'" + str(s).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def value_sql(c: dict, have: set, binhex: bool = False) -> str:
@@ -125,7 +117,7 @@ def _reader(path: str, fmt: str, options: dict | None) -> str:
     into numbers), typed afterwards by the source's columns (value_sql)."""
     if fmt in ("csv", "json"):
         options = {"inferColumnTypes": "false", **(options or {})}
-    opts = "".join(f", {k} => {_lit(str(v).lower() if isinstance(v, bool) else v)}" for k, v in (options or {}).items())
+    opts = "".join(f", {k} => {_lit(str(v).lower() if isinstance(v, bool) else str(v))}" for k, v in (options or {}).items())
     return f"read_files({_lit(path)}, format => {_lit(fmt)}, recursiveFileLookup => 'true'{opts})"
 
 

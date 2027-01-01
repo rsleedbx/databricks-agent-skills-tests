@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .fanin_state import lit as _lit
+
 T0 = 1 << 48          # every source's snapshot position T (change_lsn 00000001:00000000:0000)
 ROUND_SPAN = 1 << 32  # a round's positions: T + round * ROUND_SPAN + its event's sequence
 KEY_SPAN = 1000       # a round's new keys: rows + round * KEY_SPAN + j (j < creates; more: key_span's)
@@ -84,10 +86,6 @@ def engine_named(spec: Spec) -> Spec:
 
 def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
-
-
-def _lit(s: str) -> str:
-    return "'" + str(s).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def db_type(c: dict) -> str:

@@ -47,5 +47,25 @@ class GroupLayout(unittest.TestCase):
         fanin_state.check_group_layout(s, "`c`.`silver`", ["orders", "customers"])
 
 
+class Literal(unittest.TestCase):
+    """fanin_state.lit: the SQL literal every module's _lit now is. Each case is the text the copies it replaced gave
+    (the bool case excepted: zerobus_debezium.control quoted True as 'True'; now true)."""
+
+    def test_values(self):
+        cases = [(None, "NULL"), (True, "true"), (False, "false"), (0, "0"), (-7, "-7"), (1.5, "1.5"),
+                 ("it's", "'it\\'s'"), ("a\\b", "'a\\\\b'"), ("", "''"), ("5", "'5'")]
+        for v, want in cases:
+            self.assertEqual(fanin_state.lit(v), want, repr(v))
+
+    def test_intake_options_stay_quoted_text(self):
+        # intake.remote_query's options: a number is text, as it always was (str() before lit), a bool is 'true'
+        self.assertEqual(fanin_state.lit(str(5)), "'5'")
+        self.assertEqual(fanin_state.lit(str(True).lower()), "'true'")
+
+    def test_quoted_is_the_one_in_intake(self):
+        from lfc_change_source import intake
+        self.assertIs(intake.quoted, fanin_state.quoted)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,7 @@ lfc_routing.shapes.representative: a schema document and stats document with one
 lfc_routing.shapes.classify_many: classify once a shape group, members' observed rates added to their group's, the groups beside the plan's tables | schema document, stats document, observed rates, decisions -> plan, shape group
 lfc_routing.snapshots.ddl: CREATE TABLE IF NOT EXISTS for snapshot_runs | - -> sql text
 lfc_routing.snapshots.migrate: an older snapshot_runs given the columns it lacks, each with its comment | session, schema [snapshot_runs] -> [snapshot_runs], columns
-lfc_routing.snapshots._lit: a value as a SQL literal | - -> sql text
+lfc_routing.snapshots.run_row: one snapshot_runs row by column name: a table's snapshot taken by a method, with its status, error, position, rows, seconds and bytes when known | source, table, method, snapshot table, fields -> snapshot_runs row
 lfc_routing.snapshots.inserts: snapshot_runs rows as INSERTs by column name, as few as fit a statement | schema, rows -> sql text
 lfc_routing.snapshots.record: snapshot_runs rows written, an older table given its missing columns once | session, schema, rows -> [snapshot_runs]
 lfc_routing.snapshots.pick: the tables a provisional snapshot is taken of (statistics say small) and those skipped, each with why | stats document -> -

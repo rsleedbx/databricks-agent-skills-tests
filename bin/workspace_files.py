@@ -11,7 +11,10 @@ import base64
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "lfc-rest", "scripts"))
+_SKILLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills")
+sys.path.insert(0, os.path.join(_SKILLS, "lfc-rest", "scripts"))
+sys.path.insert(0, os.path.join(_SKILLS, "lfc-change-source", "scripts"))
+from lfc_change_source import jobs  # noqa: E402
 from lfc_rest import Rest, not_found  # noqa: E402  (not_found: the callers' "missing" test)
 
 
@@ -42,7 +45,11 @@ def mkdirs(api: Rest, path: str) -> None:
 
 def put(api: Rest, path: str, data: bytes, fmt: str = "RAW", language: str | None = None,
         overwrite: bool = True) -> None:
-    """Import data at path. fmt: RAW (a file, as written), SOURCE (a notebook from its source text)."""
+    """Import data at path. fmt: RAW (a file, as written), SOURCE (a notebook from its source text). A RAW overwrite is
+    jobs.import_file's request, the one lfc-change-source uses."""
+    if fmt == "RAW" and overwrite and not language:
+        jobs.import_file(api, path, data)
+        return
     body = {"path": path, "format": fmt, "content": base64.b64encode(data).decode(), "overwrite": overwrite}
     if language:
         body["language"] = language

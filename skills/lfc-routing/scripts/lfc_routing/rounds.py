@@ -14,6 +14,8 @@ import json
 import time
 from itertools import pairwise
 
+from lfc_change_source.fanin_state import lit as _lit
+
 from . import shapes, tables
 
 OBSERVED = "routing_observed"
@@ -86,10 +88,6 @@ def ddl(schema: str) -> list:
     cols = ", ".join(f"`{c}` {t} COMMENT '" + OBSERVED_COMMENTS[c].replace("'", "''") + "'" for c, t in OBSERVED_COLUMNS)
     return [f"CREATE TABLE IF NOT EXISTS {schema}.{OBSERVED} ({cols}) COMMENT '"
             + OBSERVED_COMMENT.replace("'", "''") + "'"]
-
-
-def _lit(v) -> str:
-    return "NULL" if v is None else "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def _dicts(rs) -> list:

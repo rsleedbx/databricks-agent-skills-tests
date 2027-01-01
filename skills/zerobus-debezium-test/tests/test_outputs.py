@@ -3,6 +3,8 @@ it goes; source.retry_waits; the flags the shell had and this route dropped.
 
     python -m pytest skills/zerobus-debezium-test/tests/test_outputs.py
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -16,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
 from zerobus_debezium import names, outputs, settings, source  # noqa: E402
+from zerobus_debezium.route import claim  # noqa: E402
 
 
 def parse(*args):
@@ -103,6 +106,20 @@ class Flags(unittest.TestCase):
         for flag in ("--yb-connector-class", "--record-out", "--record-run", "--fk-in-pipeline"):
             with self.assertRaises(SystemExit):
                 parse(flag, "x") if flag != "--fk-in-pipeline" else parse(flag)
+
+
+class Claim(unittest.TestCase):
+    """route.claim (the route's and run.py's claims): the record the run's report keeps and the PASS or FAIL line."""
+
+    def test_record_and_line(self):
+        results = []
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            claim(results, "postgres", "snapshot", 1, "rows 10")
+            claim(results, "postgres", "silver-1", "", "no rows")
+        self.assertEqual(results, [{"claim": "snapshot", "ok": True, "detail": "rows 10"},
+                                   {"claim": "silver-1", "ok": False, "detail": "no rows"}])
+        self.assertEqual(out.getvalue(), "PASS postgres snapshot: rows 10\nFAIL postgres silver-1: no rows\n")
 
 
 if __name__ == "__main__":

@@ -17,19 +17,12 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..", "..")
-for dep in ("lfc-source-catalog", "lfc-routing", "lfc-source-statschema"):   # a checkout: the sibling skills' packages
+for dep in ("lfc-change-source", "lfc-source-catalog", "lfc-routing", "lfc-source-statschema"):   # a checkout: the sibling skills' packages
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))
 
+from lfc_change_source.fanin_state import lit as _lit  # noqa: E402
 from lfc_routing import ingest, provisional, rounds, snapshots, tables  # noqa: E402
 from lfc_source_catalog import history  # noqa: E402
-
-
-def _lit(v) -> str:
-    if v is None:
-        return "NULL"
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return str(v)
-    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def ddl(schema: str) -> list:

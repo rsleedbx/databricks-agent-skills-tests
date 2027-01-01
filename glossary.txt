@@ -31,6 +31,7 @@ symbol table: one kind of value (first names, cities, streets, companies) as tab
 activity: per table the inserts, updates and deletes the source counted (not its load)
 note: a short text saying what a reading couldn't do (no counters, no statistics) (generic)
 sql text: the text of one statement, ready to run (generic)
+sql literal: one value written as SQL text: NULL, a boolean, a number or a quoted string (lfc_change_source.fanin_state.lit)
 request: a row of introspection_request: a source to introspect
 run: a row of introspection_runs: one introspection of a source, with what changed
 history tables: introspection_request, _runs, _schema, _stats: the runs kept in Unity Catalog
