@@ -452,10 +452,6 @@ def landing_rules(c: dict) -> list:
                 bronze({"configuration": merged})
             except ConfigError as e:
                 out += [f"flowthrough_gateways.{i}: {m}" for m in str(e).splitlines()]
-            if any(_landing_of(c, s) == g["name"] and _tc(c, s, "scd_type", "SCD_TYPE_1") == "SCD_TYPE_2"
-                   for _, s in schemas):
-                out.append(f"flowthrough_gateways.{i}: {BRONZE_ROUTE} with SCD_TYPE_2: a bronze table's change feed rows are "
-                           "versions, not changes: refused (scd_type SCD_TYPE_1)")
         if route == "debezium_zerobus":
             try:
                 debezium({"configuration": merged})

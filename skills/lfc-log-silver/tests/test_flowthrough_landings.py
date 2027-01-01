@@ -254,10 +254,14 @@ class BronzeLanding(unittest.TestCase):
     def test_make_is_not_yet_and_existing_is_the_only_pipelines_mode(self):
         self.assertIn("flowthrough.bronze.pipelines: make is not yet", errors(bronze(**{"flowthrough.bronze.pipelines": "make"})))
 
-    def test_an_scd2_bronze_tenant_is_refused(self):
+    def test_an_scd2_bronze_tenant_is_accepted_on_the_version_bound_like_a_gateway_landing(self):
+        # history on the version bound (#379) takes a bronze landing's log as it takes a gateway's: no refusal here
         c = bronze()
-        c["ingestion_definition"]["objects"][1]["schema"]["table_configuration"]["scd_type"] = "SCD_TYPE_2"
-        self.assertIn("lfc_bronze with SCD_TYPE_2: a bronze table's change feed rows are versions, not changes", errors(c))
+        for o in c["ingestion_definition"]["objects"]:   # every tenant shares one scd_type (they share silver tables)
+            if "schema" in o:
+                o["schema"].setdefault("table_configuration", {})["scd_type"] = "SCD_TYPE_2"
+        fc.load(c)   # no refusal
+        self.assertTrue(fc.settings(c).history)
 
     def test_hybrid_and_auto_cdc_with_a_bronze_landing_are_refused_as_any_multi_landing(self):
         for mode in ("auto_cdc", "hybrid"):
