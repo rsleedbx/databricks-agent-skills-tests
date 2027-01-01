@@ -24,7 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import producers, routing_policy, run_claims, snapshot_tables  # noqa: E402
+from zerobus_debezium import producers, routing_policy, run_claims, snapshot_export, snapshot_tables  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -374,7 +374,7 @@ class ExportPy(unittest.TestCase):
         for e in ("mysql", "sqlserver", "oracle"):
             s = parse("--engine", e, "--silver", "merge", "--schema-via", "connection")
             self.assertTrue(harness_run.exports_later(SimpleNamespace(s=s)), e)
-            vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
+            snapshot_export.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
         self.assertFalse(harness_run.exports_later(SimpleNamespace(s=parse("--engine", "mysql", "--snap", "remote_query"))))
 
     def test_fills_connection_and_image(self):
@@ -492,7 +492,7 @@ class Db2(unittest.TestCase):
             v = SimpleNamespace(s=s, r=run_of("db2"), go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
                                 tables=["ORDERS"], destp={1: "db21.D1"}, file=lambda n: os.path.join(w, n))
             set_sources(v)
-            vm.export_csv(v)
+            snapshot_export.export_csv(v)
             self.assertIn("pip install -q --disable-pip-version-check ibm-db", cmds[0])
             self.assertIn("python /dg/export.py db2 D1 --host db2 --user db2inst1 --database LFCDB --password-file "
                           "/pw --tables ORDERS --out /out", cmds[0])
@@ -579,12 +579,12 @@ class Informix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             s = parse("--engine", "informix", "--silver", "merge")
             self.assertTrue(harness_run.exports_later(SimpleNamespace(s=s)))
-            vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
+            snapshot_export.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
             v = SimpleNamespace(s=s, r=run_of("informix"), go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
                                 tables=["customers", "orders"],
                                 destp={1: "informix1.informix"}, file=lambda n: os.path.join(w, n))
             set_sources(v)
-            vm.export_csv(v)
+            snapshot_export.export_csv(v)
             self.assertIn("python /dg/export.py informix d1 --host ifx --user informix --server informix "
                           "--password-file /pw --tables customers,orders --out /out", cmds[0])
             self.assertNotIn("--sessions", cmds[0])   # fill.py's own
@@ -1808,7 +1808,7 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "sqlserver")), "")
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
         set_sources(v)
-        vm.export_snapshot(v)   # read later through the connection
+        snapshot_export.export_snapshot(v)   # read later through the connection
         self.assertEqual(v.snap_s, 0)
 
     def test_snapshot_intake_source_specs(self):
@@ -1908,7 +1908,7 @@ class ObjectStore(unittest.TestCase):
                             go=lambda c, i=None: went.append(c) or "", r=SimpleNamespace(client=lambda: "sql"),
                             exported=False)
         set_sources(v)
-        vm.export_snapshot(v)
+        snapshot_export.export_snapshot(v)
         self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT \"id\", "
                       f"\"amount\"::STRING AS \"amount\" FROM \"db1\".\"public\".\"items\" AS OF SYSTEM TIME "
                       "'1764400000.0';", sent[1])
