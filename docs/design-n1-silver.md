@@ -110,8 +110,8 @@ flowchart LR
 | A round's cell for the group, carried out | lfc-routing `routing.from_plan`; lfc-log-silver `flowthrough.step(routes=...)` |
 | Many destinations read in one scan, each from its own snapshot position | lfc-log-silver `silver.shared_changes_sql` (its `floors`) |
 | One MERGE over many destinations, keyed by destination and key | lfc-log-silver `silver.apply_shared` |
-| Every source's copy of a table read as one, with `_source` | zerobus_debezium `vm.union_views` (the n:1 views) |
-| Silver checked against every source in two queries, a difference narrowed by bisection | lfc-medallion `checksum.query(by=...)`, `checksum.diff`; zerobus_debezium `vm.same_all` |
+| Every source's copy of a table read as one, with `_source` | zerobus_debezium `silver_build.union_views` (the n:1 views) |
+| Silver checked against every source in two queries, a difference narrowed by bisection | lfc-medallion `checksum.query(by=...)`, `checksum.diff`; zerobus_debezium `run_claims.same_all` |
 | One dashboard over every source | lfc-log-silver `dashboard.over` |
 
 **Found in testing** (statschema:TPC-E, 10 sources, SQL Server availability group, one Debezium Server, the plan's
@@ -138,7 +138,7 @@ could skip a member's late event.
 
 **Change:** lfc-change-source gets a group source beside `CdcLog`. It holds the members (each a `CdcLog` and its
 `_source`), its columns are `_source` plus the union of the members' columns (a member lacking one gets its default,
-as `vm.sources` types each source now), and its key is `_source` plus the table's key. Its `changes_sql` takes each
+as `change_sources.sources` types each source now), and its key is `_source` plus the table's key. Its `changes_sql` takes each
 member's range, `(destination = p1.t AND seq > kept1 AND seq <= to1) OR ...`, the way `shared_changes_sql` takes each
 member's floor. `_log_silver` keeps one row per (table, member), and a round saves every member's position in one
 MERGE.
@@ -192,7 +192,7 @@ group) and one silver schema; `union_views` goes; `dashboard.over` becomes `dash
 **Default:** by group wherever a tested run covers what the run does: several sources, SILVER=merge, no split,
 placement or observe rounds, no schema change or checkpoint (S6), and every table makes a group (`GroupLog.of`: keyed,
 its members alike; no foreign key actions silver derives, MySQL's). Else by source. zerobus_debezium
-`settings.by_group` with `vm.settle_silver_by`, and lfc-fanin `by_group`, are that one rule; `--silver-by` overrides
+`settings.by_group` with `change_sources.settle_silver_by`, and lfc-fanin `by_group`, are that one rule; `--silver-by` overrides
 it. A fan-in keeps the layout it first landed with (`_fanin`'s `silver_by`): an older one's n:1 views hold the names.
 
 **Found in testing** (statschema:TPC-E, 10 sources, SQL Server availability group, one Debezium Server): a steady
@@ -208,7 +208,7 @@ round sent 38 MERGEs against 380 by source, 313 statement-seconds against 3,198,
 
 **Effort:** Easy.
 
-**Change:** `vm.digests` reads the group's silver table grouped by `_source` (it reads the n:1 views that way now).
+**Change:** `run_claims.digests` reads the group's silver table grouped by `_source` (it reads the n:1 views that way now).
 Each source's rows and changes are its own on the same keys: the fill takes `--seed` the source's index from 0, the
 rounds `--tenant` (model-sql.py moves every value that isn't a key by 216 a source), the first source's as before.
 
@@ -228,7 +228,7 @@ mix-up there writes what the member already has.
 
 **Change:**
 - **Drift by member.** `schema_drift` already has `_source`; `drift_found` reads a group, each member from its own
-  position. `source_columns` is `{table: {member: its columns}}` (`vm.group_columns`: one names query a source
+  position. `source_columns` is `{table: {member: its columns}}` (`schema_document.group_columns`: one names query a source
   database, `remote_schema.names`), so a drop is recorded for the member that made it, not for every member.
 - **Schema change.** A member's new column widens the group's table (its default for the others).
 - **Checkpoint.** `silver.checkpoint` DEEP CLONEs the group's one table into `<table>__ck` at the member positions,
@@ -244,7 +244,7 @@ mix-up there writes what the member already has.
   position. A compaction is one MERGE a log, `land.compact` taking `{destination: position}` as `land.trim` does: each
   member's events up to its own position keep one a key.
 - **SQL Server's schema change.** Its capture instance keeps the columns the table had when it was made. After round
-  4's and 5's ALTERs, `vm.new_capture` makes the table's next instance, and Debezium moves to it once it reads past
+  4's and 5's ALTERs, `source_changes.new_capture` makes the table's next instance, and Debezium moves to it once it reads past
   its start LSN (Debezium's online schema update). SQL Server keeps two instances a table. ROUNDS=5 is given; the
   default stays 3 until a run passes rounds 4 and 5.
 
@@ -393,7 +393,7 @@ build one read a table. Each source keeps its own T, so one source can be loaded
   them, `CLUSTER BY (_source)`.
 - zerobus-debezium-test `snapshot-intake.py --shared <catalog>.<schema>` and vm `--shared-snapshot` (with
   `--snap files`): the run's snapshot tables in `<schema>_snap`, one a table; `_snapshot.tsv` names each source's
-  snapshot table, which `vm.snapshots` gives silver. Sources whose schemas differ are refused (one table a source
+  snapshot table, which `snapshot_tables.snapshots` gives silver. Sources whose schemas differ are refused (one table a source
   then).
 - lfc-log-silver `Table.snapshot_sql`: members whose snapshot table is the same table are read once, `WHERE _source
   IN (...)` (`_shared_snapshot`); a group's checkpoint, which every member shares, reads the same way.
@@ -498,7 +498,7 @@ thousands of sources.
 **Effort:** Easy.
 
 **Change:**
-- zerobus-debezium-test `vm.uptos`: every source's newest event (the round's `to`) in one `GROUP BY` query, not one
+- zerobus-debezium-test `change_sources.uptos`: every source's newest event (the round's `to`) in one `GROUP BY` query, not one
   query a source, one after another.
 - lfc-log-silver `silver._floor_lookups`: a member whose destinations share one floor takes one map entry, not one
   per destination (the first build's floors, S9).
