@@ -11,7 +11,9 @@ import json
 import os
 import re
 import sys
+import threading
 import unittest
+from concurrent import futures
 from types import SimpleNamespace
 from unittest import mock
 
@@ -77,6 +79,7 @@ class Fake:
         self.dur = {"gateway": 50.0, "dz": 90.0, **(dur or {})}   # each landing's silver round, seconds (its timings)
         self.serial = serial   # None: the landings' rounds overlap; else their order, one after another (serial=("dz", "gateway"))
         self.writes, self.statements, self.remote_calls, self.holds = [], [], [], []
+        self.calls: list = []     # the jobs' runs, in order (land, silver, pending)
         self.now = None   # the run's clock (run_mixed): each read takes TICK seconds, so reads of one poll differ in time
 
     # the source: a batch per tenant, through the tenant's database
@@ -135,7 +138,8 @@ class Fake:
 
     # the deployment's jobs: a land copies the gateway's changes (not while held); a silver round moves each landing's
     # tenants after its delay in passes
-    def job_run(self, w, session, d, what):
+    def job_run(self, w, session, d, what, landing=None, applied=None):
+        self.calls.append(what)
         if what == "land":
             if "gateway" not in self.held:
                 self.landed["t1"] = self.src["t1"]
@@ -159,9 +163,20 @@ class Fake:
                 self.passes[t] += 1
                 if self.passes[t] >= self.delay[landing]:
                     self.silver[t], self.passes[t] = target, 0
-            # job.silver_landings' shape: the waiting landings, their snapshots, apply_landings' result
-            return {"waiting": sorted(self.waiting), "snapshots": {}, "silver": {"silver_s": 1.0, "landings": timing}}
+            # job.silver_landings' shape: the waiting landings, the idle (held) ones, their snapshots, apply_landings' result
+            return {"waiting": sorted(self.waiting), "idle": sorted(self.held), "snapshots": {},
+                    "silver": {"silver_s": 1.0, "landings": timing},
+                    "to": {"dz": {"t2": ["n", self.src["t2"]]}}}   # the Debezium landing's positions this round read
+        if what == "pending":   # job.pending_landings: the Debezium landing with something past the positions it read
+            new = [landing for t, landing in LAND.items() if landing == "dz" and self.has_new(t, landing)]
+            return {"new": sorted(new)}
         return {}
+
+    def has_new(self, t, landing) -> bool:
+        if landing in self.held or landing in self.waiting:
+            return False
+        target = self.landed[t] if landing == "gateway" else self.src[t]
+        return target != self.silver[t]
 
 
 def patched(fake: Fake, record=MIXED) -> list:
@@ -186,14 +201,30 @@ def patched(fake: Fake, record=MIXED) -> list:
 TICK = 0.01   # seconds a read takes on the fake clock
 
 
-def run_mixed(fake: Fake, text=None, rounds=3, record=MIXED, tick: bool = True):
+def direct(fn, *args):
+    """A spawn that runs the pass at once, in the caller's thread (the tests' deterministic run); its future is done."""
+    fut = futures.Future()
+    try:
+        fut.set_result(fn(*args))
+    except BaseException as e:  # noqa: BLE001 -- the future carries it, as a thread's would
+        fut.set_exception(e)
+    return fut
+
+
+def run_mixed(fake: Fake, text=None, rounds=3, record=MIXED, tick: bool = True, spawn=direct, on_sleep=None):
     """ConnCheck run on the fakes: (the check, its result, or the error it raised). tick: each read takes TICK seconds
-    (off: every read of the run is at one moment)."""
+    (off: every read of the run is at one moment). spawn: runs the silver passes (direct: at once; a threaded test
+    passes the gated fake's). on_sleep(now): the test's hook on each sleep of the check."""
     now = [0.0]
     fake.now = now if tick else None
+
+    def sleep(s):
+        now[0] += s
+        if on_sleep:
+            on_sleep(now[0])
     c = cc.ConnCheck(text or config(rounds=rounds), "W", fake, fake.runner, rounds=rounds, every_s=1, wait_s=60,
-                     out=lambda *_: None, clock=lambda: now[0],
-                     sleep=lambda s: now.__setitem__(0, now[0] + s))
+                     out=lambda *_: None, clock=lambda: now[0], sleep=sleep,
+                     spawn=spawn)
     with contextlib.ExitStack() as stack:
         for p in patched(fake, record):
             stack.enter_context(p)
@@ -494,6 +525,188 @@ class StagePartial(unittest.TestCase):
         rows = sc.check_rows({"churn": 40.0}, exp, "mixed", 2, stages)
         self.assertEqual([r["status"] for r in rows if r["stage"] == "churn"], ["no band"])
         self.assertEqual(sc.load(sc.DEFAULT_EXPECT)["route_status"]["mixed"], "partial")
+
+
+class GatedFake(Fake):
+    """The first change round's silver pass runs in a thread and is held open on the gate (settle releases it): the
+    gateway's silver moves first (t1's rows are in silver), and the digest reads of the gated round wait until they have,
+    so the first poll sees them while the pass still runs; then Debezium's silver moves (t2's) and the pass ends. settle
+    (the check's sleep hook) waits for every spawned pass to end, so the polls' order is the test's, not the scheduler's."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+        self.applied = threading.Event()
+        self.cv = threading.Condition()
+        self.started = self.finished = 0
+        self.pass_done_at = None
+
+    def gated(self) -> bool:
+        return self.src["t2"] > 0 and self.pass_done_at is None   # the first change round, not round 0 (no writes)
+
+    def spawn(self, fn, *args):   # the check's spawn: counts the pass before its thread starts
+        with self.cv:
+            self.started += 1
+
+        def run(*a):
+            try:
+                return fn(*a)
+            finally:
+                with self.cv:
+                    self.finished += 1
+                    self.cv.notify_all()
+        return cc.spawn_thread(run, *args)
+
+    def settle(self) -> None:
+        """The check's sleep: the gated pass may finish, and every pass spawned so far ends before the polls go on."""
+        self.gate.set()
+        with self.cv:
+            self.cv.wait_for(lambda: self.finished == self.started, timeout=5)
+
+    def sql(self, text, args=None):
+        if not args and "COUNT(*) AS n FROM" not in text and self.gated():
+            self.applied.wait(5)   # a digest read of the gated round: after the gateway's rows moved
+        return super().sql(text, args)
+
+    def job_run(self, w, session, d, what, landing=None, applied=None):
+        if what != "silver" or not self.gated():
+            return super().job_run(w, session, d, what)
+        self.calls.append(what)
+        started = self.now[0]
+        self.silver["t1"] = self.landed["t1"]   # the gateway's round ends first: its rows are in silver now
+        self.applied.set()
+        self.gate.wait(5)                        # the pass is still running here until settle
+        self.silver["t2"] = self.src["t2"]
+        self.pass_done_at = self.now[0]
+        timing = {"gateway": {"started": started, "ended": started + 50.0, "seconds": 50.0},
+                  "dz": {"started": started, "ended": started + 90.0, "seconds": 90.0}}
+        return {"waiting": [], "idle": [], "snapshots": {}, "silver": {"silver_s": 1.0, "landings": timing}}
+
+
+class Background(unittest.TestCase):
+    """The mixed round's silver pass runs in the background while the tenants are polled (wait_mixed): a tenant is
+    stamped at the read where its rows first match, during the pass or after it; extra passes run only when a landing
+    has something new, EXTRA_PASSES at most; the rows say what ran (landings, passes) and each landing's silver_end
+    mark is kept."""
+
+    def test_a_tenant_is_stamped_while_the_pass_still_runs(self):
+        fake = GatedFake()
+        c, got = run_mixed(fake, spawn=fake.spawn, on_sleep=lambda t: fake.settle())
+        self.assertTrue(got["ok"], got)
+        row = got["rounds"][1]
+        self.assertIsNotNone(fake.pass_done_at)
+        self.assertLess(row["tenants"]["t1"]["caught_at"], fake.pass_done_at)   # t1 matched before the pass ended
+        self.assertIsNotNone(row["tenants"]["t2"]["landing_latency_s"])
+        self.assertTrue(all(v["caught_up"] for v in row["tenants"].values()))
+
+    def test_no_extra_pass_when_nothing_new_landed(self):
+        fake = Fake()
+        c, got = run_mixed(fake)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual([r["passes"] for r in got["rounds"]], [1, 1, 1, 1])
+        self.assertEqual(fake.calls.count("silver"), 4)   # round 0's snapshot pass and one change pass a round
+        self.assertEqual(got["rounds"][1]["landings"][1]["name"], "dz")
+
+    def test_an_extra_pass_when_a_landing_landed_late(self):
+        fake = Fake(delay={"dz": 2})   # Debezium's delivery lags one pass: the change pass leaves t2 behind
+        c, got = run_mixed(fake)
+        self.assertTrue(got["ok"], got)
+        row = got["rounds"][1]
+        self.assertEqual(row["passes"], 2)
+        self.assertEqual(fake.calls.count("silver"), 7)   # round 0's pass, and two a change round (the lag is every round's)
+        self.assertEqual([p["round"] for p in c.pumps if p["mark"] is None], [None] * 3)   # catch-up passes: no round
+        self.assertTrue(row["tenants"]["t2"]["caught_up"])
+        self.assertIsNotNone(row["tenants"]["t2"]["landing_latency_s"])
+
+    def test_extra_passes_are_bounded(self):
+        fake = Fake(delay={"dz": 99})   # never lands: the passes stop at EXTRA_PASSES, then the round fails
+        c, err = run_mixed(fake)
+        self.assertIsInstance(err, RuntimeError)
+        self.assertIn("round 1: silver not caught up", str(err))
+        self.assertEqual(c.rows[-1]["passes"], 1 + cc.EXTRA_PASSES)
+
+    def test_round_rows_carry_each_landings_timing_idle_and_passes(self):
+        c, got = run_mixed(Fake(), text=config(hold="dz"))
+        row = got["rounds"][1]   # the hold round: dz's producer is stopped, so its landing has nothing to apply
+        by = {x["name"]: x for x in row["landings"]}
+        self.assertEqual(set(by["gateway"]), {"name", "started", "ended", "seconds", "idle", "waiting"})
+        self.assertTrue(by["dz"]["idle"])
+        self.assertIsNone(by["dz"]["ended"])
+        self.assertFalse(by["gateway"]["idle"])
+        self.assertIsNotNone(by["gateway"]["ended"])
+        self.assertEqual(row["passes"], 1)
+        self.assertEqual(got["rounds"][2]["landings"][1]["idle"], False)   # and its next round applies it
+
+    def test_the_landing_latency_is_the_ended_of_the_pass_that_matched(self):
+        recs = [{"landings": {"gateway": {"ended": 5.0}}}, {"landings": {"dz": {"ended": 9.0}}}]
+        self.assertEqual(cc.ConnCheck.landing_end(recs, 1, "gateway"), 5.0)   # the last pass that ran it, up to the index
+        self.assertEqual(cc.ConnCheck.landing_end(recs, 1, "dz"), 9.0)
+        self.assertIsNone(cc.ConnCheck.landing_end(recs, 0, "dz"))
+        self.assertIsNone(cc.ConnCheck.landing_end([], -1, "gateway"))
+
+    def test_the_silver_end_marks_go_in_the_times_file_and_stage_check_reads_them(self):
+        c, got = run_mixed(Fake(delay={"dz": 2}))
+        c.marks["failed_at"] = 1.0   # an ad-hoc mark is not a stage mark of the times file
+        text = c.times_text()
+        self.assertNotIn("failed_at", text)
+        marks = sc.marks_of(text)
+        self.assertIn("silver_end_dz_r1", marks)
+        self.assertIn("silver_end_gateway_r1", marks)
+        self.assertAlmostEqual(marks["silver_end_dz_r1"], c.marks["silver_end_dz_r1"], delta=0.1)   # the times file: 1 decimal
+        self.assertIn("check2", marks)   # the fixed marks are still there
+
+
+class BackgroundRules(unittest.TestCase):
+    """The rules around the background rounds: a landing's timing survives an idle or waiting round after it, the
+    pending read compares a Debezium landing's newest positions with the ones its last silver round read (no read of a
+    gateway's landing: its inputs copy snapshots), and a background round that failed is the run's error."""
+
+    def test_an_idle_round_after_a_run_keeps_that_runs_timing(self):
+        recs = [{"landings": {"gateway": {"started": 1.0, "ended": 5.0, "seconds": 4.0}}},
+                {"idle": ["gateway"], "landings": {}}]
+        c = cc.ConnCheck(config(), "W", Fake(), lambda *a: "", rounds=3, out=lambda *_: None)
+        c.d = MIXED
+        c.mixed = True
+        by = {x["name"]: x for x in c.round_landings(recs)}
+        self.assertEqual((by["gateway"]["ended"], by["gateway"]["idle"]), (5.0, True))
+        self.assertEqual(by["dz"], {"name": "dz", "started": None, "ended": None, "seconds": None, "idle": False,
+                                    "waiting": False})
+
+    def test_pending_compares_the_debezium_landings_positions_with_the_last_round_read(self):
+        P = lambda v: SimpleNamespace(kind="lsn", value=v)   # noqa: E731
+        with mock.patch.object(job, "dbz_inputs", return_value={"dz": {"to": {"t2": P(7)}}}):
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t2": ["lsn", 5]}}), {"new": ["dz"]})
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t2": ["lsn", 7]}}), {"new": []})
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t2": ["lsn", 9]}}), {"new": []})   # ahead
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t3": ["lsn", 1]}}), {"new": ["dz"]})
+        with mock.patch.object(job, "dbz_inputs", return_value={"dz": {"to": {}}}):   # an empty log: nothing new, ever
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {}), {"new": []})
+
+    def test_the_debezium_positions_a_round_read_reach_the_check(self):
+        fake = Fake()
+        c, got = run_mixed(fake)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(set(c.applied_to), {"dz"})   # the gateway's landing is never read for pending
+        self.assertIn("t2", c.applied_to["dz"])
+
+    def test_a_gateway_is_not_read_by_pending(self):
+        gw_only = {**MIXED, "landings": MIXED["landings"][:1]}
+        with mock.patch.object(job, "dbz_inputs", side_effect=AssertionError("no Debezium landing: no read")), \
+                mock.patch.object(fr, "inputs", side_effect=AssertionError("a gateway's inputs copy snapshots")):
+            self.assertEqual(job.pending_landings("W", Fake(), gw_only, {}), {"new": []})
+        with mock.patch.object(fr, "inputs", side_effect=AssertionError("a gateway's inputs copy snapshots")), \
+                mock.patch.object(job, "dbz_inputs", return_value={}) as dbz:
+            job.pending_landings("W", Fake(), MIXED, {})   # the mixed record: only the Debezium landings are read
+            dbz.assert_called_once()
+
+    def test_a_background_round_that_failed_is_the_runs_error(self):
+        c = cc.ConnCheck(config(), "W", Fake(), lambda *a: "", rounds=3, out=lambda *_: None)
+        bad = futures.Future()
+        bad.set_exception(RuntimeError("boom"))
+        c.background = [bad]
+        c.settle()
+        self.assertEqual(c.error, "RuntimeError: boom")
+        self.assertEqual(c.background, [])
 
 
 class GoldenOneLanding(unittest.TestCase):

@@ -37,6 +37,7 @@ import json
 import re
 import statistics
 import time
+from concurrent import futures
 
 import yaml
 
@@ -55,6 +56,8 @@ MARKS = ("start", "plan_ok", "schema_done", "gateways_up", "code_up", "applied",
 APPLY_MARKS = (("plan_ok", ("plan_check_s",)), ("schema_done", ("schemas_s", "change_log_s")),
                ("gateways_up", ("gateways_up_s",)), ("code_up", ("code_s",)))
 CHUNK = 40   # (tenant, table) pairs a remote_query UNION ALL
+EXTRA_PASSES = 10   # a mixed round's silver rounds after its change round, at most, when a Debezium landing has something new
+                    # (its delivery lagging, a snapshot streaming in); a CDC gateway's round has no cap (its land every poll, wait_s binds)
 NOT_MADE = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 FAILED = "lfc-change-failed "   # a table's changes that failed print this (its TRY/CATCH), then the error
 
@@ -251,6 +254,16 @@ SOURCE_ENGINES = {"sqlserver": "sqlserver"}   # a source type's checksum engine 
 STAGED_ROUTES = ("gateway", "integrated_cdc")   # the routes whose changes a gateway stages (a land job copies them)
 
 
+def spawn_thread(fn, *args):
+    """fn(*args) in a thread of its own, under the caller's trace span (a mixed round's silver pass, run while its tenants
+    are polled): a future for its result. The default ConnCheck spawn; a test passes one that runs fn at once."""
+    from lfc_change_source import tracing
+    ex = futures.ThreadPoolExecutor(max_workers=1)
+    fut = ex.submit(tracing.child(fn), *args)
+    ex.shutdown(wait=False)   # the pass still runs to its end; the pool's thread goes with it
+    return fut
+
+
 def _test_section(config) -> dict:
     """flowthrough_test as given in the config text (a dict, or the YAML text): {} without one."""
     c = yaml.safe_load(config) if isinstance(config, str) else config
@@ -260,12 +273,13 @@ def _test_section(config) -> dict:
 class ConnCheck:
     def __init__(self, config, w, session, runner, rounds: int = 4, keep: bool = False, wait_s: float = 900,
                  snapshot_wait_s: float = 1800, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep,
-                 profile: str | None = None):
+                 profile: str | None = None, spawn=None):
         """config: the flowthrough config (YAML text); w: a signed-in WorkspaceClient (apply's); session: the
         warehouse; runner(sql, database) -> output: the source's SQL command (srcsql.Runner); rounds: rounds of
         changes after the snapshot (MIN_ROUNDS or more); keep: stop the deployment, don't remove it; wait_s: how long
         a round may take to show in silver (snapshot_wait_s: round 0's); profile: the laptop's CLI profile (apply's
-        Debezium start signs in with it; None in a workspace)."""
+        Debezium start signs in with it; None in a workspace); spawn(fn, *args) -> future: runs a mixed round's silver
+        pass in the background while the tenants are polled (spawn_thread; a test passes one that runs at once)."""
         if rounds < MIN_ROUNDS:
             raise ValueError(f"ConnCheck: rounds {rounds}: {MIN_ROUNDS} or more (round 3 is the first delete)")
         self.config, self.w, self.session, self.runner = config, w, session, runner
@@ -299,6 +313,9 @@ class ConnCheck:
         self.runs: list = []     # each silver pass of a mixed run since the last wait's row: {landing: started, ended, seconds}
         self.last_runs: list = []   # wait()'s runs (the round's silver passes), read by the round for not_held_back
         self.poll_no = 0         # the polls made in a mixed run: the read order alternates (read_order)
+        self.spawn = spawn or spawn_thread
+        self.background: list = []   # the silver rounds started in the background (start): settled before the teardown
+        self.applied_to: dict = {}   # each landing's newest positions its last silver round read (job.position_key)
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -450,21 +467,73 @@ class ConnCheck:
             self.sleep(self.every_s)
         self.mark("snapshot_landed")
 
-    def silver(self, mark: str, n: int | None = None) -> None:
+    def silver(self, mark: str | None, n: int | None = None) -> dict:
         """One silver round over the deployment's tables (rounds.silver: snapshots first); the mark when it ends (its
-        first time only). n: the change round it belongs to (None: a catch-up pass in wait())."""
+        first time only; None: no mark). n: the change round it belongs to (None: a catch-up pass in wait()). Returns
+        the pass's record: its round, mark, seconds, moves and, for a mixed run, each landing's started, ended and
+        seconds (landings), the idle and waiting landings."""
+        # a mixed run runs this in a background thread (start): it touches only its own keys (marks, appends, the waiting
+        # set's assignment), and the polls read them only between passes' reads (waiting_tenants) or after the join
         got = job.run(self.w, self.session, self.d, "silver")
         if got.get("missing"):
             raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
         self.waiting = set(got.get("waiting") or [])   # job.silver_landings' waiting landings (none for one landing)
         res = (got.get("silver") or {}) if self.mixed else got   # a mixed round's result is apply_landings' under silver
-        self.mark(mark)
+        if mark:
+            self.mark(mark)
+        if self.mixed:
+            self.applied_to.update(got.get("to") or {})
         timing = {k: {"started": v["started"], "ended": v["ended"], "seconds": v["seconds"]}
                   for k, v in (res.get("landings") or {}).items() if "started" in v} if self.mixed else {}
         if timing:
             self.runs.append(timing)
-        self.pumps.append({"round": n, "mark": mark, "silver_s": res.get("silver_s"), "moves": res.get("moves"),
-                           "landings": timing})
+        rec = {"round": n, "mark": mark, "silver_s": res.get("silver_s"), "moves": res.get("moves"), "landings": timing}
+        if self.mixed:
+            rec.update(idle=sorted(got.get("idle") or []), waiting=sorted(self.waiting))
+        self.pumps.append(rec)
+        return rec
+
+    def cdc_gateways(self) -> list:
+        """The staged landings whose capture is not change tracking (their staged changes reach the log only by a land)."""
+        return [L for L in fr.landings_of(self.d) if L["route"] in STAGED_ROUTES and L.get("capture") != "ct"]
+
+    def pending_passes(self) -> bool:
+        """Whether a silver round now would apply something: a CDC gateway's staged changes (no cheap read says: always),
+        else job.pending_landings' new Debezium landings (their log's newest positions are past the ones the last silver
+        round read: a delivery that lagged). False with no jobs. [x]"""
+        if not self.jobs:
+            return False
+        if self.cdc_gateways():
+            return True
+        return bool(job.run(self.w, self.session, self.d, "pending", applied=dict(self.applied_to)).get("new"))
+
+    def start(self, fn, *args):
+        """spawn(fn, *args), kept in background until settle(): its future is returned for its result."""
+        fut = self.spawn(fn, *args)
+        self.background.append(fut)
+        return fut
+
+    def join(self, fut):
+        """fut's result, joined: it leaves the background (settle has nothing to do for it)."""
+        self.background = [f for f in self.background if f is not fut]
+        return fut.result()
+
+    def settle(self) -> None:
+        """Waits for every background silver round started so far (the run's end: the teardown must not race one). A
+        round that failed and was never joined is the run's error (unless one is already)."""
+        futures.wait(self.background)
+        for fut in self.background:
+            e = fut.exception()
+            if e is not None and self.error is None:
+                self.error = f"{type(e).__name__}: {e}"
+        self.background = []
+
+    def extra_pass(self, n: int) -> dict:
+        """An extra silver pass of round n (a mixed run's catch-up, run in the background): a CDC gateway's land first
+        (its staged changes), then the silver pass, unmarked."""
+        if self.cdc_gateways():
+            self.land()
+        return self.silver(None, None)   # round None: a catch-up pass (as pass_'s were), not a change round's
 
     # -- digests
     def source_digests(self) -> dict:
@@ -583,63 +652,160 @@ class ConnCheck:
             at.update({t: now for t in ts})
         return got, missing, at
 
+    def differs(self, want: dict, got: dict, missing: list, skip: set, only: set | None) -> tuple:
+        """(keys, bad, diff) of one poll against the expected digests: the (tenant, table) keys compared (not skipped,
+        the only set), the tenants with a pair differing or missing, and the differing pairs as text ([] when caught up)."""
+        keys = set(want) | set(got)
+        if only is not None:
+            keys = {k for k in keys if k[0] in only}
+        keys = {k for k in keys if k[0] not in skip}
+        bad = {k[0] for k in keys if got.get(k) != want.get(k)} | {t for t, x in want if x in missing and t not in skip}
+        diff = sorted([f"{t}.{x}" for k in keys if got.get(k) != want.get(k) for t, x in [k]]
+                      + [f"{x} (not made)" for x in missing])
+        return keys, bad, diff
+
     def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2",
-             catch_up: bool = False, only: set | None = None) -> dict:
+             catch_up: bool = False, only: set | None = None, pending=None, done: list | tuple = ()) -> dict:
         """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. catch_up:
         a pass (pass_) between the polls, for a round whose changes don't reach silver by themselves (the snapshot,
         Debezium's route); a gateway's change round lands and runs silver once, before its wait, and only polls. only:
         the tenants the row is about (a held round's other landings). A mixed run's row also says each tenant: caught_up,
-        caught_at (the clock at the read of its landing that first matched: poll), latency_s (from the writes), and the
-        leaks read once, after the catch-up."""
+        caught_at (the clock at the read of its landing that first matched: poll), latency_s (from the writes),
+        landing_latency_s (its landing's end of the pass that made it match, from the writes), and the leaks read once,
+        after the catch-up (wait_mixed). pending: the round's silver pass already running (a mixed run's change pass);
+        done: the round's silver passes already run (a mixed run's snapshot pass)."""
+        if self.mixed:
+            return self.wait_mixed(n, written, want, wait_s, only, pending, done, silver_mark)
         t0, polls = self.clock(), 0
-        first: dict = {}   # tenant -> the clock at the read of its landing where all its pairs first match (mixed)
         only_t = None if only is None else set(only)
         while True:
             skip = self.waiting_tenants(want)
             got, missing, at = self.poll(only_t, skip)
             polls += 1
-            keys = set(want) | set(got)
-            if only is not None:
-                keys = {k for k in keys if k[0] in only}
-            keys = {k for k in keys if k[0] not in skip}
-            bad = {k[0] for k in keys if got.get(k) != want.get(k)} | {t for t, x in want if x in missing and t not in skip}
-            diff = sorted([f"{t}.{x}" for k in keys if got.get(k) != want.get(k) for t, x in [k]]
-                          + [f"{x} (not made)" for x in missing])
-            if self.mixed:
-                for t in {k[0] for k in keys} - bad:
-                    if t in at:
-                        first.setdefault(t, at[t])
+            keys, bad, diff = self.differs(want, got, missing, skip, only)
             if not diff or self.clock() - t0 > wait_s:
                 break
             self.sleep(self.every_s)
             if catch_up:
                 self.pass_(silver_mark)
         self.last_runs = self.take_runs()   # the silver passes of this round (none for one landing)
-        leaks = self.leaks()   # a mixed run: the tenants' rows in other landings' tables, once a round (none for one landing)
-        if self.mixed:
-            diff += [f"{t}.{x} in {name} (not its landing)" for t, name, x, _ in leaks]
-            bad |= {lk[0] for lk in leaks}
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10]}
-        if self.mixed:
-            self.leaked += [{"round": n, "tenant": t, "landing": name, "table": x, "rows": c} for t, name, x, c in leaks]
-            row["tenants"] = {}
-            for t in sorted({k[0] for k in keys}):
-                ok = t not in bad
-                row["tenants"][t] = {"caught_up": ok, "caught_at": first.get(t) if ok else None,
-                                     "latency_s": round(first[t] - written, 1) if ok and t in first else None}
         if self.waiting:
             row["waiting"] = sorted(self.waiting)
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
-    def wait_held(self, n: int, written: float, want: dict, name: str, catch_up: bool, moved: set) -> dict:
+    def wait_mixed(self, n: int, written: float, want: dict, wait_s: float, only: set | None, pending, done,
+                   silver_mark: str = "silver2") -> dict:
+        """wait() for a mixed run. The round's silver pass (pending: the change pass, started before the wait) runs in the
+        background while the tenants are polled: each tenant is stamped at the read of its landing where its pairs first
+        match, during the pass or after it (caught_at), so its latency is its own landing's, not the pass's end. When
+        the pass ends and a tenant still differs, the landings are checked (pending_passes): something new (a lagging
+        Debezium delivery, a CDC gateway) gets another pass in the background, EXTRA_PASSES at most; otherwise the polls
+        only read. Each tenant's landing_latency_s is its landing's ended in the pass it matched in (the pass's result).
+        The row's passes and landings (round_landings) say what ran; the pass's marks (silver_end_<landing>_r<n>) are
+        kept. The leaks are read once, after the last pass."""
+        t0, polls = self.clock(), 0
+        only_t = None if only is None else set(only)
+        recs = list(done)            # this round's silver passes' records, in order
+        inflight = pending           # the pass running now (its record joins recs when it ends)
+        first: dict = {}             # tenant -> the clock at the read that first matched
+        pass_of: dict = {}           # tenant -> the index in recs of the pass running or last ended at that read
+        extra = 0
+        try:
+            while True:
+                if inflight is not None and inflight.done():
+                    recs.append(self.join(inflight))
+                    inflight = None
+                at_pass = len(recs) if inflight is not None else len(recs) - 1
+                skip = self.waiting_tenants(want)
+                got, missing, at = self.poll(only_t, skip)
+                polls += 1
+                keys, bad, diff = self.differs(want, got, missing, skip, only)
+                for t in {k[0] for k in keys}:
+                    if t in bad:   # a tenant that differs now is not matched: its stamp starts again at its next match
+                        first.pop(t, None)
+                        pass_of.pop(t, None)
+                    elif t in at:
+                        first.setdefault(t, at[t])
+                        pass_of.setdefault(t, at_pass)
+                if not diff and inflight is not None:   # caught up with its pass still running: join it, then poll again
+                    recs.append(self.join(inflight))    # (the waiting set it leaves is read by that poll)
+                    inflight = None
+                    continue
+                if not diff or self.clock() - t0 > wait_s:
+                    break
+                # a CDC gateway: no cheap read, so no cap (wait_s binds); the snapshot round (silver1): its budget is snapshot_wait_s
+                limit = None if self.cdc_gateways() or silver_mark == "silver1" else EXTRA_PASSES
+                if inflight is None and (limit is None or extra < limit) and self.pending_passes():
+                    inflight = self.start(self.extra_pass, n)
+                    extra += 1
+                self.sleep(self.every_s)
+        except BaseException:   # the round's own failure: the pass running is let end before the error goes on
+            if inflight is not None:
+                futures.wait([inflight])
+            raise
+        if inflight is not None:
+            recs.append(self.join(inflight))   # a pass that failed raises here, as the change pass did in silver()
+        self.last_runs = self.take_runs()
+        leaks = self.leaks()   # the tenants' rows in other landings' tables, once a round (after the last pass)
+        diff += [f"{t}.{x} in {name} (not its landing)" for t, name, x, _ in leaks]
+        bad |= {lk[0] for lk in leaks}
+        now = self.clock()
+        tenants = sorted({k[0] for k in keys})
+        caught = not diff
+        done_at = max((first[t] for t in tenants if t in first), default=now) if caught else now
+        row = {"round": n, "caught_up": caught, "latency_s": round(done_at - written, 1), "wait_s": round(now - t0, 1),
+               "pairs": len(want), "differs": diff[:10], "passes": len(recs), "landings": self.round_landings(recs)}
+        if self.waiting:
+            row["waiting"] = sorted(self.waiting)
+        self.leaked += [{"round": n, "tenant": t, "landing": name, "table": x, "rows": c} for t, name, x, c in leaks]
+        row["tenants"] = {}
+        for t in tenants:
+            ok = t not in bad
+            L = fr.landing_of(self.d, t)["name"]
+            ended = self.landing_end(recs, pass_of.get(t, -1), L) if ok and t in first else None
+            row["tenants"][t] = {"caught_up": ok, "caught_at": first.get(t) if ok else None,
+                                 "latency_s": round(first[t] - written, 1) if ok and t in first else None,
+                                 "landing_latency_s": round(ended - written, 1) if ended is not None else None}
+        for L in self.round_landings(recs):
+            if L["ended"] is not None:
+                self.mark(f"silver_end_{L['name']}_r{n}", L["ended"])
+        return {**row, "bound": "upper"} if caught and polls == 1 else row
+
+    @staticmethod
+    def landing_end(recs: list, index: int, name: str):
+        """The ended of landing `name` in the last pass up to recs[index] that ran it (None: none did)."""
+        for r in reversed(recs[:index + 1]):
+            if name in (r.get("landings") or {}):
+                return r["landings"][name]["ended"]
+        return None
+
+    def round_landings(self, recs: list) -> list:
+        """Each landing of the deployment's timing in a round: the last pass of the round that named it (ran: started,
+        ended, seconds; idle or waiting: their flags, no times), one entry per landing in the record's order."""
+        out = {L["name"]: {"name": L["name"], "started": None, "ended": None, "seconds": None, "idle": False,
+                           "waiting": False} for L in fr.landings_of(self.d)}
+        for r in recs:   # a mention that ran sets the timing; idle or waiting sets the flag and keeps the last run's timing
+            for name, x in (r.get("landings") or {}).items():
+                if name in out:
+                    out[name].update(started=x["started"], ended=x["ended"], seconds=x["seconds"], idle=False, waiting=False)
+            for name in r.get("idle") or []:
+                if name in out:
+                    out[name].update(idle=True, waiting=False)
+            for name in r.get("waiting") or []:
+                if name in out:
+                    out[name].update(idle=False, waiting=True)
+        return list(out.values())
+
+    def wait_held(self, n: int, written: float, want: dict, name: str, catch_up: bool, moved: set, pending=None) -> dict:
         """A held round (flowthrough_test.hold): the other landings' tenants are waited for (wait); the held landing's
         tenants whose source moved this round must not match it (its producer is stopped): one silver read after the
         wait. The row's caught_up: the others caught up and no held tenant did; its hold says which."""
         tenants = [r["tenant"] for r in fr.tenants_of(self.d)]
         held = sorted(t for t in tenants if fr.landing_of(self.d, t)["name"] == name)
-        row = self.wait(n, written, want, self.wait_s, catch_up=catch_up, only=set(tenants) - set(held))
+        row = self.wait(n, written, want, self.wait_s, catch_up=catch_up, only=set(tenants) - set(held), pending=pending)
         got, _ = self.silver_digests()
         held_moved = [t for t in held if t in moved]
         matched = [t for t in held_moved if all(got.get(k) == want.get(k) for k in want if k[0] == t)]
@@ -796,14 +962,15 @@ class ConnCheck:
                 raise RuntimeError("the deployment's tables the source doesn't have: "
                                    + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
             t_snap = self.clock()
+            done0: list = []   # a mixed run's snapshot pass (its record): the round 0 row's first pass
             if self.dbz and not self.mixed:   # Debezium's own snapshot is in the log: silver is the round
                 self.silver("silver1", 0)
             elif self.jobs:   # a mixed run's gateway tenants are snapshotted; its Debezium tenants' are in the log
                 self.snapshot_all()
-                self.silver("silver1", 0)
+                done0.append(self.silver("silver1", 0))
             want = self.want = self.source_digests()
             left = max(0.0, self.snapshot_wait_s - (self.clock() - t_snap))   # one budget for round 0, not two
-            self.rows.append(self.wait(0, self.clock(), want, left, "silver1", catch_up=bool(self.jobs)))
+            self.rows.append(self.wait(0, self.clock(), want, left, "silver1", catch_up=bool(self.jobs), done=done0))
             if self.rows[-1]["caught_up"]:
                 self.mark("check1")
             self.out(f"round 0 (snapshot): {'caught up' if self.rows[-1]['caught_up'] else 'NOT caught up'}")
@@ -827,20 +994,28 @@ class ConnCheck:
                 if not moved:
                     raise RuntimeError(f"round {r}: the source didn't change ({ch['failed_count']} table(s) failed)")
                 want = self.want = new
+                pending = None   # a mixed run's change pass, running while its tenants are polled (wait_mixed)
                 if self.mixed or not self.dbz:
                     if self.any_versioned():   # the writes staged first: one land, then silver (its rows landed, a mixed run's always)
                         self.wait_staged(r)
                     landed = self.land("landed_c1") if self.jobs else 0
-                    if self.jobs and (landed or self.mixed):
+                    if self.jobs and self.mixed:
+                        pending = self.start(self.silver, "silver2", r)
+                    elif self.jobs and landed:
                         self.silver("silver2", r)
                 # Debezium's changes reach silver on their own (silver each poll); a capture with no change version
                 # to wait on (CDC) polls with the land and silver passes between, as before; a mixed run polls with both
                 catch = self.mixed or self.dbz or (not self.ct and bool(self.jobs))
                 if held:
-                    self.rows.append(self.wait_held(r, written, want, hold["landing"], catch, moved_t))
+                    self.rows.append(self.wait_held(r, written, want, hold["landing"], catch, moved_t, pending=pending))
                 else:
-                    self.rows.append(self.wait(r, written, want, self.wait_s, catch_up=catch))
+                    self.rows.append(self.wait(r, written, want, self.wait_s, catch_up=catch, pending=pending))
                 row = self.rows[-1]
+                if self.mixed:   # a tenant whose writes didn't move this round has no landing latency (its landing ran for others)
+                    for t, v in (row.get("tenants") or {}).items():
+                        v["moved"] = t in moved_t
+                        if t not in moved_t:
+                            v["landing_latency_s"] = None
                 if self.mixed and not held:
                     row["not_held_back"] = self.not_held_back(self.last_runs)
                 if row["caught_up"]:
@@ -863,10 +1038,12 @@ class ConnCheck:
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"   # the whole reason: the results line and the run log keep it
             self.failed_round = self.current_round
+            self.settle()        # a background silver round still running ends first: silver as the failure left it
             self.final_check()   # silver as the failure left it, before the teardown removes it
             raise
         finally:
             self.mark("rounds_end")   # the rounds' end, a failed one's too: the remove stage starts here
+            self.settle()             # a background silver round still running ends before the teardown removes its tables
             for line in self.teardown():
                 self.out(f"teardown: {line}")
         return self.result()
@@ -929,9 +1106,11 @@ class ConnCheck:
         return out
 
     def times_text(self) -> str:
-        """The marks as a times file (stage_check's reading: <mark> <hh:mm:ss> <epoch>), in MARKS order."""
+        """The marks as a times file (stage_check's reading: <mark> <hh:mm:ss> <epoch>), in MARKS order, then the other
+        marks (a mixed run's silver_end_<landing>_r<n>) in epoch order."""
+        extra = sorted((k for k in self.marks if k not in MARKS and k.startswith("silver_end_")), key=lambda k: self.marks[k])
         return "".join(f"{k} {time.strftime('%H:%M:%S', time.gmtime(self.marks[k]))} {self.marks[k]:.1f}\n"
-                       for k in MARKS if k in self.marks)
+                       for k in [*[k for k in MARKS if k in self.marks], *extra])
 
     def claims(self) -> dict:
         """A mixed run's claims, each with what it checked (result()["claims"]): not_held_back (each round all tenants
