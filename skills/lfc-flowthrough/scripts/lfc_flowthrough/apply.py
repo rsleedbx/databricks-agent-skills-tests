@@ -869,14 +869,19 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
     if shared:   # another deployment's jobs may run from it; a later deploy of the same code reuses it
         out(f"kept (shared code folder): {', '.join(shared)}")
     if delete:   # every step runs: one that fails is said at the end, the rest still go
-        failed = []
+        failed, kept = [], []
         for kind, name, fn in steps:
+            if failed and kind in ("schema", "table"):   # the record and the schema holding it stay: a retry finds the rest
+                kept.append(f"{kind} {name}")
+                continue
             try:
                 fn()
             except Exception as e:  # noqa: BLE001 -- a step's failure is reported below, the next step still runs
                 if not_found(e):   # already gone (a producer that never started has no secret): removed
                     continue
                 failed.append(f"{kind} {name}: {type(e).__name__}: {str(e)[:200]}")
+        if kept:
+            out(f"kept (a step failed, so the record stays for a retry): {', '.join(kept)}")
         if failed:
             for x in failed:
                 out(f"failed {x}")

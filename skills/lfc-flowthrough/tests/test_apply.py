@@ -652,7 +652,9 @@ class Remove(unittest.TestCase):
         self.assertIn("RuntimeError: job is busy", str(cm.exception))
         self.assertIn("failed job j1: RuntimeError: job is busy", said)   # reported at the end
         df.assert_called_once()   # the folder still went
-        self.assertTrue(any(x.startswith("DROP SCHEMA IF EXISTS `cat`.`silver`") for x in s.statements))
+        # the record and its schema stay after a real failure: a retried remove finds the job that failed
+        self.assertFalse(any(x.startswith("DROP SCHEMA IF EXISTS `cat`.`silver`") for x in s.statements))
+        self.assertTrue(any(x.startswith("kept (a step failed") and "schema `cat`.`silver`" in x for x in said))
 
     def test_main_exits_non_zero_when_a_step_failed(self):   # B27: the CLI's exit code
         import contextlib
