@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -694,3 +695,114 @@ class MergeRun(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryClaimPure(unittest.TestCase):
+    """The history claim's expectations and problems, as pure functions (conn_check.history_touched / history_problems):
+    round r's updated keys (from round 2, with a bump column) and deleted key (from round 3), the ids changes_sql writes."""
+
+    TABLES = {("t1", "a"): {"key": "id", "bump": "n"}, ("t2", "a"): {"key": None, "bump": None}}
+    BASE = {("t1", "a"): 1000}
+
+    def test_touched_keys_are_the_keys_the_round_changed(self):
+        self.assertEqual(cc.history_touched(self.TABLES, self.BASE, 1, set()), {})
+        self.assertEqual(cc.history_touched(self.TABLES, self.BASE, 2, set()),
+                         {("t1", "a", 1001): 1, ("t1", "a", 1002): 1, ("t1", "a", 1003): 1})
+        self.assertEqual(cc.history_touched(self.TABLES, self.BASE, 3, set()),
+                         {("t1", "a", 1004): 1, ("t1", "a", 1005): 1, ("t1", "a", 1006): 1, ("t1", "a", 1001): 1})
+        self.assertEqual(cc.history_touched(self.TABLES, self.BASE, 3, {"t1.a"}), {})   # a failed table: no claim
+
+    def test_a_clean_round_has_no_problem(self):
+        got = cc.history_problems({("t1", "a", 1001): 1}, {("t1", "a", 1001): (1, 0)}, {("t1", "a", 1001): (1, 1)},
+                                  {("t1", "a"): (2, 9)}, {("t1", "a"): (2, 9)}, [], [])
+        self.assertEqual(got, [])
+
+    def test_each_failure_is_named(self):
+        got = cc.history_problems({("t1", "a", 1001): 1}, {("t1", "a", 1001): (1, 0)}, {("t1", "a", 1001): (1, 0)},
+                                  {("t1", "a"): (2, 9)}, {("t1", "a"): (2, 8)}, ["t3.a"], [("t2", "a", 2001)])
+        text = "\n".join(got)
+        self.assertIn("('t2', 'a', 2001): more than one open version", text)     # the two-open check first
+        self.assertIn("('t1', 'a', 1001): 0 closed versions since the last check, 1 expected", text)
+        self.assertIn("history open versions (2, 9), silver (2, 8)", text)
+        self.assertIn("t3.a: history not made", text)
+
+
+def _local_spark():
+    try:
+        from pyspark.sql import SparkSession
+    except ImportError:
+        return None
+    if not shutil.which("java") and not os.environ.get("JAVA_HOME"):
+        return None
+    return (SparkSession.builder.master("local[1]").config("spark.ui.enabled", "false")
+            .config("spark.sql.warehouse.dir", tempfile.mkdtemp(prefix="history-claim-")).getOrCreate())
+
+
+CID = "00000000/{:08X}-{:019x}"   # a gateway cursor of the gateway's fixed width (text order is commit order)
+
+
+class HistoryClaimSpark(unittest.TestCase):
+    """The history claim's SQL on a local Spark (the statements conn_check runs on Databricks, against tables in the
+    record's silver schema): the open versions match silver's rows (the digest), the keys' closed versions gain one per
+    change, a key with two open versions is named. Skipped without pyspark and Java."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = _local_spark()
+        if cls.s is None:
+            raise unittest.SkipTest("pyspark and Java")
+        cls.s.sql("CREATE DATABASE IF NOT EXISTS silver_h")
+
+    def setUp(self):
+        s = self.s
+        s.sql("DROP TABLE IF EXISTS silver_h.a__history")
+        s.sql("CREATE TABLE silver_h.a__history AS SELECT * FROM VALUES "
+              f"('db.t1', 1001, 1, '{CID.format(10, 1)}', '{CID.format(20, 2)}'), "
+              f"('db.t1', 1001, 2, '{CID.format(20, 2)}', NULL), "
+              f"('db.t2', 2001, 5, '{CID.format(10, 1)}', NULL) AS t(_source, id, n, __START_AT, __END_AT)")
+        s.sql("DROP TABLE IF EXISTS silver_h.a")
+        s.sql("CREATE TABLE silver_h.a AS SELECT * FROM VALUES ('db.t1', 1001, 2), ('db.t2', 2001, 5) "
+              "AS t(_source, id, n)")
+        cols = [{"name": "id", "type": "bigint"}, {"name": "n", "type": "int"}]
+        d = {**RECORD, "catalog": "spark_catalog", "silver": "silver_h", "history": True, "tables": ["a"]}
+        self.c = cc.ConnCheck(config(), "W", self.s, None, rounds=3, out=lambda *_: None)
+        self.c.d = d
+        self.c.tables = {(t, "a"): {"key": "id", "bump": "n", "identity": False, "all": ["id", "n"], "columns": cols,
+                                    "skipped": [], "keys": []} for t in ("t1", "t2")}
+        self.c.base = {("t1", "a"): 1000, ("t2", "a"): 2000}
+
+    def test_open_versions_are_silvers_rows(self):
+        schemas = self.c.history_schemas()
+        self.assertEqual(schemas, {"t1": "silver_h", "t2": "silver_h"})
+        got, missing = self.c.history_digests(schemas)
+        silver, _ = self.c.silver_digests()
+        self.assertEqual(missing, [])
+        self.assertEqual(got, silver)
+        self.assertEqual(sorted(silver), [("t1", "a"), ("t2", "a")])
+
+    def test_counts_and_two_open_versions(self):
+        counts, two, missing = self.c.history_counts(self.c.history_schemas())
+        self.assertEqual(counts, {("t1", "a", 1001): (1, 1), ("t2", "a", 2001): (1, 0)})
+        self.assertEqual((two, missing), ([], []))
+        self.s.sql("INSERT INTO silver_h.a__history VALUES ('db.t2', 2001, 6, '" + CID.format(30, 3) + "', NULL)")
+        _, two, _ = self.c.history_counts(self.c.history_schemas())
+        self.assertEqual(two, [("t2", "a", 2001)])
+
+    def test_a_round_that_closed_one_version_per_change_passes(self):
+        self.c.hist_counts = {("t1", "a", 1001): (1, 0), ("t2", "a", 2001): (1, 0)}
+        self.c.hist_expect = {("t1", "a", 1001): 1}
+        self.c.history_round(1)
+        self.assertEqual(self.c.hist_rows[-1]["problems"], [])
+        self.assertEqual(self.c.hist_expect, {})
+
+    def test_a_key_with_no_closed_version_fails_the_claim(self):
+        self.c.hist_counts = {("t1", "a", 1001): (1, 1), ("t2", "a", 2001): (1, 0)}
+        self.c.hist_expect = {("t2", "a", 2001): 1}   # the round claims a change the history doesn't show
+        with self.assertRaisesRegex(RuntimeError, "closed versions since the last check, 1 expected"):
+            self.c.history_round(2)
+        self.assertEqual(self.c.hist_rows[-1]["problems_count"], 1)
+
+    def test_history_out_of_step_with_silver_fails_the_claim(self):
+        self.s.sql("INSERT INTO silver_h.a VALUES ('db.t2', 2002, 9)")   # silver has a row the history doesn't
+        with self.assertRaisesRegex(RuntimeError, "history open versions"):
+            self.c.history_round(1)
