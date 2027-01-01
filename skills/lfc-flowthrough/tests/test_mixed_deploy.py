@@ -11,6 +11,8 @@ import sys
 import unittest
 from unittest import mock
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))   # this checkout's packages, before any installed copy
 from lfc_flowthrough import skill_paths as skills  # noqa: E402
@@ -94,6 +96,16 @@ class Refusals(unittest.TestCase):
         self.assertEqual(dp.refusals(p), [])
         p.hot = [fp.Pipeline("hp", ["trade"])]
         self.assertTrue(any("hot tables" in w and "more than one landing" in w for w in dp.refusals(p)))
+
+
+class Bronze(unittest.TestCase):
+    def test_an_lfc_bronze_landing_is_refused_at_apply_until_its_wiring_comes(self):
+        with open(EXAMPLE) as fh:
+            c = yaml.safe_load(fh)
+        c["flowthrough_gateways"][0] = {"name": "dz", "connection_name": "<bronze-connection>", "configuration": {
+            "flowthrough.transport": "lfc_bronze", "flowthrough.bronze.catalog": "<bronze-catalog>"}}
+        p = fp.plan(c, epoch=EPOCH)
+        self.assertEqual(dp.refusals(p), ["lfc_bronze: apply wiring comes in a later change"])
 
 
 class Jobs(unittest.TestCase):

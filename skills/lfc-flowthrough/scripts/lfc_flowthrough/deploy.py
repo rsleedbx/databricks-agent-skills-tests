@@ -403,7 +403,9 @@ def refusals(p) -> list:
             if snapshot_engine(p.settings.type) == "oracle":
                 out.append(f"{len(L.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
     for L in lands:
-        if L.route not in ROUTES:
+        if L.route == "lfc_bronze":   # planned (flowthrough_plan), not yet wired: nothing half-deploys
+            out.append("lfc_bronze: apply wiring comes in a later change")
+        elif L.route not in ROUTES:
             out.append(f"transport {L.route}: apply makes the {' and '.join(ROUTES)} routes")
     route = p.settings.route
     if len(lands) > 1 and p.hot:   # the applier refuses this too, at silver time: refused here, before any object is made

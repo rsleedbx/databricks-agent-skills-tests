@@ -79,7 +79,7 @@
             "maximum": 9007199254740991
           },
           "configuration": {
-            "description": "Makes this entry a landing of its own: its tenants (flowthrough.gateway) land through its route, with their own change log. Its keys override the config's configuration for them; only the per-landing keys are allowed (flowthrough_config.landing_rules).",
+            "description": "Makes this entry a landing of its own: its tenants (flowthrough.gateway) land through its route, with their own change log. Its keys override the config's configuration for them; only the per-landing keys are allowed (flowthrough_config.landing_rules). lfc_bronze: flowthrough.bronze.* (catalog, schema, pipelines, continuous).",
             "type": "object",
             "properties": {
               "flowthrough.transport": {"$ref": "#/properties/configuration/properties/flowthrough.transport"},
@@ -87,7 +87,8 @@
               "flowthrough.snapshot.reader": {"$ref": "#/properties/configuration/properties/flowthrough.snapshot.reader"}
             },
             "patternProperties": {
-              "^flowthrough\\.debezium\\.": {"type": "string"}
+              "^flowthrough\\.debezium\\.": {"type": "string"},
+              "^flowthrough\\.bronze\\.": {"type": "string"}
             }
           }
         },
@@ -408,13 +409,14 @@
           ]
         },
         "flowthrough.transport": {
-          "description": "How changes leave the source (default gateway): gateway, a separate gateway with FlowThrough's own task; integrated_cdc, an integrated CDC pipeline whose validate-only updates run only its gateway; debezium_zerobus; crdb_changefeed.",
+          "description": "How changes leave the source (default gateway): gateway, a separate gateway with FlowThrough's own task; integrated_cdc, an integrated CDC pipeline whose validate-only updates run only its gateway; debezium_zerobus; crdb_changefeed; lfc_bronze (a landing of its own only: the tenants' bronze tables, read for their change data feed).",
           "type": "string",
           "enum": [
             "gateway",
             "integrated_cdc",
             "debezium_zerobus",
-            "crdb_changefeed"
+            "crdb_changefeed",
+            "lfc_bronze"
           ]
         },
         "flowthrough.gateway.tables_per_gateway": {
