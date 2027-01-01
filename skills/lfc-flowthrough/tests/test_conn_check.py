@@ -266,6 +266,29 @@ class Run(unittest.TestCase):
         self.assertEqual([r["caught_up"] for r in got["rounds"]], [True, False])
         self.assertIn("round 1: silver not caught up", got["error"])
 
+    def test_a_failure_keeps_its_round_the_whole_reason_and_silver_checked_before_teardown(self):   # B34
+        reason = "the change round broke: " + "x" * 400
+        src = Source()
+        c = self.check(src)
+        seen = {}
+        orig_teardown = cc.ConnCheck.teardown
+
+        def teardown(this):   # what the final check left in the rows, when the teardown starts
+            seen["rows"] = [(r["round"], r.get("final", False)) for r in this.rows]
+            return orig_teardown(this)
+
+        def write(this, r):
+            raise ValueError(reason)
+        p = self.patches()
+        with p[0], p[1], p[2], p[3], p[4], mock.patch.object(cc.ConnCheck, "write", write), \
+             mock.patch.object(cc.ConnCheck, "teardown", teardown), self.assertRaises(ValueError):
+            c.run()
+        got = c.result()
+        self.assertEqual(got["failed_round"], 1)
+        self.assertEqual(got["error"], f"ValueError: {reason}")          # not cut at 300 characters
+        self.assertEqual(seen["rows"], [(0, False), (1, True)])          # the final check ran before the teardown
+        self.assertEqual([r["round"] for r in got["rounds"]], [0, 1])
+
     def test_keep_a_whole_run_leaves_the_check_rows_on_the_source(self):
         # B32: keep stops the deployment; the rows stay with the kept silver (so the source and silver agree after
         # teardown), and the teardown prints the statements that would remove them
@@ -466,7 +489,7 @@ class Harness(unittest.TestCase):
         self.assertIn("# error: RuntimeError", text)
         with open(os.path.join(self.d, "results.jsonl")) as f:
             line = json.loads(f.readline())
-        self.assertEqual(line["error"], "RuntimeError")
+        self.assertEqual(line["error"], "RuntimeError: the source went away")   # B34: the whole reason
         self.assertLess(abs(line["marks"]["failed_at"] - marks["failed_at"]), 0.1)   # the file's epoch is to 0.1 s
         self.assertIn("NOT caught up", out)
 
