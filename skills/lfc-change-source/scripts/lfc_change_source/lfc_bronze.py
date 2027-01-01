@@ -74,22 +74,26 @@ class Bronze:
                                      else f" VERSION AS OF {version(at)}")
         return f"SELECT {self.select(data)}, '{UPSERT}' AS {OP} FROM {self.fq}{pin}"
 
-    def changes_sql(self, after: Position, to: Position | None, data: str | None = None) -> str:
+    def changes_sql(self, after: Position, to: Position | None, data: str | None = None, pre: bool = False) -> str:
         """Its changes after `after` up to `to` (both versions or both commit times; to=None: up to its latest
-        commit, which a time range needs, as Delta refuses an end after the last commit), update pre-images dropped;
-        _seq: the commit version, then a delete before an insert of the same key in one version (a replacement: the
-        insert wins). Also _change_type and _commit_timestamp (what a consumer saves after reading by time). A start
-        time after the last commit fails with DELTA_TIMESTAMP_GREATER_THAN_COMMIT: nothing_newer() says so."""
+        commit, which a time range needs, as Delta refuses an end after the last commit), update pre-images dropped
+        (pre: kept, with _change_type update_preimage and _seq o 0: a caller pairs them with the post-images);
+        _seq: the commit version, then a delete (or a pre-image) before an insert of the same key in one version (a
+        replacement: the insert wins). Also _change_type and _commit_timestamp (what a consumer saves after reading by
+        time). A start time after the last commit fails with DELTA_TIMESTAMP_GREATER_THAN_COMMIT: nothing_newer() says so."""
         if to is not None and to.kind != after.kind:
             raise ValueError(f"a range's positions are one kind, not {after.kind} and {to.kind}")
         parts = [x.strip("`") for x in self.fq.split("`.`")] if "`.`" in self.fq else self.fq.split(".")
         # plain where every part is a plain name; a part like a-b keeps its backticks, as table_changes needs
         name = ".".join(x if re.fullmatch(r"[A-Za-z0-9_]+", x) else f"`{x}`" for x in parts)
         end = "" if to is None else f", {_bound(to, False)}"
+        keep = " WHERE _change_type != 'update_preimage'"
+        o = "CASE _change_type WHEN 'delete' THEN 0 ELSE 1 END"
+        if pre:
+            keep, o = "", "CASE WHEN _change_type IN ('insert', 'update_postimage') THEN 1 ELSE 0 END"
         return (f"SELECT {self.select(data)}, CASE _change_type WHEN 'delete' THEN '{DELETE}' ELSE '{UPSERT}' END "
-                f"AS {OP}, named_struct('v', _commit_version, 'o', CASE _change_type WHEN 'delete' THEN 0 ELSE 1 END) "
-                f"AS {SEQ}, _change_type, _commit_timestamp FROM table_changes('{name}', {_bound(after, True)}{end}) "
-                "WHERE _change_type != 'update_preimage'")
+                f"AS {OP}, named_struct('v', _commit_version, 'o', {o}) AS {SEQ}, _change_type, _commit_timestamp "
+                f"FROM table_changes('{name}', {_bound(after, True)}{end}){keep}")
 
     def watermark(self, session, kind: str = KIND) -> Position:
         """Its latest commit, as a version or (kind commit_ts) its time."""

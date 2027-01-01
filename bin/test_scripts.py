@@ -711,6 +711,10 @@ def main(argv: list[str]) -> int:
              SK / "lfc-source-catalog/tests/test_canonical.py"])
     s.check("lfc_change_source land filtered: LIST, read once a file and table (a table added to the filter read for), a file being written waits (fake session)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_land_filtered.py"])
+    s.check("lfc_change_source bronze log: a lfc_bronze landing's rows read by column name, positions bronze_version, the order and the version bound (offline)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_bronze_log.py"])
+    s.check("lfc_change_source land bronze: each tenant's change data feed from its landed version, one INSERT per table, the row shape (fake session)",
+            ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_land_bronze.py"])
     s.check("lfc_change_source moved: a moved table read as its old log up to the cut and its new one after it (the overlap once)",
             ["python3", "-m", "unittest", "-q", SK / "lfc-change-source/tests/test_moved.py"])
     s.check("lfc_change_source cassette: a gateway's staging recorded (manifest, replay order, newest snapshot, no task files), replayed, appended as a round, a release that differs warned, re-keyed to tenants (fake Files API)",
