@@ -1,4 +1,4 @@
-"""runs: what the callers (run_all, matrix) share: python -m zerobus_debezium.vm runs as child processes, each from
+"""runs: what the callers (run_all, scale_grid) share: python -m zerobus_debezium.vm runs as child processes, each from
 one copy of the skills folder, each on its own port, and what each one's result file says.
 
     rs = runs.Runs(results_dir)
@@ -7,7 +7,7 @@ one copy of the skills folder, each on its own port, and what each one's result 
 
 A run is a child process (its own signal handlers, its own cleanup on SIGINT/SIGTERM, its stdout in <name>.log),
 not a thread: vm.main installs signal handlers, which only a main thread can. The copy is taken once, when Runs is
-made, so editing the checkout during a matrix changes no run in it (vm.py's steps start model-sql.py and the other
+made, so editing the checkout during a scale grid changes no run in it (vm.py's steps start model-sql.py and the other
 scripts as files, read when each step runs).
 """
 from __future__ import annotations

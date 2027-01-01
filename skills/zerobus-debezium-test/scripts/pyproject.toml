@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-zerobus-debezium = "zerobus_debezium.run:main"
+zerobus-debezium = "zerobus_debezium.bronze_rounds:main"
 
 [build-system]
 requires = ["setuptools>=68"]

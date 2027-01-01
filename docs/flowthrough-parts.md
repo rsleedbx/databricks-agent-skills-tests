@@ -11,7 +11,7 @@ file lists the applier and the routes (below), and `bin/check_parts.py --changed
 | (b) hot | the n:1 AUTO CDC apply: each hot pipeline's spec, made or updated, and its table list kept current | `lfc_flowthrough.hot`, `pipelines/auto_cdc_from_log.py` |
 | (c) merge | the merge tier: land job, snapshots, change log rounds, MERGE silver; the applier (`lfc_log_silver.flowthrough`) is here too | `lfc_log_silver.flowthrough`, `lfc_log_silver.flowthrough_run`, `lfc_flowthrough.rounds` |
 | (d) test | synthetic sources, the test harness and ladder | `lfc_flowthrough.harness`, `lfc_flowthrough.hot_check`, `lfc_flowthrough.conn_check`, `lfc_flowthrough.ladder` |
-| compose | a deployment: makes what the plan lists, from every part, and keeps its record | `lfc_flowthrough.apply` |
+| compose | a deployment: makes what the plan lists, from every part, and keeps its record | `lfc_flowthrough.deploy` |
 
 The landing is the only route-specific part: `rounds.silver` (the gateway: copies and staged entries) and
 `dbz_landing.inputs` (debezium_zerobus: the change log Debezium writes, the Volume's snapshot) each feed `applier.apply_round`,
@@ -25,7 +25,7 @@ the MERGE cells (c).
 
 | Module | Functions | Part |
 |---|---|---|
-| `lfc_flowthrough.apply` | `settings`, `gateway_route`, `schemas_of`, `record_of`, `refusals`, `debezium_of`, `debezium_settings`, `debezium_args`, `producer_name` | (a) spec |
+| `lfc_flowthrough.deploy` | `settings`, `gateway_route`, `schemas_of`, `record_of`, `refusals`, `debezium_of`, `debezium_settings`, `debezium_args`, `producer_name` | (a) spec |
 | | `job_settings` (the land and silver jobs) | (c) merge |
 | | `integrated_up`, `producer_folder`, `active_runs`, `start_debezium`, `stop_debezium` | (d) test: gateway control, Debezium Server on a cluster |
 | | `apply`, `status`, `stop`, `remove`, `run_work`, the shared code folder (`code_hash`, `code_folder`, `upload_code`, `upload`), the deployment record (`manifest`, `mine`, `_record`, ...) | compose |

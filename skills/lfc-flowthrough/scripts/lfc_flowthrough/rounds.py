@@ -1,5 +1,5 @@
 """lfc_flowthrough.rounds: one FlowThrough deployment's recurring work, the same on the laptop and in its jobs. A deployment
-(lfc_flowthrough.apply's record, kept in <silver>._flowthrough_deploy) is gateways of ours, each carrying whole tenants
+(lfc_flowthrough.deploy's record, kept in <silver>._flowthrough_deploy) is gateways of ours, each carrying whole tenants
 (<database>.<tenant>, every table of a tenant on one gateway, so one cursor a tenant), landing into one change log:
 
   land(d)       each gateway's new change files into the change log (GatewayProducer.land)
@@ -123,7 +123,7 @@ _ROOTS: dict = {}
 
 
 def _root(w, gateway_id: str) -> str:
-    from lfc_gateway_control import task as g
+    from lfc_gateway_control import gateway_task as g
     if gateway_id not in _ROOTS:
         _ROOTS[gateway_id] = g.staging_root(w, gateway_id)
     return _ROOTS[gateway_id]

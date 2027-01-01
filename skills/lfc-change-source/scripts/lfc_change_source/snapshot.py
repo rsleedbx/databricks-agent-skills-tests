@@ -60,7 +60,7 @@ class Method:
 
 _NO_QBC = "no query-based connector (Lakeflow Connect's: SQL Server, MySQL, Oracle, PostgreSQL); use jdbc"
 _NO_FED = "no Unity Catalog connection type remote_query reads (POSTGRESQL, SQLSERVER, MYSQL, ORACLE); use jdbc"
-_VM, _RUN = "zerobus_debezium.vm", "zerobus_debezium.run"
+_VM, _RUN = "zerobus_debezium.vm", "zerobus_debezium.bronze_rounds"
 _ROUTES = "zerobus_debezium.run_in_vm, run_in_ws (2026-12-15, TPC-C on CockroachDB v25.4)"
 _SHELL = "debezium-zerobus.sh (the shell route, since removed)"   # what only it ran, kept as history
 _AOST = "AS OF SYSTEM TIME T: every version since T kept (garbage collection held) until the read ends"

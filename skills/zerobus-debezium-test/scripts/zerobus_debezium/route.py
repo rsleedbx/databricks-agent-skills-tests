@@ -251,7 +251,7 @@ def login_password(a, slot) -> str:
 
 def claim(results: list, engine: str, cid: str, ok, detail: str) -> None:
     """One claim's record in results ({claim, ok, detail}, the run's report) and its PASS or FAIL line on stdout. The
-    route's claims and run's (run.py) are made here, so both print the same line."""
+    route's claims and bronze_rounds's are made here, so both print the same line."""
     results.append({"claim": cid, "ok": bool(ok), "detail": detail})
     print(f"{'PASS' if ok else 'FAIL'} {engine} {cid}: {detail}", flush=True)
 

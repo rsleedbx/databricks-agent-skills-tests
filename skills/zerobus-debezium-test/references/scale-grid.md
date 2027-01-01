@@ -1,4 +1,4 @@
-# zerobus_debezium.matrix: many sources and models at once
+# zerobus_debezium.scale_grid: many sources and models at once
 
 - **Isolation:** every run is a child process (`python -m zerobus_debezium.vm`) from one copy of the skills folder taken at the start, so editing the checkout changes no run in progress; each has its own log, result file and port, and each run starts once the one before it has said its epoch, a second later, so each has its own epoch, and with it its own names.
 - **Output:** `summary.md` has one row per run: exit status, claims passed and failed, the first failure, minutes.

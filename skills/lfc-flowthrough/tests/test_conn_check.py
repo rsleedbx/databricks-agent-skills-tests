@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from lfc_flowthrough import skill_paths as skills
 
 skills.add()
-from lfc_flowthrough import apply as fa  # noqa: E402
+from lfc_flowthrough import deploy as dp  # noqa: E402
 from lfc_flowthrough import conn_check as cc  # noqa: E402
 from lfc_flowthrough import rounds as fr  # noqa: E402
 from lfc_flowthrough import job  # noqa: E402
@@ -224,9 +224,9 @@ class Run(unittest.TestCase):
         return c
 
     def patches(self):
-        return [mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]),
-                mock.patch.object(fa, "stop", return_value=[]),
-                mock.patch.object(fa, "mine", return_value=[{"kind": "deploy", "detail": {"deploy": RECORD}}]),
+        return [mock.patch.object(dp, "apply"), mock.patch.object(dp, "remove", return_value=[]),
+                mock.patch.object(dp, "stop", return_value=[]),
+                mock.patch.object(dp, "mine", return_value=[{"kind": "deploy", "detail": {"deploy": RECORD}}]),
                 mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: self.session.version)]
 
     def test_a_whole_run(self):
@@ -541,10 +541,10 @@ class MergeRun(unittest.TestCase):
         pairs = fr.pairs(self.record(), ["t1", "t2"])
         plan = mock.MagicMock(jobs=[{}], hot=[], tenants=["t1", "t2"],
                               settings=mock.Mock(route=route, capture=capture, type="sqlserver"))
-        with mock.patch.object(fa, "apply"), mock.patch.object(fa, "remove", return_value=[]), \
-             mock.patch.object(fa, "mine", return_value=MINE), mock.patch.object(fa, "settings"), \
-             mock.patch.object(fa, "_plan_mod") as pm, \
-             mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
+        with mock.patch.object(dp, "apply"), mock.patch.object(dp, "remove", return_value=[]), \
+             mock.patch.object(dp, "mine", return_value=MINE), mock.patch.object(dp, "settings"), \
+             mock.patch.object(dp, "_plan_mod") as pm, \
+             mock.patch.object(dp, "jobs_of", return_value=["land", "silver"]), \
              mock.patch.object(cc, "refusals", return_value=[]), \
              mock.patch.object(job, "run", side_effect=fake_run), \
              mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: self.session.version), \
@@ -655,11 +655,11 @@ class MergeRun(unittest.TestCase):
                 timings[k] = v
                 now[0] += v
         pairs = fr.pairs(self.record(), ["t1", "t2"])
-        with mock.patch.object(fa, "apply", side_effect=fake_apply), \
-             mock.patch.object(fa, "remove", return_value=[]), \
-             mock.patch.object(fa, "mine", return_value=MINE), \
-             mock.patch.object(fa, "settings"), mock.patch.object(fa, "_plan_mod") as pm, \
-             mock.patch.object(fa, "jobs_of", return_value=["land", "silver"]), \
+        with mock.patch.object(dp, "apply", side_effect=fake_apply), \
+             mock.patch.object(dp, "remove", return_value=[]), \
+             mock.patch.object(dp, "mine", return_value=MINE), \
+             mock.patch.object(dp, "settings"), mock.patch.object(dp, "_plan_mod") as pm, \
+             mock.patch.object(dp, "jobs_of", return_value=["land", "silver"]), \
              mock.patch.object(cc, "refusals", return_value=[]), \
              mock.patch.object(job, "run", side_effect=fake_run), \
              mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: self.session.version), \

@@ -1,4 +1,4 @@
-"""Offline checks of lfc_gateway_control.contract: the claims' shape, the rendered contract and the manager-backup edit.
+"""Offline checks of lfc_gateway_control.gateway_contract: the claims' shape, the rendered contract and the manager-backup edit.
 
     PYTHONPATH=<the skills' scripts dirs> python3 -m unittest discover -s skills/lfc-gateway-control/tests
 """
@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..")
 for _s in ("lfc-gateway-control", "lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
     sys.path.insert(0, os.path.join(SKILLS, _s, "scripts"))
-from lfc_gateway_control import contract as gc  # noqa: E402
+from lfc_gateway_control import gateway_contract as gc  # noqa: E402
 
 
 class Claims(unittest.TestCase):
@@ -38,7 +38,7 @@ class Claims(unittest.TestCase):
     def test_reference_is_rendered(self):
         ref = Path(HERE).parent / "references" / "gateway-contract.md"
         self.assertEqual(ref.read_text(), gc.render(),
-                         "re-run: python3 -m lfc_gateway_control.contract render --out " + str(ref))
+                         "re-run: python3 -m lfc_gateway_control.gateway_contract render --out " + str(ref))
 
 
 class ManagerBackup(unittest.TestCase):

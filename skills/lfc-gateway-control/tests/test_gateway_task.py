@@ -1,4 +1,4 @@
-"""Offline checks of lfc_gateway_control.task: the task's bytes and .md5, the write order, adding and re-snapshotting.
+"""Offline checks of lfc_gateway_control.gateway_task: the task's bytes and .md5, the write order, adding and re-snapshotting.
 
     python3 -m unittest discover -s skills/lfc-gateway-control/tests
 """
@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(HERE, "..", "..")
 for _s in ("lfc-gateway-control", "lfc-rest", "lfc-pipeline-watch"):
     sys.path.insert(0, os.path.join(SKILLS, _s, "scripts"))
-from lfc_gateway_control import task as g  # noqa: E402
+from lfc_gateway_control import gateway_task as g  # noqa: E402
 
 
 class Bytes(unittest.TestCase):

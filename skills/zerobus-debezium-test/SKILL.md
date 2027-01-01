@@ -82,16 +82,16 @@ Foreign key actions that MySQL through 9.5 and MariaDB don't log, how silver app
 
 Each engine's change capture, T and sequence, snapshot, rounds, and what the tests found in its clients and types: [references/engines.md](references/engines.md). How each engine runs through `zerobus_debezium.vm` (snapshot, connection, rounds, hosts, round hooks, silver): [references/engines.md](references/engines.md#running-each-engine-through-zerobus_debeziumvm).
 
-### Many sources and models at once: `zerobus_debezium.matrix`
+### Many sources and models at once: `zerobus_debezium.scale_grid`
 
-[zerobus_debezium/matrix.py](scripts/zerobus_debezium/matrix.py) runs `python -m zerobus_debezium.vm` for every combination of `--sources` × `--models` × `--nsrcs` (how many source databases merge into one silver), at most `--parallel` at once. Flags it doesn't know (`--rounds`, `--sf`, `--keep`, ...) go to every run:
+[zerobus_debezium/scale_grid.py](scripts/zerobus_debezium/scale_grid.py) runs `python -m zerobus_debezium.vm` for every combination of `--sources` × `--models` × `--nsrcs` (how many source databases merge into one silver), at most `--parallel` at once. Flags it doesn't know (`--rounds`, `--sf`, `--keep`, ...) go to every run:
 
 ```bash
-PYTHONPATH=skills/zerobus-debezium-test/scripts ~/.venvs/lfc/bin/python -m zerobus_debezium.matrix \
+PYTHONPATH=skills/zerobus-debezium-test/scripts ~/.venvs/lfc/bin/python -m zerobus_debezium.scale_grid \
   --profile <cli-profile> --catalog <catalog> --vm-ip <vm-ip> --sources "pg mssql oracle" --models "tpch tpcb" --nsrcs "1 2" --parallel 4
 ```
 
-Isolation, output, coverage records, choosing `--parallel`, and the laptop-sleep caveat: [references/matrix.md](references/matrix.md).
+Isolation, output, coverage records, choosing `--parallel`, and the laptop-sleep caveat: [references/scale-grid.md](references/scale-grid.md).
 
 ## Trade-offs
 
@@ -161,7 +161,7 @@ cd skills/zerobus-debezium-test/scripts
 
 ## Debezium inside a workspace: two notebooks
 
-Debezium Server with its Zerobus sink as a notebook's child process ([notebooks/debezium-server-zerobus.py](notebooks/debezium-server-zerobus.py)), or Debezium's embedded engine through pydbzengine with Spark writing the log ([notebooks/debezium-pydbzengine-append-log.py](notebooks/debezium-pydbzengine-append-log.py)). Both tested as serverless jobs. The Debezium Server one takes `engine`: PostgreSQL, SQL Server, MySQL, Oracle and Db2 all passed the rounds, run from a laptop by the [zerobus_debezium](scripts/zerobus_debezium) package (`python -m zerobus_debezium.run`: each engine's capture setup on a slot database, the change log and service principal, the producer in the workspace). The comparison, the results and what serverless needed: [references/in-workspace.md](references/in-workspace.md).
+Debezium Server with its Zerobus sink as a notebook's child process ([notebooks/debezium-server-zerobus.py](notebooks/debezium-server-zerobus.py)), or Debezium's embedded engine through pydbzengine with Spark writing the log ([notebooks/debezium-pydbzengine-append-log.py](notebooks/debezium-pydbzengine-append-log.py)). Both tested as serverless jobs. The Debezium Server one takes `engine`: PostgreSQL, SQL Server, MySQL, Oracle and Db2 all passed the rounds, run from a laptop by the [zerobus_debezium](scripts/zerobus_debezium) package (`python -m zerobus_debezium.bronze_rounds`: each engine's capture setup on a slot database, the change log and service principal, the producer in the workspace). The comparison, the results and what serverless needed: [references/in-workspace.md](references/in-workspace.md).
 
 ## YugabyteDB (`--engine yugabytedb`): Kafka Connect into the Zerobus Kafka endpoint
 

@@ -17,7 +17,7 @@ _SKILLS = os.path.join(_HERE, "..", "..")
 for _s in ("lfc-gateway-control", "lfc-rest", "lfc-change-source", "lfc-pipeline-watch"):
     sys.path.insert(0, os.path.join(_SKILLS, _s, "scripts"))
 
-from lfc_gateway_control import state as gs  # noqa: E402
+from lfc_gateway_control import gateway_state as gs  # noqa: E402
 
 SRC = {
     "change_tracking": {"tables": [

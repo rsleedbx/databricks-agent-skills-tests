@@ -1,4 +1,4 @@
-"""The callers offline: runs (engines, routes, a run's result file read, ports), matrix's summary and records,
+"""The callers offline: runs (engines, routes, a run's result file read, ports), scale_grid's summary and records,
 run_all's page rows, and sweep's plan against a fake workspace and host.
 
     python -m pytest skills/zerobus-debezium-test/tests/test_callers.py
@@ -11,7 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
-from zerobus_debezium import matrix, names, run_all, runs, settings, sweep  # noqa: E402
+from zerobus_debezium import scale_grid, names, run_all, runs, settings, sweep  # noqa: E402
 
 REPORT = """# zerobus_debezium.vm run 1795989963 (CockroachDB)
 
@@ -132,17 +132,17 @@ class Runs(unittest.TestCase):
 class Matrix(unittest.TestCase):
     def test_summary_and_record(self):
         r = runs.Result("pg-tpch-n2", 1, 30, 1, "history: differ", "1795989963", "PostgreSQL 17.2", 9, "g")
-        self.assertIn("| pg | tpch | 2 | 1 | 30 | 1 | history: differ | 9 |", matrix.summary([(("pg", "tpch", 2), r)]))
+        self.assertIn("| pg | tpch | 2 | 1 | 30 | 1 | history: differ | 9 |", scale_grid.summary([(("pg", "tpch", 2), r)]))
         s = settings.parse(["--catalog", "c", "--vm-ip", "x", "--engine", "postgres", "--model", "tpch", "--nsrc", "2",
                             "--silver", "merge", "--snap", "remote_query"])
-        rec = matrix.record(s, r, "2026-12-01-zerobus-matrix")
+        rec = scale_grid.record(s, r, "2026-12-01-zerobus-matrix")
         self.assertEqual((rec["outcome"], rec["subject"]["engine"], rec["setup"]["topology"], rec["error"]),
                          ("fail", "postgres", "n:1", "history: differ"))
         self.assertEqual(rec["setup"]["layers"], ["bronze", "silver", "gold"])
         self.assertNotIn("1795989963", str(rec))   # no names, no epochs
 
     def test_args_pass_the_rest_through(self):
-        a, rest = matrix.args(["--profile", "p", "--catalog", "c", "--vm-ip", "x", "--rounds", "3", "--keep"])
+        a, rest = scale_grid.args(["--profile", "p", "--catalog", "c", "--vm-ip", "x", "--rounds", "3", "--keep"])
         self.assertEqual((a.parallel, rest), (2, ["--rounds", "3", "--keep"]))
 
 

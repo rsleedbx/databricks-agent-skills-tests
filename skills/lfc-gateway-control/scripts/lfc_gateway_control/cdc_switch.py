@@ -39,7 +39,7 @@ import uuid
 
 from lfc_rest import Rest
 
-from . import task as g
+from . import gateway_task as g
 
 EVENT_COLUMNS = ("account_id STRING, workspace_id STRING, pipeline_id STRING, update_id STRING, pipeline_event_id "
                  "STRING, event_type STRING, origin STRUCT<pipeline_type: STRING, pipeline_name: STRING, "

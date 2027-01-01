@@ -166,11 +166,11 @@ class Apply(unittest.TestCase):
     def test_record_carries_each_connection(self):
         sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-flowthrough", "scripts"))
         try:
-            from lfc_flowthrough import apply as fa
+            from lfc_flowthrough import deploy as dp
         except ImportError as e:
             self.skipTest(f"lfc_flowthrough not importable here: {e}")
         p = fp.plan(with_gateways({"t003": "sec1"}), epoch=1)
-        d = fa.record_of(p)
+        d = dp.record_of(p)
         self.assertEqual([(g["name"], g["connection"], g["tenants"]) for g in d["gateways"]],
                          [("janedoe_sales_gw_1", "janedoe-sales", ["t001", "t002"]),
                           ("janedoe_sales_gw_sec1_1", "janedoe-sales-sec1", ["t003"])])

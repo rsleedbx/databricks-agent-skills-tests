@@ -12,7 +12,7 @@ Two notebooks run Debezium on Databricks compute instead of on a VM, with nothin
 
 ## Five engines through Debezium Server → Zerobus
 
-The package [scripts/zerobus_debezium](../scripts/zerobus_debezium) runs the rounds from a laptop: each engine's settings and capture setup (`engines`), the source database on a slot VM (`source`), the change log, the service principal and its grants (`destination`), and Debezium Server in the workspace as a producer (lfc-change-source's `WorkspaceDebeziumServer`). `python -m zerobus_debezium.run --help` lists its options; [tests/test_zerobus_debezium.py](../tests/test_zerobus_debezium.py) checks the settings offline.
+The package [scripts/zerobus_debezium](../scripts/zerobus_debezium) runs the rounds from a laptop: each engine's settings and capture setup (`engines`), the source database on a slot VM (`source`), the change log, the service principal and its grants (`destination`), and Debezium Server in the workspace as a producer (lfc-change-source's `WorkspaceDebeziumServer`). `python -m zerobus_debezium.bronze_rounds --help` lists its options; [tests/test_zerobus_debezium.py](../tests/test_zerobus_debezium.py) checks the settings offline.
 
 Serverless jobs, Debezium Server 3.7.0.Final, one slot database per engine on an Azure VM, the four producers at once, into one `cdc_log` (2026-11-27). Each round's events are checked by operation and id, in the source's order (the `seq` expression per engine).
 

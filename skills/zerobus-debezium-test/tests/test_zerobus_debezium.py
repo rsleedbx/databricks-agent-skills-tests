@@ -107,11 +107,11 @@ class SnapshotRouteTest(unittest.TestCase):
         from unittest import mock
 
         from lfc_log_silver import flowthrough
-        from zerobus_debezium import run
+        from zerobus_debezium import bronze_rounds
         wh = types.SimpleNamespace(sql=lambda q: None)
         src = types.SimpleNamespace(watermark=lambda wh: "to")
         with mock.patch.object(flowthrough, "step", lambda *a, **k: k):
-            got = run.silver_round(wh, "`c`.`s`", src, "`c`.`snap`.`t`", "`c`.`b`.`cdc_log`", "postgres", "qbc", 1)
+            got = bronze_rounds.silver_round(wh, "`c`.`s`", src, "`c`.`snap`.`t`", "`c`.`b`.`cdc_log`", "postgres", "qbc", 1)
         self.assertEqual(got["observe_rounds"], 1)
         self.assertEqual(got["extra"], {"customers": {"snapshot_table": "`c`.`snap`.`t`", "position": None}})
 

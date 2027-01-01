@@ -387,8 +387,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     if p.settings.route == "debezium_zerobus":   # the secrets the run reads are in their scope (keys listed, no values)
         from lfc_rest import Rest
 
-        from lfc_flowthrough import apply
-        why += apply.secret_refusals(Rest.connect(a.profile), p)
+        from lfc_flowthrough import deploy
+        why += deploy.secret_refusals(Rest.connect(a.profile), p)
     print(connection_plan_text(s, test, p, runner.cmd if runner else "", why))
     if why:
         return 2

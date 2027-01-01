@@ -21,7 +21,7 @@ import uuid
 from lfc_change_source import fanin_state as _pub
 from lfc_rest import Rest, not_found
 
-from . import task as g
+from . import gateway_task as g
 
 load, fq = _pub.load, _pub.fq
 
@@ -105,7 +105,7 @@ def task_tables(w, root: str, tables: list[tuple], applier: str | None = None,
     applier's task) with every table in it (add_table skips the ones it has): {applier, tables, written: the
     versioned path, or None when nothing changed}. source_configurations: the task's catalog-level settings, as an
     ingestion pipeline passes its own (PostgreSQL: the slot and publication, producer.pg_slot). exact: the
-    task holds these tables only (others it lists are taken out, task.keep_tables); else tables are only added.
+    task holds these tables only (others it lists are taken out, gateway_task.keep_tables); else tables are only added.
     A table taken out and added back later gets a new snapshot (a new snapshot_timestamp)."""
     ids = g.appliers(w, root)
     mine = applier in ids if applier else False

@@ -23,7 +23,7 @@ from lfc_change_source import intake  # noqa: E402
 from lfc_change_source import pipeline  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.producer import Spec  # noqa: E402
-from lfc_gateway_control import task as g  # noqa: E402
+from lfc_gateway_control import gateway_task as g  # noqa: E402
 from lfc_gateway_control.producer import GatewayProducer  # noqa: E402
 from lfc_routing import provisional, rounds, tables  # noqa: E402
 from lfc_rest import Rest, target_catalog  # noqa: E402

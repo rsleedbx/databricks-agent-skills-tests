@@ -1,5 +1,5 @@
 """lfc_flowthrough.conn_check: flowthrough_test's check on a real source (source: connection), part (d) test
-(docs/flowthrough-parts.md). The config is deployed as it is (lfc_flowthrough.apply: real gateways on its
+(docs/flowthrough-parts.md). The config is deployed as it is (lfc_flowthrough.deploy: real gateways on its
 connections; hot-only: its hot pipelines reading their staging, no job; merge or hybrid: the land and silver jobs,
 whose rounds this check runs in its process, as the jobs do: land and snapshots, silver, the digest check, then each
 change round: land, silver, the digest check). Each round writes changes on the source and waits until silver equals
@@ -247,8 +247,8 @@ class ConnCheck:
         self.marks: dict = {}    # stage marks (MARKS): each one's epoch, the first time it's set
         self.timings: dict = {}  # apply's parts, seconds (apply's timings dict)
         self.pumps: list = []    # each silver round here: its mark and seconds
-        self.gone = False        # apply.remove ran (the removed mark)
-        self.down = False        # apply.stop ran (keep)
+        self.gone = False        # deploy.remove ran (the removed mark)
+        self.down = False        # deploy.stop ran (keep)
         self.dirty = False       # the check's rows were not all deleted from the source
         self.dbz = False         # debezium_zerobus: Debezium lands and snapshots; the round is silver alone (set by deploy)
         self.ct = True           # SQL Server change tracking capture: a gateway's cursor is the change version (deploy)
@@ -263,19 +263,19 @@ class ConnCheck:
     def deploy(self) -> None:
         """apply(yes=True): the gateways up, the jobs made (merge and hybrid), the hot pipelines started on their staging
         (hot.hot_wait, hot-only), the record read back. Refused unless the plan is one refusals() allows. [x]"""
-        from . import apply
-        c = apply.settings(self.config)
-        p = apply._plan_mod().plan(apply._plan_mod().load(self.config))
+        from . import deploy
+        c = deploy.settings(self.config)
+        p = deploy._plan_mod().plan(deploy._plan_mod().load(self.config))
         why = refusals(p)
         if why:
             raise ValueError("ConnCheck: " + "; ".join(why))
-        self.jobs = apply.jobs_of(p)   # the plan's; the record's once apply has made them (a deployment with them runs its rounds here)
+        self.jobs = deploy.jobs_of(p)   # the plan's; the record's once apply has made them (a deployment with them runs its rounds here)
         self.dbz = p.settings.route == "debezium_zerobus"
         self.ct = p.settings.capture == "ct"   # the staging wait reads change versions; other captures wait on digests
         self.applied = True   # from here a teardown removes what apply recorded, even after a failure
         t0 = self.clock()
         try:
-            apply.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s,
+            deploy.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s,
                         timings=self.timings, profile=self.profile)
         finally:   # the parts apply got through: marks, a failed apply's too
             at = t0
@@ -285,7 +285,7 @@ class ConnCheck:
                 at += sum(float(self.timings[k]) for k in keys)
                 self.mark(name, at)
         self.mark("applied")
-        rows = apply.mine(self.session, c)
+        rows = deploy.mine(self.session, c)
         dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
         if not dep or dep.get("complete") is False:
             raise RuntimeError("ConnCheck: apply recorded no complete deployment")
@@ -577,21 +577,21 @@ class ConnCheck:
         self.out(f"final check before teardown (round {self.current_round}): {len(diff)} (tenant, table) pair(s) differ")
 
     def teardown(self) -> list:
-        """The deployment stopped (keep) or removed (apply.remove, delete=True: hot pipelines stopped idle, then
+        """The deployment stopped (keep) or removed (deploy.remove, delete=True: hot pipelines stopped idle, then
         deleted, gateways, schemas), then the check's rows deleted from the source; each step said, a failure too
         (the next one still runs). Once. [x]"""
         if self.torn:
             return []
         self.torn = True
-        from . import apply
+        from . import deploy
         out = []
         if self.applied:
             try:
                 if self.keep:
-                    apply.stop(self.config, self.w, self.session, out=out.append)
+                    deploy.stop(self.config, self.w, self.session, out=out.append)
                     self.down = True
                 else:
-                    apply.remove(self.config, self.w, self.session, delete=True, out=out.append)
+                    deploy.remove(self.config, self.w, self.session, delete=True, out=out.append)
                     self.gone = True
                     self.mark("removed")   # before the source's rows go: the remove stage is apply's own
             except Exception as e:  # noqa: BLE001 -- said; the source's rows still go
@@ -651,9 +651,9 @@ def refusals(p) -> list:
     if p.settings.route not in ("gateway", "debezium_zerobus"):
         out.append(f"transport {p.settings.route}: the check runs the gateway and debezium_zerobus routes")
     if p.settings.route == "debezium_zerobus":
-        from . import apply
+        from . import deploy
         try:
-            if apply.debezium_of(p.settings) is None:   # no flowthrough.debezium.* at all: apply starts no producer
+            if deploy.debezium_of(p.settings) is None:   # no flowthrough.debezium.* at all: apply starts no producer
                 out.append("flowthrough.debezium.zerobus.client_id: missing: the check runs Debezium Server through "
                            "apply, which starts it from flowthrough.debezium.* (an outside source needs host, port, "
                            "user and password_key there, or the connection's)")
