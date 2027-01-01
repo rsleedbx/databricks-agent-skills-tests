@@ -29,6 +29,7 @@ import time
 from dataclasses import asdict, dataclass, field
 
 from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transport, debezium, ConfigError: this module's API too
+    BRONZE_ROUTE,
     DEBEZIUM_PREFIX,
     HOT_METHOD,
     ISV_GUIDELINE,
@@ -140,11 +141,18 @@ class Plan:
         for L in s.landings:
             span = L.tenants[0] if len(L.tenants) == 1 else f"{L.tenants[0]}..{L.tenants[-1]}"
             who = "the config's own" if L.spec is None else "flowthrough_gateways entry"
-            snap = (f"snapshots from the {L.read_from} ({L.snapshot_reader})" if L.route in STAGED else
-                    f"snapshot {L.debezium.get('snapshot', 'debezium')}")
-            out.append(f"  {L.name} ({who}): route {L.route} on {L.connection}, capture "
-                       f"{L.capture or 'the source type default'}, {snap}; {len(L.tenants)} tenant(s) ({span}) "
-                       f"in {L.database}")
+            if L.route == BRONZE_ROUTE:   # the tenants' bronze tables, read for their change data feed (no capture)
+                b = L.bronze
+                how = (f"bronze {b['catalog']}.{b['schema']}, pipelines {b['pipelines']}, "
+                       f"{'continuous' if b['continuous'] else 'triggered'}; reads each tenant's bronze change data feed")
+                out.append(f"  {L.name} ({who}): route {L.route} on {L.connection}, {how}; {len(L.tenants)} tenant(s) "
+                           f"({span}) in {L.database}")
+            else:
+                snap = (f"snapshots from the {L.read_from} ({L.snapshot_reader})" if L.route in STAGED else
+                        f"snapshot {L.debezium.get('snapshot', 'debezium')}")
+                out.append(f"  {L.name} ({who}): route {L.route} on {L.connection}, capture "
+                           f"{L.capture or 'the source type default'}, {snap}; {len(L.tenants)} tenant(s) ({span}) "
+                           f"in {L.database}")
             out.append(f"    change log {n['landing_logs'][L.name]}; silver "
                        f"{_ident(s.catalog)}.{_ident(landing_silver(s, L))}")
         out.append(f"  union views in {silver}: one a table name, over every landing's table of that name (the union of "
@@ -772,6 +780,8 @@ def _landing_jobs(p: Plan, L: Landing, only: bool) -> list:
                          + (" (first starting each integrated pipeline's next validate-only update)"
                             if L.route == "integrated_cdc" else ""),
                  "schedule": f"every {s.round_minutes} min, before silver"}]
+    if L.route == BRONZE_ROUTE:   # the tenants' ingestion pipelines are the bronze tables' writers: no job of FlowThrough's
+        return []
     if L.route == "debezium_zerobus":
         d, where = _placement(p, L)
         who = "every tenant" if set(L.tenants) >= set(p.tenants) else (   # this landing's tenants only, as many as named
@@ -841,6 +851,8 @@ def _grants(p: Plan) -> None:
     who = "<Debezium's source login>" if on_classic else "<the connection's user>"
     if s.type == "sqlserver":
         for L in s.landings:   # a landing's capture sets its grants (one landing: every tenant, as before)
+            if L.route == BRONZE_ROUTE:   # its source grants are the tenants' ingestion pipelines' (not FlowThrough's)
+                continue
             verbs = "SELECT, VIEW CHANGE TRACKING" if L.capture in ("ct", "auto") else "SELECT"
             for t in L.tenants[:3]:
                 p.grants.append(("source", f"GRANT {verbs} ON SCHEMA::[{t}] TO [{who}]"))

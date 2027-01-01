@@ -63,7 +63,7 @@ STAGED = ("gateway", "integrated_cdc")   # the routes whose changes a gateway st
 # A flowthrough_gateways entry with its own configuration is a landing of its own: its keys (the only ones it may carry)
 # and the routes a landing of its own may take (a crdb changefeed's landing is the config's own for now).
 LANDING_KEYS = ("flowthrough.transport", "flowthrough.capture", "flowthrough.snapshot.reader")
-LANDING_ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus")
+LANDING_ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus", "lfc_bronze")
 DEBEZIUM_KEYS = {
     "cluster": False,         # test and debug only: classic cluster (name or id) with the source on its driver (needs slot)
     "slot": False,            # with cluster: the lfc-source-classic slot on that cluster (postgres, mysql, sqlserver, ...)
@@ -79,6 +79,14 @@ DEBEZIUM_KEYS = {
 }
 CLASSIC_SLOTS = ("postgres", "mysql", "sqlserver", "cockroachdb", "oracle", "db2")
 DEBEZIUM_SNAPSHOTS = ("debezium", "jdbc")
+# configuration flowthrough.bronze.* (a landing of its own on transport lfc_bronze): the tenants' bronze tables are Lakeflow
+# Connect's (its standard ingestion pipelines write them, one schema a tenant); FlowThrough reads their change data feed.
+# catalog: the bronze catalog (required); schema: a pattern with {tenant} (default {tenant}_bronze); pipelines: existing
+# (adopt the tenants' ingestion pipelines; make is not yet); continuous: the ingestion pipelines run continuously (default true).
+BRONZE_ROUTE = "lfc_bronze"
+BRONZE_PREFIX = "flowthrough.bronze."
+BRONZE_KEYS = ("catalog", "schema", "pipelines", "continuous")
+BRONZE_PIPELINES = ("existing", "make")
 
 
 # The default cap on AUTO CDC flows in one continuous pipeline: below 25, the "live + streaming tables in a continuous
@@ -127,6 +135,7 @@ class Landing:
     read_from: str = "primary"       # primary | secondary: where its snapshots read
     spec: str | None = None          # the flowthrough_gateways entry's name; None for the config's own landing
     tables_per_gateway: int | None = None
+    bronze: dict = field(default_factory=dict)   # flowthrough.bronze.* of an lfc_bronze landing, defaults filled (bronze())
 
 
 @dataclass
@@ -180,8 +189,9 @@ class Settings:
         self.type = self.type or self.source_type.lower()
         if self.capture is None:
             self.capture = "ct" if self.source_type == "SQLSERVER" else "cdc"
-        for landing in self.landings:
-            landing.capture = landing.capture or _capture({}, self.source_type)
+        for landing in self.landings:   # an lfc_bronze landing reads bronze's feed, not the source's capture
+            if landing.route != BRONZE_ROUTE:
+                landing.capture = landing.capture or _capture({}, self.source_type)
 
     @property
     def hot_tables(self) -> list:
@@ -271,6 +281,30 @@ def _capture(cmap: dict, stype: str | None) -> str | None:
     return cmap.get("flowthrough.capture") or (None if stype is None else "ct" if stype == "SQLSERVER" else "cdc")
 
 
+def bronze(config) -> dict:
+    """The lfc_bronze landing's settings from configuration flowthrough.bronze.* (defaults filled in): catalog (required),
+    schema (a pattern with {tenant}), pipelines (existing; make is not yet), continuous (true or false). ConfigError names
+    every missing or wrong key, as debezium() does."""
+    got = {k[len(BRONZE_PREFIX):]: v for k, v in _configuration(config).items() if k.startswith(BRONZE_PREFIX)}
+    errs = [f"configuration.{BRONZE_PREFIX}{k}: unknown key" for k in sorted(set(got) - set(BRONZE_KEYS))]
+    if not got.get("catalog"):
+        errs.append(f"configuration.{BRONZE_PREFIX}catalog: required for transport {BRONZE_ROUTE} (the bronze catalog)")
+    pattern = got.get("schema", "{tenant}_bronze")
+    if "{tenant}" not in pattern:
+        errs.append(f"configuration.{BRONZE_PREFIX}schema: a pattern with {{tenant}} (one bronze schema a tenant)")
+    pipelines = got.get("pipelines", "existing")
+    if pipelines == "make":
+        errs.append(f"configuration.{BRONZE_PREFIX}pipelines: make is not yet (existing: adopt the tenants' ingestion pipelines)")
+    elif pipelines not in BRONZE_PIPELINES:
+        errs.append(f"configuration.{BRONZE_PREFIX}pipelines: existing (make is not yet)")
+    continuous = got.get("continuous", "true")
+    if continuous not in ("true", "false"):
+        errs.append(f"configuration.{BRONZE_PREFIX}continuous: true or false")
+    if errs:
+        raise ConfigError("\n".join(errs))
+    return {"catalog": got["catalog"], "schema": pattern, "pipelines": pipelines, "continuous": continuous == "true"}
+
+
 def _debezium_of(cmap: dict) -> dict:
     """flowthrough.debezium.* of a configuration map, the prefix off (debezium() checks them)."""
     return {k[len(DEBEZIUM_PREFIX):]: v for k, v in cmap.items() if k.startswith(DEBEZIUM_PREFIX)}
@@ -286,9 +320,16 @@ def rules(c: dict) -> list:
     """The checks flowthrough.schema.json can't hold, each `path: message` (the ft-config app's configRules)."""
     out = []
     known = _known_configuration()
-    for k in (c.get("configuration") or {}):
-        if k.startswith("flowthrough.") and k not in known:
+    conf = c.get("configuration") or {}
+    for k in conf:
+        if k.startswith(BRONZE_PREFIX):
+            out.append(f"configuration.{k}: a per-landing key: set it on a flowthrough_gateways entry with transport "
+                       f"{BRONZE_ROUTE}")
+        elif k.startswith("flowthrough.") and k not in known:
             out.append(f"configuration.{k}: unknown FlowThrough setting")
+    if conf.get("flowthrough.transport") == BRONZE_ROUTE:
+        out.append(f"configuration.flowthrough.transport: {BRONZE_ROUTE} is a landing of its own: a flowthrough_gateways "
+                   "entry with its configuration (the config's own landing takes gateway, integrated_cdc or debezium_zerobus)")
     idef = c["ingestion_definition"]
     schemas, tables = _schemas(c), _tables(c)
     if not schemas:
@@ -376,15 +417,15 @@ def landing_rules(c: dict) -> list:
     conf, idef, schemas = c.get("configuration") or {}, c["ingestion_definition"], _schemas(c)
     own_route = transport(c)
     landings = [(own_route, idef["connection_name"], "the config's own landing")]
-    allowed = ", ".join(LANDING_KEYS + (DEBEZIUM_PREFIX + "*",))
+    allowed = ", ".join(LANDING_KEYS + (DEBEZIUM_PREFIX + "*", BRONZE_PREFIX + "*"))
     for i, g in enumerate(c.get("flowthrough_gateways") or []):
         if g["name"] not in configured:
             continue
         path, gc = f"flowthrough_gateways.{i}.configuration", g["configuration"]
         for k in gc:
-            if k not in LANDING_KEYS and not k.startswith(DEBEZIUM_PREFIX):
+            if k not in LANDING_KEYS and not k.startswith((DEBEZIUM_PREFIX, BRONZE_PREFIX)):
                 out.append(f"{path}.{k}: not a per-landing key (allowed: {allowed})")
-        if g["name"] in ("gateway", "integrated_cdc", "debezium_zerobus", "crdb_changefeed"):
+        if g["name"] in ("gateway", "integrated_cdc", "debezium_zerobus", "crdb_changefeed", BRONZE_ROUTE):
             out.append(f"flowthrough_gateways.{i}.name: {g['name']} is a route's name; the config's own landing has it")
         merged = {**conf, **gc}
         route = transport({"configuration": merged})
@@ -394,6 +435,20 @@ def landing_rules(c: dict) -> list:
             continue
         if route != "debezium_zerobus" and any(k.startswith(DEBEZIUM_PREFIX) for k in gc):
             out.append(f"{path}: flowthrough.debezium.* needs transport debezium_zerobus (got {route})")
+        if route != BRONZE_ROUTE and any(k.startswith(BRONZE_PREFIX) for k in gc):
+            out.append(f"{path}: flowthrough.bronze.* needs transport {BRONZE_ROUTE} (got {route})")
+        if route == BRONZE_ROUTE:
+            if "flowthrough.capture" in gc:
+                out.append(f"{path}.flowthrough.capture: {BRONZE_ROUTE} reads the bronze tables' change data feed, not the "
+                           "source's capture: leave it out")
+            try:
+                bronze({"configuration": merged})
+            except ConfigError as e:
+                out += [f"flowthrough_gateways.{i}: {m}" for m in str(e).splitlines()]
+            if any(_landing_of(c, s) == g["name"] and _tc(c, s, "scd_type", "SCD_TYPE_1") == "SCD_TYPE_2"
+                   for _, s in schemas):
+                out.append(f"flowthrough_gateways.{i}: {BRONZE_ROUTE} with SCD_TYPE_2: a bronze table's change feed rows are "
+                           "versions, not changes: refused (scd_type SCD_TYPE_1)")
         if route == "debezium_zerobus":
             try:
                 debezium({"configuration": merged})
@@ -561,10 +616,13 @@ def _landings(c: dict, conf: dict, idef: dict, stype, read_from: str) -> list:
     for name, g in configured.items():
         gc = {**conf, **g["configuration"]}
         tenants = [s["source_schema"] for _, s in schemas if _landing_of(c, s) == name]
-        out.append(Landing(name, transport({"configuration": gc}), g["connection_name"], _capture(gc, stype),
+        lroute = transport({"configuration": gc})
+        lbronze = lroute == BRONZE_ROUTE   # validated by load(): bronze() checks its keys
+        out.append(Landing(name, lroute, g["connection_name"], None if lbronze else _capture(gc, stype),
                            _debezium_of(gc), gc.get("flowthrough.snapshot.reader", "qbc"), tenants,
                            db_of[tenants[0]] if tenants else first["source_catalog"],
-                           g.get("snapshot_read_from", read_from), name, _int(g.get("tables_per_gateway"))))
+                           g.get("snapshot_read_from", read_from), name, _int(g.get("tables_per_gateway")),
+                           bronze({"configuration": gc}) if lbronze else {}))
     return out
 
 
