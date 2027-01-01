@@ -105,7 +105,38 @@ connection only reads. At the end: `remove --delete` (`keep`: stopped), then its
 Each run writes its stage marks as `<route>-n<N>.times` next to `results.jsonl` (the driver's marks, in the stage
 names of [stage-expectations.yaml](stage-expectations.yaml)); `stage_check.py check` reads that file or the results
 line. The route is `gateway`; a hot-only deployment (no jobs) is `gateway_hot`, which has no stage bands; a
-`flowthrough_test.variant` label (lowercase letters) is appended: `gateway_<variant>`. Examples: [examples/e2e-merge-connection.yaml](examples/e2e-merge-connection.yaml) (the full end-to-end test,
+`flowthrough_test.variant` label (lowercase letters) is appended: `gateway_<variant>`. Tenants on more than one landing
+are `mixed` (below).
+
+### Tenants on different routes (mixed)
+
+A config whose tenants land through more than one landing (a `flowthrough_gateways` entry with its own configuration;
+[docs/flowthrough-parts.md](../../docs/flowthrough-parts.md), Tenants on different routes) is tested per tenant: each
+tenant's writes go through its landing's connection and database, its digests are read through that connection, and its
+silver is read from the silver schema's union view filtered by its `_source`. Each round's row in `results.jsonl`
+(`hot.rounds`) says every tenant's `caught_up`, `caught_at` (the clock at its first matching poll) and `latency_s` from the
+writes. `hot.claims` says what was checked, each with its result:
+
+- `not_held_back`: in each round where every tenant caught up, the faster landing's tenants caught up no later than each
+  other landing's. The faster landing is `faster`, default the config's own landing.
+- `own_landing_only`: no tenant's rows are in another landing's table (a count per landing, read at each poll).
+- `each_tenant_correct`: every tenant matched the source's digests in every round (the held rounds' held tenants aside).
+- `hold`: when `hold` is given (below).
+
+`hold` stops one landing's producer (its Debezium Server, or its gateway) before the writes of its first `rounds` rounds,
+through `deploy.hold_landing(w, session, d, name, on)` (provided by the deploy module). In those rounds the other
+landings' tenants must catch up and the held tenants must not; the producer is started again, and the round after the
+restart must catch the held tenants up.
+
+```yaml
+flowthrough_test:
+  source: connection
+  hold: {landing: dz, rounds: 1}   # a landing's name: the flowthrough_gateways entry's, or the config's own route
+  faster: gateway                  # optional: the landing the not_held_back claim holds to be no slower
+```
+
+A mixed run is named `mixed` (`mixed_<variant>`); its stage expectations are `partial` (no bands yet, not gating). A
+one-landing run has no claims and no per-tenant rows: its results are as before. Examples: [examples/e2e-merge-connection.yaml](examples/e2e-merge-connection.yaml) (the full end-to-end test,
 merge mode, N = 2 tenants: placeholders for the catalog, database, connection and warehouse) and
 [examples/hot-real-gateways.yaml](examples/hot-real-gateways.yaml) (hot-only).
 
@@ -138,7 +169,8 @@ are one environment's expectations, not limits.
 ## Checks
 
 `python3 -m unittest discover -s skills/lfc-flowthrough/tests` (offline: fake sessions and APIs; what apply refuses,
-nothing made without a yes, the order, rerun, remove's dry run, each transport's resources and jobs).
+nothing made without a yes, the order, rerun, remove's dry run, each transport's resources and jobs; a mixed run's
+per-tenant reads, claims and hold round on a two-landing fake; the one-landing result against main's, field for field).
 
 Related: [lfc-log-silver](../lfc-log-silver/SKILL.md) (the config, the plan, silver), [lfc-gateway-control](../lfc-gateway-control/SKILL.md),
 [lfc-change-source](../lfc-change-source/SKILL.md) (landing), [zerobus-debezium-test](../zerobus-debezium-test/SKILL.md).

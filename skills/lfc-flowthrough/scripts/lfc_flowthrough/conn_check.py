@@ -22,6 +22,11 @@ each table has had an insert, an update and a delete. A table whose key isn't on
 isn't changed (still compared). The teardown deletes the check's rows from the source last, whatever happened; with
 keep they stay (the kept silver has them, so the two agree) and the teardown prints the statements that remove them.
 
+A mixed deployment (tenants on more than one landing, the record's "landings"): each tenant's writes, digests and rows
+are read through its own landing's connection, database and silver (the union view filtered by _source); the rounds
+wait per tenant and the run's claims are in result() (claims). A held landing (flowthrough_test.hold) has its producer
+stopped for its rounds (deploy.hold_landing).
+
 Assumed: nothing else writes the tenants' tables during the run (the expected state is read from the source after
 each round's writes). Columns of a type the digest can't render on both sides (binary, xml, spatial, rowversion,
 uniqueidentifier, sql_variant) are left out of the digest, said in result()["not_compared"].
@@ -32,6 +37,8 @@ import json
 import re
 import statistics
 import time
+
+import yaml
 
 from . import hot
 from . import job
@@ -184,40 +191,70 @@ def version_of(text: str):
 
 
 def digest_union(items: list, engine: str) -> str:
-    """One statement of checksum.query per item, UNION ALL: items [(label, columns, relation)]. On the source (engine
-    sqlserver) the label is a constant column (table|member); on Databricks (silver) the rows group by _source and
-    the label is prefixed to it (label|_source), so both read as label|member rows."""
+    """One statement of checksum.query per item, UNION ALL: items [(label, columns, relation[, where])]. On the source
+    (engine sqlserver) the label is a constant column (table|member); on Databricks (silver) the rows group by _source
+    and the label is prefixed to it (label|_source), so both read as label|member rows."""
     from lfc_medallion import checksum
     parts = []
-    for label, columns, rel in items:
+    for item in items:
+        label, columns, rel = item[:3]
+        where = item[3] if len(item) > 3 else ""
         if engine == "databricks":
             by = f"concat('{label.replace(chr(39), chr(39) * 2)}|', _source)"
-            parts.append(checksum.query(columns, engine, rel, by=by))
+            parts.append(checksum.query(columns, engine, rel, where=where, by=by))
         else:
             parts.append(checksum.query(columns, engine, rel, label=label))
     return " UNION ALL ".join(parts)
 
 
-def digest_rows(engine: str, items: list, run) -> tuple:
-    """(rows, missing): the (label|member, rows, digest) rows of digest_union over items, CHUNK items a statement, run
-    (sql) -> rows. On Databricks an item whose silver table isn't made yet (NOT_MADE) is run alone and listed in
-    missing (by its label); the rest of its chunk still counts. The one digest builder for the source and silver."""
+def source_in(labels) -> str:
+    """_source IN ('<member label>', ...): the silver rows of some tenants (quotes doubled)."""
+    return "_source IN (" + ", ".join("'" + x.replace("'", "''") + "'" for x in sorted(labels)) + ")"
+
+
+def leak_union(items: list) -> str:
+    """One statement over (label, relation, where) items: each label's rows per _source (COUNT(*) AS n), UNION ALL, the
+    label then _source as g (label|_source): the rows a landing's table holds for the tenants of the other landings."""
+    return " UNION ALL ".join(f"SELECT concat('{label.replace(chr(39), chr(39) * 2)}|', _source) AS g, COUNT(*) AS n "
+                              f"FROM {rel} WHERE {where} GROUP BY _source" for label, rel, where in items)
+
+
+def union_rows(items: list, build, run, engine: str) -> tuple:
+    """(rows, missing): build(part) is one statement over a chunk of items (CHUNK a statement), run (sql) -> rows. On
+    Databricks an item whose silver table isn't made yet (NOT_MADE) is run alone and listed in missing (by its label);
+    the rest of its chunk still counts. The one builder of the source's and silver's reads."""
     rows, missing = [], []
     for i in range(0, len(items), CHUNK):
         part = items[i:i + CHUNK]
         try:
-            rows += [tuple(r) for r in run(digest_union(part, engine))]
+            rows += [tuple(r) for r in run(build(part))]
         except Exception as e:  # noqa: BLE001 -- a silver table not made yet; any other error raises
             if engine != "databricks" or not any(w in str(e) for w in NOT_MADE):
                 raise
             for item in part:
                 try:
-                    rows += [tuple(r) for r in run(digest_union([item], engine))]
+                    rows += [tuple(r) for r in run(build([item]))]
                 except Exception as e2:  # noqa: BLE001
                     if not any(w in str(e2) for w in NOT_MADE):
                         raise
                     missing.append(item[0])
     return rows, missing
+
+
+def digest_rows(engine: str, items: list, run) -> tuple:
+    """(rows, missing) of digest_union over items (union_rows): the (label|member, rows, digest) rows, and the items
+    whose silver table isn't made yet. The one digest builder for the source and silver."""
+    return union_rows(items, lambda part: digest_union(part, engine), run, engine)
+
+
+SOURCE_ENGINES = {"sqlserver": "sqlserver"}   # a source type's checksum engine (SQL Server only so far)
+STAGED_ROUTES = ("gateway", "integrated_cdc")   # the routes whose changes a gateway stages (a land job copies them)
+
+
+def _test_section(config) -> dict:
+    """flowthrough_test as given in the config text (a dict, or the YAML text): {} without one."""
+    c = yaml.safe_load(config) if isinstance(config, str) else config
+    return (c or {}).get("flowthrough_test") or {}
 
 
 class ConnCheck:
@@ -253,6 +290,11 @@ class ConnCheck:
         self.dbz = False         # debezium_zerobus: Debezium lands and snapshots; the round is silver alone (set by deploy)
         self.ct = True           # SQL Server change tracking capture: a gateway's cursor is the change version (deploy)
         self.versions: dict = {} # the last writes' change-tracking version per tenant (write)
+        self.mixed = False       # tenants on more than one landing (the record's landings): per-tenant rows and claims
+        self.test = _test_section(config)   # flowthrough_test as given: hold and faster (a mixed run's)
+        self.held_landing: str | None = None   # the landing whose producer is stopped now (flowthrough_test.hold)
+        self.leaked: list = []   # (tenant, landing, table, rows): a tenant's rows in a landing it doesn't land through
+        self.leak_checks = 0     # the leak reads made (one at the end of each wait of a mixed run)
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -292,21 +334,48 @@ class ConnCheck:
         self.d = dep["deploy"]
         if "jobs" in self.d:   # what apply recorded for this deployment (land and silver when it has jobs)
             self.jobs = list(self.d["jobs"])
+        self.mixed = fr.is_mixed(self.d)
+
+    def hold_producer(self, name: str, on: bool) -> None:
+        """Stops (on) or starts (off) one landing's producer: deploy.hold_landing(w, session, d, name, on), which the
+        deploy module provides (the held landing's Debezium Server, or its gateway). [x]"""
+        from . import deploy
+        deploy.hold_landing(self.w, self.session, self.d, name, on)
 
     def connection_of(self, tenant: str) -> str:
         return next(r["connection"] for r in fr.tenants_of(self.d) if r["tenant"] == tenant)
 
-    def remote(self, conn: str, q: str) -> list:
-        """q on the source through the UC connection conn (remote_query, its arguments bound)."""
-        return [tuple(r) for r in self.session.sql("SELECT * FROM remote_query(:conn, database => :db, query => :q)",
-                                                   {"conn": conn, "db": self.d["database"], "q": q}).collect()]
+    def by_source(self) -> dict:
+        """{(connection, database): [tenants]} of the deployment's tenants: each read through its connection and database."""
+        out = {}
+        for r in fr.tenants_of(self.d):
+            out.setdefault((r["connection"], r.get("database") or self.d["database"]), []).append(r["tenant"])
+        return out
 
     def by_connection(self) -> dict:
         """{connection: [tenants]} of the deployment's tenants."""
         out = {}
-        for r in fr.tenants_of(self.d):
-            out.setdefault(r["connection"], []).append(r["tenant"])
+        for (conn, _), tenants in self.by_source().items():
+            out.setdefault(conn, []).extend(tenants)
         return out
+
+    def database_of(self, tenant: str) -> str:
+        """The source database a tenant's reads and writes go to: its landing's (the record's for one landing)."""
+        return next((r["database"] for r in fr.tenants_of(self.d) if r["tenant"] == tenant), self.d["database"])
+
+    def engine_of_tenant(self, tenant: str) -> str:
+        """The checksum engine a tenant's source is rendered by: its landing's source type, else the record's (SQL Server
+        only so far: another type is refused by name)."""
+        src = fr.landing_of(self.d, tenant).get("source_type") or self.d.get("source_type") or "sqlserver"
+        if src not in SOURCE_ENGINES:
+            raise ValueError(f"source {src}: the check reads and writes SQL Server only so far")
+        return SOURCE_ENGINES[src]
+
+    def remote(self, conn: str, q: str, database: str | None = None) -> list:
+        """q on the source through the UC connection conn (remote_query, its arguments bound), in the database given
+        (the record's when none)."""
+        return [tuple(r) for r in self.session.sql("SELECT * FROM remote_query(:conn, database => :db, query => :q)",
+                                                   {"conn": conn, "db": database or self.d["database"], "q": q}).collect()]
 
     def read_layout(self) -> None:
         """Each (tenant, table)'s columns, key and identity (columns_sql through its connection), and its id range's
@@ -316,34 +385,52 @@ class ConnCheck:
         tenant_of = {r["tenant"].lower(): r["tenant"] for r in fr.tenants_of(self.d)}   # the config's spelling, always:
         table_of = {x.lower(): x for x in flows}                                     # the silver tables are named so
         fix = lambda k: (tenant_of.get(k[0].lower(), k[0]), table_of.get(k[1].lower(), k[1]))   # noqa: E731
-        for conn, tenants in self.by_connection().items():
-            got = layout(self.remote(conn, columns_sql(tenants, flows)))
+        for (conn, db), tenants in self.by_source().items():
+            got = layout(self.remote(conn, columns_sql(tenants, flows), db))
             self.tables.update({fix(k): v for k, v in got.items() if fix(k) not in absent})
         keyed = sorted(k for k, x in self.tables.items() if x["key"])
-        for conn, tenants in self.by_connection().items():
+        for (conn, db), tenants in self.by_source().items():
             mine = [k for k in keyed if k[0] in tenants]
             for i in range(0, len(mine), CHUNK):
                 q = " UNION ALL ".join(f"SELECT N'{t}' AS s, N'{x}' AS t, ISNULL(MAX(CAST({_q(self.tables[(t, x)]['key'])} "
                                        f"AS bigint)), 0) AS m FROM {_q(t)}.{_q(x)}" for t, x in mine[i:i + CHUNK])
-                for s, t, m in self.remote(conn, q):
+                for s, t, m in self.remote(conn, q, db):
                     self.base[fix((s, t))] = int(m) + ID_GAP
 
     # -- the deployment's rounds (merge and hybrid: the jobs' work, run here as the driver runs it)
+    def staged_tenants(self) -> list:
+        """The tenants whose writes a gateway stages: every tenant, one landing; else the staged landings' tenants."""
+        if not self.mixed:
+            return [r["tenant"] for r in fr.tenants_of(self.d)]
+        return [t for L in fr.landings_of(self.d) if L["route"] in STAGED_ROUTES for t in L["tenants"]]
+
+    def land_views(self) -> list:
+        """The deployment as each staged landing's round sees it (rounds.landing_view), the held landing left out. One
+        landing: the record itself."""
+        if not self.mixed:
+            return [self.d]
+        return [fr.landing_view(self.d, L) for L in fr.landings_of(self.d)
+                if L["route"] in STAGED_ROUTES and L["name"] != self.held_landing]
+
     def land(self, mark: str | None = None) -> int:
-        """Each gateway's change files into the change log (rounds.land): the rows it added, all gateways."""
-        got = job.run(self.w, self.session, self.d, "land")
+        """Each gateway's change files into the change log (rounds.land), each staged landing's when mixed: the rows
+        added."""
+        got = {}
+        for d in self.land_views():
+            got.update(job.run(self.w, self.session, d, "land").get("land") or {})
         if mark:
             self.mark(mark)
-        return sum(int(v.get("rows") or 0) for v in (got.get("land") or {}).values())
+        return sum(int(v.get("rows") or 0) for v in got.values())
 
     def snapshot_all(self) -> None:
-        """Land and copy the staged snapshots, round after round, until every (tenant, table) is copied: the
-        snapshot_landed mark. Refused after snapshot_wait_s. [x]"""
-        want = set(fr.pairs(self.d, [r["tenant"] for r in fr.tenants_of(self.d)]))
+        """Land and copy the staged snapshots, round after round, until every (tenant, table) of the staged tenants is
+        copied: the snapshot_landed mark. Refused after snapshot_wait_s. [x]"""
+        want = set(fr.pairs(self.d, self.staged_tenants()))
         t0 = self.clock()
         while True:
             self.land()
-            job.run(self.w, self.session, self.d, "snapshots")
+            for d in self.land_views():
+                job.run(self.w, self.session, d, "snapshots")
             missing = sorted(want - set(fr.done(self.session, self.d)))
             if not missing:
                 break
@@ -364,53 +451,104 @@ class ConnCheck:
 
     # -- digests
     def source_digests(self) -> dict:
-        """{(tenant, table): (rows, digest)} on the source, through each tenant's connection. [x]"""
+        """{(tenant, table): (rows, digest)} on the source, through each tenant's connection and database, rendered by
+        its source type's engine. [x]"""
         out = {}
-        for conn, tenants in self.by_connection().items():
+        for (conn, db), tenants in self.by_source().items():
             items = [(f"{t}|{x}", self.tables[(t, x)]["columns"], f"{_q(t)}.{_q(x)}")
                      for t, x in sorted(k for k in self.tables if k[0] in tenants and self.tables[k]["columns"])]
-            rows, _ = digest_rows("sqlserver", items, lambda q, conn=conn: self.remote(conn, q))
+            rows, _ = digest_rows(self.engine_of_tenant(tenants[0]), items, lambda q, conn=conn, db=db: self.remote(conn, q, db))
             for g, n, dg in rows:
                 t, _, x = str(g).partition("|")
                 out[(t, x)] = (int(n), int(dg or 0))
         return out
 
-    def spec_of(self, table: str) -> list:
-        """A table name's checksum columns: the first tenant's (the n:1 silver holds every tenant's in one)."""
-        return next(self.tables[k]["columns"] for k in sorted(self.tables) if k[1] == table)
-
     def silver_digests(self) -> tuple:
-        """({(tenant, table): (rows, digest)}, [tables not made yet]) in the deployment's silver, by _source: one batch
-        of digests like source_digests (digest_rows). [x]"""
+        """({(tenant, table): (rows, digest)}, [tables not made yet]) in the deployment's silver: the silver schema's
+        table is the union view a reader sees (every landing's rows). By _source, each tenant's own rows: one batch of
+        digests like source_digests (digest_rows). A table whose tenants' checksum columns differ (their sources do)
+        is read per group of tenants, each filtered to the group's _source. [x]"""
         cat, sch = hot._q(self.d["catalog"]), hot._q(self.d["silver"])
-        items = [(x, self.spec_of(x), f"{cat}.{sch}.{hot._q(x)}") for x in sorted({t for _, t in self.tables})]
+        label = {r["tenant"]: r["label"] for r in fr.tenants_of(self.d)}
+        items = []
+        for x in sorted({t for _, t in self.tables}):
+            groups: dict = {}
+            for t in sorted(t for t, xx in self.tables if xx == x):
+                cols = self.tables[(t, x)]["columns"]
+                groups.setdefault(json.dumps(cols, sort_keys=True), (cols, []))[1].append(label.get(t, fr.member(self.d, t)))
+            rel = f"{cat}.{sch}.{hot._q(x)}"
+            for cols, labels in groups.values():
+                items.append((x, cols, rel, "" if len(groups) == 1 else source_in(labels)))
         rows, missing = digest_rows("databricks", items, lambda q: self.session.sql(q).collect())
+        by_label = {v: k for k, v in label.items()}
         got = {}
         for g, n, dg in rows:
             x, _, member = str(g).partition("|")
-            got[(member.split(".", 1)[-1], x)] = (int(n), int(dg or 0))
+            got[(by_label.get(member, member.split(".", 1)[-1]), x)] = (int(n), int(dg or 0))
         return got, missing
+
+    def leaks(self) -> list:
+        """[(tenant, landing, table, rows)]: a tenant's rows in a landing's table it doesn't land through (the own
+        landing only; a mixed run's). One statement per landing over the tables; none for one landing. [x]"""
+        if not self.mixed:
+            return []
+        self.leak_checks += 1
+        label = {r["tenant"]: r["label"] for r in fr.tenants_of(self.d)}
+        by_label = {v: k for k, v in label.items()}
+        items = []
+        for L in fr.landings_of(self.d):
+            others = sorted(label[t] for t in label if t not in L["tenants"])
+            if not others:
+                continue
+            schema = ".".join(hot._q(part) for part in L["silver"].split("."))
+            items += [(f"{x}|{L['name']}", f"{schema}.{hot._q(x)}", source_in(others))
+                      for x in sorted({t for _, t in self.tables})]
+        rows, _ = union_rows(items, leak_union, lambda q: self.session.sql(q).collect(), "databricks")
+        out = []
+        for g, n in rows:
+            x, name, member = str(g).split("|", 2)
+            if int(n):
+                out.append((by_label.get(member, member.split(".", 1)[-1]), name, x, int(n)))
+        return out
 
     def pass_(self, mark: str) -> None:
         """One landing pass between two polls: Debezium's route runs its silver round alone (Debezium lands on its own);
-        a gateway's land, then its silver round. A catch-up pass counts in the check stage (its round is None in pumps)."""
-        if self.dbz:
+        a gateway's land, then its silver round. A mixed run lands each staged landing, then one silver round. A
+        catch-up pass counts in the check stage (its round is None in pumps)."""
+        if self.mixed:
+            self.land()
+            self.silver(mark)
+        elif self.dbz:
             self.silver(mark)
         elif self.jobs:
             self.land()
             self.silver(mark)
 
     def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2",
-             catch_up: bool = False) -> dict:
+             catch_up: bool = False, only: set | None = None) -> dict:
         """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. catch_up:
         a pass (pass_) between the polls, for a round whose changes don't reach silver by themselves (the snapshot,
-        Debezium's route); a gateway's change round lands and runs silver once, before its wait, and only polls."""
+        Debezium's route); a gateway's change round lands and runs silver once, before its wait, and only polls. only:
+        the tenants the row is about (a held round's other landings). A mixed run's row also says each tenant: caught_up,
+        caught_at (the clock at its first matching poll), latency_s (from the writes), and the leaks read at the end."""
         t0, polls = self.clock(), 0
+        first: dict = {}   # tenant -> the clock at its first poll where all its pairs match (mixed)
         while True:
             got, missing = self.silver_digests()
             polls += 1
-            diff = sorted([f"{t}.{x}" for k in set(want) | set(got) if got.get(k) != want.get(k) for t, x in [k]]
+            keys = set(want) | set(got)
+            if only is not None:
+                keys = {k for k in keys if k[0] in only}
+            bad = {k[0] for k in keys if got.get(k) != want.get(k)} | {t for t, x in want if x in missing}
+            diff = sorted([f"{t}.{x}" for k in keys if got.get(k) != want.get(k) for t, x in [k]]
                           + [f"{x} (not made)" for x in missing])
+            leaks = self.leaks()   # a mixed run: the tenants' rows in other landings' tables (none for one landing)
+            if self.mixed:
+                now = self.clock()
+                for t in {k[0] for k in keys} - bad - {lk[0] for lk in leaks}:
+                    first.setdefault(t, now)
+                bad |= {lk[0] for lk in leaks}
+                diff += [f"{t}.{x} in {name} (not its landing)" for t, name, x, _ in leaks]
             if not diff or self.clock() - t0 > wait_s:
                 break
             self.sleep(self.every_s)
@@ -419,12 +557,71 @@ class ConnCheck:
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10]}
+        if self.mixed:
+            self.leaked += [{"round": n, "tenant": t, "landing": name, "table": x, "rows": c} for t, name, x, c in leaks]
+            row["tenants"] = {}
+            for t in sorted({k[0] for k in keys}):
+                ok = t not in bad
+                row["tenants"][t] = {"caught_up": ok, "caught_at": first.get(t) if ok else None,
+                                     "latency_s": round(first[t] - written, 1) if ok and t in first else None}
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
-    def versioned(self) -> bool:
+    def wait_held(self, n: int, written: float, want: dict, name: str, catch_up: bool, moved: set) -> dict:
+        """A held round (flowthrough_test.hold): the other landings' tenants are waited for (wait); the held landing's
+        tenants whose source moved this round must not match it (its producer is stopped): one silver read after the
+        wait. The row's caught_up: the others caught up and no held tenant did; its hold says which."""
+        tenants = [r["tenant"] for r in fr.tenants_of(self.d)]
+        held = sorted(t for t in tenants if fr.landing_of(self.d, t)["name"] == name)
+        row = self.wait(n, written, want, self.wait_s, catch_up=catch_up, only=set(tenants) - set(held))
+        got, _ = self.silver_digests()
+        held_moved = [t for t in held if t in moved]
+        matched = [t for t in held_moved if all(got.get(k) == want.get(k) for k in want if k[0] == t)]
+        row["hold"] = {"landing": name, "held_tenants": held, "held_moved": held_moved, "held_caught_up": matched}
+        row["caught_up"] = row["caught_up"] and not matched
+        return row
+
+    def not_held_back(self, row: dict, written: float) -> list:
+        """The timing claim of one round (mixed): the faster landing's tenants caught up no later than each other
+        landing's tenants ([{faster, slower, ok, faster_caught_at_s, slower_caught_at_s}]); ok None when a tenant of
+        either hasn't caught up (the round's own failure says so). faster: flowthrough_test.faster, else the config's own
+        landing."""
+        names = [L["name"] for L in fr.landings_of(self.d)]
+        faster = self.test.get("faster") or names[0]
+        tenants = row.get("tenants") or {}
+
+        def last(name):   # the landing's latest caught_at, None while one of its tenants hasn't caught up
+            ts = [t for t in tenants if fr.landing_of(self.d, t)["name"] == name]
+            at = [tenants[t]["caught_at"] for t in ts]
+            return max(at) if ts and all(a is not None for a in at) else None
+        f = last(faster)
+        out = []
+        for slow in (x for x in names if x != faster):
+            s = last(slow)
+            ok = None if f is None or s is None else f <= s
+            out.append({"faster": faster, "slower": slow, "ok": ok,
+                        "faster_caught_at_s": None if f is None else round(f - written, 1),
+                        "slower_caught_at_s": None if s is None else round(s - written, 1)})
+        return out
+
+    def versioned(self, tenant: str | None = None) -> bool:
         """The writes read the source's change-tracking version and the staging wait uses it: a gateway route whose
         capture is change tracking (Debezium's route and CDC captures wait on their own)."""
-        return self.ct and not self.dbz
+        dbz, ct = self.flags(tenant)
+        return ct and not dbz
+
+    def flags(self, tenant: str | None = None) -> tuple:
+        """(debezium, change tracking) of a tenant's landing: the record's route and capture when the deployment is
+        mixed, else the plan's (self.dbz, self.ct)."""
+        if not self.mixed or tenant is None:
+            return self.dbz, self.ct
+        L = fr.landing_of(self.d, tenant)
+        return L["route"] == "debezium_zerobus", L.get("capture") == "ct"
+
+    def any_versioned(self) -> bool:
+        """Some tenant's writes read a change-tracking version (one landing: the deployment's)."""
+        if not self.mixed:
+            return self.versioned()
+        return any(self.versioned(r["tenant"]) for r in fr.tenants_of(self.d))
 
     # -- staging (B9): a change round lands once its writes are staged
     def staged_version(self, g: dict):
@@ -432,10 +629,18 @@ class ConnCheck:
         from lfc_change_source import gateway_staging as gs
         return gs.change_version(self.session, fr._root(self.w, g["id"]))
 
+    def staged_gateways(self) -> list:
+        """The gateways a round waits for: every gateway (one landing); else the staged landings' (not the held one's)."""
+        if not self.mixed:
+            return self.d["gateways"]
+        names = {g for L in fr.landings_of(self.d) if L["route"] in STAGED_ROUTES and L["name"] != self.held_landing
+                 for g in L.get("gateways") or []}
+        return [g for g in self.d["gateways"] if g["name"] in names]
+
     def gateway_versions(self) -> dict:
         """{gateway: the change version its tenants' writes of the last round reached} (the gateways with a write)."""
         out = {}
-        for g in self.d["gateways"]:
+        for g in self.staged_gateways():
             seen = [self.versions[t] for t in g["tenants"] if t in self.versions]
             if seen:
                 out[g["name"]] = max(seen)
@@ -448,7 +653,7 @@ class ConnCheck:
         t0 = self.clock()
         while True:
             short = {}
-            for g in self.d["gateways"]:
+            for g in self.staged_gateways():
                 if g["name"] in want:
                     have = self.staged_version(g)
                     if have is None or have < want[g["name"]]:
@@ -462,7 +667,8 @@ class ConnCheck:
 
     # -- rounds
     def write(self, r: int) -> dict:
-        """Round r's changes on the source, one batch a tenant: what was changed and what failed. [x]"""
+        """Round r's changes on the source, one batch a tenant (through its database): what was changed and what
+        failed. [x]"""
         made, bad = 0, []
         by = {}
         for (t, x), info in sorted(self.tables.items()):
@@ -473,13 +679,13 @@ class ConnCheck:
         self.versions = {}
         for t, stmts in by.items():
             self.written = True
-            if self.versioned():
+            if self.versioned(t):
                 # the tenant's writes, then the source's change-tracking version right after them (the same command)
                 tail = [f"PRINT '{VERSION_LINE}' + CAST(CHANGE_TRACKING_CURRENT_VERSION() AS varchar(20));"]
             else:   # Debezium's route, or a capture without change tracking: its version is NULL, nothing to wait on
                 tail = []
-            text = self.runner("SET NOCOUNT ON; " + "\n".join(stmts + tail), self.d["database"])
-            if self.versioned():
+            text = self.runner("SET NOCOUNT ON; " + "\n".join(stmts + tail), self.database_of(t))
+            if self.versioned(t):
                 if version_of(text) is None:
                     raise RuntimeError(f"round {r}: no change-tracking version printed after {t}'s writes")
                 self.versions[t] = version_of(text)
@@ -488,10 +694,23 @@ class ConnCheck:
         self.changes.append(row)
         return row
 
+    def hold_start(self, name: str) -> None:
+        """flowthrough_test.hold: the landing's producer stopped before a held round's writes (hold_producer)."""
+        self.held_landing = name
+        self.hold_producer(name, True)
+        self.out(f"hold: {name}'s producer stopped for the held round(s); its tenants must catch up after the restart")
+
+    def hold_end(self, name: str) -> None:
+        """flowthrough_test.hold: the landing's producer started again, before the round after the held ones."""
+        self.hold_producer(name, False)
+        self.held_landing = None
+        self.out(f"hold: {name}'s producer restarted")
+
     def run(self) -> dict:
         """apply, round 0 (the snapshot in silver), rounds 1..rounds (changes, then silver caught up), teardown (also
         after a failure). A merge or hybrid deployment lands and runs its silver round itself at each step, so the
-        stage marks (MARKS) follow the driver's: the first change round's marks are kept. result()."""
+        stage marks (MARKS) follow the driver's: the first change round's marks are kept. A mixed deployment's rounds
+        wait per tenant (result()'s claims). result()."""
         self.mark("start", self.clock())
         try:
             self.deploy()
@@ -505,9 +724,9 @@ class ConnCheck:
                 raise RuntimeError("the deployment's tables the source doesn't have: "
                                    + ", ".join(f"{t}.{x}" for t, x in gone[:5]))
             t_snap = self.clock()
-            if self.dbz:   # Debezium's own snapshot is in the log: silver is the round
+            if self.dbz and not self.mixed:   # Debezium's own snapshot is in the log: silver is the round
                 self.silver("silver1", 0)
-            elif self.jobs:
+            elif self.jobs:   # a mixed run's gateway tenants are snapshotted; its Debezium tenants' are in the log
                 self.snapshot_all()
                 self.silver("silver1", 0)
             want = self.want = self.source_digests()
@@ -519,32 +738,54 @@ class ConnCheck:
             if not self.rows[-1]["caught_up"]:
                 raise RuntimeError(f"snapshot not in silver after {self.snapshot_wait_s:.0f} s: "
                                    f"{', '.join(self.rows[-1]['differs'])}")
+            hold = self.test.get("hold") if self.mixed else None
+            held_rounds = list(range(1, int(hold.get("rounds", 1)) + 1)) if hold else []
             for r in range(1, self.rounds + 1):
                 self.current_round = r
+                held = bool(hold) and r in held_rounds
+                if hold and r == 1:
+                    self.hold_start(hold["landing"])
                 ch = self.write(r)
                 written = self.clock()
                 new = self.source_digests()
                 self.mark("churned")   # after the writes and their digest read: land_1 is the land alone
+                moved_t = {k[0] for k in set(new) | set(want) if new.get(k) != want.get(k)}
                 moved = sum(new.get(k) != want.get(k) for k in set(new) | set(want))
                 ch["pairs_changed"] = moved
                 if not moved:
                     raise RuntimeError(f"round {r}: the source didn't change ({ch['failed_count']} table(s) failed)")
                 want = self.want = new
-                if not self.dbz:
-                    if self.versioned():   # the writes staged first: one land, then silver only when the land added rows
+                if self.mixed or not self.dbz:
+                    if self.any_versioned():   # the writes staged first: one land, then silver (its rows landed, a mixed run's always)
                         self.wait_staged(r)
-                    if self.jobs and self.land("landed_c1"):
+                    landed = self.land("landed_c1") if self.jobs else 0
+                    if self.jobs and (landed or self.mixed):
                         self.silver("silver2", r)
                 # Debezium's changes reach silver on their own (silver each poll); a capture with no change version
-                # to wait on (CDC) polls with the land and silver passes between, as before
-                catch = self.dbz or (not self.ct and bool(self.jobs))
-                self.rows.append(self.wait(r, written, want, self.wait_s, catch_up=catch))
+                # to wait on (CDC) polls with the land and silver passes between, as before; a mixed run polls with both
+                catch = self.mixed or self.dbz or (not self.ct and bool(self.jobs))
+                if held:
+                    self.rows.append(self.wait_held(r, written, want, hold["landing"], catch, moved_t))
+                else:
+                    self.rows.append(self.wait(r, written, want, self.wait_s, catch_up=catch))
                 row = self.rows[-1]
+                if self.mixed and not held:
+                    row["not_held_back"] = self.not_held_back(row, written)
                 if row["caught_up"]:
                     self.mark("check2")
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
+                if held:
+                    self.out(f"round {r}: held {hold['landing']}: its tenants "
+                             f"{'did not catch up' if not row['hold']['held_caught_up'] else 'CAUGHT UP while stopped'}"
+                             f" (moved: {', '.join(row['hold']['held_moved']) or 'none'}); the others "
+                             f"{'caught up' if not row['differs'] else 'did NOT'}")
+                if hold and r == held_rounds[-1]:
+                    self.hold_end(hold["landing"])   # restarted: the next round's catch-up is its check
                 if not row["caught_up"]:
+                    if held and row["hold"]["held_caught_up"]:
+                        raise RuntimeError(f"round {r}: held {hold['landing']}'s tenants caught up while its producer was "
+                                           f"stopped: {', '.join(row['hold']['held_caught_up'])}")
                     raise RuntimeError(f"round {r}: silver not caught up after {self.wait_s:.0f} s: "
                                        f"{', '.join(row['differs'])}")
         except Exception as e:
@@ -607,7 +848,7 @@ class ConnCheck:
                     out += [f"kept on the source (the kept silver has them; remove with): {s}" for s in stmts]
                     continue
                 try:
-                    self.runner("SET NOCOUNT ON; " + "\n".join(stmts), self.d["database"])
+                    self.runner("SET NOCOUNT ON; " + "\n".join(stmts), self.database_of(t))
                     out.append(f"deleted the check's rows from {len(stmts)} table(s) of {t} on the source")
                 except Exception as e:  # noqa: BLE001
                     self.dirty = True
@@ -620,12 +861,42 @@ class ConnCheck:
         return "".join(f"{k} {time.strftime('%H:%M:%S', time.gmtime(self.marks[k]))} {self.marks[k]:.1f}\n"
                        for k in MARKS if k in self.marks)
 
+    def claims(self) -> dict:
+        """A mixed run's claims, each with what it checked (result()["claims"]): not_held_back (each round all tenants
+        caught up, the faster landing's tenants no later than each other landing's), own_landing_only (no tenant's rows
+        in another landing's table, read at each round's end), each_tenant_correct (every round's tenants each caught up,
+        the held rounds' held tenants excepted), and hold (flowthrough_test.hold: the held rounds held the held
+        landing's tenants while the others caught up, and the round after the restart caught it up)."""
+        rows = self.rows
+        checked = [c for r in rows for c in r.get("not_held_back", []) if c["ok"] is not None]
+        nhb_failed = [{"round": r["round"], **c} for r in rows for c in r.get("not_held_back", []) if c["ok"] is False]
+        out = {"not_held_back": {"ok": bool(checked) and not nhb_failed, "checked": len(checked),
+                                 "failed": nhb_failed[:10]},
+               "own_landing_only": {"ok": self.leak_checks > 0 and not self.leaked, "checks": self.leak_checks,
+                                    "leaks": self.leaked[:10]}}
+        normal = [r for r in rows if "tenants" in r and "hold" not in r]
+        wrong = [{"round": r["round"], "tenants": sorted(t for t, v in r["tenants"].items() if not v["caught_up"])}
+                 for r in normal if any(not v["caught_up"] for v in r["tenants"].values())]
+        out["each_tenant_correct"] = {"ok": bool(normal) and not wrong, "rounds": len(normal), "wrong": wrong[:10]}
+        hold = self.test.get("hold") if self.mixed else None
+        if hold:
+            held_rows = [r for r in rows if "hold" in r]
+            last = max((r["round"] for r in held_rows), default=None)
+            after = next((r for r in rows if last is not None and r["round"] == last + 1), None)
+            held_ok = bool(held_rows) and all(r["caught_up"] and r["hold"]["held_moved"] for r in held_rows)
+            out["hold"] = {"ok": held_ok and bool(after) and after["caught_up"], "landing": hold["landing"],
+                           "rounds": [r["round"] for r in held_rows],
+                           "held_tenants": held_rows[0]["hold"]["held_tenants"] if held_rows else [],
+                           "caught_up_after_restart": bool(after and after["caught_up"])}
+        return out
+
     def result(self) -> dict:
         """The check for a results line: every round's row (round 0 the snapshot, round 1 warm, the rest steady),
         the steady rounds' median latency, ok (every round checked and caught up), the changes, what wasn't compared
-        or changed, the teardown, the stage marks and the silver rounds' seconds (merge and hybrid)."""
+        or changed, the teardown, the stage marks, the silver rounds' seconds (merge and hybrid) and, for a mixed
+        run, its claims."""
         by = {r["round"]: r for r in self.rows}
-        steady = [r["latency_s"] for k, r in by.items() if k >= 2 and r["caught_up"]]
+        steady = [r["latency_s"] for k, r in by.items() if k >= 2 and r["caught_up"] and "hold" not in r]
         every = all(k in by for k in range(0, self.rounds + 1))
         return {"rounds": self.rows, "build": by.get(0), "warm": by.get(1),
                 "measured": {"latency_s": round(statistics.median(steady), 1) if steady else None,
@@ -637,14 +908,50 @@ class ConnCheck:
                 "not_changed": sorted(f"{t}.{x}" for (t, x), v in self.tables.items() if not v["key"]),
                 "teardown": list(self.lines), "marks": dict(self.marks), "pumps": list(self.pumps),
                 "jobs": list(self.jobs or []),
+                **({"claims": self.claims()} if self.mixed else {}),
                 **({"error": self.error, "failed_round": self.failed_round} if self.error else {})}
+
+
+def landing_refusals(p) -> list:
+    """Each landing beyond the config's own: the gateway or debezium_zerobus route, and Debezium's settings for a
+    debezium_zerobus one (its own flowthrough.debezium.* configuration). The config's own is refusals()'s. [x]"""
+    out = []
+    for L in p.settings.landings[1:]:
+        if L.route not in ("gateway", "debezium_zerobus"):
+            out.append(f"landing {L.name}: transport {L.route}: the check runs the gateway and debezium_zerobus routes")
+        if L.route == "debezium_zerobus" and not L.debezium:
+            out.append(f"landing {L.name}: flowthrough.debezium.* missing: its own configuration needs them (apply starts "
+                       "Debezium Server with them)")
+    return out
+
+
+def hold_refusals(p) -> list:
+    """Why flowthrough_test.hold or faster can't run: a hold needs two or more landings (one has nothing to hold back),
+    the named landing must be one of the config's, and the held rounds leave a round after the restart. [x]"""
+    test = p.settings.test or {}
+    names = [L.name for L in p.settings.landings]
+    out = []
+    if test.get("faster") and test["faster"] not in names:
+        out.append(f"flowthrough_test.faster {test['faster']!r}: not a landing of this config ({', '.join(names)})")
+    h = test.get("hold")
+    if not h:
+        return out
+    if len(names) < 2:
+        out.append("flowthrough_test.hold: tenants on one landing have nothing to hold back (a hold needs two or more landings)")
+    elif h.get("landing") not in names:
+        out.append(f"flowthrough_test.hold.landing {h.get('landing')!r}: not a landing of this config ({', '.join(names)})")
+    k, rounds = int(h.get("rounds", 1)), int(test.get("rounds", 4))
+    if k < 1 or k + 1 > rounds:
+        out.append(f"flowthrough_test.hold.rounds {k}: 1 or more, with a round after the restart (rounds {rounds})")
+    return out
 
 
 def refusals(p) -> list:
     """Why a config's plan can't run the check: not SQL Server, not the gateway or debezium_zerobus route, no tenant, a
     hot-only plan with fewer than two tenants (n:1), or a debezium_zerobus plan without any flowthrough.debezium.*
     settings (apply starts Debezium Server with them; without them Debezium is yours to run). A plan with jobs (merge,
-    hybrid) runs with one tenant or more. [x]"""
+    hybrid) runs with one tenant or more. Also each landing beyond the config's own (landing_refusals) and the hold and
+    faster keys (hold_refusals). [x]"""
     out = []
     if (p.settings.type or "").lower() not in ("", "sqlserver"):
         out.append(f"source {p.settings.type}: the check writes SQL Server only so far")
@@ -666,6 +973,7 @@ def refusals(p) -> list:
         out.append(f"{len(p.tenants)} tenant(s): a hot-only deployment needs two or more (n:1)")
     if not p.jobs and not p.hot:
         out.append("no jobs and no hot pipelines: nothing to test")
+    out += landing_refusals(p) + hold_refusals(p)
     return out
 
 

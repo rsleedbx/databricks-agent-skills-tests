@@ -70,11 +70,36 @@ def landing_view(d: dict, name: str | None = None) -> dict:
 def tenants_of(d: dict) -> list:
     """[{"tenant", "label", "database", "connection"}]: each of the deployment's tenants (a source schema) with the
     connection it's read through, in the record's order. Every route's record has "tenants" (apply's record_of, from
-    the plan's connection groups); a record from before that has only its gateways, so its tenants come from them."""
+    the plan's connection groups); a record from before that has only its gateways, so its tenants come from them.
+    A record with landings (tenants on different routes): every landing's tenants, the config's own landing first."""
+    if d.get("landings"):
+        return [{"tenant": t, "label": f"{L['database']}.{t}", "database": L["database"], "connection": L["connection"]}
+                for L in d["landings"] for t in L["tenants"]]
     if d.get("tenants") is not None:
         return d["tenants"]
     return [{"tenant": t, "label": member(d, t), "database": d["database"], "connection": g["connection"]}
             for g in d.get("gateways") or [] for t in g["tenants"]]
+
+
+def is_mixed(d: dict) -> bool:
+    """A deployment whose tenants land through more than one landing (the record's "landings", more than one)."""
+    return len(d.get("landings") or []) > 1
+
+
+def landings_of(d: dict) -> list:
+    """The record's landings, the config's own first. One landing (no "landings" key): the record's own route, log,
+    silver, gateways and tenants as one landing, so a one-landing deployment reads as it always has."""
+    if d.get("landings"):
+        return d["landings"]
+    return [{"name": d.get("route", "gateway"), "route": d.get("route", "gateway"), "connection": None, "capture": None,
+             "tenants": [t["tenant"] for t in tenants_of(d)], "database": d.get("database"), "log": d.get("log"),
+             "silver": d.get("silver"), "debezium": None, "gateways": [g["name"] for g in d.get("gateways") or []]}]
+
+
+def landing_of(d: dict, tenant: str) -> dict:
+    """The landing a tenant lands through (the only one, for a one-landing record)."""
+    landings = landings_of(d)
+    return next((L for L in landings if tenant in L["tenants"]), landings[0])
 
 
 def pairs(d: dict, tenants: list) -> list:
