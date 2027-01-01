@@ -21,7 +21,7 @@ from lfc_log_silver import dashboard  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
-from zerobus_debezium import change_sources, producers, round_steps, routing_policy, run_claims, run_cleanup, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
+from zerobus_debezium import change_sources, producers, round_steps, routing_policy, run_claims, run_cleanup, run_sources, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
@@ -39,8 +39,8 @@ from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 
 def set_sources(v):
     """main's v.sources (sources_of reads it): the synthetic sources when the run's settings say synth."""
-    from zerobus_debezium import vm
-    v.sources = vm.SYNTH_SOURCES if getattr(getattr(v, "s", None), "synth", False) else vm.VM_SOURCES
+    from zerobus_debezium import run_sources
+    v.sources = run_sources.SYNTH_SOURCES if getattr(getattr(v, "s", None), "synth", False) else run_sources.VM_SOURCES
     return v
 
 
@@ -989,16 +989,16 @@ class Silver(unittest.TestCase):
         real, synth = SimpleNamespace(s=parse(*base)), SimpleNamespace(s=parse(*base, "--synth", "--synth-rounds", "4"))
         set_sources(real)
         set_sources(synth)
-        self.assertIs(harness_run.sources_of(real), vm.VM_SOURCES)
-        self.assertIs(harness_run.sources_of(synth), vm.SYNTH_SOURCES)
-        steps = [{n for n in vars(c) if not n.startswith("_")} for c in (vm.VmSources, vm.SynthSources)]
+        self.assertIs(harness_run.sources_of(real), run_sources.VM_SOURCES)
+        self.assertIs(harness_run.sources_of(synth), run_sources.SYNTH_SOURCES)
+        steps = [{n for n in vars(c) if not n.startswith("_")} for c in (run_sources.VmSources, run_sources.SynthSources)]
         self.assertEqual(steps[0], steps[1])   # each its own every step: none inherited from the other
         self.assertTrue(harness_run.sources_of(real).on_vm)
         self.assertFalse(harness_run.sources_of(synth).on_vm)
         self.assertEqual(harness_run.sources_of(real).later_rounds(real), [])
         self.assertEqual([n for n, _ in harness_run.sources_of(synth).later_rounds(synth)], ["round-3", "round-4"])
         ran = []
-        with mock.patch.multiple(vm, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth")), mock.patch.multiple(source_changes, vm_round=lambda v, n, p: ran.append(f"vm {n}"), synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
+        with mock.patch.multiple(run_sources, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth")), mock.patch.multiple(source_changes, vm_round=lambda v, n, p: ran.append(f"vm {n}"), synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
             for v in (real, synth):
                 harness_run.sources_of(v).run(v, {})
                 harness_run.sources_of(v).round_(v, 2, "before")

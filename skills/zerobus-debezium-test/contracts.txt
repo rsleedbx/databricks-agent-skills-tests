@@ -210,8 +210,8 @@ zerobus_debezium.calibrate.job_text: a capture job's settings from its read-back
 zerobus_debezium.calibrate.parse_settings: --setting values as (name, setting) | values -> settings
 zerobus_debezium.calibrate.main: the capture calibration from the command line | arguments -> measures
 zerobus_debezium.harness_run.sources_of: the run's sources, v.sources (main sets it from the settings: the VM's databases or synthetic sources) | run -> sources
-zerobus_debezium.vm.synth_upto: the events a reader up to the complete position holds in a synthetic run, as the last round every producer has landed | run -> round
-zerobus_debezium.vm.vm_run: a run's steps on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds | run [x] -> claims
+zerobus_debezium.run_sources.synth_upto: the events a reader up to the complete position holds in a synthetic run, as the last round every producer has landed | run -> round
+zerobus_debezium.run_sources.vm_run: a run's steps on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds | run [x] -> claims
 zerobus_debezium.source_changes.vm_round: a round's changes on each of the VM's sources at once, by model-sql.py, each source table's baseline checksum moved by the rows it changed | run [x] -> manifests, checksum
 zerobus_debezium.source_changes.synth_round_: a round's change events of every synthetic source into the change log, and its manifests | run [x] -> change log, manifests
 zerobus_debezium.schema_document.vm_schema: each VM source's schema into the volume, from the model, the host or the run's connection | run [x] -> schema.yaml
