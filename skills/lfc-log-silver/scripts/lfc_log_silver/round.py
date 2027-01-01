@@ -62,20 +62,20 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
         if not (schema_of or {}).get(m):
             raise ValueError(f"apply_round: {m} has tables in its own schema (keyless or foreign keys): schema_of names it")
         own_edges = {c: [f for f in fks if f["parent"] in mine] for c, fks in edges.get(m, {}).items() if c in mine}
-        srcs = dict(mine)
+        srcs, step_to = dict(mine), to[m] if isinstance(to, dict) else to
         if cdc_log.VERSION_BOUND and not own_edges:
             # the version bound: a keyed table kept per member is a one-member group in the member's schema (its rows'
             # _seq and delete markers in the group's table, its view the member's table): the groups' reads and guard
             srcs = {t: _own_group(m, s) for t, s in mine.items()}
             ex = {t: {"snapshot_table": {m: e["snapshot_table"]} if e["snapshot_table"] else {},
                       "position": {m: e["position"]}} for t, e in ex.items()}
+            step_to = {m: step_to} if step_to is not None else {}   # a group's position is keyed by its member, as a group's
         if own_edges:
             srcs = fk.with_actions(srcs, own_edges, _snapshots(ex))
         own = {t: "foreign key actions" for t in mine if own_edges.get(t)}
         pol = policy_for(list(mine), own) if policy_for else policy
         session.sql(f"CREATE SCHEMA IF NOT EXISTS {schema_of[m]}")   # the member's own schema (a round makes it)
-        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, to[m] if isinstance(to, dict) else to, pol,
-                                             extra=ex, **kw)
+        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, step_to, pol, extra=ex, **kw)
     return out
 
 

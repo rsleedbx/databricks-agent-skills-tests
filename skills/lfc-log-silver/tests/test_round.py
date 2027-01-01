@@ -128,6 +128,7 @@ class PerMemberOnTheBound(unittest.TestCase):
         self.assertEqual(sorted(group.members), ["db.t1"])
         self.assertEqual(b["kw"]["extra"]["b"]["snapshot_table"], {"db.t1": "c.s.snap_t1"})
         self.assertEqual(b["kw"]["extra"]["b"]["position"], {"db.t1": Position("lsn", "2")})
+        self.assertEqual(b["to"], {"db.t1": Position("log_version", "4")})   # the group's position, keyed by its member
 
     def test_a_collated_or_whole_row_per_member_table_is_refused_on_the_bound(self):
         from lfc_change_source import cdc_log
