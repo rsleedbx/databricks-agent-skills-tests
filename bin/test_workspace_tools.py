@@ -62,6 +62,10 @@ class WorkspaceFiles(unittest.TestCase):
     def test_put_get_and_status(self):
         w = FakeWorkspace()
         wf.put(w.api, "/Workspace/x/a.py", b"print(1)\n", fmt="SOURCE", language="PYTHON")
+        wf.put(w.api, "/Workspace/x/b.py", b"x = 1\n")   # RAW, overwrite: jobs.import_file's request
+        self.assertEqual(w.imports[1]["format"], "RAW")
+        self.assertTrue(w.imports[1]["overwrite"])
+        self.assertNotIn("language", w.imports[1])
         self.assertEqual(w.imports[0]["format"], "SOURCE")
         self.assertEqual(w.imports[0]["language"], "PYTHON")
         self.assertEqual(base64.b64decode(w.imports[0]["content"]), b"print(1)\n")

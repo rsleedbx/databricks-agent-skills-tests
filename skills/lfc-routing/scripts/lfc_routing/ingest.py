@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 
+from lfc_change_source.fanin_state import lit as _lit
+
 from . import snapshots
 
 REQUEST, RUNS = "ingestion_start", "ingestion_runs"
@@ -56,10 +58,6 @@ def ddl(schema: str) -> list:
             f"COMMENT '{sq(RUNS_COMMENT)}'"]
 
 
-def _lit(v) -> str:
-    return "NULL" if v is None else "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
 def _dicts(rs) -> list:
     return [r.asDict() if hasattr(r, "asDict") else dict(r) for r in rs]
 
@@ -93,10 +91,9 @@ def first_positions(session, logs: dict, prefix: str, kind_sql: str = "value:cur
 
 def record_snapshots(session, schema: str, source: str, copied: list, method: str = "transport") -> None:
     """Each copied snapshot a snapshot_runs row (snapshots.record: by column name, its rows and bytes when known)."""
-    snapshots.record(session, schema, [{"source": source, "tbl": c["tbl"], "method": method, "status": "ok",
-                                        "snapshot_table": c["table"], "position_kind": c.get("kind"),
-                                        "position": c["position"], "rows": c.get("rows") or None,
-                                        "seconds": c.get("seconds"), "bytes": c.get("bytes")} for c in copied])
+    snapshots.record(session, schema, [snapshots.run_row(
+        source, c["tbl"], method, c["table"], position_kind=c.get("kind"), position=c["position"],
+        rows=c.get("rows") or None, seconds=c.get("seconds"), nbytes=c.get("bytes")) for c in copied])
 
 
 def run_ingestion(session, schema: str, source: str, producer, shared_log: str, prefix: str,

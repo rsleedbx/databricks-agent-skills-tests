@@ -7,6 +7,8 @@ provisional snapshot"). Plain decisions; the read is lfc_change_source.intake.jd
 """
 from __future__ import annotations
 
+from lfc_change_source.fanin_state import lit as _lit
+
 from .routing import SMALL_MAX_BYTES
 
 RUNS = "snapshot_runs"
@@ -62,14 +64,14 @@ def migrate(session, schema: str) -> list:
     return [c for c, _ in new]
 
 
-def _lit(v) -> str:
-    if v is None:
-        return "NULL"
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (int, float)):
-        return repr(v)
-    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+def run_row(source: str, tbl: str, method: str, snapshot_table: str | None, *, status: str | None = "ok",
+            error: str | None = None, position_kind: str | None = None, position: str | None = None,
+            rows: int | None = None, seconds: float | None = None, nbytes: int | None = None) -> dict:
+    """One snapshot_runs row by column name (record() writes it): a table's snapshot taken by method, with what it
+    holds (its position and kind) and its rows, seconds and bytes when known. Every writer builds its rows here."""
+    return {"source": source, "tbl": tbl, "method": method, "status": status, "error": error,
+            "snapshot_table": snapshot_table, "position_kind": position_kind, "position": position, "rows": rows,
+            "seconds": seconds, "bytes": nbytes}
 
 
 def inserts(schema: str, rows: list) -> list:

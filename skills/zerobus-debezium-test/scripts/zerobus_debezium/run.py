@@ -12,6 +12,7 @@ in order, and nothing else from this producer. Prints one line per claim and a J
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -30,6 +31,7 @@ from lfc_rest import Rest
 from lfc_source_contract.slot import Slot
 
 from zerobus_debezium import destination, engines, snaps, workspace
+from zerobus_debezium.route import claim as route_claim
 
 
 def landed(wh, log: str, prefix: str, key: str, seq: str, ids: range | None = None) -> list:
@@ -175,9 +177,7 @@ def main(argv=None) -> int:
     log = destination.change_log(wh, a.catalog, a.schema, principal=a.zb_client_id)
     results = []
 
-    def claim(cid, ok, detail):
-        results.append({"claim": cid, "ok": bool(ok), "detail": detail})
-        print(f"{'PASS' if ok else 'FAIL'} {a.engine} {cid}: {detail}", flush=True)
+    claim = functools.partial(route_claim, results, a.engine)   # (cid, ok, detail): the route's claim line
 
     if not a.skip_setup:
         slot.setup(e.setup(conn), admin_key=a.admin_key, owner=a.owner)

@@ -87,7 +87,8 @@ def _q(n: str) -> str:
 
 
 def _lit(v) -> str:
-    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+    from lfc_change_source.fanin_state import lit   # imported when called (see _q)
+    return lit(v)
 
 
 def _plan_mod():
@@ -293,7 +294,7 @@ def _records(session, config, rows: list) -> None:
         return
     t = state_table(config)
     src = " UNION ALL ".join(
-        f"SELECT {_lit(kind)} AS kind, {_lit(name)} AS name, {'CAST(NULL AS STRING)' if id_ is None else _lit(id_)} AS id, "
+        f"SELECT {_lit(kind)} AS kind, {_lit(name)} AS name, {'CAST(NULL AS STRING)' if id_ is None else _lit(str(id_))} AS id, "
         f"{'true' if created else 'false'} AS created, {_lit(json.dumps(detail or {}, default=str))} AS detail, "
         "current_timestamp() AS at" for kind, name, id_, created, detail in rows)
     session.sql(f"MERGE INTO {t} AS t USING ({src}) AS s ON t.kind = s.kind AND t.name = s.name "

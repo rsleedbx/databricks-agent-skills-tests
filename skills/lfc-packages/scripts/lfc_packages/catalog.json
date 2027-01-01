@@ -262,6 +262,7 @@
     "lfc_source_catalog"
    ],
    "uses": [
+    "lfc-change-source",
     "lfc-statschema"
    ],
    "requires": [],

@@ -5,6 +5,7 @@ description = "Reads a live source's catalog (tables, columns, keys, rows, bytes
 requires-python = ">=3.10"
 dependencies = [
   "lfc-statschema",
+  "lfc-change-source",   # fanin_state.lit: the SQL literal history's rows are written with
 ]
 
 [build-system]

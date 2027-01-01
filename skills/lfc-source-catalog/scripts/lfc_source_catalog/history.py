@@ -18,17 +18,9 @@ from __future__ import annotations
 
 import json
 
+from lfc_change_source.fanin_state import lit as _lit
+
 REQUEST, RUNS, SCHEMA, STATS = "introspection_request", "introspection_runs", "introspection_schema", "introspection_stats"
-
-
-def _lit(v) -> str:
-    if v is None:
-        return "NULL"
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (int, float)):
-        return str(v)
-    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 # introspection_runs' columns and comments (what the dashboard's Introspection page shows, and Genie reads)

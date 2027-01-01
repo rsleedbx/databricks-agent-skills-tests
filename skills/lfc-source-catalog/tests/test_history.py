@@ -10,6 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-change-source", "scripts"))
 from lfc_source_catalog import history  # noqa: E402
 
 S1 = {"tables": [{"name": "orders", "columns": [{"name": "id", "type": "integer", "native_type": "int", "primary_key": True},

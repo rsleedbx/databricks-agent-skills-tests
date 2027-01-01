@@ -13,23 +13,6 @@ for s in ("lfc-routing", "lfc-change-source"):
 from lfc_routing import snapshots  # noqa: E402
 
 
-class Session:
-    """A warehouse whose snapshot_runs lacks the bytes column until it's added; records each statement."""
-
-    def __init__(self, old=False):
-        self.seen, self.old = [], old
-
-    def sql(self, q):
-        self.seen.append(q)
-        if q.startswith("INSERT") and self.old and not any(x.startswith("ALTER") for x in self.seen):
-            raise RuntimeError("[INSERT_COLUMN_ARITY_MISMATCH] or bytes cannot be resolved")
-        rows = []
-        if q.startswith("DESCRIBE"):
-            rows = [(c, t, "") for c, t in snapshots.RUNS_COLUMNS[:-1]] + [
-                ("", "", ""), ("# Detailed Table Information", "", ""), ("Type", "MANAGED", "")]
-        return type("R", (), {"collect": lambda _: rows})()
-
-
 class Records(unittest.TestCase):
     def test_rows_written_by_column_name_with_bytes(self):
         s = Session()
@@ -91,6 +74,45 @@ class More(unittest.TestCase):
                            "c": {"route": {"log": "`x`.`y`.`cdc_log_c`"}}}}
         self.assertEqual(snapshots.logs_of(plan, "`x`.`y`.`cdc_log`"),
                          {"`x`.`y`.`cdc_log`": ["a"], "`x`.`y`.`cdc_log_b`": ["b"], "`x`.`y`.`cdc_log_c`": ["c"]})
+
+
+class RowBuilder(unittest.TestCase):
+    def test_run_row_has_every_column_and_record_writes_it(self):
+        row = snapshots.run_row("src", "s.t", "qbc", "`c`.`snap`.`t`", position_kind="lsn", position="42", rows=0,
+                                seconds=1.5, nbytes=10)
+        self.assertEqual(set(row), {c for c, _ in snapshots.RUNS_COLUMNS} - {"at", "introspection_run"})   # those two: inserts() fills
+        self.assertEqual(row["rows"], 0)   # a zero count stays 0 (not NULL)
+        self.assertIsNone(row["error"])
+        s = Session()
+        snapshots.record(s, "`c`.`ctl`", [row])
+        ins = [q for q in s.seen if q.startswith("INSERT")]
+        self.assertEqual(len(ins), 1)
+        self.assertIn("'src', 's.t', current_timestamp(), 'qbc', 'ok', NULL, '`c`.`snap`.`t`', 'lsn', '42', 0, 1.5, NULL, 10",
+                      ins[0])
+
+    def test_literals_in_inserts(self):
+        s = Session()
+        snapshots.record(s, "`c`.`ctl`", [snapshots.run_row("it's", "t", "jdbc", None, status="failed",
+                                                             error="bad \\ path", rows=None, nbytes=None)])
+        ins = [q for q in s.seen if q.startswith("INSERT")][0]
+        self.assertIn("'it\\'s', 't', current_timestamp(), 'jdbc', 'failed', 'bad \\\\ path', NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+                      ins)
+
+class Session:
+    """A warehouse whose snapshot_runs lacks the bytes column until it's added; records each statement."""
+
+    def __init__(self, old=False):
+        self.seen, self.old = [], old
+
+    def sql(self, q):
+        self.seen.append(q)
+        if q.startswith("INSERT") and self.old and not any(x.startswith("ALTER") for x in self.seen):
+            raise RuntimeError("[INSERT_COLUMN_ARITY_MISMATCH] or bytes cannot be resolved")
+        rows = []
+        if q.startswith("DESCRIBE"):
+            rows = [(c, t, "") for c, t in snapshots.RUNS_COLUMNS[:-1]] + [
+                ("", "", ""), ("# Detailed Table Information", "", ""), ("Type", "MANAGED", "")]
+        return type("R", (), {"collect": lambda _: rows})()
 
 
 if __name__ == "__main__":
