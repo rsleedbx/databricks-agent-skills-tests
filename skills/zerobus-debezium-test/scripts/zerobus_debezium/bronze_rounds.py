@@ -1,4 +1,4 @@
-"""run: the bronze rounds for one engine, Debezium Server in a workspace notebook, the source a slot database.
+"""bronze_rounds: the bronze rounds for one engine, Debezium Server in a workspace notebook, the source a slot database.
 
     zerobus-debezium --profile <p> --catalog <c> --schema <s> --engine sqlserver \\
         --slot-host <vm> --slot-name dbz-ms --notebook /Users/<me>/debezium-server-zerobus \\

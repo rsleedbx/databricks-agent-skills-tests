@@ -23,7 +23,7 @@ from lfc_change_source import pipeline
 from lfc_rest import Rest
 
 from . import fanin_cdc as fanin
-from . import task as g
+from . import gateway_task as g
 
 
 class GatewayProducer:

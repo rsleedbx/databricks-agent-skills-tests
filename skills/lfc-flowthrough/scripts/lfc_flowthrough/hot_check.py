@@ -264,5 +264,5 @@ class HotCheck:
 
 
 def _upload(api, base: str) -> None:
-    from . import apply
-    apply.upload(api, base, apply.code_files())
+    from . import deploy
+    deploy.upload(api, base, deploy.code_files())

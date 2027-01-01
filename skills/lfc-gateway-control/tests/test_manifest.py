@@ -1,4 +1,4 @@
-"""Offline check of lfc_gateway_control.task.manifest: the version manifest an ingestion pipeline publishes, as captured
+"""Offline check of lfc_gateway_control.gateway_task.manifest: the version manifest an ingestion pipeline publishes, as captured
 from one (fixtures/ingestion_pipeline_manifest.json), reproduced from its id and time.
 
     python3 -m unittest discover -s skills/lfc-gateway-control/tests
@@ -8,7 +8,7 @@ import os
 import unittest
 
 import _paths  # noqa: F401
-from lfc_gateway_control import task as g
+from lfc_gateway_control import gateway_task as g
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

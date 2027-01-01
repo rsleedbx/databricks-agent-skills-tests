@@ -1,4 +1,4 @@
-"""lfc_flowthrough.apply: a flowthrough config (the FlowThrough YAML v1, read only through the tests repo's
+"""lfc_flowthrough.deploy: a flowthrough config (the FlowThrough YAML v1, read only through the tests repo's
 lfc_log_silver.flowthrough_config: settings() is the one place that knows its shape) carried out. The tests repo's
 lfc_log_silver.flowthrough_plan.plan() says what the config needs (a dry run); apply() checks it again (check=True),
 asks, then creates what is missing, in order:
@@ -576,7 +576,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     from lfc_change_source.producer import Spec
 
     from lfc_gateway_control import fanin_cdc as fanin
-    from lfc_gateway_control import task as g
+    from lfc_gateway_control import gateway_task as g
     from lfc_gateway_control.producer import GatewayProducer
 
     from . import rounds as fr

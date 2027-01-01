@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from lfc_rest import Rest, not_found
 
-from . import task as g
+from . import gateway_task as g
 
 STATE = os.path.expanduser("~/.cache/lfc_gateway_control/scale.json")
 

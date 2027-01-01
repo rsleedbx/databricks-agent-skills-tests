@@ -89,7 +89,7 @@ The tested starting point is this repo's FlowThrough code:
 
 | Task | Code that does part of it today |
 |---|---|
-| T1 hot path from staging | `lfc_change_source.gateway_staging` reads staging in place; the hot pipelines are built by `lfc_flowthrough.apply` |
+| T1 hot path from staging | `lfc_change_source.gateway_staging` reads staging in place; the hot pipelines are built by `lfc_flowthrough.deploy` |
 | T2 modes | `lfc_log_silver.flowthrough_config` (the one reader of the YAML), `flowthrough_plan` (per-table method), the app's `shared/ftc/config.ts` and Tables step |
 | T3 module split | `lfc_log_silver.flowthrough_*`, `lfc_flowthrough` (`apply`, `rounds`, `harness`), `lfc_gateway_control` |
 | T4 agent test | `flowthrough_plan.plan(check=True)` (each check says what failed), `bin/test_scripts.py`, the unit tests |
@@ -149,8 +149,8 @@ behavior; everything else is visibly FlowThrough's.
 
 | Part | Holds | Comes from |
 |---|---|---|
-| (a) Spec translator | YAML -> a standard gateway spec and a standard ingestion spec; the n:1 mapping (sources to one table, the tenant column) is the only field outside the standard spec | `flowthrough_config`, the gateway and pipeline parts of `flowthrough_plan` and `lfc_flowthrough.apply` |
-| (b) n:1 AUTO CDC apply | one AUTO CDC flow per destination table over every mapped source, reading staging | the hot pipelines in `lfc_flowthrough.apply`, `gateway_staging` |
+| (a) Spec translator | YAML -> a standard gateway spec and a standard ingestion spec; the n:1 mapping (sources to one table, the tenant column) is the only field outside the standard spec | `flowthrough_config`, the gateway and pipeline parts of `flowthrough_plan` and `lfc_flowthrough.deploy` |
+| (b) n:1 AUTO CDC apply | one AUTO CDC flow per destination table over every mapped source, reading staging | the hot pipelines in `lfc_flowthrough.deploy`, `gateway_staging` |
 | (c) Merge tier | land job, change log, MERGE rounds, warehouse sizing | `lfc_log_silver.flowthrough` (rounds), `lfc_flowthrough.rounds`, the landing parts of `apply` |
 | (d) Test only | gateway control, synthetic sources, the test harness | `lfc_gateway_control`, `lfc_flowthrough.harness`, the `flowthrough_test` section |
 

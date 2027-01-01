@@ -13,7 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "scripts")
 
-ABSENT = ["lfc_flowthrough.rounds", "lfc_flowthrough.apply", "lfc_flowthrough.harness", "lfc_flowthrough.ladder",
+ABSENT = ["lfc_flowthrough.rounds", "lfc_flowthrough.deploy", "lfc_flowthrough.harness", "lfc_flowthrough.ladder",
           "lfc_log_silver.flowthrough", "lfc_log_silver.flowthrough_run", "lfc_gateway_control", "zerobus_debezium"]
 
 PROGRAM = textwrap.dedent("""
@@ -112,9 +112,9 @@ class HotWithoutMergeAndTest(unittest.TestCase):
 
 class ImportedAlone(unittest.TestCase):
     def test_apply_rounds_and_hot_import_before_the_siblings_are_on_the_path(self):
-        # a caller imports apply, then skill_paths.add() (apply.settings) puts lfc_change_source and the rest on the path
+        # a caller imports apply, then skill_paths.add() (deploy.settings) puts lfc_change_source and the rest on the path
         r = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {SCRIPTS!r}); "
-                            "from lfc_flowthrough import apply, hot, rounds"], capture_output=True, text=True,
+                            "from lfc_flowthrough import deploy, hot, rounds"], capture_output=True, text=True,
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
 

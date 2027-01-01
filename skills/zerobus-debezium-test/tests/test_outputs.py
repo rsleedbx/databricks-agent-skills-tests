@@ -109,7 +109,7 @@ class Flags(unittest.TestCase):
 
 
 class Claim(unittest.TestCase):
-    """route.claim (the route's and run.py's claims): the record the run's report keeps and the PASS or FAIL line."""
+    """route.claim (the route's and bronze_rounds's claims): the record the run's report keeps and the PASS or FAIL line."""
 
     def test_record_and_line(self):
         results = []

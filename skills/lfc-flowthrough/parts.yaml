@@ -34,7 +34,7 @@ parts:
     - skills/lfc-flowthrough/scripts/flowthrough_test.py
     - skills/lfc-flowthrough/scripts/stage_check.py
   compose:
-    - lfc_flowthrough.apply
+    - lfc_flowthrough.deploy
     - lfc_flowthrough.job
     - skills/lfc-flowthrough/scripts/flowthrough_deploy.py
 

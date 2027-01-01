@@ -22,7 +22,7 @@ from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.gateway_log import from_gateway  # noqa: E402
 from lfc_change_source.producer import Spec  # noqa: E402
-from lfc_gateway_control import task as g  # noqa: E402
+from lfc_gateway_control import gateway_task as g  # noqa: E402
 from lfc_gateway_control.producer import GatewayProducer  # noqa: E402
 from lfc_log_silver import combine, planned  # noqa: E402
 from lfc_routing import ingest, provisional, snapshots  # noqa: E402

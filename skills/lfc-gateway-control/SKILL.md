@@ -13,7 +13,7 @@ without LFC's applier, and FlowThrough (**lfc-flowthrough**) uses either one, se
 | | Separate gateway, your own task (`gateway`) | Integrated CDC, validate-only (`integrated_cdc`) |
 |---|---|---|
 | What is made | a gateway pipeline (`gateway_definition`), continuous | an integrated CDC pipeline (`ingestion_definition`, `connector_type: CDC`) |
-| Who writes the task | you: `task.py` (`manager/taskSet/input/<applier id>_config.json`, its `.md5`, a versioned copy) | the pipeline, at each update, from every table in its definition |
+| Who writes the task | you: `gateway_task.py` (`manager/taskSet/input/<applier id>_config.json`, its `.md5`, a versioned copy) | the pipeline, at each update, from every table in its definition |
 | How it captures | runs until stopped; with no task it waits | one validate-only update at a time: the gateway runs as long as the update, no flows run |
 | Snapshot | per gateway: QBC or the replicant (`pipelines.gateway.snapshot.useQBCSparkSnapshot`); skippable (routes in the contract) | always QBC |
 | Tables | any; one gateway serves several appliers' tasks | each source table needs its own destination name (none is written) |
@@ -31,10 +31,10 @@ $PY $S/gateway_run.py <pipeline id> --profile <PROFILE>                    # one
 $PY $S/gateway_run.py <pipeline id> --profile <PROFILE> --runs 3 --gap 60
 $PY $S/gateway_run.py <pipeline id> --profile <PROFILE> --list             # the validate-only updates (event log)
 cd $S
-$PY -m lfc_gateway_control.task show|new|add-table|resnapshot --gateway <id> --profile <PROFILE> ...   # a separate gateway's task
-$PY -m lfc_gateway_control.state <gateway id> --profile <PROFILE>          # where it stands per table, beside the source
+$PY -m lfc_gateway_control.gateway_task show|new|add-table|resnapshot --gateway <id> --profile <PROFILE> ...   # a separate gateway's task
+$PY -m lfc_gateway_control.gateway_state <gateway id> --profile <PROFILE>          # where it stands per table, beside the source
 $PY -m lfc_gateway_control.staging_gc --gateway <id> --warehouse <id> --log <table> --name <gw> --profile <PROFILE>   # dry run
-$PY -m lfc_gateway_control.contract check --gateway <id> --profile <PROFILE>   # read-only, live
+$PY -m lfc_gateway_control.gateway_contract check --gateway <id> --profile <PROFILE>   # read-only, live
 ```
 
 Leave out `--profile` inside a workspace. A notebook or job calls each module's `main([...])`. The packages it needs

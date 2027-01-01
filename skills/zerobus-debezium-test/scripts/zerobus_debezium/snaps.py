@@ -28,7 +28,7 @@ from lfc_routing.routing import Policy  # noqa: E402
 SNAP_METHOD = {"files": "volume", "object_store": "object_store", "remote_query": "remote_query", "qbc": "qbc",
                "jdbc": "jdbc"}
 # what each entry point has wired, by --snap name: the engines it takes it for (every engine the registry allows, else
-# these). vm: python -m zerobus_debezium.vm (and run_all, matrix, fan-in through it); workspace: zerobus_debezium.run
+# these). vm: python -m zerobus_debezium.vm (and run_all, scale_grid, fan-in through it); workspace: zerobus_debezium.bronze_rounds
 # and stream, Debezium Server in a notebook
 ALL = registry.ENGINES
 WIRED = {"vm": {"files": ALL, "remote_query": ALL, "object_store": ("cockroachdb",), "qbc": ALL,

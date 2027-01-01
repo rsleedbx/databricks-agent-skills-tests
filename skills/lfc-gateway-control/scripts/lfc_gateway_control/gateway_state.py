@@ -312,7 +312,7 @@ def compare(src: dict[str, Any] | None, pub: dict[str, dict[str, Any]], bak: dic
 
 
 def main(argv: list[str] | None = None, api=None) -> int:
-    ap = argparse.ArgumentParser(prog="python3 -m lfc_gateway_control.state", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="python3 -m lfc_gateway_control.gateway_state", description=__doc__.split("\n")[0])
     ap.add_argument("gateway")
     ap.add_argument("--source", default="", help="lfc-source-log-state JSON file, or - for stdin")
     ap.add_argument("--warehouse", default="")

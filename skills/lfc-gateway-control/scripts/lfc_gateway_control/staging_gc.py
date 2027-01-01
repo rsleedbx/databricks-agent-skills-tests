@@ -17,7 +17,7 @@ import time
 
 from lfc_rest import Rest
 
-from .task import staging_root
+from .gateway_task import staging_root
 
 
 def change_files(w, root: str) -> list:

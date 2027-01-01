@@ -1,8 +1,8 @@
-"""matrix: python -m zerobus_debezium.vm over every combination of sources x models x nsrcs (the scale-out grid:
+"""scale_grid: python -m zerobus_debezium.vm over every combination of sources x models x nsrcs (the scale-out grid:
 engines, models, and how many source databases merge into one silver), at most --parallel at once, and one table of
 results.
 
-    python -m zerobus_debezium.matrix --profile <p> [--catalog <c>] --vm-ip <vm> \\
+    python -m zerobus_debezium.scale_grid --profile <p> [--catalog <c>] --vm-ip <vm> \\
         --sources "pg mssql oracle" --models "tpch tpcb" --nsrcs "1 2" --parallel 4 [--port 30040] [<vm.py flags>]
 
 Every flag it doesn't know (--rounds, --sf, --keep, --trace, ...) goes to every run; each engine gets its route's
@@ -15,7 +15,7 @@ prerequisite missing), claims passed and failed, the first failure, minutes. <re
 combination and outcome as an lfc-test-results record (no names, no measured numbers): look, then
 record.py < records.jsonl. Exit 0 only when every run exited 0.
 
-From a notebook or another caller: matrix.main([...]) with the same flags.
+From a notebook or another caller: scale_grid.main([...]) with the same flags.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from zerobus_debezium import names, runs, settings
 
 
 def args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
-    ap = runs.parser("matrix", __doc__)
+    ap = runs.parser("scale_grid", __doc__)
     ap.add_argument("--sources", default="pg", help="engines, full or short names (crdb, yb, pg, mssql, ...)")
     ap.add_argument("--models", default="tpch")
     ap.add_argument("--nsrcs", default="1")
@@ -76,14 +76,14 @@ def main(argv: list[str] | None = None) -> int:
         grid = list(dict.fromkeys((runs.engine(s), m, int(n)) for s, m, n in   # a combination once
                                   itertools.product(a.sources.split(), a.models.split(), a.nsrcs.split())))
     except ValueError as x:
-        print(f"matrix: {x}", file=sys.stderr)
+        print(f"scale_grid: {x}", file=sys.stderr)
         return 2
     results = a.results or runs.default_results("matrix")
     if not (a.vm_ip or a.lima):
-        print("matrix: --vm-ip (a cloud VM) or --lima (a local Lima instance)", file=sys.stderr)
+        print("scale_grid: --vm-ip (a cloud VM) or --lima (a local Lima instance)", file=sys.stderr)
         return 2
     base = [*runs.workspace_argv(a), *runs.host_argv(a), *rest]
-    print(f"matrix: sources [{a.sources}] x models [{a.models}] x nsrc [{a.nsrcs}], {a.parallel} at a time, "
+    print(f"scale_grid: sources [{a.sources}] x models [{a.models}] x nsrc [{a.nsrcs}], {a.parallel} at a time, "
           f"into {results}")
     rs, port, plan = runs.Runs(results), runs.ports(a.port), {}
     try:

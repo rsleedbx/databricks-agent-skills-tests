@@ -1,4 +1,4 @@
-"""lfc_gateway_control.task: a Lakeflow Connect gateway's task, as its applier (the ingestion pipeline) writes it, so an applier of
+"""lfc_gateway_control.gateway_task: a Lakeflow Connect gateway's task, as its applier (the ingestion pipeline) writes it, so an applier of
 our own can tell the gateway what to capture with no ingestion pipeline running.
 
 The gateway reads its task from its staging volume:
@@ -14,10 +14,10 @@ tables: name, snapshot_timestamp in ms, snapshot_reason such as NEW_TABLE, scd_t
 and version {major, gitHash}. Once the gateway has a task it snapshots and captures on its own; a table added to the
 source is captured only once a task lists it (seen 2026-11-24).
 
-    python3 -m lfc_gateway_control.task show --profile <p> --gateway <gateway pipeline id>
-    python3 -m lfc_gateway_control.task new --profile <p> --gateway <id> --catalog <source catalog> --schema <source schema> --table <table>
-    python3 -m lfc_gateway_control.task add-table --profile <p> --gateway <id> --catalog <source catalog> --schema <source schema> --table <table>
-    python3 -m lfc_gateway_control.task resnapshot --profile <p> --gateway <id> --catalog <source catalog> --schema <source schema> --table <table>
+    python3 -m lfc_gateway_control.gateway_task show --profile <p> --gateway <gateway pipeline id>
+    python3 -m lfc_gateway_control.gateway_task new --profile <p> --gateway <id> --catalog <source catalog> --schema <source schema> --table <table>
+    python3 -m lfc_gateway_control.gateway_task add-table --profile <p> --gateway <id> --catalog <source catalog> --schema <source schema> --table <table>
+    python3 -m lfc_gateway_control.gateway_task resnapshot --profile <p> --gateway <id> --catalog <source catalog> --schema <source schema> --table <table>
 """
 from __future__ import annotations
 

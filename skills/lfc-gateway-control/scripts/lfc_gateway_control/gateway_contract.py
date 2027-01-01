@@ -4,11 +4,11 @@ tested or refuted observation, with how it was run. The check and try commands r
 Each claim gives the behavior, how it was tested, when and where it was last verified, and its status: tested (run on
 a live gateway) or refuted (tested, and it doesn't hold).
 
-    python3 -m lfc_gateway_control.contract check --profile <p> --gateway <id>
-    python3 -m lfc_gateway_control.contract try skip-qbc --profile <p> --gateway <id> --applier <id> --table c.s.t
-    python3 -m lfc_gateway_control.contract try skip-replicant --profile <p> --gateway <id> --applier <id> --table c.s.t
-    python3 -m lfc_gateway_control.contract try rewind --profile <p> --gateway <id> --table s.t (--change-version N | --lsn 0x..)
-    python3 -m lfc_gateway_control.contract render [--out <file.md>]
+    python3 -m lfc_gateway_control.gateway_contract check --profile <p> --gateway <id>
+    python3 -m lfc_gateway_control.gateway_contract try skip-qbc --profile <p> --gateway <id> --applier <id> --table c.s.t
+    python3 -m lfc_gateway_control.gateway_contract try skip-replicant --profile <p> --gateway <id> --applier <id> --table c.s.t
+    python3 -m lfc_gateway_control.gateway_contract try rewind --profile <p> --gateway <id> --table s.t (--change-version N | --lsn 0x..)
+    python3 -m lfc_gateway_control.gateway_contract render [--out <file.md>]
 
 check: read-only checks on the gateway (its snapshot mode, the newest state backups and their .md5, the tokens, the task
 layout). try: one write route on a stopped gateway, then a start, a wait for the reinit and a pass or fail with evidence;
@@ -31,8 +31,8 @@ from lfc_change_source import pipeline
 from lfc_rest import Rest
 from lfc_watch import core as watch
 
-from . import state as gs
-from . import task as task_io
+from . import gateway_state as gs
+from . import gateway_task as task_io
 
 QBC_KEY = "pipelines.gateway.snapshot.useQBCSparkSnapshot"
 VERIFIED = {"date": "2026-12-25", "workspace": "an Azure workspace"}
@@ -43,7 +43,7 @@ CLAIMS: list[dict] = [
     {"id": "q1-reinit-by-timestamp", "status": "tested",
      "behavior": "The gateway sets a table up (reinit) when the task's snapshot_timestamp for it is new or newer than "
                  "the one its manager holds. In route d, CT went on with no gap in change versions (tested).",
-     "how": "Write the task with a new snapshot_timestamp (task.add_table or resnapshot); the event is "
+     "how": "Write the task with a new snapshot_timestamp (gateway_task.add_table or resnapshot); the event is "
             "'Reinitializing. Tables added: a, removed: r, refreshed: f.'"},
     {"id": "readd-after-capture-switch", "status": "tested",
      "behavior": "A table moved to a gateway with the other capture method (CT to CDC) and given a new snapshot_timestamp "
@@ -58,17 +58,17 @@ CLAIMS: list[dict] = [
     {"id": "q2-backup-restore", "status": "tested",
      "behavior": "A start restores each replicant's newest state backup whose .md5 (base64 of the MD5) matches; an "
                  "uploaded backup named with a time after the gateway's own last one is the one restored.",
-     "how": "Gateway stopped: state.newest_backup, edit a local copy, state.put_backup."},
+     "how": "Gateway stopped: gateway_state.newest_backup, edit a local copy, gateway_state.put_backup."},
     {"id": "q2-set-cursor", "status": "tested",
      "behavior": "A table's start position is its cursor in the CDC replicant's state backup: change tracking's "
                  "changeVersion, CDC's lsn (base64 of 10 bytes); a start re-stages from there (CT and CDC).",
-     "how": "try rewind: state.set_cursor on cdc_recovery_metadata.cursor and the extractor's cursor and "
+     "how": "try rewind: gateway_state.set_cursor on cdc_recovery_metadata.cursor and the extractor's cursor and "
             "committed_cursor, then put_backup, then start. Tested 2026-12-25: CT and CDC changes after the cursor re-staged."},
     {"id": "q3-snapshot-mode-per-gateway", "status": "tested",
      "behavior": "The snapshot mode is per gateway, not per table: integrated CDC is always QBC (Spark); a separate "
                  "gateway follows pipelines.gateway.snapshot.useQBCSparkSnapshot, and its pipeline configuration "
                  "overrides the rollout.",
-     "how": "Set the key in the gateway's configuration (task.put_spec; a continuous gateway starts an update "
+     "how": "Set the key in the gateway's configuration (gateway_task.put_spec; a continuous gateway starts an update "
             "on the edit). Tested both ways."},
     {"id": "q3-mode-switch-resnapshots", "status": "tested",
      "behavior": "The first start of a gateway switched from QBC to replicant snapshots snapshots every table again.",
@@ -78,7 +78,7 @@ CLAIMS: list[dict] = [
                  "time for the table (metadata/table_schemas/all_tables.json) set to the same time when the table is "
                  "listed there, makes the gateway skip the table's snapshot; the reinit sets it up and CDC goes on from "
                  "there.",
-     "how": "try skip-qbc (state.skip_snapshot writes both), gateway stopped, the task asks the table at T, "
+     "how": "try skip-qbc (gateway_state.skip_snapshot writes both), gateway stopped, the task asks the table at T, "
             "start. Tested 2026-12-25: dtix (CDC, not yet desired: its changes staged), intpk (CT, desired at an "
             "older time); both no snapshot folder at T, cdc flow RUNNING. With the token alone on a desired table "
             "(intpk, first try), the gateway took a no-op snapshot at the older time at start and wrote "
@@ -91,13 +91,13 @@ CLAIMS: list[dict] = [
     {"id": "uoid-predictable", "status": "tested",
      "behavior": "A SQL Server table's uoid is T_<Base62 of the database name>_<schema_id>_<object_id>, known from "
                  "sys.tables before the gateway sees the table.",
-     "how": "state.predict_uoid(database, schema_id, object_id); read schema_id and object_id read-only, e.g. "
+     "how": "gateway_state.predict_uoid(database, schema_id, object_id); read schema_id and object_id read-only, e.g. "
             "remote_query on the connection. Matched every table a gateway had assigned."},
     {"id": "route-a-new-table", "status": "tested",
      "behavior": "Route a works for a table added to the task (Tables added: 1) with the token written before the "
                  "gateway lists it; a table taken out of the task keeps its token and its general schema entry and "
                  "leaves the gateway's desired-snapshot list.",
-     "how": "Tested 2026-12-25 on dtix taken out of the task, then try skip-qbc --uoid (state.predict_uoid): no snapshot "
+     "how": "Tested 2026-12-25 on dtix taken out of the task, then try skip-qbc --uoid (gateway_state.predict_uoid): no snapshot "
             "at T, cdc flow RUNNING. Not run on a table the gateway never saw: the demo schema has no other table."},
     {"id": "route-b-replicant-job", "status": "tested",
      "behavior": "Replicant gateway: a COMPLETED SNAPSHOT job with the table at the task's snapshot_timestamp in the "
@@ -271,11 +271,11 @@ def try_route(w, api, a) -> dict:
         if (a.route == "skip-qbc") != (mode == "qbc"):
             want = "true" if a.route == "skip-qbc" else "false"
             return {**out, "result": "skip", "evidence": f"snapshot mode is {mode}: set {QBC_KEY}={want} first "
-                    "(task.put_spec; it starts an update: stop it again)"}
+                    "(gateway_task.put_spec; it starts an update: stop it again)"}
         uo = a.uoid or gs.uoids(root, api).get(f"{sch}.{tab}")
         if not uo and a.route == "skip-qbc":
             return {**out, "result": "skip", "evidence": f"{sch}.{tab} has no uoid yet (never explored by this gateway): "
-                    "pass --uoid (state.predict_uoid from sys.tables' schema_id and object_id)"}
+                    "pass --uoid (gateway_state.predict_uoid from sys.tables' schema_id and object_id)"}
         if a.route == "skip-qbc":
             out["wrote"] = gs.skip_snapshot(root, api, uo, t)
         else:
@@ -341,8 +341,8 @@ def rewind_verdict(api, gateway, root, table, t, wait_s, wh, change_version, lsn
 
 def render() -> str:
     v = VERIFIED
-    head = (f"Generated by `python3 -m lfc_gateway_control.contract render` (the claims are in "
-            f"lfc_gateway_control/contract.py). Last verified {v['date']} on {v['workspace']}, a SQL Server "
+    head = (f"Generated by `python3 -m lfc_gateway_control.gateway_contract render` (the claims are in "
+            f"lfc_gateway_control/gateway_contract.py). Last verified {v['date']} on {v['workspace']}, a SQL Server "
             "source (CT and CDC tables), serverless gateway.")
     recheck = ("Re-check: `check --gateway <id>` (read-only, live), `try <route>` (writes, gateway stopped first).")
     note = ("T is the table's snapshot_timestamp in the task. A table new to the gateway is captured from when the "
@@ -366,7 +366,7 @@ def write_json(out: str | None, command: str, data) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python3 -m lfc_gateway_control.contract", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="python3 -m lfc_gateway_control.gateway_contract", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("check", "try", "render"):
         p = sub.add_parser(name)
@@ -381,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("route", choices=["skip-qbc", "skip-replicant", "rewind"])
             p.add_argument("--table", required=True, help="catalog.schema.table (skip-*), schema.table (rewind)")
             p.add_argument("--applier", help="the applier id whose task asks the table (skip-*)")
-            p.add_argument("--uoid", help="the table's uoid when the gateway hasn't seen it (state.predict_uoid)")
+            p.add_argument("--uoid", help="the table's uoid when the gateway hasn't seen it (gateway_state.predict_uoid)")
             g = p.add_mutually_exclusive_group()
             g.add_argument("--change-version", type=int)
             g.add_argument("--lsn")

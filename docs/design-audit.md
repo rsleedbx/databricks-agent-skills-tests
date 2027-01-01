@@ -41,16 +41,16 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 - `volume` oracle: zerobus_debezium.vm
 - `volume` db2: zerobus_debezium.vm
 - `volume` informix: zerobus_debezium.vm
-- `qbc` postgres: zerobus_debezium.run, zerobus_debezium.vm
-- `qbc` mysql: zerobus_debezium.run, zerobus_debezium.vm
-- `qbc` sqlserver: zerobus_debezium.run, zerobus_debezium.vm
-- `qbc` oracle: zerobus_debezium.run, zerobus_debezium.vm
+- `qbc` postgres: zerobus_debezium.bronze_rounds, zerobus_debezium.vm
+- `qbc` mysql: zerobus_debezium.bronze_rounds, zerobus_debezium.vm
+- `qbc` sqlserver: zerobus_debezium.bronze_rounds, zerobus_debezium.vm
+- `qbc` oracle: zerobus_debezium.bronze_rounds, zerobus_debezium.vm
 - `qbc` cockroachdb: zerobus_debezium.run_in_vm, run_in_ws (2026-12-15, TPC-C on CockroachDB v25.4)
-- `jdbc` db2: zerobus_debezium.run
-- `jdbc` postgres: zerobus_debezium.run
-- `jdbc` mysql: zerobus_debezium.run
-- `jdbc` sqlserver: zerobus_debezium.run
-- `jdbc` oracle: zerobus_debezium.run
+- `jdbc` db2: zerobus_debezium.bronze_rounds
+- `jdbc` postgres: zerobus_debezium.bronze_rounds
+- `jdbc` mysql: zerobus_debezium.bronze_rounds
+- `jdbc` sqlserver: zerobus_debezium.bronze_rounds
+- `jdbc` oracle: zerobus_debezium.bronze_rounds
 - `remote_query` cockroachdb: zerobus_debezium.vm
 - `remote_query` yugabytedb: zerobus_debezium.vm
 - `remote_query` postgres: zerobus_debezium.vm
@@ -72,7 +72,7 @@ do is in [design-no-full-refresh.md](design-no-full-refresh.md#each-method-by-en
 |---|---|---|
 | A keyless table is keyed by all its columns, so a replay is harmless | lfc-log-silver keys it by its whole row where its log carries before images (lfc-change-source `by_row`; live on CockroachDB and PostgreSQL, `zerobus_debezium.vm --model shopnokey --snap remote_query`); without them it appends the inserts (a row inserted while its snapshot is read lands twice) | before images on the engines `zerobus_debezium.vm` doesn't run yet (MySQL, SQL Server, Oracle, Db2, Informix, YugabyteDB) |
 | Every snapshot is a replay read | the `volume` runs for CockroachDB, YugabyteDB and MySQL read as of T (exact) | their exports without AS OF / `yb_read_time` / the consistent-snapshot transaction |
-| The snapshot comes from a snapshot method, inside Databricks | zerobus-debezium-test's Python rounds (`zerobus_debezium.run`): QBC for SQL Server, MySQL, Oracle and PostgreSQL, Spark's jdbc read for Db2, each after round 1 has landed; the shell test still exports on the VM for its other engines and rounds | the shell test's snapshot moved onto the same methods, then its export and upload deleted |
+| The snapshot comes from a snapshot method, inside Databricks | zerobus-debezium-test's Python rounds (`zerobus_debezium.bronze_rounds`): QBC for SQL Server, MySQL, Oracle and PostgreSQL, Spark's jdbc read for Db2, each after round 1 has landed; the shell test still exports on the VM for its other engines and rounds | the shell test's snapshot moved onto the same methods, then its export and upload deleted |
 | Configuration stays in Databricks | the test uploads `_sources.yaml`, `_schema/` and `_plan.yaml` from the laptop | the fan-in job writes them |
 | Busy is measured before the change capture starts | source counters for PostgreSQL, MySQL and SQL Server only; other engines start slow until the log's rate moves them | collectors for Oracle, Db2, Informix, CockroachDB, YugabyteDB |
 | The plan is pinned once snapshots are ready | `flowthrough.observe` takes which snapshots are ready from its caller | read it from QBC's completed update or intake's record |
