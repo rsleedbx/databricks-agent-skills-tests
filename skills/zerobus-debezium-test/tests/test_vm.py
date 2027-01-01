@@ -24,6 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
+from zerobus_debezium import routing_policy  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -1343,11 +1344,11 @@ class Pipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, args=("--silver", "pipeline"))
             set_sources(v)
-            p = vm.policy(v, {"customers": None, "notes": None})
+            p = routing_policy.policy(v, {"customers": None, "notes": None})
             self.assertEqual((p.silver_chosen, p.history), ({"customers": "auto_cdc", "notes": "auto_cdc"}, "all"))
             v, _ = fake_vm(w)
             set_sources(v)
-            self.assertEqual(vm.policy(v, {"customers": None}).silver_chosen, {})   # merge: the plan's cell
+            self.assertEqual(routing_policy.policy(v, {"customers": None}).silver_chosen, {})   # merge: the plan's cell
 
     def test_lists_written_pipeline_made_once_and_changed_entries_refreshed(self):
         from types import SimpleNamespace
@@ -1507,7 +1508,7 @@ class Composite(unittest.TestCase):
             v, seen = fake_vm(w, args=("--placement", self.PLACE))
             set_sources(v)
             v.s = s
-            self.assertEqual(vm.policy(v, {"customers": None, "notes": None}).silver_chosen,
+            self.assertEqual(routing_policy.policy(v, {"customers": None, "notes": None}).silver_chosen,
                              {"customers": "auto_cdc", "notes": "merge_round"})
             harness_run.own_logs(v)   # customers' own bronze, made once
             harness_run.own_logs(v)
@@ -2219,11 +2220,11 @@ class PlanSnapshots(unittest.TestCase):
         v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "qbc", "--small-max-bytes", "300000"),
                             tables=["trade"], hist=None)
         set_sources(v)
-        pol = vm.plan_policy(v)
+        pol = routing_policy.plan_policy(v)
         self.assertEqual((pol["snapshot_method"], pol["snapshot_small_bytes"]), ("qbc", 300000))
         self.assertNotIn("snapshot_small", pol)   # the planner's own: small tables remote_query
         v.s = parse("--engine", "sqlserver", "--snap", "files")
-        self.assertEqual(vm.plan_policy(v)["snapshot_small"], "")
+        self.assertEqual(routing_policy.plan_policy(v)["snapshot_small"], "")
 
     def test_jdbc_needs_the_package(self):
         self.assertIn("--change-source-package", settings.check(parse("--engine", "sqlserver", "--snap", "jdbc")))
@@ -2379,8 +2380,8 @@ class OneDecider(unittest.TestCase):
         for k, f in fakes.items():
             setattr(control, k, f)
         try:
-            vm.decide(v)
-            vm.decide(v)
+            routing_policy.decide(v)
+            routing_policy.decide(v)
         finally:
             for k, f in old.items():
                 setattr(control, k, f)
@@ -2398,7 +2399,7 @@ class OneDecider(unittest.TestCase):
 
     def test_no_connection_no_plan(self):   # an engine no UC connection reads: silver plans by its policy
         from types import SimpleNamespace
-        self.assertIsNone(vm.decide(SimpleNamespace(conn=None)))
+        self.assertIsNone(routing_policy.decide(SimpleNamespace(conn=None)))
 
 
 class GroupColumns(unittest.TestCase):

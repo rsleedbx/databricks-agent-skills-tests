@@ -172,8 +172,8 @@ zerobus_debezium.compare_routes.workload_line: what a comparison ran on, the sch
 zerobus_debezium.source.db_names: a source of the run as the source names it: its own database and the engine's schema in it, or (one database) the shared database and a schema of its own | settings, names -> database, schema
 zerobus_debezium.vm.jdbc_connection: the run's TYPE JDBC connection to the source (read-only on an availability group's secondary), deleted at the end | run [x] -> connection
 zerobus_debezium.control.plan_sources: the next routing round over every source of a run (each its change log and destination prefix), its plan | warehouse, schema, source, change log [x] -> plan
-zerobus_debezium.vm.plan_policy: the routing policy's settings the run decides (its engine, snapshot method, history and each table's silver method), for the routing round | run -> routing policy
-zerobus_debezium.vm.decide: one decider for the run: its control tables, each source introspected once through the connection, then a routing round over every source, the plan each silver round carries out (none without a connection) | run, connection [x] -> plan
+zerobus_debezium.routing_policy.plan_policy: the routing policy's settings the run decides (its engine, snapshot method, history and each table's silver method), for the routing round | run -> routing policy
+zerobus_debezium.routing_policy.decide: one decider for the run: its control tables, each source introspected once through the connection, then a routing round over every source, the plan each silver round carries out (none without a connection) | run, connection [x] -> plan
 zerobus_debezium.vm.planned_method: a table's snapshot method in the plan in force, else the run's | run, plan -> snapshot method
 zerobus_debezium.vm.plan_snapshots: every source table's snapshot table by the plan's snapshot method, one call a method a source (the routes' workspace.snapshot), each recorded for the Runs page | run, plan, connection [x] -> snapshot table
 zerobus_debezium.harness_run.source_label: a source's name in the control tables, no dot in it | run -> source
@@ -190,8 +190,8 @@ zerobus_debezium.vm.digests_at_t: each source table's baseline checksum at T, fr
 zerobus_debezium.harness_run.on_sources: one step's call on every source, several at a time where the engine takes them, the results in the sources' order | run, call [x] -> each source's result
 zerobus_debezium.vm.same_all: every silver table against the source by checksum, a table that differs named with its offending rows, one the checksum can't take compared row by row | run [x] -> claim
 zerobus_debezium.vm.offending: the rows a silver table differs from its source in, by checksum bisection | run, source [x] -> key rows
-zerobus_debezium.vm.dashboard_first: the run's one dashboard on its schema as soon as its first plan is there (the config pages), deployed again after the first silver round (its silver state's views) | run [x] -> dashboard
-zerobus_debezium.vm.chosen_cells: each table's silver cell where the run chose it (AUTO CDC, a placement's), none where the plan decides | run -> silver cell
+zerobus_debezium.routing_policy.dashboard_first: the run's one dashboard on its schema as soon as its first plan is there (the config pages), deployed again after the first silver round (its silver state's views) | run [x] -> dashboard
+zerobus_debezium.routing_policy.chosen_cells: each table's silver cell where the run chose it (AUTO CDC, a placement's), none where the plan decides | run -> silver cell
 zerobus_debezium.vm.group_sources: each table's group change source over every source of the run (SILVER_BY=group) | run -> {table: group change source}
 zerobus_debezium.vm.group_extra: each table group's members' snapshot tables and positions, by _source | run -> {table: snapshot tables, member positions}
 zerobus_debezium.vm.settle_silver_by: --silver-by not given: group when the settings allow it and every table makes a group, else source, said once | run -> run's settings

@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 from test_vm import fake_vm, set_sources  # noqa: E402
 from zerobus_debezium import modes, vm, vm_app  # noqa: E402
 from lfc_log_silver import flowthrough  # noqa: E402
-from zerobus_debezium import harness_run  # noqa: E402
+from zerobus_debezium import harness_run, routing_policy  # noqa: E402
 from zerobus_debezium import settings  # noqa: E402
 
 PLAN = {"tables": {"customers": {"role": "dimension", "silver": ["scd1"]},
@@ -40,7 +40,7 @@ class Plan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _, ups = planned(w)
             self.assertEqual((v.hist, v.appended, ups), (set(), {"notes"}, ["/Volumes/c/s/v/_plan.yaml"]))
-            self.assertEqual(vm.policy(v, vm.sources(v, 1)).history, [])   # customers: scd1 alone, no history
+            self.assertEqual(routing_policy.policy(v, vm.sources(v, 1)).history, [])   # customers: scd1 alone, no history
             notes = vm.sources(v, 1)["notes"]
             self.assertEqual((notes.keys, notes.before), ([], False))   # append: no key, no before images
             self.assertTrue(vm.sources(v, 1)["customers"].before)
@@ -49,7 +49,7 @@ class Plan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _, _ = planned(w, {"tables": {"notes": {"silver": ["append"]}}})
             self.assertEqual(v.hist, {"customers"})
-            self.assertEqual(vm.policy(v, vm.sources(v, 1)).history, ["customers"])
+            self.assertEqual(routing_policy.policy(v, vm.sources(v, 1)).history, ["customers"])
 
     def test_views_only_for_history_it_keeps(self):
         with tempfile.TemporaryDirectory() as w:

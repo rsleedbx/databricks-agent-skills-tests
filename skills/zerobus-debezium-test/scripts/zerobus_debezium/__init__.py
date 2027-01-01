@@ -9,4 +9,4 @@ Its modules are of two kinds, and a route module never imports a test module (te
 """
 ROUTE = ("destination", "engines", "kafka_connect", "layout", "names", "settings", "silver_pipeline", "snaps", "run_in_ws", "run_in_vm", "run_cdf", "crdb_export", "perf", "control",
          "remote_schema", "route", "workspace", "workspace_server", "classic_snap", "sources_file")
-TEST = ("vm_app", "harness_run", "audit", "calibrate", "compare_routes", "host_reads", "scale_grid", "model_sql", "modes", "outputs", "bronze_rounds", "run_all", "runs", "slopes", "source", "source_master", "sweep", "synth_source", "vm")
+TEST = ("vm_app", "harness_run", "audit", "calibrate", "compare_routes", "host_reads", "scale_grid", "model_sql", "modes", "outputs", "bronze_rounds", "run_all", "runs", "slopes", "source", "source_master", "sweep", "synth_source", "vm", "routing_policy")
