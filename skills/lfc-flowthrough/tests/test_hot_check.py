@@ -68,7 +68,7 @@ class Fakes:
                  {"name": "a", "columns": [{"name": "k", "type": "int"}]},
                  {"name": "b", "columns": [{"name": "k", "type": "int"}]},
                  {"name": "c", "columns": [{"name": "at", "type": "time"}]}]),
-             mock.patch("zerobus_debezium.vm.digest_spec", side_effect=lambda v, t, cols: cols),
+             mock.patch("zerobus_debezium.run_claims.digest_spec", side_effect=lambda v, t, cols: cols),
              mock.patch("zerobus_debezium.harness_run.sources_of", return_value=NS(digests=lambda v, spec, tables, ck: {
                  k: x for k, x in want.items() if k[0] in tables})),
              mock.patch("lfc_medallion.checksum.query", side_effect=lambda spec, eng, rel, by: f"Q {rel} {by}"),

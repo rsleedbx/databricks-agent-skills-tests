@@ -24,7 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import producers, routing_policy  # noqa: E402
+from zerobus_debezium import producers, routing_policy, run_claims  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -506,7 +506,7 @@ class Db2(unittest.TestCase):
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: None)
         set_sources(v)
-        vm.feeds(v)
+        run_claims.feeds(v)
         self.assertEqual(got[0][:2], ("d1", "D1"))
         self.assertIn("FROM lfc_audit ORDER BY seq", got[0][2])
         e, seqx, replay = harness_run.ordering("db2")
@@ -599,7 +599,7 @@ class Informix(unittest.TestCase):
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
         set_sources(v)
-        vm.feeds(v)
+        run_claims.feeds(v)
         self.assertEqual(got[0][:2], ("d1", "informix"))
         self.assertIn("NVL(row_data, 'null')", got[0][2])
         self.assertIn("FROM lfc_audit ORDER BY seq", got[0][2])
@@ -843,9 +843,7 @@ class Silver(unittest.TestCase):
         v = SimpleNamespace(s=parse(*base, "--synth", *heavy[:2]))   # what silver_rounds reads: the settings
         set_sources(v)
         ran = []
-        with mock.patch.multiple(vm, silver_round1=lambda v: ran.append(1), silver_round2=lambda v: ran.append(2),
-                                 synth_round=lambda v, k: ran.append(k), settle=lambda v: None,
-                                 round_trace=lambda v, name: contextlib.nullcontext()):
+        with mock.patch.multiple(vm, silver_round1=lambda v: ran.append(1), silver_round2=lambda v: ran.append(2), synth_round=lambda v, k: ran.append(k), round_trace=lambda v, name: contextlib.nullcontext()), mock.patch.multiple(run_claims, settle=lambda v: None):
             vm.silver_rounds(v)
         self.assertEqual(ran, [1, 2, 3, 4, 5])
 
@@ -1056,14 +1054,14 @@ class Silver(unittest.TestCase):
                                 src=mock.Mock(side_effect=OSError("no VM")), synth_round=2)
             set_sources(v)
             with mock.patch.object(harness_run, "schema_tables", return_value=[{"name": "t", "columns": cols}]), \
-                    mock.patch.object(vm, "digest_spec", return_value=[{"name": "id", "type": "int"}]), \
+                    mock.patch.object(run_claims, "digest_spec", return_value=[{"name": "id", "type": "int"}]), \
                     mock.patch.object(synth_source, "expected_sql", return_value="SELECT 1") as exp, \
                     mock.patch.object(synth_source, "landing",
                                       return_value=SimpleNamespace(complete_sql=lambda n, ev: f"e.round <= {n - 1}")), \
                     mock.patch.object(checksum, "diff", side_effect=lambda spec, keys, a, b: sides.append(a) or
                                       {"counts": {}, "missing": [], "extra": [], "changed": [], "buckets": [],
                                        "depth": 0, "queries": 1}):
-                self.assertIn("rows and digest differ", vm.offending(v, db, "t"))
+                self.assertIn("rows and digest differ", run_claims.offending(v, db, "t"))
             if "--synth" in args:
                 exp.assert_called_once_with(v, "t", "e.round <= 1")   # the complete position's events
                 v.use.assert_not_called()
@@ -1245,7 +1243,7 @@ class Silver(unittest.TestCase):
                             r=SimpleNamespace(sql=lambda q, d, sch: got.append((q, d, sch)) or "x\n"),
                             use=lambda i: self.fail("feeds runs on a thread: no v.use"), write=wrote.__setitem__)
         set_sources(v)
-        vm.feeds(v)
+        run_claims.feeds(v)
         self.assertIn("FROM dbo.audit ORDER BY seq", got[0][0])
         self.assertIn("NVARCHAR(4000)", got[0][0])   # sqlcmd shows 256 characters of a MAX value
         self.assertEqual((got[0][1:], wrote), (("d1", "dbo"), {"feed-1.tsv": "x\n"}))
@@ -1664,7 +1662,7 @@ class Feeds(unittest.TestCase):
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
         set_sources(v)
-        vm.feeds(v)
+        run_claims.feeds(v)
         self.assertEqual([(d, s) for d, s, _ in got], [("d1", "d1"), ("d2", "d2")])
         self.assertIn("FROM d2.audit ORDER BY seq", got[1][2])
         self.assertEqual(sorted(wrote), ["feed-1.tsv", "feed-2.tsv"])
@@ -1677,7 +1675,7 @@ class Feeds(unittest.TestCase):
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: None)
         set_sources(v)
-        vm.feeds(v)
+        run_claims.feeds(v)
         self.assertEqual(got[0][:2], ("shop1", "SHOP1"))
         self.assertIn("""'{"after":' || NVL(row_data, 'null') || ',"updated":"' || seq || '"}' FROM lfc_audit""",
                       got[0][2])
@@ -1695,7 +1693,7 @@ class MySql(unittest.TestCase):
                                               vm=lambda c, q: got.append((c, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
         set_sources(v)
-        vm.feeds(v)
+        run_claims.feeds(v)
         self.assertIn("mysql -uroot -B -r --x=y d1", got[0][0])   # raw: -B alone doubles JSON's backslashes
         self.assertIn("CONCAT('{\"after\":', COALESCE(row_data, 'null')", got[0][1])
         self.assertIn("FROM audit ORDER BY seq", got[0][1])
@@ -1770,15 +1768,15 @@ class GoldInTheBackground(unittest.TestCase):
                             qtsv=lambda q: seen.append(q) or "a\nb", claim=lambda n, ok, t: claims.append((n, ok)),
                             observe=lambda n, t: claims.append((n, t)), pending={"future": f, "silver_s": 9})
         set_sources(v)
-        vm.gold(v, 2)
+        run_claims.gold(v, 2)
         self.assertEqual((claims, seen), ([], []))   # nothing read of the MV while it refreshes
         f.set_result(54.0)
-        vm.settle(v)
+        run_claims.settle(v)
         self.assertEqual(claims[0], ("gold-2", True))
         self.assertIn("gold refresh 54s", claims[1][1])
         self.assertIsNone(v.pending)
         v.pending = None
-        vm.gold(v, 3)   # no refresh running (silver failed): checked at once
+        run_claims.gold(v, 3)   # no refresh running (silver failed): checked at once
         self.assertEqual(claims[-1], ("gold-3", True))
 
 
@@ -1869,30 +1867,30 @@ class ObjectStore(unittest.TestCase):
         diff = "cockroachdb.changefeed.include.diff"
         self.assertEqual(engines.get("cockroachdb").props({"user": "root", "diff": True})[diff], "true")
         self.assertEqual(engines.get("cockroachdb").props({"user": "root"})[diff], "false")
-        seen, old = [], vm.each
+        seen, old = [], run_claims.each
         v = SimpleNamespace(s=rq, keyed={"customers"}, hs=HIST_SUFFIX)
         set_sources(v)
-        vm.each = lambda v, name, *a: seen.append(name)
+        run_claims.each = lambda v, name, *a: seen.append(name)
         try:
-            vm.history(v, "customers")
+            run_claims.history(v, "customers")
         finally:
-            vm.each = old
+            run_claims.each = old
         self.assertEqual(seen, ["history-customers__history"])   # claimed, as with an exact snapshot
 
     def test_replay_history_is_observed_with_its_limit_not_claimed(self):
         from types import SimpleNamespace
-        seen, old = [], vm.cmp_hist
+        seen, old = [], run_claims.cmp_hist
         v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query",
                                     "--no-before"), keyed={"customers"}, hs=HIST_SUFFIX, dbs=[SimpleNamespace(i=1, database="shop1")],
                             use=lambda i: None, observe=lambda n, t: seen.append(("observe", n, t)),
                             claim=lambda n, ok, t: seen.append(("claim", n, ok)))
         set_sources(v)
-        vm.cmp_hist = lambda v, t, ht: (False, "17 16 1")
+        run_claims.cmp_hist = lambda v, t, ht: (False, "17 16 1")
         try:
-            vm.history(v, "customers")
-            vm.history(v, "audit")   # keyless here: no history
+            run_claims.history(v, "customers")
+            run_claims.history(v, "audit")   # keyless here: no history
         finally:
-            vm.cmp_hist = old
+            run_claims.cmp_hist = old
         self.assertEqual([x[:2] for x in seen], [("observe", "history-customers__history")])
         self.assertIn("differs (a replay snapshot", seen[0][2])
         self.assertIn("known limit", seen[0][2])
@@ -1981,16 +1979,16 @@ class RoundHook(unittest.TestCase):
                             observe=lambda name, text: notes.append((name, text)), claim=None)
         set_sources(v)
         ran = []
-        old = (vm.round_trace, vm.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
+        old = (vm.round_trace, run_claims.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
                vm.move, vm.checkpoint)
         vm.round_trace = lambda v, name: nullcontext()
-        vm.settle = lambda v: ran.append("end")
+        run_claims.settle = lambda v: ran.append("end")
         for f in ("silver_round1", "silver_round2", "silver_round3", "round4", "round5", "move", "checkpoint"):
             setattr(vm, f, lambda v, f=f: ran.append(f))
         try:
             vm.silver_rounds(v)
         finally:
-            (vm.round_trace, vm.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
+            (vm.round_trace, run_claims.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
              vm.move, vm.checkpoint) = old
         self.assertEqual(seen, [(r, "c", n.schema) for r in (1, 2, 3)])
         self.assertEqual(ran[:4], ["silver_round1", "silver_round2", "silver_round3", "move"])   # after its round's checks
@@ -2020,7 +2018,7 @@ class RoundHook(unittest.TestCase):
         later = SimpleNamespace(later_rounds=lambda v: [("round-3", lambda v: None), ("round-3", lambda v: None),
                                                         ("round-4", lambda v: None)])   # round-3 twice: hooked once
         with mock.patch.object(vm, "round_trace", lambda v, name: nullcontext()), \
-                mock.patch.object(vm, "settle", lambda v: None), mock.patch.object(vm, "source_check", lambda v: None), \
+                mock.patch.object(run_claims, "settle", lambda v: None), mock.patch.object(run_claims, "source_check", lambda v: None), \
                 mock.patch.object(vm, "silver_round1", lambda v: None), \
                 mock.patch.object(vm, "silver_round2", lambda v: None), \
                 mock.patch.object(harness_run, "sources_of", lambda v: later):
@@ -2098,8 +2096,8 @@ class Observe(unittest.TestCase):
         seen, claims = [], []
         v = SimpleNamespace(left_out={"events"}, gold="g", observe=lambda c, d: seen.append(c),
                             claim=lambda *a: claims.append(a))
-        vm.same(v, "events", 1)
-        vm.gold(v, 1)
+        run_claims.same(v, "events", 1)
+        run_claims.gold(v, 1)
         self.assertEqual((seen, claims), (["silver-events-1", "gold-1"], []))
 
 
@@ -2511,7 +2509,7 @@ class IncrementalDigest(unittest.TestCase):
                             model_tables=[{"name": t, "columns": self.COLS} for t in ("a", "b", "c")],
                             src_kept=False)
         set_sources(v)
-        sig = vm.rendering(v, vm.digest_spec(v, "a", self.COLS))
+        sig = run_claims.rendering(v, run_claims.digest_spec(v, "a", self.COLS))
         v.src_base = {(t, p): (sig, d) for (t, p), d in base.items()}
         return v, claims, dml, sig
 
@@ -2525,7 +2523,7 @@ class IncrementalDigest(unittest.TestCase):
                 calls.append((db.i, sorted(where)))
                 k = sum(1 for i, _ in calls if i == db.i) - 1
                 return {t: digests[t][k] for t in where}
-            with mock.patch.object(vm, "touched_digests", td):
+            with mock.patch.object(run_claims, "touched_digests", td):
                 vm.round_(v, 1)
         return v, claims, calls, sig
 
@@ -2560,7 +2558,7 @@ class IncrementalDigest(unittest.TestCase):
             def td(v_, db, specs, where):   # before (1, 10), after (2, 30) on every source
                 seen[db.i] = seen.get(db.i, 0) + 1
                 return {"a": (1, 10) if seen[db.i] == 1 else (2, 30)}
-            with mock.patch.object(vm, "touched_digests", td):
+            with mock.patch.object(run_claims, "touched_digests", td):
                 vm.round_(v, 1)
         self.assertEqual([n for n, ok, _ in claims], ["workload-1"])
         self.assertEqual(v.src_base, {("a", "p1"): (sig, (101, 1020))})   # p1 moved; p2 failed: read again
@@ -2571,7 +2569,7 @@ class IncrementalDigest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _, _, _ = self._v(w, {"a": "id = 1"}, base)
             v.src_base[("a", "p1")] = ("other", (100, 1000))
-            with mock.patch.object(vm, "touched_digests", lambda *a: {}):
+            with mock.patch.object(run_claims, "touched_digests", lambda *a: {}):
                 vm.round_(v, 1)
         self.assertEqual(v.src_base, {})
 
@@ -2584,8 +2582,8 @@ class IncrementalDigest(unittest.TestCase):
                 seen.append((db.i, sql.count("UNION ALL") + 1))
                 return "g\tn\td\nb\t7\t70\n"
             v.src_on = src_on
-            specs = {t: vm.digest_spec(v, t, self.COLS) for t in ("a", "b")}
-            got = vm.source_digests(v, specs)
+            specs = {t: run_claims.digest_spec(v, t, self.COLS) for t in ("a", "b")}
+            got = run_claims.source_digests(v, specs)
         self.assertEqual(got[("a", "p2")], (100, 1000))   # from the baseline
         self.assertEqual(got[("b", "p2")], (7, 70))      # b had none on p2: read on both
         self.assertEqual(sorted(seen), [(1, 1), (2, 1)])
@@ -2598,7 +2596,7 @@ class IncrementalDigest(unittest.TestCase):
             v.src_on = lambda db, sql, srcq=False: f"g\tn\td\na\t100\t{1000 if db.i == 1 else 999}\n"
             with open(v.file("schema.yaml"), "w") as f:
                 yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
-            vm.source_check(v)
+            run_claims.source_check(v)
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("source-digest", False)])
         self.assertIn("1 of 2 table-source pairs differ: a p2: kept (100, 1000), read (100, 999)", claims[0][2])
 
@@ -2610,13 +2608,13 @@ class IncrementalDigest(unittest.TestCase):
                 yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
             got = {("a", "p1"): ((100, 1000), (100, 1000)), ("a", "p2"): ((100, 1000), (100, 999))}
             v.src_wrong, v.src_used = {}, set()
-            vm.recheck(v, dict(got), ["a"])   # read just now, not from the baseline: nothing to read again
+            run_claims.recheck(v, dict(got), ["a"])   # read just now, not from the baseline: nothing to read again
             self.assertEqual(v.src_wrong, {})
             v.src_used = {("a", "p1"), ("a", "p2")}
-            vm.recheck(v, got, ["a"])
+            run_claims.recheck(v, got, ["a"])
             self.assertEqual(got[("a", "p2")], ((100, 999), (100, 999)))   # the source's own digest: equal
             self.assertEqual(v.src_wrong, {("a", "p2"): "a p2: kept (100, 1000), read (100, 999)"})
-            vm.source_check(v)   # no round moved a baseline: still reported
+            run_claims.source_check(v)   # no round moved a baseline: still reported
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("source-digest", False)])
         self.assertIn("1 of 2 table-source pairs differ", claims[0][2])
 
@@ -2630,14 +2628,14 @@ class IncrementalDigest(unittest.TestCase):
             v.src_on = boom
             with open(v.file("schema.yaml"), "w") as f:
                 yaml.safe_dump({"tables": [{"name": "a", "columns": self.COLS}]}, f)
-            vm.recheck(v, {("a", "p1"): ((100, 1000), (9, 9))}, ["a"])
+            run_claims.recheck(v, {("a", "p1"): ((100, 1000), (9, 9))}, ["a"])
         self.assertEqual(v.src_base, {("a", "p1"): (sig, (100, 1000)), ("a", "p2"): (sig, (100, 1000))})
 
     def test_bounded_casts_from_the_model_lengths(self):
         from types import SimpleNamespace
         v = SimpleNamespace(model_tables=[{"name": "a", "columns": self.COLS}])
         cols = [{"name": "id", "type": "integer"}, {"name": "v", "type": "varchar"}]   # the fetched schema: no length
-        self.assertEqual(vm.digest_spec(v, "a", cols)[1], {"name": "v", "type": "text", "length": 10})
+        self.assertEqual(run_claims.digest_spec(v, "a", cols)[1], {"name": "v", "type": "text", "length": 10})
 
     def test_alter_reads_every_baseline_again(self):
         from types import SimpleNamespace
@@ -2666,9 +2664,9 @@ class DigestsFailing(unittest.TestCase):
                             claim=lambda n, ok, t: claims.append((n, ok, t)))
         set_sources(v)
         with mock.patch.object(harness_run, "schema_tables", lambda v: [{"name": "a", "columns": []}, {"name": "b", "columns": []}]), \
-                mock.patch.object(vm, "digests", digests), mock.patch.object(vm.time, "sleep", self.waits.append), \
-                mock.patch.object(vm, "same", lambda v, t, rnd: rowwise.append(t)):
-            vm.same_all(v, 2)
+                mock.patch.object(run_claims, "digests", digests), mock.patch.object(vm.time, "sleep", self.waits.append), \
+                mock.patch.object(run_claims, "same", lambda v, t, rnd: rowwise.append(t)):
+            run_claims.same_all(v, 2)
         return claims, rowwise, calls[0]
 
     def test_a_failure_that_passes_is_tried_again(self):
@@ -2679,7 +2677,7 @@ class DigestsFailing(unittest.TestCase):
     def test_still_failing_few_pairs_go_row_by_row(self):
         claims, rowwise, calls = self._run(fails=9, nsrc=3)
         self.assertEqual((calls, rowwise, claims), (3, ["a", "b"], []))
-        half = vm.ROW_BY_ROW_MOST // 2                                     # 2 tables: exactly the most, then one past
+        half = run_claims.ROW_BY_ROW_MOST // 2                                     # 2 tables: exactly the most, then one past
         self.assertEqual(self._run(fails=9, nsrc=half)[1], ["a", "b"])
         self.assertEqual(self._run(fails=9, nsrc=half + 1)[1], [])
 

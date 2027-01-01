@@ -125,10 +125,9 @@ class HotCheck:
         """(spec, expected): each table's digest spec and the round's expected state {(table, source): (rows,
         digest)} (vm's source side, read once a round). [x]"""
         from lfc_medallion import checksum
-        from zerobus_debezium import vm as zv
-        from zerobus_debezium import harness_run
+        from zerobus_debezium import harness_run, run_claims
         cols = {t["name"]: t["columns"] for t in harness_run.schema_tables(v)}
-        spec = {t: zv.digest_spec(v, t, cols[t]) for t in tables}
+        spec = {t: run_claims.digest_spec(v, t, cols[t]) for t in tables}
         return spec, harness_run.sources_of(v).digests(v, spec, tables, checksum)
 
     def hot_digests(self, v, spec: dict) -> tuple:
@@ -142,11 +141,11 @@ class HotCheck:
         def q(t):
             rel = f"{schema}.{hot._q(t)}"
             return f"SELECT '{t}' AS tbl, g, n_rows, digest FROM ({checksum.query(spec[t], 'databricks', rel, by='_source')})"
-        from zerobus_debezium import vm as zv
+        from zerobus_debezium import run_claims
         got, missing, rows = {}, [], []
         made = [t for t in spec if t in self.exists]
-        for k in range(0, len(made), zv.DIGEST_CHUNK):   # vm's chunk: a statement's size stays bounded
-            part = made[k:k + zv.DIGEST_CHUNK]
+        for k in range(0, len(made), run_claims.DIGEST_CHUNK):   # vm's chunk: a statement's size stays bounded
+            part = made[k:k + run_claims.DIGEST_CHUNK]
             try:
                 rows += list(v.q(" UNION ALL ".join(q(t) for t in part)))
             except (RuntimeError, OSError, ValueError) as x:   # one gone for a moment: each read on its own below
@@ -169,13 +168,12 @@ class HotCheck:
 
     def checkable(self, v) -> list:
         """The hot tables compared: a DIGEST engine, no time of day column (vm's rule), not left out by hot_up."""
-        from zerobus_debezium import vm as zv
-        from zerobus_debezium import harness_run
+        from zerobus_debezium import harness_run, run_claims
         st = harness_run.schema_tables(v)
         known = {t["name"] for t in st}
         times = {t["name"] for t in st if any(c.get("type") in harness_run.TIMES for c in t["columns"])}
         return [t for t in self.d["hot"][0]["flows"]
-                if v.s.engine in zv.DIGEST and t in known and t not in times and t not in self.skipped]
+                if v.s.engine in run_claims.DIGEST and t in known and t not in times and t not in self.skipped]
 
     def wait(self, v, n: int) -> dict:
         """Round n's row: polled until the hot silver equals the expected state (no group missing, differing or
