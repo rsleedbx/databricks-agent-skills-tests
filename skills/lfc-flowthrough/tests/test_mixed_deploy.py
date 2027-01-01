@@ -123,6 +123,8 @@ class Jobs(unittest.TestCase):
                    "log": "cat.ctl.cdc_log_dz"}
         with mock.patch.object(rounds, "inputs", return_value=(snap, gw_got, [])) as inp, \
              mock.patch.object(dbz_landing, "landing", return_value=dbz_got) as dl, \
+             mock.patch("lfc_flowthrough.applier.own_refusals", return_value=[]), \
+             mock.patch("lfc_flowthrough.applier.landing_built", return_value=None), \
              mock.patch("lfc_flowthrough.applier.apply_landings", return_value={"landings": {}, "views": []}) as ap:
             got = job.run(w, sess, d, "silver")
         ap.assert_called_once()
@@ -143,6 +145,8 @@ class Jobs(unittest.TestCase):
                    "log": "cat.ctl.cdc_log_dz"}
         with mock.patch.object(rounds, "inputs", return_value=({"copied": 0}, gw_wait, [("t001", "trade")])), \
              mock.patch.object(dbz_landing, "landing", return_value=dbz_got) as dl, \
+             mock.patch("lfc_flowthrough.applier.own_refusals", return_value=[]), \
+             mock.patch("lfc_flowthrough.applier.landing_built", return_value=None), \
              mock.patch("lfc_flowthrough.applier.apply_landings", return_value={"landings": {}, "views": []}) as ap:
             got = job.run(mock.MagicMock(), Recorder(), d, "silver")
         dl.assert_called_once()                                   # the Debezium landing's round runs

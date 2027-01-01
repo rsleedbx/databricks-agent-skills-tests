@@ -32,6 +32,7 @@ d: {"catalog", "control", "silver", "log", "database", "source_type", "history",
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 from .applier import apply_round, group_snapshot, round_bound, seq_key, _q, _lit, snap_schema, silver_schema, chosen  # noqa: F401
@@ -193,15 +194,27 @@ STATE_COLUMNS = {"tenant": "The source schema (one a tenant).", "tbl": "The sour
                  "position": "The gateway cursor the snapshot was taken at; its changes are the log's after it.",
                  "at": "When it was copied."}
 _MADE: set = set()   # state tables made in this process: CREATE ... IF NOT EXISTS once, not every round
+_STATE_LOCK = threading.Lock()   # the one state table is shared by every gateway landing (their threads write it: one at a time)
 
 
 def _ensure_state(session, d: dict) -> None:
-    if state_table(d) in _MADE:
+    if state_table(d) in _MADE:   # the fast path takes no lock
         return
-    session.sql(f"CREATE SCHEMA IF NOT EXISTS {snap_schema(d)}").collect()
-    cols = ", ".join(f"{c} {'TIMESTAMP' if c == 'at' else 'STRING'} COMMENT {_lit(t)}" for c, t in STATE_COLUMNS.items())
-    session.sql(f"CREATE TABLE IF NOT EXISTS {state_table(d)} ({cols}) COMMENT {_lit(STATE_COMMENT)}").collect()
-    _MADE.add(state_table(d))
+    with _STATE_LOCK:
+        if state_table(d) in _MADE:
+            return
+        session.sql(f"CREATE SCHEMA IF NOT EXISTS {snap_schema(d)}").collect()
+        cols = ", ".join(f"{c} {'TIMESTAMP' if c == 'at' else 'STRING'} COMMENT {_lit(t)}" for c, t in STATE_COLUMNS.items())
+        session.sql(f"CREATE TABLE IF NOT EXISTS {state_table(d)} ({cols}) COMMENT {_lit(STATE_COMMENT)}").collect()
+        _MADE.add(state_table(d))
+
+
+def record_copies(session, d: dict, copied: list) -> None:
+    """One INSERT of the copies' positions: [((tenant, table), (snap_table, position))] into <control>._snapshots. Under
+    _STATE_LOCK: two gateway landings' threads (silver_landings) share the table, and their writes go one at a time."""
+    vals = ", ".join(f"({_lit(k[0])}, {_lit(k[1])}, {_lit(r[0])}, {_lit(r[1])}, current_timestamp())" for k, r in copied)
+    with _STATE_LOCK:
+        session.sql(f"INSERT INTO {state_table(d)} VALUES {vals}").collect()
 
 
 def done(session, d: dict) -> dict:
@@ -218,17 +231,39 @@ MAX_THREADS = 32
 RETRIES = 2             # a copy again after a dropped connection (CREATE OR REPLACE: the same table again)
 
 
+_THREADS: dict = {}   # warehouse id -> copies at once (its size, read once a process: a round asks every gateway landing)
+_CAPPED: set = set()   # the copy keys source_cap has a cap for (its limit is set once a process)
+
+
+def _copy_key(session) -> str:
+    """source_cap's key for one session's copies: copy_threads(session) copies at once across every gateway landing of
+    the process (one warehouse, one budget), so the landings' copies don't queue in the warehouse. The cap is set once per
+    process (a warehouse's size is read once; a resize during a run takes effect on the next process)."""
+    from lfc_change_source import source_cap
+    key = f"copies:{getattr(session, 'id', None) or id(session)}"
+    if key in _CAPPED:
+        return key
+    n = copy_threads(session)   # a REST read, outside the lock
+    with _STATE_LOCK:
+        if key not in _CAPPED:
+            source_cap.limit(key, n)
+            _CAPPED.add(key)
+    return key
+
+
 def copy_threads(session) -> int:
     """Copies at once: a SQL warehouse's clusters x WAREHOUSE_SLOTS (up to MAX_THREADS), so none waits in its
     queue; COPY_THREADS on any other session or when the warehouse can't be read."""
     api, wid = getattr(session, "api", None), getattr(session, "id", None)
     if api is None or not wid:
         return COPY_THREADS
-    try:
-        n = int(api.get(f"/api/2.0/sql/warehouses/{wid}").get("max_num_clusters") or 1)
-    except Exception:  # noqa: BLE001  a size is a hint only
-        return COPY_THREADS
-    return max(1, min(MAX_THREADS, n * WAREHOUSE_SLOTS))
+    if wid not in _THREADS:
+        try:
+            n = int(api.get(f"/api/2.0/sql/warehouses/{wid}").get("max_num_clusters") or 1)
+        except Exception:  # noqa: BLE001  a size is a hint only
+            return COPY_THREADS
+        _THREADS[wid] = max(1, min(MAX_THREADS, n * WAREHOUSE_SLOTS))
+    return _THREADS[wid]
 
 
 def _staged(session, d: dict, ent: dict) -> tuple:
@@ -258,12 +293,10 @@ def _staged(session, d: dict, ent: dict) -> tuple:
     return folders, pos
 
 
-def _copy(w, session, d: dict, threads: int | None = None) -> tuple:
+def _copy(w, session, d: dict) -> tuple:
     """snapshots(), and what it read: (its summary, done() with this round's copies, _entries())."""
-    from concurrent.futures import ThreadPoolExecutor
-
     from lfc_change_source import gateway_staging as gs
-    from lfc_change_source import intake
+    from lfc_change_source import intake, source_cap
     from lfc_rest import retry_dropped
 
     from lfc_gateway_control import fanin_cdc as fanin
@@ -285,30 +318,27 @@ def _copy(w, session, d: dict, threads: int | None = None) -> tuple:
             return k, None, ("waiting" if fanin._pub.not_yet(x) else str(x)[:200])
 
     copied, failed, late = [], [], []
-    with ThreadPoolExecutor(max(1, min(threads or copy_threads(session), len(todo) or 1))) as ex:
-        for k, r, err in ex.map(one, todo):
-            if r:
-                copied.append((k, r))
-            elif err == "waiting":   # its folder went between the listing and the copy: next round
-                late.append(k)
-            elif err:
-                failed.append((k, err))
+    for k, r, err in source_cap.each(_copy_key(session), todo, one):   # at most copy_threads copies at once, all landings
+        if r:
+            copied.append((k, r))
+        elif err == "waiting":   # its folder went between the listing and the copy: next round
+            late.append(k)
+        elif err:
+            failed.append((k, err))
     if copied:
-        vals = ", ".join(f"({_lit(k[0])}, {_lit(k[1])}, {_lit(r[0])}, {_lit(r[1])}, current_timestamp())"
-                         for k, r in copied)
-        session.sql(f"INSERT INTO {state_table(d)} VALUES {vals}").collect()
+        record_copies(session, d, copied)
         have.update(dict(copied))
     waiting = [k for k in want if k not in pos or k in late]
     return ({"copied": len(copied), "failed": len(failed), "first_failures": failed[:3], "waiting": waiting[:5],
              "waiting_count": len(waiting), "s": round(time.time() - t0, 1)}, have, ent)
 
 
-def snapshots(w, session, d: dict, threads: int | None = None) -> dict:
+def snapshots(w, session, d: dict) -> dict:
     """Each staged snapshot not copied before (or staged again at a new position) copied once: {copied, failed,
     waiting: (tenant, table) with no snapshot data file staged yet, s}. Statements: done() and each gateway's
     schema files, snapshot listing and positions (one a POSITIONS_CHUNK tables), then one CREATE ... AS SELECT a
-    copy, `threads` at once (copy_threads), and one INSERT of the copies' positions."""
-    return _copy(w, session, d, threads)[0]
+    copy, at most copy_threads at once across the gateway landings (source_cap), and one INSERT of the copies' positions."""
+    return _copy(w, session, d)[0]
 
 
 def newest(session, d: dict, bound: bool = True) -> dict:
