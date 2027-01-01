@@ -197,19 +197,13 @@ class Staging:
         return (f"SELECT {cols}, '{UPSERT}' AS {OP} FROM {snapshot_files(self.root, tid)} WHERE {NOT_CHECKPOINT} "
                 f"AND _metadata.file_path LIKE concat('%/', ({newest}), '/%')")
 
-    def snapshot_position(self, session) -> Position | None:
+    def snapshot_position(self, session) -> Position:
         """The cursor the newest snapshot was taken at: the changes after it start there (the newest folder's, or every
-        snapshot folder's when none is known: checkpoints left out either way). None while no snapshot is staged (or
-        none of its files carries a cursor yet)."""
+        snapshot folder's when none is known: checkpoints left out either way)."""
         tid = self.entry["id"]
         where = "" if self.folder else f" WHERE {NOT_CHECKPOINT}"
-        try:
-            rows = session.sql(f"SELECT max(__sequence) FROM {snapshot_files(self.root, tid, self.folder)}{where}").collect()
-        except Exception as e:  # noqa: BLE001  not staged yet: None; anything else raises
-            if not_yet(e):
-                return None
-            raise
-        return Position(KIND, str(rows[0][0])) if rows and rows[0][0] is not None else None
+        rows = session.sql(f"SELECT max(__sequence) FROM {snapshot_files(self.root, tid, self.folder)}{where}").collect()
+        return Position(KIND, str(rows[0][0]))
 
     def changes_sql(self, after: Position | None, to: Position | None) -> str:
         """The table's changes after `after` up to `to` (None: from the first, to the latest); _seq: the cursor, then
@@ -229,11 +223,9 @@ class Staging:
                            ).collect()
         newest = str(rows[0][0] or "")
         try:
-            snap = self.snapshot_position(session)
-        except Exception:  # noqa: BLE001  no snapshot staged where the change files are read: the changes' cursor stands
-            snap = None
-        if snap is not None:
-            newest = max(newest, snap.value)
+            newest = max(newest, self.snapshot_position(session).value)
+        except Exception:  # noqa: BLE001  no snapshot folder
+            pass
         return Position(KIND, newest)
 
     def stats(self, session, after: Position | None) -> Stats:

@@ -428,6 +428,7 @@ class GatewayStaging(unittest.TestCase):
 
 
     def test_every_staging_read_takes_a_folder_not_written_yet_as_not_staged(self):   # B23: the live round's codes
+        from lfc_change_source import fanin_state
         from lfc_change_source import gateway_staging as gs
 
         class ServerOperationError(Exception):   # databricks-sql-connector's server error: the message is the server's
@@ -447,7 +448,9 @@ class GatewayStaging(unittest.TestCase):
             s = types.SimpleNamespace(sql=failing)
             self.assertIsNone(gs.change_version(s, "/V/g"), msg)
             self.assertEqual(gs.newest_snapshots(s, "/V/g"), {}, msg)
-            self.assertIsNone(st.snapshot_position(s), msg)
+            with self.assertRaises(ServerOperationError) as cm:   # the caller's wait: the shared test says so
+                st.snapshot_position(s)
+            self.assertTrue(fanin_state.not_yet(cm.exception), msg)
             self.assertEqual(gs.snapshot_positions(s, "/V/g", {"T1": "100"}), {}, msg)
         # a watermark whose change files are there but whose snapshot is not staged yet: the change cursor stands
         calls = []
