@@ -144,7 +144,9 @@ class Plan:
             if L.route == BRONZE_ROUTE:   # the tenants' bronze tables, read for their change data feed (no capture)
                 b = L.bronze
                 how = (f"bronze {b['catalog']}.{b['schema']}, pipelines {b['pipelines']}, "
-                       f"{'continuous' if b['continuous'] else 'triggered'}; reads each tenant's bronze change data feed")
+                       f"{'continuous' if b['continuous'] else 'triggered'}; reads each tenant's bronze change data feed"
+                       + ("; SCD type 2 history keeps one version per key per LFC commit (changes in between within one "
+                          "commit aren't kept; the gateway and Debezium routes keep every change)" if s.history else ""))
                 out.append(f"  {L.name} ({who}): route {L.route} on {L.connection}, {how}; {len(L.tenants)} tenant(s) "
                            f"({span}) in {L.database}")
             else:

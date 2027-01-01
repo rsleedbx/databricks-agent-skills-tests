@@ -263,6 +263,16 @@ class BronzeLanding(unittest.TestCase):
         fc.load(c)   # no refusal
         self.assertTrue(fc.settings(c).history)
 
+    def test_the_plan_says_a_bronze_scd2_history_keeps_one_version_per_commit(self):
+        c = bronze()
+        for o in c["ingestion_definition"]["objects"]:
+            if "schema" in o:
+                o["schema"].setdefault("table_configuration", {})["scd_type"] = "SCD_TYPE_2"
+        text = fp.plan(c, epoch=1).summary()
+        self.assertIn("SCD type 2 history keeps one version per key per LFC commit (changes in between within one "
+                      "commit aren't kept; the gateway and Debezium routes keep every change)", text)
+        self.assertNotIn("SCD type 2", fp.plan(bronze(), epoch=1).summary())
+
     def test_hybrid_and_auto_cdc_with_a_bronze_landing_are_refused_as_any_multi_landing(self):
         for mode in ("auto_cdc", "hybrid"):
             c = bronze()
