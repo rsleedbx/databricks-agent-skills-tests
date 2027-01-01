@@ -1554,7 +1554,8 @@ class RoundSource(unittest.TestCase):
         calls = []
 
         def step(session, schema, srcs, to_, pol, **kw):
-            calls.append({"schema": schema, "srcs": srcs, "to": to_, "bound": kw.get("bound")})
+            calls.append({"schema": schema, "srcs": srcs, "to": to_, "bound": kw.get("bound"),
+                          "cells": dict(getattr(pol, "silver_chosen", None) or {})})
             return {"routes": {}, "moves": [], "auto_cdc": [], "silver": {}}
         to = to if to is not None else {m: Position("log_version", "9") for x in members.values() for m in x}
         with mock.patch("lfc_log_silver.flowthrough.step", step), \
@@ -1599,13 +1600,36 @@ class RoundSource(unittest.TestCase):
             applier.apply_round(session, dict(self.D, history=False), fk_members, {}, {}, edges=edges)
         session.sql.assert_not_called()   # refused before any statement
 
-    def test_a_gateway_round_with_an_auto_cdc_table_keeps_the_sequence_path(self):
-        """A hot table's pipeline reads the log by sequence: its round (gateway or not) keeps today's path, whole."""
-        from lfc_change_source.group_log import GatewayGroupLog
-        members = {"a": {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")}}
-        calls = self.run_round(members, d={"hot": [{"name": "h", "flows": ["a"]}]}, to={"db.t1": _pos("lsn", "9")})
+    def test_a_hybrid_gateway_round_puts_its_merge_tables_on_the_bound_and_its_hot_table_off_it(self):
+        """Hybrid: the merge table 'a' is on the bound (shared, read by version); the hot table 'h' keeps its AUTO CDC cell
+        and its pipeline, and no sequence position reaches either."""
+        members = {"a": {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")},
+                   "h": {"db.t2": gateway_src("db.t2.h", log="cat.ctl.cdc_log")}}
+        calls = self.run_round(members, d={"tables": ["a", "h"], "hot": [{"name": "hp", "flows": ["h"]}]},
+                               to={"db.t1": _pos("log_version", "9"), "db.t2": _pos("log_version", "9")})
+        self.assertIs(calls[-1]["bound"], True)
+        self.assertEqual(calls[-1]["cells"], {"a": "shared", "h": "auto_cdc"})
+        self.assertEqual({m for m, p in calls[-1]["to"].items() if p.kind != "log_version"}, set())   # no sequence bound
+        self.assertEqual({p.kind for p in calls[-1]["to"].values()}, {"log_version"})
+
+    def test_a_hot_only_gateway_round_reads_no_sequence_and_keeps_every_table_on_its_pipeline(self):
+        members = {"h": {"db.t1": gateway_src("db.t1.h", log="cat.ctl.cdc_log"),
+                         "db.t2": gateway_src("db.t2.h", log="cat.ctl.cdc_log")}}
+        calls = self.run_round(members, d={"tables": ["h"], "hot": [{"name": "hp", "flows": ["h"]}]},
+                               to={m: _pos("log_version", "9") for m in members["h"]})
+        self.assertIs(calls[-1]["bound"], True)
+        self.assertEqual(calls[-1]["cells"], {"h": "auto_cdc"})
+        self.assertEqual({p.kind for p in calls[-1]["to"].values()}, {"log_version"})
+
+    def test_a_debezium_hybrid_round_keeps_the_sequence_path_with_its_hot_table(self):
+        from lfc_change_source.cdc_log import CdcLog
+        members = {"a": {"db.t1": CdcLog("dbz.t1", "cat.ctl.cdc_log", "a", "dbz.t1.a", ["id"], {"id": "INT"}, seq="lsn")},
+                   "h": {"db.t2": CdcLog("dbz.t2", "cat.ctl.cdc_log", "h", "dbz.t2.h", ["id"], {"id": "INT"}, seq="lsn")}}
+        calls = self.run_round(members, d={"tables": ["a", "h"], "hot": [{"name": "hp", "flows": ["h"]}]},
+                               to={"db.t1": _pos("lsn", "7"), "db.t2": _pos("lsn", "7")})
         self.assertIs(calls[-1]["bound"], False)
-        self.assertIsInstance(calls[-1]["srcs"]["a"], GatewayGroupLog)   # its sources are gateway-staged, read as before
+        self.assertEqual(calls[-1]["cells"], {"h": "auto_cdc"})      # the hot cell as today, nothing shared
+        self.assertEqual({p.kind for p in calls[-1]["to"].values()}, {"lsn"})
 
     def test_a_round_that_mixes_gateway_and_debezium_sources_is_refused(self):
         from lfc_change_source.cdc_log import CdcLog

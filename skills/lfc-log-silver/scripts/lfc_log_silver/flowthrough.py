@@ -219,10 +219,16 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
     silver._drop_kind(session, schema, names, view=kind == "VIEW")
 
 
-def _keyed(sources: dict, bound: bool | None = None) -> dict:
+def _auto_cdc(policy) -> set:
+    """The tables the round's policy keeps by AUTO CDC (their pipelines stream the log, never read by version)."""
+    return {n for n, m in (getattr(policy, "silver_chosen", None) or {}).items() if m == "auto_cdc"}
+
+
+def _keyed(sources: dict, bound: bool | None = None, auto_cdc: set = frozenset()) -> dict:
     """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row. On the
     version bound (bound: the round's, None: group_log.staged_by_gateway over the sources) each source reads by its
     log's commit version (by_version); a keyless table isn't on it yet, and is refused rather than read by sequence.
+    A table in auto_cdc (its AUTO CDC pipeline streams the log) is not read by version: it keeps its source as it is.
     Any other round keeps the sequence path."""
     from lfc_change_source.group_log import staged_by_gateway
     out = {n: silver.keyed(s) for n, s in sources.items()}
@@ -234,6 +240,8 @@ def _keyed(sources: dict, bound: bool | None = None) -> dict:
     if len(logs) > 1:   # the round's position is one log's commit version: a source on another log can't share it
         raise ValueError(f"the version bound: one change log per round, not {len(logs)} ({', '.join(sorted(map(str, logs)))})")
     for n, s in out.items():
+        if n in auto_cdc:
+            continue
         if not getattr(s, "keys", None):
             raise ValueError(f"{n}: a keyless table isn't on the version bound yet (a gateway round keeps it per member, refused there)")
         out[n] = _versioned(s)
@@ -356,7 +364,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     one_gateway_a_member(sources, to)
     if bound is None:
         bound = staged_by_gateway(sources.values())
-    sources = _keyed(sources, bound)
+    sources = _keyed(sources, bound, _auto_cdc(policy))
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
         at = {n: (extra or {})[n].get("position") for n in ready}
