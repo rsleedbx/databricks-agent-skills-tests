@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 from test_vm import fake_vm, set_sources  # noqa: E402
 from zerobus_debezium import modes, vm, vm_app  # noqa: E402
 from lfc_log_silver import flowthrough  # noqa: E402
-from zerobus_debezium import harness_run, routing_policy  # noqa: E402
+from zerobus_debezium import change_sources, harness_run, routing_policy  # noqa: E402
 from zerobus_debezium import settings  # noqa: E402
 
 PLAN = {"tables": {"customers": {"role": "dimension", "silver": ["scd1"]},
@@ -40,16 +40,16 @@ class Plan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _, ups = planned(w)
             self.assertEqual((v.hist, v.appended, ups), (set(), {"notes"}, ["/Volumes/c/s/v/_plan.yaml"]))
-            self.assertEqual(routing_policy.policy(v, vm.sources(v, 1)).history, [])   # customers: scd1 alone, no history
-            notes = vm.sources(v, 1)["notes"]
+            self.assertEqual(routing_policy.policy(v, change_sources.sources(v, 1)).history, [])   # customers: scd1 alone, no history
+            notes = change_sources.sources(v, 1)["notes"]
             self.assertEqual((notes.keys, notes.before), ([], False))   # append: no key, no before images
-            self.assertTrue(vm.sources(v, 1)["customers"].before)
+            self.assertTrue(change_sources.sources(v, 1)["customers"].before)
 
     def test_a_table_the_plan_doesnt_name_keeps_its_history(self):
         with tempfile.TemporaryDirectory() as w:
             v, _, _ = planned(w, {"tables": {"notes": {"silver": ["append"]}}})
             self.assertEqual(v.hist, {"customers"})
-            self.assertEqual(routing_policy.policy(v, vm.sources(v, 1)).history, ["customers"])
+            self.assertEqual(routing_policy.policy(v, change_sources.sources(v, 1)).history, ["customers"])
 
     def test_views_only_for_history_it_keeps(self):
         with tempfile.TemporaryDirectory() as w:
@@ -94,7 +94,7 @@ class FkActions(unittest.TestCase):
                                   {"columns": ["cid"], "parent_table": "customers", "parent_columns": ["id"],
                                    "on_delete": "CASCADE"}, {"columns": ["x"], "parent_table": "customers",
                                                              "parent_columns": ["id"]}]}]
-            got = vm.with_fk_actions(v, 1, vm.sources(v, 1))
+            got = change_sources.with_fk_actions(v, 1, change_sources.sources(v, 1))
             self.assertIsInstance(got["notes"], fk.WithFkActions)
             self.assertEqual([e["cols"] for e in got["notes"].edges], [["cid"]])   # only the key that acts
             from lfc_log_silver import silver
@@ -105,27 +105,27 @@ class FkActions(unittest.TestCase):
                             0, 0.0)}
             v.last_to = {1: None}   # after a round: its checkpoint is where the child's versions start
             with mock.patch.object(flowthrough, "load", return_value=ck):
-                at = vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"]
+                at = change_sources.with_fk_actions(v, 1, change_sources.sources(v, 1))["notes"]
             self.assertEqual((at._snapshot_sql, at._position.value), ("SELECT * FROM `c`.`ck`.`notes`", "77"))
             del v.last_to
             with open(os.path.join(w, "schema.yaml"), "w") as f:
                 f.write(keyless)
-            self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)   # no key
+            self.assertNotIsInstance(change_sources.with_fk_actions(v, 1, change_sources.sources(v, 1))["notes"], fk.WithFkActions)   # no key
             v.appended = {"notes"}   # appended: its inserts, nothing derived
-            self.assertNotIsInstance(vm.with_fk_actions(v, 1, vm.sources(v, 1))["notes"], fk.WithFkActions)
+            self.assertNotIsInstance(change_sources.with_fk_actions(v, 1, change_sources.sources(v, 1))["notes"], fk.WithFkActions)
             v.appended = set()
             v.fk_mode = "logged"   # MySQL 9.6 on: in the binlog, nothing derived
-            self.assertIs(vm.with_fk_actions(v, 1, {"a": 1})["a"], 1)
+            self.assertIs(change_sources.with_fk_actions(v, 1, {"a": 1})["a"], 1)
             v.fk_mode = None   # the other engines log them
-            self.assertIs(vm.with_fk_actions(v, 1, {"a": 1})["a"], 1)
+            self.assertIs(change_sources.with_fk_actions(v, 1, {"a": 1})["a"], 1)
 
     def test_mode_by_version(self):   # the shell's rule: MariaDB or MySQL through 9.5 apply; 9.6 on ask the server
-        self.assertEqual(vm.fk_mode("8.4.3"), "apply")
-        self.assertEqual(vm.fk_mode("10.11.6-MariaDB"), "apply")
-        self.assertEqual(vm.fk_mode("9.5.0"), "apply")
-        self.assertEqual(vm.fk_mode("9.6.0", lambda: "0"), "logged")
-        self.assertEqual(vm.fk_mode("9.6.0", lambda: "1"), "apply")   # innodb_native_foreign_keys=ON
-        self.assertEqual(vm.fk_mode("8.4.3", given="logged"), "logged")   # --fk-actions wins
+        self.assertEqual(change_sources.fk_mode("8.4.3"), "apply")
+        self.assertEqual(change_sources.fk_mode("10.11.6-MariaDB"), "apply")
+        self.assertEqual(change_sources.fk_mode("9.5.0"), "apply")
+        self.assertEqual(change_sources.fk_mode("9.6.0", lambda: "0"), "logged")
+        self.assertEqual(change_sources.fk_mode("9.6.0", lambda: "1"), "apply")   # innodb_native_foreign_keys=ON
+        self.assertEqual(change_sources.fk_mode("8.4.3", given="logged"), "logged")   # --fk-actions wins
 
     def test_flag(self):
         my = ["--catalog", "c", "--vm-ip", "203.0.113.10", "--engine", "mysql"]

@@ -137,14 +137,11 @@ SKILLS = os.path.join(SCRIPTS, "..", "..")
 for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-cloud-vm", "lfc-source-statschema", "lfc-routing", "lfc-log-silver", "lfc-medallion"):
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
-from lfc_change_source import comments, debezium, pipeline, tracing, gateway_log  # noqa: E402
-from lfc_change_source.cdc_log import TEXT, CdcLog, complete_sql, position_of  # noqa: E402
-from lfc_change_source.contract import Position  # noqa: E402
+from lfc_change_source import comments, pipeline, tracing  # noqa: E402
+from lfc_change_source.cdc_log import TEXT, position_of  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_change_source.group_log import GroupLog  # noqa: E402
 from lfc_log_silver import (
     dashboard,
-    fk,
     flowthrough,
     silver,
     round as silver_round,
@@ -156,6 +153,7 @@ from lfc_rest import Rest, target_catalog, uc  # noqa: E402
 from lfc_rest.dashboard import trash as trash_dashboard  # noqa: E402
 from lfc_routing import routing  # noqa: E402
 from zerobus_debezium import (
+    change_sources,
     destination,
     engines,
     harness_run,
@@ -247,97 +245,6 @@ def prepare_gold(v: harness_run.Vm) -> None:
         v.observe("gold", f"no models/{v.s.model}-gold{'-multi' if v.s.nsrc > 1 else ''}.sql: no gold for this model")
 
 
-def sources(v: harness_run.Vm, i: int) -> dict:
-    """{table: its change source} for source i: a CdcLog over the shared log (or the table's own after a move), typed
-    by the union schema (a column source i lacks gets its default), drift recorded (TRY_CAST) unless ON_DRIFT=fail,
-    and CockroachDB's replays (ts_ns is when Debezium sent the event) left out of the history (PostgreSQL's: a
-    replay has its event's LSN)."""
-    out = {}
-    for t in harness_run.schema_tables(v):
-        entry = harness_run.sources_of(v).gateway_entry(v, i, t["name"])
-        if entry:   # a gateway's events: its columns by id, its cursor
-            out[t["name"]] = gateway_log.from_gateway(v.destp[i], v.moved.get(t["name"], v.log_table), entry,
-                                                      f"{v.destp[i]}.{t['name']}")
-            continue
-        cols = {c["name"]: harness_run.db_type(c) for c in t["columns"]}
-        ins = t["name"] in getattr(v, "appended", ())   # --plan's append: its inserts kept (no key, no before images: appended)
-        out[t["name"]] = CdcLog(
-            v.destp[i], v.moved.get(t["name"], v.log_table), t["name"], f"{v.destp[i]}.{t['name']}",
-            keys=[] if ins else [c["name"] for c in t["columns"] if c.get("primary_key")], columns=cols, seq=v.e.seq,
-            kinds={c["name"]: k for c in t["columns"] if (k := debezium.kind_of(cols[c["name"]]) or
-                   (c.get("type") if c.get("type") in harness_run.TIMES else None))},
-            precision={c: p for (tb, c), p in getattr(v, "precision", {}).get(i, {}).items() if tb == t["name"]},
-            cast="TRY_CAST" if v.s.on_drift == "record" else "CAST",
-            defaults={c["name"]: str(c["default"]) for c in t["columns"] if c.get("default") not in (None, "")},
-            replays_ns=v.replay, binhex=v.s.engine == "mysql",
-            before=(v.s.before or (synth_source.keyless_before(v) and not any(c.get("primary_key") for c in t["columns"])))
-            and not ins,
-            producer=harness_run.log_producer(v), late=synth_source.lookback(v))
-    return out
-
-
-def fk_mode(version: str, native=None, given: str | None = None) -> str:
-    """MySQL's foreign key actions: "apply" (silver derives them: InnoDB applies ON DELETE CASCADE / SET NULL below the
-    binlog, MariaDB's and MySQL's through 9.5) or "logged" (9.6 on handles them in the server, which logs them, unless
-    innodb_native_foreign_keys=ON). given (--fk-actions) wins; native() reads innodb_native_foreign_keys ("1" on)."""
-    if given:
-        return given
-    m = re.match(r"(\d+)\.(\d+)", version or "")
-    if "mariadb" in (version or "").lower() or not m or int(m[1]) * 100 + int(m[2]) < 906:
-        return "apply"
-    return "apply" if native is not None and str(native()).strip() == "1" else "logged"
-
-
-def detect_fk_mode(v: harness_run.Vm) -> None:
-    """v.fk_mode for MySQL (fk_mode on the source's version), else None: the other engines log their actions."""
-    v.fk_mode = None
-    if v.s.engine != "mysql":
-        return
-    v.use(1)
-    v.fk_mode = fk_mode(v.version, lambda: (v.src("SELECT @@innodb_native_foreign_keys;").splitlines() or [""])[-1],
-                        v.s.fk_actions)
-    v.observe("fk-actions", f"MySQL {v.version}: foreign key actions "
-              + ("applied to silver (the binlog lacks them)" if v.fk_mode == "apply" else "in the binlog")
-              + (" (--fk-actions)" if v.s.fk_actions else ""))
-
-
-def with_fk_actions(v: harness_run.Vm, i: int, srcs: dict) -> dict:
-    """MySQL: what a parent's delete does through its foreign keys (ON DELETE CASCADE, SET NULL) isn't in the binlog
-    (InnoDB applies it below it, through 9.5), so silver derives it (lfc_log_silver fk): each child's source wrapped,
-    its state before its changes its snapshot. The model's keys (an app's: collected); an appended child keeps its
-    inserts; its state before its changes is the snapshot silver reads (a checkpoint once there is one). Only when
-    v.fk_mode is "apply" (detect_fk_mode); other engines log them."""
-    if getattr(v, "fk_mode", None) != "apply":   # logged, or not MySQL
-        return srcs
-    app = getattr(v, "appended", set())
-    es = {c: e for c, e in fk.edges(v.model_tables, [t for t in srcs if t not in app]).items()}
-    if not es:
-        return srcs
-    prev = {}   # after the first round: each child's state, so a checkpoint is its start as it is silver's
-    if i in getattr(v, "last_to", {}):
-        for sch in {harness_run.silver_of(v, i, t) for t in es}:
-            prev.update(flowthrough.load(v.wh, sch))
-    snaps = {}
-    for t in es:   # its snapshot as silver reads it (flowthrough.snapshot_of: a checkpoint's, else T's)
-        x = flowthrough.snapshot_of(prev, t, v.extra.get(i, {}))
-        if x.get("snapshot_table") and x.get("position") is not None:
-            snaps[t] = (f"SELECT * FROM {x['snapshot_table']}", x["position"])
-    return fk.with_actions(srcs, es, snaps)
-
-
-def uptos(v: harness_run.Vm) -> dict:
-    """{source: the round's position}: each source's newest event (Debezium sends each key's changes in order), or T
-    before any; one statement for every source (the log grouped by its destination's prefix, <prefix>.<table>). With
-    --dbz-shards a source has K producers, each its own order; a round runs silver only once every source's expected
-    changes are in the log (changes_claim, probes), so no shard still has one of them to send."""
-    k = v.destp[v.dbs[0].i].count(".") + 1   # every source's prefix has as many parts
-    got = {r[0]: r[1] for r in v.q(complete_sql(v.log_table, v.seqx, f"substring_index(destination, '.', {k})",
-                                                harness_run.log_producer(v)))
-           } if v.dbs else {}
-    return {db.i: Position(v.e.seq, str(got[v.destp[db.i]]) if got.get(v.destp[db.i]) is not None
-                           else snapshot_tables.t_position(v, db.i)) for db in v.dbs}
-
-
 @tracing.traced()
 def feed_moved(v: harness_run.Vm, tos: dict) -> None:
     """A moved table's own log gets the shared log's events for it after the source's last round position and up to
@@ -394,36 +301,6 @@ def union_views(v: harness_run.Vm) -> None:
 SILVER_AT_ONCE = 8   # SILVER=merge: the sources' FlowThrough steps at once (each its own silver schema)
 
 
-def group_sources(v: harness_run.Vm) -> dict:
-    """{table: its table group's change source} (SILVER_BY=group): every source's CdcLog of it (sources()), a member
-    each under its destination prefix (_source). MySQL's derived foreign key actions are refused: a group's changes
-    are the log's own."""
-    if getattr(v, "fk_mode", None) == "apply":
-        raise ValueError("SILVER_BY=group: MySQL's derived foreign key actions (fk_mode apply) need silver by source")
-    per = {db.i: sources(v, db.i) for db in v.dbs}
-    return {t: GroupLog.of({v.destp[db.i]: per[db.i][t] for db in v.dbs if t in per[db.i]}) for t in per[v.dbs[0].i]}
-
-
-def settle_silver_by(v: harness_run.Vm) -> None:
-    """--silver-by not given: group where settings.by_group holds and every table makes a group (group_sources: a
-    keyless table, members unalike or MySQL's derived foreign key actions don't), else source; said once."""
-    if v.s.silver_by:
-        return
-    why = "" if settings.by_group(v.s) else "the run's settings (settings.by_group)"
-    if not why:
-        try:
-            group_sources(v)
-        except ValueError as x:
-            why = str(x)[:200]
-    import dataclasses
-    if why and v.s.shared_snapshot:   # a source's own silver would read every source's rows
-        v.claim("silver-by", False, f"--shared-snapshot needs silver a group, and it can't be: {why}")
-        raise harness_run.Stop("silver-by", 1)
-    v.s = dataclasses.replace(v.s, silver_by="source" if why else "group")
-    v.r.s = v.s
-    v.observe("silver-by", f"{v.s.silver_by}" + (f": by source for {why}" if why else ": every table a table group"))
-
-
 def group_extra(v: harness_run.Vm) -> dict:
     """{table: {snapshot_table, position}} of a table group (SILVER_BY=group): each member's snapshot table and its
     position, by _source (v.extra's, a source's)."""
@@ -442,7 +319,7 @@ def group_round(v: harness_run.Vm, tos: dict, refresh: list | None = None, todo:
     its newest event (tos: {source: position}); refresh: those tables built again from their snapshots and the log.
     SILVER=pipeline: the run's one AUTO CDC pipeline on the step's lists (key (0, None): every table group's members,
     n:1), into todo. The step's result."""
-    srcs, extra = group_sources(v), group_extra(v)
+    srcs, extra = change_sources.group_sources(v), group_extra(v)
     to = {v.destp[db.i]: tos[db.i] for db in v.dbs}
     routes = None if v.plan_now is None else routing.from_plan(v.plan_now.get("tables") or {},
                                                                {t: x.fq for t, x in srcs.items()})
@@ -471,12 +348,12 @@ def run_silver(v: harness_run.Vm, refresh: list | None = None, with_gold: bool =
     then the run's views, and gold's refresh started in the background (with_gold; gold() checks it later):
     (COMPLETED or FAILED, the error). The last round's gold check is settled first: silver changes under it."""
     run_claims.settle(v)
-    settle_silver_by(v)
+    change_sources.settle_silver_by(v)
     t0 = time.time()
     v.observed, v.left_out = set(), set()   # --observe: the tables observed this round, the keyless ones left out
     try:
         harness_run.own_logs(v)   # a placement's own bronze, before the round's copy into it
-        tos = uptos(v)   # first: a moved log holds every event up to them
+        tos = change_sources.uptos(v)   # first: a moved log holds every event up to them
         todo = {}   # SILVER=pipeline: {(source, shard): (pipeline id, tables to fully refresh)}
         v.plan_now = routing_policy.decide(v)   # one routing round over every source: what this round carries out
         feed_moved(v, tos)
@@ -484,7 +361,7 @@ def run_silver(v: harness_run.Vm, refresh: list | None = None, with_gold: bool =
             group_round(v, tos, refresh, todo)
 
         def one_source(db):   # a source's FlowThrough step (its shards' at once)
-            every, to, first = with_fk_actions(v, db.i, sources(v, db.i)), tos[db.i], db.i not in v.last_to
+            every, to, first = change_sources.with_fk_actions(v, db.i, change_sources.sources(v, db.i)), tos[db.i], db.i not in v.last_to
             cols = schema_document.source_columns(v, db)   # once a source a round: a drop its schema shows
 
             def part(k, names, db=db, every=every, to=to, first=first, cols=cols):   # a shard's step (one, without SPLIT)
@@ -814,7 +691,7 @@ def checkpoint(v: harness_run.Vm) -> None:
                                   "(lfc_log_silver checkpoints the tables it MERGEs)")
         return
     run_claims.settle(v)   # round 5's gold first: a view or shared table reads the log, which the trim cuts
-    srcs1 = group_sources(v) if v.s.silver_by == "group" else sources(v, 1)   # the tables flowthrough.checkpoint
+    srcs1 = change_sources.group_sources(v) if v.s.silver_by == "group" else change_sources.sources(v, 1)   # the tables flowthrough.checkpoint
     keyed = [t for t in v.tables if (t in v.keyed or silver.keyed(srcs1[t]).keys) and not harness_run.piped(v, t)]  # takes
     if len(keyed) < len([t for t in v.tables if t in v.keyed]):
         v.observe("checkpoint-auto-cdc", "not taken of the AUTO CDC tables (their pipeline keeps their state): "
@@ -831,7 +708,7 @@ def checkpoint(v: harness_run.Vm) -> None:
                     f"destination = '{d}' AND {v.seqx} <= {harness_run.lit(v, to[m].value)}" for m, d in srcs1[t].members.items())
                     + ")") or 0)
         for db in ([] if v.s.silver_by == "group" else v.dbs):
-            srcs, to = sources(v, db.i), v.last_to[db.i]
+            srcs, to = change_sources.sources(v, db.i), v.last_to[db.i]
 
             def part(k, names, db=db, srcs=srcs, to=to):   # a shard's tables, from its own schema
                 sch, mine = harness_run.silver_of(v, db.i, names[0]), [t for t in keyed if t in names]
@@ -1049,7 +926,7 @@ def vm_run(v: harness_run.Vm, do: dict) -> None:
         source_changes.make_source(v)
         if do["source_only"]:   # --phase 0: the master built or found; the run's containers go with its cleanup
             return
-        detect_fk_mode(v)
+        change_sources.detect_fk_mode(v)
         if do["snapshot"]:
             snapshot_export.export_snapshot(v)
         client = producers.make_destination(v)

@@ -21,10 +21,10 @@ from lfc_log_silver import dashboard  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
+from zerobus_debezium import change_sources, producers, routing_policy, run_claims, schema_document, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import producers, routing_policy, run_claims, schema_document, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -709,12 +709,12 @@ class Silver(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w)
             set_sources(v)
-            c = vm.sources(v, 1)["customers"]
+            c = change_sources.sources(v, 1)["customers"]
             self.assertEqual((c.destination, c.keys, c.columns), ("crdb1.public.customers", ["id"],
                              {"id": "BIGINT", "tier": "STRING", "lfc_r4": "STRING"}))
             self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, harness_run.REPLAY_NS))
             v.moved["customers"] = "`c`.s.cdc_log_customers"
-            self.assertEqual(vm.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
+            self.assertEqual(change_sources.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
             snap = snapshot_tables.snapshots(v, 1)
             self.assertEqual(snap["customers"]["snapshot_table"], "`c`.`rlee_crdb_shop_dbz_1764400000_snap1`.`customers`")
             self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
@@ -942,7 +942,7 @@ class Silver(unittest.TestCase):
             self.assertEqual(dirs, sorted(f"{r}/cdc/r000001-0000" for r in roots))
             self.assertEqual(sorted(v.gateway_keys), sorted(synth_source.gateways(v)))   # each gateway's keys, once
             self.assertEqual(len([q for q in seen if q.startswith(f"COPY INTO {v.log_table}")]), 2)   # a gateway each
-            src = vm.sources(v, 3)["customers"]
+            src = change_sources.sources(v, 3)["customers"]
             self.assertIsInstance(src, GatewayLog)
             self.assertEqual(src.destination, f"{v.destp[3]}.customers")
             self.assertEqual(snapshot_tables.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
@@ -1153,7 +1153,7 @@ class Silver(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="postgres")
             set_sources(v)
-            c = vm.sources(v, 1)["customers"]
+            c = change_sources.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns), ("lsn", 0))   # a replay keeps its event's LSN
             self.assertEqual(snapshot_tables.snapshots(v, 1)["customers"]["position"].kind, "lsn")
 
@@ -1161,12 +1161,12 @@ class Silver(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="mysql")
             set_sources(v)
-            c = vm.sources(v, 1)["customers"]
+            c = change_sources.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.binhex), ("binlog", 0, True))   # a replay keeps its position
             self.assertEqual(snapshot_tables.snapshots(v, 1)["customers"]["position"].kind, "binlog")
-            self.assertFalse(vm.sources(fake_vm(w)[0], 1)["customers"].binhex)
+            self.assertFalse(change_sources.sources(fake_vm(w)[0], 1)["customers"].binhex)
             v.precision = {1: {("customers", "tier"): 3, ("notes", "tier"): 6}}   # a DATETIME(3): milliseconds
-            self.assertEqual(vm.sources(v, 1)["customers"].precision, {"tier": 3})
+            self.assertEqual(change_sources.sources(v, 1)["customers"].precision, {"tier": 3})
 
     def test_sqlserver_datetime2_and_time_precision_through_the_connection(self):
         """The schema through the connection names no fraction digits: they're read from information_schema, so
@@ -1252,14 +1252,14 @@ class Silver(unittest.TestCase):
             v, _ = fake_vm(w, engine="oracle")
             set_sources(v)
             v.dbs[0].t_ns = 2731465
-            c = vm.sources(v, 1)["customers"]
+            c = change_sources.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.destination), ("scn_rs", 0, "oracle1.SHOP1.customers"))
             self.assertEqual(snapshot_tables.snapshots(v, 1)["notes"]["position"], Position("scn_rs", "00000000000002731465"))
             asked = []
             v.q = lambda q: asked.append(q) or []   # no event yet: T, in the kind's text form
-            self.assertEqual(vm.uptos(v)[1].value, "00000000000002731465")
+            self.assertEqual(change_sources.uptos(v)[1].value, "00000000000002731465")
             v.q = lambda q: asked.append(q) or [["oracle1.SHOP1", "00000000000002731999"]]   # its newest event
-            self.assertEqual(vm.uptos(v)[1].value, "00000000000002731999")
+            self.assertEqual(change_sources.uptos(v)[1].value, "00000000000002731999")
             self.assertEqual(len(asked), 2)   # one statement a round, however many sources
             self.assertIn("substring_index(destination, '.', 2)", asked[0])
             self.assertEqual(harness_run.lit(v, "00000000000002731465"), "'00000000000002731465'")
@@ -2254,18 +2254,18 @@ class SilverByGroup(unittest.TestCase):
         from unittest import mock
         v, srcs = self.fake()
         v.s, v.observe, v.r = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2"), mock.Mock(), mock.Mock()
-        with mock.patch.object(vm, "sources", lambda v, i: srcs[i]):
-            vm.settle_silver_by(v)
+        with mock.patch.object(change_sources, "sources", lambda v, i: srcs[i]):
+            change_sources.settle_silver_by(v)
         self.assertEqual((v.s.silver_by, v.r.s), ("group", v.s))
         v.s = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2")
         keyless = {i: {"t": CdcLog(v.destp[i], "l", "t", f"{v.destp[i]}.t", [], {"id": "INT"}, seq="lsn")}
                    for i in (1, 2)}
-        with mock.patch.object(vm, "sources", lambda v, i: keyless[i]):
-            vm.settle_silver_by(v)
+        with mock.patch.object(change_sources, "sources", lambda v, i: keyless[i]):
+            change_sources.settle_silver_by(v)
         self.assertEqual(v.s.silver_by, "source")   # a keyless table makes no group
         self.assertIn("keyless", v.observe.call_args[0][1])
         v.s = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2", "--silver-by", "group")
-        vm.settle_silver_by(v)   # given: kept
+        change_sources.settle_silver_by(v)   # given: kept
         self.assertEqual(v.s.silver_by, "group")
 
     def fake(self):
@@ -2286,13 +2286,13 @@ class SilverByGroup(unittest.TestCase):
     def test_each_table_a_group_of_every_source(self):
         from unittest import mock
         v, srcs = self.fake()
-        with mock.patch.object(vm, "sources", lambda v, i: srcs[i]):
-            g = vm.group_sources(v)
+        with mock.patch.object(change_sources, "sources", lambda v, i: srcs[i]):
+            g = change_sources.group_sources(v)
         self.assertEqual(g["t"].members, {"mssql1.d.s1": "mssql1.d.s1.t", "mssql1.d.s2": "mssql1.d.s2.t"})
         self.assertEqual(g["t"].keys, ["_source", "id"])
         v.fk_mode = "apply"
         with self.assertRaises(ValueError):
-            vm.group_sources(v)
+            change_sources.group_sources(v)
 
     def test_each_members_snapshot_and_position(self):
         from lfc_change_source.contract import Position
