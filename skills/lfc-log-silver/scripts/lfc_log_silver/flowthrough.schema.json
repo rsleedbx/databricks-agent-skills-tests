@@ -77,6 +77,18 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
+          },
+          "configuration": {
+            "description": "Makes this entry a landing of its own: its tenants (flowthrough.gateway) land through its route, with their own change log. Its keys override the config's configuration for them; only the per-landing keys are allowed (flowthrough_config.landing_rules).",
+            "type": "object",
+            "properties": {
+              "flowthrough.transport": {"$ref": "#/properties/configuration/properties/flowthrough.transport"},
+              "flowthrough.capture": {"$ref": "#/properties/configuration/properties/flowthrough.capture"},
+              "flowthrough.snapshot.reader": {"$ref": "#/properties/configuration/properties/flowthrough.snapshot.reader"}
+            },
+            "patternProperties": {
+              "^flowthrough\\.debezium\\.": {"type": "string"}
+            }
           }
         },
         "required": [

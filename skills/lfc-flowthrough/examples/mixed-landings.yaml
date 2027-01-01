@@ -1,0 +1,46 @@
+# Tenants on different routes (docs/flowthrough-parts.md, Tenants on different routes): one FlowThrough deployment, one
+# applier, two landings. t001 lands through the Lakeflow Connect gateway (the config's own landing: no tenant names an
+# entry for it), t002 through Debezium + Zerobus (the flowthrough_gateways entry dz, with its own configuration). Each
+# landing has its own change log (cdc_log, cdc_log_dz) and silver schema (<silver>__gateway, <silver>__dz); <silver>
+# holds the union views. Placeholders only: fill in the connection names, the database and the Debezium settings.
+#   python3 skills/lfc-log-silver/scripts/lfc_log_silver/flowthrough_plan.py examples/mixed-landings.yaml
+name: flowthrough-mixed
+catalog: <catalog>
+schema: <schema>
+configuration:
+  flowthrough.transport: gateway
+  flowthrough.mode: merge
+  flowthrough.capture: ct
+  flowthrough.snapshot.read_from: primary
+  flowthrough.snapshot.reader: gateway
+flowthrough_gateways:
+  - name: dz
+    connection_name: <debezium-connection>
+    configuration:
+      flowthrough.transport: debezium_zerobus
+      flowthrough.capture: cdc
+      flowthrough.debezium.host: <debezium-host>
+      flowthrough.debezium.port: '1433'
+      flowthrough.debezium.user: <source-login>
+      flowthrough.debezium.password_key: <password-key>
+      flowthrough.debezium.zerobus.client_id: <client-id>
+      flowthrough.debezium.zerobus.secret_scope: <secret-scope>
+ingestion_definition:
+  connection_name: <gateway-connection>
+  connector_type: FLOWTHROUGH
+  source_type: SQLSERVER
+  objects:
+    - schema:
+        source_catalog: <database>
+        source_schema: t001
+        destination_catalog: <catalog>
+        destination_schema: <schema>
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+    - schema:
+        source_catalog: <database>
+        source_schema: t002
+        destination_catalog: <catalog>
+        destination_schema: <schema>
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+        table_configuration:
+          flowthrough.gateway: dz

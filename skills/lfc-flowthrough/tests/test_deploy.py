@@ -1232,6 +1232,8 @@ class Debezium(unittest.TestCase):
 
     def test_refusals(self):
         self.assertEqual(dp.refusals(fp.plan(DBZ_CONFIG, epoch=1000)), [])
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "mixed-landings.yaml")) as fh:
+            self.assertTrue(any("2 landings" in w for w in dp.refusals(fp.plan(fh.read(), epoch=1000))))
         two = dbz(tenants=("t1", "t2"))
         self.assertFalse(any("tenant" in w for w in dp.refusals(fp.plan(two, epoch=1000))))
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})

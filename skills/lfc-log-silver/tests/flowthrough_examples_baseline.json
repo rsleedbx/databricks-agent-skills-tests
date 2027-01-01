@@ -1,0 +1,34 @@
+{
+  "built:base": {
+    "plan": "f584f26f0f840cd5719c62e30499cd3436732bfef0c90652649a7105baea27b1",
+    "summary": "e09e40ec773e8603ec9c606493cfca5fb09602710f97ad5902af7045be094c5b"
+  },
+  "built:debezium": {
+    "plan": "f639d6f82bace4ecfe036bd16fa2d3b98ac5a0b67f006426c01640d11f491e10",
+    "summary": "f5233f1dcfd1fe4ac86056c4f95a8c423b6a7667c65f3b58557a5ecaed910506"
+  },
+  "built:mode-auto_cdc": {
+    "plan": "93c3b2883b9d05684c3e26ff4fc6150368f573c4467c936b938f52322c2eae80",
+    "summary": "d7d7103009f8e39533a71e40da675ec1e26019c2aa213d142f7e3910aaeb50f2"
+  },
+  "built:mode-hybrid": {
+    "plan": "e259ad301996a120252fa7096dc4524c290193465305e946d75b1b3a084a6989",
+    "summary": "872312459a7eb53c56ae7e250060b8accf30cb407845f73821ad6b956d8d5ceb"
+  },
+  "built:named-gateways": {
+    "plan": "f77ba3bc8402480628d340176397bddd3072a16ebb749d163b9b749f6557a423",
+    "summary": "c5abbdbc4d93e0b2d5fd6a2ed406d113a0103ed130e7bc81c8b23f7c5908bec8"
+  },
+  "e2e-merge-connection.yaml": {
+    "plan": "e7972981daaae0edecdd5583c42d4733113d0cfc14a7c3b591670273cc9f789d",
+    "summary": "fbbb3d514c2cee5635e3f49e2b0dacbcfdcaa7925fbc0baf2b2ba31474b4c491"
+  },
+  "hot-real-gateways.yaml": {
+    "plan": "5f536b68d74c59ea7842f58621f49d1e9ed30965f0a207c16f7f3cac16a2f039",
+    "summary": "72d79ae2c2065599fc8b07a796678ea99efab145323b52dea8512fc080e5b2ee"
+  },
+  "ladder.yaml": {
+    "plan": "ff3ec6d8dd3027fbe48d61abe938ab338c87f6550ae6118ab6d8fdd079533ecd",
+    "summary": "adc900766e36979d384e0b3dcf85501bc9851c0fe35ebdbeb853a9be87ea9d99"
+  }
+}
