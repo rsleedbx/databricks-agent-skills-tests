@@ -471,6 +471,33 @@ class GatewayStaging(unittest.TestCase):
             with self.assertRaises(ServerOperationError):
                 st.snapshot_position(s)
 
+    def test_an_empty_snapshot_takes_its_finished_tokens_start(self):
+        from lfc_change_source import gateway_staging as gs
+        from lfc_change_source.fanin_state import not_yet
+        entry = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}
+
+        def session(token):   # a snapshot folder 100 with no rows, and T1's token
+            def sql(q):
+                if "table_tokens" in q:
+                    return types.SimpleNamespace(collect=lambda: [("T1",) + token] if token else [])
+                if "UNION ALL" in q or "AS id" in q:
+                    return types.SimpleNamespace(collect=lambda: [("T1", None, 0)])
+                return types.SimpleNamespace(collect=lambda: [(None, 0)])
+            return types.SimpleNamespace(sql=sql)
+        finished = ("FINISHED", "100", "00000000/00000009-0000000000000000001")
+        self.assertEqual(gs.snapshot_positions(session(finished), "/V/g", {"T1": "100"})["T1"].value, finished[2])
+        st = gs.Staging("gw_1", "/V/g", entry, folder="100")
+        self.assertEqual(st.snapshot_position(session(finished)).value, finished[2])   # not the text "None"
+        self.assertEqual(gs.snapshot_positions(session(("FINISHED", "100", None)), "/V/g", {"T1": "100"})["T1"].value,
+                         gs.FIRST)                                                     # no start cursor: every change
+        self.assertNotIn("cursor.sequence >", st.changes_sql(gs.Position(gs.KIND, gs.FIRST), None))
+        for waits in (("RUNNING", "100", "x"), ("FINISHED", "99", "x"), None):        # not done, an older one, no token
+            self.assertEqual(gs.snapshot_positions(session(waits), "/V/g", {"T1": "100"}), {}, waits)
+            with self.assertRaises(Exception) as cm:
+                st.snapshot_position(session(waits))
+            self.assertTrue(not_yet(cm.exception), waits)
+
+
 class Land(unittest.TestCase):
     def test_copy_into_the_shared_log_and_read_by_cursor(self):   # a gateway's files in the Debezium log's shape
         from lfc_change_source import land
@@ -514,13 +541,13 @@ class Land(unittest.TestCase):
         self.assertNotIn("SELECT max(", st.snapshot_sql())                          # no search for the newest folder
         seen = []
         s = types.SimpleNamespace(sql=lambda q: seen.append(q) or types.SimpleNamespace(
-            collect=lambda: [("T1", "s1"), ("T2", "s2"), ("T3", None)]))
+            collect=lambda: [("T1", "s1", 4), ("T2", "s2", 1), ("T3", None, 5)]))
         got = gs.snapshot_positions(s, "/V/g", {"T1": "100", "T2": "7", "T3": "9"}, chunk=2)
         self.assertEqual(len(seen), 2)                                                # 2 tables a statement
         self.assertIn("UNION ALL", seen[0])
         self.assertIn("/V/g/snapshot/T2/7/'", seen[0])
         self.assertEqual(got["T2"].value, "s2")
-        self.assertNotIn("T3", got)                                                   # no __sequence: it waits
+        self.assertNotIn("T3", got)                                                   # rows, no __sequence: it waits
         seen.clear()
         got = intake.gateway(s, st, "c.s_snap.t", position=got["T1"], measure=False)
         self.assertEqual(len(seen), 1)                                                # the copy alone

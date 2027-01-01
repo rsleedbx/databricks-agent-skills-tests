@@ -90,6 +90,7 @@ lfc_change_source.cdc_log.landed_positions: each destination's complete position
 lfc_change_source.gateway_staging.snapshot_folder: a table's snapshot folder for a snapshot time | root, table id, snapshot time -> folder path
 lfc_change_source.gateway_staging.token_path: a table's snapshot token file in a gateway's staging | root, table id -> file path
 lfc_change_source.gateway_staging.finished_snapshot: a table token's finished snapshot (its folder and start position), or None while not FINISHED | token JSON, root, table id -> (folder, position) | None
+lfc_change_source.gateway_staging.empty_positions: the position of each table whose newest snapshot has no rows: its FINISHED token's start cursor for that folder (FIRST with none), left out while not FINISHED | session, root, {table id: folder} [x] -> {table id: position}
 lfc_change_source.gateway_staging.snapshot_files: the read_files of a table's snapshot parquet (its folder, or every folder with checkpoints left out by its WHERE) | root, table id, snapshot time -> sql text
 lfc_change_source.gateway_staging.change_version: the newest change version staged in a gateway's change files (SQL Server change tracking: the cursor is the version), None while none is staged | session, root [x] -> version integer | None
 lfc_change_source.gateway_staging.newest_snapshots: each table's newest snapshot folder in one listing; a folder with no parquet yet means none staged ({}) | session, root [x] -> {table id: folder}

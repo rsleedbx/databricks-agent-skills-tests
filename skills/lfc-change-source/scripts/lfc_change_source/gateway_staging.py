@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass, field
 
 from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, order_sql, quote
-from .fanin_state import not_yet
+from .fanin_state import NotStaged, not_yet
 
 KIND = "cursor"
 TYPES = {"INTEGER": "INT", "LONG": "BIGINT", "SHORT": "SMALLINT", "BYTE": "TINYINT"}
@@ -125,6 +125,7 @@ def change_version(session, root: str):
     return int(rows[0][0]) if rows and rows[0][0] is not None else None
 
 
+FIRST = ""   # the position before every change (changes_sql: no lower bound)
 POSITIONS_CHUNK = 50   # tables one snapshot_positions statement reads
 
 
@@ -132,10 +133,11 @@ def snapshot_positions(session, root: str, folders: dict, chunk: int = POSITIONS
     """{table id: Position}: the cursor each table's newest snapshot was taken at (folders: newest_snapshots'
     {table id: folder}), `chunk` tables a statement, each read from its newest folder only (one statement for a
     gateway's tables, where Staging.snapshot_position is one a table). The one column read is named (no schema
-    inference of each table's files). A table whose files carry no __sequence (NULL) is left out: it waits."""
+    inference of each table's files). A table whose snapshot has no rows gets empty_positions'; one whose rows carry no
+    __sequence (NULL) is left out: it waits."""
     out, ids = {}, sorted(folders)
     for i in range(0, len(ids), chunk):
-        q = " UNION ALL ".join(f"SELECT '{t}' AS id, CAST(max(__sequence) AS STRING) AS p FROM read_files("
+        q = " UNION ALL ".join(f"SELECT '{t}' AS id, CAST(max(__sequence) AS STRING) AS p, count(*) AS n FROM read_files("
                                f"'{root}/snapshot/{t}/{folders[t]}/', format => 'parquet', pathGlobFilter => '*.parquet', "
                                "schema => '__sequence STRING')"
                                for t in ids[i:i + chunk])
@@ -146,6 +148,35 @@ def snapshot_positions(session, root: str, folders: dict, chunk: int = POSITIONS
                 continue
             raise
         out.update({r[0]: Position(KIND, str(r[1])) for r in rows if r[1] is not None})
+        out.update(empty_positions(session, root, {r[0]: folders[r[0]] for r in rows if r[1] is None and not r[2]}))
+    return out
+
+
+def _token_sql(root: str, table_id: str) -> str:
+    return (f"SELECT '{table_id}' AS id, state, jobRequestTimestamp AS at, startCursor.sequence AS seq FROM read_files("
+            f"'{token_path(root, table_id)}', format => 'json', "
+            "schema => 'state STRING, jobRequestTimestamp STRING, startCursor STRUCT<sequence: STRING>')")
+
+
+def empty_positions(session, root: str, folders: dict) -> dict:
+    """{table id: Position} for tables whose newest snapshot folder (folders: {table id: folder}) has no rows, from
+    their tokens in one statement: the token's start cursor when it is FINISHED for that folder (finished_snapshot),
+    FIRST when it has none. No rows is not proof the snapshot is done (it may still be written), so a table whose token
+    isn't FINISHED for that folder, or that has no token yet, is left out: it waits."""
+    if not folders:
+        return {}
+    try:
+        rows = session.sql(" UNION ALL ".join(_token_sql(root, t) for t in sorted(folders))).collect()
+    except Exception as e:  # noqa: BLE001  a token not written yet: these tables wait
+        if not_yet(e):
+            return {}
+        raise
+    out = {}
+    for tid, state, at, seq in rows:
+        done = finished_snapshot({"state": state, "jobRequestTimestamp": at, "startCursor": {"sequence": seq}},
+                                 root, tid)
+        if done and done[0] == snapshot_folder(root, tid, folders[tid]):
+            out[tid] = Position(KIND, done[1] or FIRST)
     return out
 
 
@@ -202,8 +233,15 @@ class Staging:
         snapshot folder's when none is known: checkpoints left out either way)."""
         tid = self.entry["id"]
         where = "" if self.folder else f" WHERE {NOT_CHECKPOINT}"
-        rows = session.sql(f"SELECT max(__sequence) FROM {snapshot_files(self.root, tid, self.folder)}{where}").collect()
-        return Position(KIND, str(rows[0][0]))
+        rows = session.sql(f"SELECT max(__sequence), count(*) FROM {snapshot_files(self.root, tid, self.folder)}"
+                           f"{where}").collect()
+        if rows[0][0] is not None:
+            return Position(KIND, str(rows[0][0]))
+        folder = (self.folder or newest_snapshots(session, self.root).get(tid)) if not rows[0][1] else None
+        got = empty_positions(session, self.root, {tid: folder}) if folder else {}
+        if tid not in got:   # rows with no __sequence, or an empty snapshot not FINISHED yet
+            raise NotStaged(f"{tid}: its snapshot has no position yet")
+        return got[tid]
 
     def changes_sql(self, after: Position | None, to: Position | None) -> str:
         """The table's changes after `after` up to `to` (None: from the first, to the latest); _seq: the cursor, then

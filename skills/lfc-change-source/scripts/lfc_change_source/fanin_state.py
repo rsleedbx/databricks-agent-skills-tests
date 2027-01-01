@@ -23,11 +23,17 @@ def save(spark, p: dict) -> None:
                     "p": json.dumps(p["parts"])})
 
 
+class NotStaged(Exception):
+    """A staging read that found nothing to use yet (a snapshot with no rows whose token isn't FINISHED): not_yet."""
+
+
 def not_yet(e: Exception) -> bool:
     """A Volume folder not written yet (not a missing table, schema or pipeline). The one test every read of a staging
     or fan-in folder uses: the folder is missing (PATH_NOT_FOUND, CF_PATH_DOES_NOT_EXIST_FOR_READ_FILES), it has no data
     file to infer a schema from (UNABLE_TO_INFER_SCHEMA), or it has no file to list `path` from (UNRESOLVED_COLUMN `path`).
     The SQL connector raises these as its server error, the codes in the message."""
+    if isinstance(e, NotStaged):
+        return True
     t = str(e)
     if any(code in t for code in NOT_YET_CODES):
         return True
