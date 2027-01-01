@@ -478,10 +478,11 @@ def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None
     if not ran_names:   # every landing waits or is idle: nothing runs and no view changes
         return {"landings": {}, "views": [], "waiting": sorted(waiting), "idle": out_idle}
     ran, failed = {}, {}
+    from lfc_change_source import tracing   # each landing's thread runs under this round's span and batch
     futures = {}
     with ThreadPoolExecutor(max_workers=len(ran_names)) as pool:   # each landing's round in its own thread: its own latency
         for name in ran_names:
-            futures[name] = pool.submit(_landing_round, session, d, landings[name], name)
+            futures[name] = pool.submit(tracing.child(_landing_round), session, d, landings[name], name)
     for name, fut in futures.items():
         try:
             ran[name] = fut.result()
