@@ -463,6 +463,50 @@ class Harness(unittest.TestCase):
         self.assertIn("caught up every round; steady latency 40.0s (2 round(s))", out)
         self.assertTrue(os.path.exists(os.path.join(self.d, "gateway_hot-n2.times")))   # <route>[_hot]-n<tenants>.times
 
+    def run_scd2(self, check_result: dict):
+        """A connection run of an SCD type 2 config with a fake check that returns check_result."""
+        text = config().replace("  connector_type: FLOWTHROUGH",
+                                "  connector_type: FLOWTHROUGH\n  table_configuration: {scd_type: SCD_TYPE_2}")
+
+        class Fake:
+            def __init__(self, text, w, session, runner, rounds, keep, profile=None):
+                pass
+
+            def run(self):
+                return {}
+
+            def result(self):
+                return check_result
+
+            def times_text(self):
+                return ""
+        with mock.patch.object(h, "workspace"), mock.patch("lfc_rest.Rest.of"), \
+             mock.patch.object(h.Warehouse, "pick", return_value=mock.MagicMock(id="wh")):
+            rc, out = self.main(["run", self.write(text), "--source-sql", "x", "--yes", "--out-dir", self.d],
+                                check=Fake)
+        with open(os.path.join(self.d, "results.jsonl")) as f:
+            return rc, json.loads(f.readline()), out
+
+    def test_an_scd2_run_records_its_history_claim_and_passes_on_it(self):
+        rc, line, out = self.run_scd2({"ok": True, "measured": {"latency_s": 40.0, "steady_rounds": 2},
+                                       "history": {"ok": True, "rounds": [0, 1], "keys_expected": 6, "problems": []}})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(line["history"]["ok"], True)
+
+    def test_an_scd2_run_with_no_history_claim_fails_loudly(self):   # the check ran no history claim: never a silent pass
+        rc, line, out = self.run_scd2({"ok": True, "measured": {"latency_s": 40.0, "steady_rounds": 2}})
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(line["history"]["ok"])
+        self.assertIn("recorded no history claim", line["history"]["error"])
+        self.assertIn("history: FAILED", out)
+
+    def test_an_scd2_run_whose_history_claim_failed_fails_the_run(self):
+        rc, line, out = self.run_scd2({"ok": False, "measured": {"latency_s": 40.0, "steady_rounds": 2},
+                                       "history": {"ok": False, "rounds": [0], "keys_expected": 3,
+                                                   "problems": ["round 1: the history: x"]}})
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(line["history"]["ok"])
+
     def test_a_failed_run_writes_the_marks_it_got_with_failed_at_and_the_error(self):   # B24
         class Fake:
             def __init__(self, text, w, session, runner, rounds, keep, profile=None):

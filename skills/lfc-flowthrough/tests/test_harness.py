@@ -546,5 +546,38 @@ class Ladder(unittest.TestCase):
         self.assertTrue(h.gate_of(s.test))
 
 
+
+class HistoryRecord(unittest.TestCase):
+    """result["history"] for an SCD type 2 run: from the check's summary (connection) or the run's own claim lines
+    (a synthetic run); None for a deployment that keeps no history; a failure when the claims are missing."""
+
+    def test_no_history_is_no_record(self):
+        self.assertIsNone(h.history_of_hot({"ok": True}, False))
+        self.assertIsNone(h.history_of_output("PASS history-t1: x\n", False))
+
+    def test_a_connection_check_summary_is_the_record(self):
+        self.assertEqual(h.history_of_hot({"history": {"ok": True, "rounds": [0]}}, True),
+                         {"ok": True, "rounds": [0]})
+        self.assertFalse(h.history_of_hot({"history": {"ok": False, "problems": ["x"]}}, True)["ok"])
+
+    def test_a_connection_check_with_no_summary_fails(self):
+        got = h.history_of_hot({"ok": True}, True)
+        self.assertFalse(got["ok"])
+        self.assertIn("recorded no history claim", got["error"])
+
+    def test_output_claims_pass_when_none_fails(self):
+        text = "PASS history-t1: every version equals\nPASS history-current-t1-3: equal\nFAIL history-t2: differs\n"
+        got = h.history_of_output(text, True)
+        self.assertFalse(got["ok"])
+        self.assertEqual((got["claims"], got["failed"]), (3, ["history-t2"]))
+        self.assertTrue(h.history_of_output("PASS history-t1: x\nPASS history-current-t1-3: y\n", True)["ok"])
+
+    def test_output_with_no_history_claim_is_a_failure(self):
+        got = h.history_of_output("PASS changes-1: events\nPASS silver-1: rows\n", True)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["claims"], 0)
+        self.assertIn("no history claim", got["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
