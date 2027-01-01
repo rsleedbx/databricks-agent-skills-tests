@@ -1896,6 +1896,86 @@ class VersionGroup(unittest.TestCase):
                                       {"t1": Position("log_version", "2"), "t2": Position("log_version", "2")})
 
 
+class PerMemberModel(unittest.TestCase):
+    """Pure-Python models (no Spark) of a keyed table kept per member on the version bound: a one-member group, its rows'
+    _seq and delete markers (new), against the old per-member layout (a side table __seen, the sequence position)."""
+
+    @staticmethod
+    def staged(commits, lo, hi, floor=None):
+        """One round: each key's newest change among the commits after lo up to hi, above the snapshot floor."""
+        out = {}
+        for c, rows in commits.items():
+            if c <= lo or c > hi:
+                continue
+            for k, seq, op, val in rows:
+                if floor is not None and seq <= floor:
+                    continue
+                if k not in out or seq > out[k][0]:
+                    out[k] = (seq, op, val)
+        return out
+
+    def test_b13_per_member_nothing_skipped_when_a_land_is_between_the_files(self):
+        """Member t1's two files per round with interleaved sequences; round A reads commit 1, a land writes commit 2
+        (a lower sequence than commit 1's newest), round B reads commit 2. Every event must be applied: the final rows are
+        the fold of all commits (each key's newest change), on the bound (each round bounded by commit version)."""
+        commits = {1: [(1, 1520960, "update", "x"), (2, 1520941, "create", "a")],        # file 1 of round A
+                   2: [(1, 1520950, "update", "y"), (3, 1520945, "create", "b")]}        # file 2, landed between
+        state = {}
+        for lo, hi in ((0, 1), (1, 2)):   # round A, then round B after the land
+            for k, (seq, op, val) in self.staged(commits, lo, hi).items():
+                have = state.get(k)
+                if have is not None and have[1] >= seq:
+                    continue   # the row's own _seq: an older change never overwrites
+                state[k] = (None if op == "delete" else val, seq)
+        ideal = {}
+        for rows in commits.values():
+            for k, seq, op, val in rows:
+                if k not in ideal or seq > ideal[k][1]:
+                    ideal[k] = (val, seq)
+        self.assertEqual({k: v[0] for k, v in state.items()}, {k: v[0] for k, v in ideal.items()})
+        self.assertEqual(state[1], ("x", 1520960))   # key 1's newest is commit 1's: the later-landed lower "y" is refused
+        self.assertEqual(state[3], ("b", 1520945))                               # below commit 1's max, a new key: applied
+
+    def test_the_snapshot_handoff_gives_the_same_rows_in_both_layouts(self):
+        """The old per-member layout (a plain table, __seen holding each key's newest sequence) and the one-member group
+        on the bound (a row's _seq, a delete marker, the snapshot's floor per key) end with the same live rows for the
+        same snapshot and events, round by round."""
+        floor = 10
+        snapshot = {1: "s1", 2: "s2"}                       # every snapshot row is at or below the floor
+        commits = {1: [(1, 12, "update", "a"), (1, 11, "update", "b")],   # same commit, lower sequence: not the newest
+                   2: [(2, 15, "delete", None)],
+                   3: [(1, 9, "update", "old"),              # below the floor: in the snapshot already
+                       (2, 13, "update", "late"),            # older than key 2's delete: must not resurrect it
+                       (3, 20, "create", "n")]}
+        rounds = [(0, 1), (1, 2), (2, 3)]
+
+        def old_layout():
+            table, seen = dict(snapshot), {}
+            for lo, hi in rounds:
+                for k, (seq, op, val) in self.staged(commits, lo, hi, floor).items():
+                    if seq <= seen.get(k, floor):
+                        continue
+                    seen[k] = seq
+                    if op == "delete":
+                        table.pop(k, None)
+                    else:
+                        table[k] = val
+            return table
+
+        def bound_group():
+            rows = {k: (v, None) for k, v in snapshot.items()}   # (value, _seq); None: the snapshot's own row
+            for lo, hi in rounds:
+                for k, (seq, op, val) in self.staged(commits, lo, hi, floor).items():
+                    have = rows.get(k)
+                    if have is not None and have[1] is not None and have[1] >= seq:
+                        continue   # the row's own _seq: a late older change never applies
+                    rows[k] = (None, seq) if op == "delete" else (val, seq)   # a delete is a marker row
+            return {k: v[0] for k, v in rows.items() if v[0] is not None}
+
+        self.assertEqual(old_layout(), bound_group())
+        self.assertEqual(bound_group(), {1: "a", 3: "n"})
+
+
 class OrderedCursor(unittest.TestCase):
     def test_a_gateway_cursor_orders_as_its_number_on_the_bound(self):
         """'9' sorts before '10': the bound's group SQL pads the cursor's text on both sides of every compare."""
