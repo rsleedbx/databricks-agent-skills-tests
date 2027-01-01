@@ -141,7 +141,7 @@ named gateway: a flowthrough config's flowthrough_gateways entry: a name, its ow
 landing: a route's adapter that gets one group of tenants' changes into a change log or staging (the Lakeflow Connect gateway's, Debezium + Zerobus's): the only route-specific part (docs/flowthrough-parts.md)
 landing group: the members of a table group sharing one landing, one change log and one position kind: one silver schema (<silver>__<landing>) with its own _log_silver, _flowthrough, log slice, drift and shared groups (not: lane)
 landing silver schema: a landing group's silver schema <silver>__<landing>: its tables kept by one silver round of that landing's change log (applier.apply_landings)
-union view: a view in the silver schema named as a table, unioning every landing group's table of that name by column name (union of columns): what a tenant of any landing reads from the silver schema
+union view: a view in the silver schema named as a table, unioning every landing group's table of that name as an explicit column list (the union of the columns; a column a landing lacks is NULL there): what a tenant of any landing reads from the silver schema
 connection group: a connection, where its snapshots are read, and the tenants read through it (the config's own, then each named gateway's)
 flowthrough test: a flowthrough config's flowthrough_test section: the gate, the source (synth or connection), synth shape and master, warehouses (one or a sweep) or a ladder, rounds, keep, results; production ignores it
 gate: a flowthrough test's reason to run (lfc-perf-method): the prediction, the decision it changes, why the docs, system tables and earlier runs can't settle it; run refuses a test without one

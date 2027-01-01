@@ -3,6 +3,7 @@ gateway, dbz_landing for debezium_zerobus) hands apply_round its members, snapsh
 only module that calls flowthrough.step. It reaches no route's module."""
 from __future__ import annotations
 
+import re
 import time
 
 from .hot import hot_tables
@@ -90,14 +91,41 @@ def version_refusals(d: dict, members: dict, edges: dict | None, keep, split: se
     return out
 
 
+def built_refusals(session, d: dict, members: dict, split: set, bound: bool) -> None:
+    """Refuses a round whose silver was built before its layout (a member schema with a __seen side table, a per-member
+    table grouped by an earlier round). Warehouse reads: apply_landings runs them for every landing before its first
+    write. Raises ValueError naming what to drop."""
+    from lfc_log_silver.flowthrough_plan import base_name
+    names = {m for x in members.values() if isinstance(x, dict) for m in x}
+    own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
+    if bound and split:   # a member's schema built before the bound (a __seen side table): not read by version
+        for m in sorted(names):
+            try:
+                shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {own[m]}").collect()}
+            except Exception:  # noqa: BLE001  the member's schema isn't made yet: nothing built before the bound
+                shown = set()
+            if any(t.endswith("__seen") for t in shown):
+                raise ValueError(f"{own[m]}: built without the version bound (a __seen side table): run DROP SCHEMA {own[m]} "
+                                 "CASCADE, then land and run the round again (it is rebuilt on the bound)")
+    if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
+        try:
+            shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()}   # once per round
+        except Exception:  # noqa: BLE001  the silver schema isn't made yet (a landing's first round): nothing built
+            shown = set()
+        built = sorted(t for t in split if t in shown)
+        if built:
+            raise ValueError(f"{silver_schema(d)}: {', '.join(built)} grouped here by an earlier round; a keyless or "
+                             "foreign-key table is kept per member now. Drop those tables (and their __history) and land again.")
+
+
 def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history: bool | None = None,
-                edges: dict | None = None) -> dict:
+                edges: dict | None = None, checked: bool = False) -> dict:
     """The one FlowThrough silver round, whichever route landed the changes. members: {table: {member: its change log
     reader}} (lfc_change_source's CdcLog or GatewayLog); extra: {table: {"snapshot_table": {member: table}, "position":
     {member: Position}}}, a member with no snapshot table built from the log alone; to: {member: Position}, each
     member's newest landed; edges: {member: {child: foreign keys with ON DELETE actions}}. lfc_log_silver's round
     decides each table's layout (grouped, or per member for a keyless table or one with edges). Returns the round's
-    results with silver_s."""
+    results with silver_s. checked: the caller ran built_refusals already (apply_landings), so it isn't run again."""
     from lfc_log_silver import round as silver_round
     from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE, base_name
     from lfc_routing.routing import Policy
@@ -148,21 +176,200 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     base = f"{_q(d['catalog'])}.{_q(d['silver'])}"
     names = {m for x in members.values() if isinstance(x, dict) for m in x}
     own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
-    if bound and split:   # a member's schema built before the bound (a __seen side table): not read by version
-        for m in sorted(names):
-            try:
-                shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {own[m]}").collect()}
-            except Exception:  # noqa: BLE001  the member's schema isn't made yet: nothing built before the bound
-                shown = set()
-            if any(t.endswith("__seen") for t in shown):
-                raise ValueError(f"{own[m]}: built without the version bound (a __seen side table): run DROP SCHEMA {own[m]} "
-                                 "CASCADE, then land and run the round again (it is rebuilt on the bound)")
-    if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
-        shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()}   # once per round
-        built = sorted(t for t in split if t in shown)
-        if built:
-            raise ValueError(f"{silver_schema(d)}: {', '.join(built)} grouped here by an earlier round; a keyless or "
-                             "foreign-key table is kept per member now. Drop those tables (and their __history) and land again.")
+    if not checked:
+        built_refusals(session, d, members, split, bound)
     ran = silver_round.apply_round(session, base, members, to, policy_for([], {}), extra=ex_all, edges=edges,
                                    schema_of=own, policy_for=policy_for, bound=bound)
     return {**ran, **silver_round.merged(ran), "silver_s": round(time.time() - t0, 1)}
+
+
+LANDING_SEP = "__"   # a landing's silver schema: <silver>__<landing>
+LANDING_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def landing_d(d: dict, name: str, landing: dict) -> dict:
+    """The deployment's settings for one landing of a round with more than one: its own silver schema
+    <silver>__<landing> and its own change log (landing["log"], else the deployment's)."""
+    return {**d, "silver": f"{d['silver']}{LANDING_SEP}{name}", "log": landing.get("log", d["log"])}
+
+
+def landing_refusals(d: dict, landings: dict) -> list:
+    """Every landing's refusals, gathered before any SQL: one line each, naming its landing. Hot (AUTO CDC) tables with
+    more than one landing are refused here; a change log two landings share is refused; each landing's version-bound
+    refusals (version_refusals, on its own members) are listed with it. [] when none."""
+    from lfc_log_silver import round as silver_round
+    out = []
+    if hot_tables(d):
+        out.append("hot (AUTO CDC) tables with more than one landing: refused in this first cut (one landing, or no "
+                   "auto_cdc tables)")
+    owner: dict = {}
+    for name, landing in landings.items():
+        members, edges = landing["members"], landing.get("edges")
+        for fq in sorted({str(r.fq) for mem in members.values() for r in mem.values() if getattr(r, "fq", None)}):
+            if owner.setdefault(fq, name) != name:
+                out.append(f"{name}: change log {fq} is also {owner[fq]}'s: each landing has its own change log")
+        if round_bound(members):
+            keep = d.get("history") if landing.get("history") is None else landing["history"]
+            split = silver_round.split_tables(members, edges)
+            out += [f"{name}: {line}" for line in version_refusals(landing_d(d, name, landing), members, edges, keep, split)]
+    return out + type_refusals(landings)
+
+
+
+def landing_relation_keys(ld: dict, landing: dict, table: str) -> list:
+    """The relations one landing holds for a table, as (schema, table) names: the landing's own schema's table, or for a
+    table the landing keeps per member (keyless or foreign keys), each member's table in the member's schema. ld:
+    landing_d of the deployment."""
+    from lfc_log_silver import round as silver_round
+    from lfc_log_silver.flowthrough_plan import base_name
+    members = landing["members"]
+    if table not in silver_round.split_tables(members, landing.get("edges")):
+        return [(ld["silver"], table)]
+    return [(ld["silver"] + "_" + base_name(m), table) for m in sorted(members[table])]
+
+
+def type_refusals(landings: dict) -> list:
+    """The same column of a table with a different type in two landings, one line each, from the change-log readers'
+    column types (before any SQL). FlowThrough doesn't reconcile a column's type across landings yet (a later step, for
+    the types across database products): each landing that has the column must give it the same type."""
+    out = []
+    for table in sorted({t for landing in landings.values() for t in landing["members"]}):
+        per: dict = {}   # column -> {landing: its types}
+        for name, landing in landings.items():
+            if table not in landing["members"]:
+                continue
+            for mem in landing["members"][table].values():
+                for c, t in (getattr(mem, "columns", None) or {}).items():
+                    per.setdefault(c, {}).setdefault(name, set()).add(str(t).upper())
+        for c, by_landing in sorted(per.items()):
+            if len(by_landing) > 1 and len({tuple(sorted(v)) for v in by_landing.values()}) > 1:
+                detail = ", ".join(f"{n} {'/'.join(sorted(v))}" for n, v in sorted(by_landing.items()))
+                out.append(f"{table}.{c} has different types in the landings ({detail}): FlowThrough doesn't reconcile a "
+                           "column's type across landings yet (a later step); make the type the same in each landing")
+    return out
+
+
+def relation_columns(session, d: dict, keys: list) -> dict:
+    """{(schema, table): [(column, full type)]} of the relations in keys, each in its column order: one information_schema
+    read for all of them. A relation not made yet has no columns."""
+    if not keys:
+        return {}
+    schemas = sorted({s for s, _ in keys})
+    tables = sorted({t for _, t in keys})
+    rows = session.sql(
+        f"SELECT table_schema, table_name, column_name, full_data_type FROM {_q(d['catalog'])}.information_schema.columns "
+        f"WHERE table_schema IN ({', '.join(_lit(s) for s in schemas)}) "
+        f"AND table_name IN ({', '.join(_lit(t) for t in tables)}) ORDER BY table_schema, table_name, ordinal_position").collect()
+    want, out = set(keys), {}
+    for schema, table, column, typ in rows:
+        if (schema, table) in want:
+            out.setdefault((schema, table), []).append((column, str(typ)))
+    return out
+
+
+def union_views(session, d: dict, landings: dict) -> list:
+    """The silver schema's union views: one view a table, named as the table, over every landing's relations of it. Each
+    view is an explicit column list: the union of the columns in the first relation's order, then each new column in
+    landing order; a relation lacking a column selects CAST(NULL AS <its type>). The columns are read in one query (the
+    relations that exist; a relation not made yet is left out). Every view's SQL is built before the first is written: a
+    column whose type differs between the silver tables is refused then. Replaced every round (a view holds no data; a
+    new column or landing shows at once). Returns the tables whose view was written."""
+    session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
+    plan, keys = [], []
+    for table in sorted({t for landing in landings.values() for t in landing["members"]}):
+        rels = [k for name, landing in landings.items() if table in landing["members"]
+                for k in landing_relation_keys(landing_d(d, name, landing), landing, table)]
+        plan.append((table, rels))
+        keys += rels
+    have = relation_columns(session, d, keys)
+    bodies = []
+    for table, rels in plan:
+        made = [(k, have[k]) for k in rels if have.get(k)]
+        if not made:
+            continue
+        order, types = [], {}
+        for _, cols in made:
+            for c, typ in cols:
+                if c not in types:
+                    types[c] = typ
+                    order.append(c)
+                elif types[c] != typ:
+                    raise ValueError(f"{table}.{c}: the silver tables hold {types[c]} and {typ}: FlowThrough doesn't "
+                                     "reconcile a column's type across landings yet (a later step)")
+        selects = []
+        for (schema, name), cols in made:
+            present = dict(cols)
+            listed = ", ".join(_q(c) if c in present else f"CAST(NULL AS {types[c]}) AS {_q(c)}" for c in order)
+            selects.append(f"(SELECT {listed} FROM {_q(d['catalog'])}.{_q(schema)}.{_q(name)})")
+        bodies.append((table, " UNION ALL ".join(selects)))
+    for table, body in bodies:
+        session.sql(f"CREATE OR REPLACE VIEW {silver_schema(d)}.{_q(table)} AS {body}").collect()
+    return [table for table, _ in bodies]
+
+
+def base_refusals(session, d: dict, tables: set) -> None:
+    """Refuses a round with more than one landing over a silver schema a one-landing round built: its tables named as
+    a union view are tables there, and CREATE OR REPLACE VIEW can't replace them. Warehouse reads (SHOW TABLES and SHOW
+    VIEWS of the silver schema), a missing schema is nothing built. Raises ValueError naming the tables to drop."""
+    def names(statement):
+        try:
+            return {str(r[1]) for r in session.sql(statement).collect()}
+        except Exception:  # noqa: BLE001  the silver schema isn't made yet: nothing built there
+            return set()
+    tabs = names(f"SHOW TABLES IN {silver_schema(d)}")
+    views = names(f"SHOW VIEWS IN {silver_schema(d)}")
+    clash = sorted(t for t in tables if t in tabs and t not in views)
+    if clash:
+        raise ValueError(f"{silver_schema(d)}: {', '.join(clash)} are tables, built by a one-landing round: DROP them (and "
+                         "their __history) and run the round again, or keep one landing")
+
+
+def apply_landings(session, d: dict, landings: dict) -> dict:
+    """The one FlowThrough silver round over one or more landing groups (module doc). landings: {landing name: {"members",
+    "extra", "to", and optional "edges", "history", "log"}}, each as apply_round takes them. One landing: apply_round,
+    unchanged (the same statements, the deployment's silver schema). More than one: every landing's refusals gathered
+    first (landing_refusals, then built_refusals for each landing, warehouse reads, before the first write), then each
+    landing's round in turn, into its own schema <silver>__<landing> with its own position, history and cells; a landing
+    that raises doesn't undo the others' commits, the rest still run, and the run fails naming it. Then union_views
+    (skipped when a landing failed). Returns apply_round's result for one landing, else {"landings": {name: result},
+    "views": [tables]}."""
+    from lfc_log_silver import round as silver_round
+    if not landings:
+        raise ValueError("apply_landings: no landing")
+    bad = [n for n in landings if not LANDING_NAME.fullmatch(n)]
+    if bad:
+        raise ValueError(f"landing names {bad}: lower-case letters, digits and _ (the landing's silver schema is "
+                         f"<silver>{LANDING_SEP}<landing>)")
+    if len(landings) == 1:
+        (landing,) = landings.values()
+        return apply_round(session, d, landing["members"], landing["extra"], landing["to"], history=landing.get("history"),
+                           edges=landing.get("edges"))
+    refused = landing_refusals(d, landings)
+    if refused:   # every landing's reasons, before any SQL
+        raise ValueError("FlowThrough can't run this round: " + "; ".join(refused))
+    built = []   # the warehouse's checks, every landing before the first write
+    try:
+        base_refusals(session, d, {t for landing in landings.values() for t in landing["members"]})
+    except ValueError as e:
+        built.append(str(e))
+    for name, landing in landings.items():
+        members = landing["members"]
+        try:
+            built_refusals(session, landing_d(d, name, landing), members,
+                           silver_round.split_tables(members, landing.get("edges")), round_bound(members))
+        except ValueError as e:
+            built.append(f"{name}: {e}")
+    if built:
+        raise ValueError("FlowThrough can't run this round: " + "; ".join(built))
+    ran, failed = {}, {}
+    for name, landing in landings.items():   # one after another: no two landings' rounds interleave
+        try:
+            ran[name] = apply_round(session, landing_d(d, name, landing), landing["members"], landing["extra"], landing["to"],
+                                    history=landing.get("history"), edges=landing.get("edges"), checked=True)
+        except Exception as e:  # noqa: BLE001 -- the other landings still run; the run fails below, naming this one
+            failed[name] = e
+    if failed:
+        raise RuntimeError("FlowThrough landing(s) failed; the other landings' rounds committed: "
+                           + "; ".join(f"{n}: {e}" for n, e in failed.items())) from next(iter(failed.values()))
+    return {"landings": ran, "views": union_views(session, d, landings)}
+

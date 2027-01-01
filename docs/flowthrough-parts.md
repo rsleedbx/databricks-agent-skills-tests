@@ -135,12 +135,19 @@ landing group, and its rounds are today's, unchanged.
 
 - **Per-landing schemas.** Each landing group has its own silver schema `<silver>__<landing>`, with its own `_log_silver`,
   `_flowthrough`, log slice, drift and shared groups. A landing group's rows keep one position kind each, as today.
-- **The union view.** The silver schema's `<table>` is a view that unions every landing group's table by column name
-  (the union of the columns). A tenant of any landing reads the same table name from `<silver>`.
+- **The union view.** The silver schema's `<table>` is a view that unions every landing group's table: an explicit
+  column list, the union of the columns in the first landing's order, then each new column in landing order. A
+  relation lacking a column selects `CAST(NULL AS <type>)` for it. The columns are read in one query a round. A tenant
+  of any landing reads the same table name from `<silver>`.
 - **Positions per landing.** Each landing group keeps its own positions and its own round's `to`; a slower landing
   never holds another back, and each tenant stays correct on its own.
 - **Refusals per landing.** Each landing group's refusals (the version bound's, one log a landing) are gathered before
   any SQL, and any refusal refuses the round. A mixed round inside one landing stays refused as before.
+- **Types.** A column must have the same type in every landing that has it: a different type is refused before any
+  SQL, naming the table, the column, the landings and their types. Reconciling types across database products is a
+  later step; the union view doesn't widen a type.
 - **What stays refused.** Hot (AUTO CDC) tables and hybrid rounds with more than one landing: refused in this first cut.
+  Going back from several landings to one (with the union views in `<silver>`) is not supported: it needs a rebuild
+  (drop `<silver>`'s views and the landing schemas, then land and run again).
 - **Trade-off.** A streaming or change-data-feed reader of a silver table reads its landing's table
   (`<silver>__<landing>.<table>`), not the union view: a view has no change feed of its own.
