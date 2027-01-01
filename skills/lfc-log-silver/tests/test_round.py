@@ -129,6 +129,17 @@ class PerMemberOnTheBound(unittest.TestCase):
         self.assertEqual(b["kw"]["extra"]["b"]["snapshot_table"], {"db.t1": "c.s.snap_t1"})
         self.assertEqual(b["kw"]["extra"]["b"]["position"], {"db.t1": Position("lsn", "2")})
 
+    def test_a_collated_or_whole_row_per_member_table_is_refused_on_the_bound(self):
+        from lfc_change_source import cdc_log
+        src = cdc("p1")
+        src.whole_row = True
+        cdc_log.VERSION_BOUND = True
+        try:
+            with self.assertRaisesRegex(ValueError, "isn't on the version bound yet"):
+                silver_round._own_group("db.t1", src)
+        finally:
+            cdc_log.VERSION_BOUND = False
+
     def test_a_keyless_table_on_the_bound_is_refused_in_the_round(self):
         from lfc_change_source import cdc_log
         cdc_log.VERSION_BOUND = True

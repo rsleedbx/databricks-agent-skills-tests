@@ -85,6 +85,10 @@ def _own_group(member: str, src):
     from lfc_change_source.group_log import GroupLog
     if not src.keys:
         raise ValueError(f"{member}: a keyless table isn't on the version bound yet")
+    if set(getattr(src, "collations", None) or {}) or getattr(src, "whole_row", False) or not getattr(src, "shareable", True):
+        # method_of would make these a MERGE table, built from the group's columns (_source included): not on the bound yet
+        raise ValueError(f"{member}: a per-member table with collated keys, a whole-row or a non-shareable source isn't on "
+                         "the version bound yet")
     g = GroupLog.of({member: src})
     g.own_view = True
     return g

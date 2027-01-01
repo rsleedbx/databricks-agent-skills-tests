@@ -1806,6 +1806,10 @@ class PerMemberView(unittest.TestCase):
         self.assertNotIn("CASE destination", v)
         self.assertIn("CAST(data:`id` AS BIGINT) AS `id`, CAST(data:`v` AS STRING) AS `v` FROM `c`.`s`.`_latest_merged_0` "
                       "WHERE destination IN ('db.s.a') AND NOT coalesce(deleted, false)", v)
+        have = {"a": {"id": "bigint", "v": "string"}}   # the view's columns: the member's, no _source
+        self.assertEqual(silver.schema_changed(None, {"a": t}, "`c`.`s`", objs={n: {"columns": c} for n, c in have.items()}), [])
+        self.assertEqual(silver.schema_changed(None, {"a": silver.Table(g, "shared", group="0")}, "`c`.`s`",
+                                               objs={"a": {"columns": {"id": "bigint"}}}), ["a"])
         g.own_view = False
         shared = silver.shared_view_sql(silver.Table(g, "shared", group="0"), "`c`.`s`", "`c`.`s`.`a`")
         self.assertIn("_source", shared)                     # a group's own view keeps it

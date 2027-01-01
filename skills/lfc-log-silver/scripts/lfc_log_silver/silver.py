@@ -775,7 +775,8 @@ def schema_changed(session, tables: dict, schema: str, objs: dict | None = None)
     out = []
     for n, t in tables.items():
         cur = have.get(n.lower())
-        want = {c.lower(): _norm_type(ty) for c, ty in t.src.columns.items()}
+        own = getattr(t.src, "own_view", False)   # a per-member table's view has the member's columns: no _source
+        want = {c.lower(): _norm_type(ty) for c, ty in t.src.columns.items() if not (own and c == "_source")}
         if cur is not None and cur != want:
             out.append(n)
     return out
