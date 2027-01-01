@@ -1,7 +1,7 @@
-"""zerobus_debezium.app offline: --plan in silver's terms (history, append), the digests' targets, the plan edit's
+"""zerobus_debezium.vm_app offline: --plan in silver's terms (history, append), the digests' targets, the plan edit's
 diff, and the collector's rows.
 
-    python -m pytest skills/zerobus-debezium-test/tests/test_app.py
+    python -m pytest skills/zerobus-debezium-test/tests/test_vm_app.py
 """
 import os
 import sys
@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 sys.path.insert(0, HERE)
 
 from test_vm import fake_vm  # noqa: E402
-from zerobus_debezium import app, modes, vm  # noqa: E402
+from zerobus_debezium import modes, vm, vm_app  # noqa: E402
 
 PLAN = {"tables": {"customers": {"role": "dimension", "silver": ["scd1"]},
                    "notes": {"role": "log", "silver": ["append"]}}}
@@ -27,7 +27,7 @@ def planned(w, plan=PLAN):
     v.write = lambda n, t: open(os.path.join(w, n), "w").write(t)
     v.upload = lambda p, d: ups.append(p)
     v.write("_plan.yaml", yaml.safe_dump(plan))
-    app.use_plan(v, plan)
+    vm_app.use_plan(v, plan)
     return v, seen, ups
 
 
@@ -56,7 +56,7 @@ class Plan(unittest.TestCase):
             self.assertNotIn("customers_history", modes.want(vm.schema_tables(v), "_history", v.hist))
 
     def test_targets(self):
-        got = app.targets({"a": {"silver": ["scd1", "scd2"]}, "b": {"silver": ["append"]}}, ["a", "b", "c"],
+        got = vm_app.targets({"a": {"silver": ["scd1", "scd2"]}, "b": {"silver": ["append"]}}, ["a", "b", "c"],
                           {"a", "c"}, "_history")
         self.assertEqual(got, [("a", "a", "scd1"), ("a", "a_history", "scd2"), ("b", "b", "append"),
                                ("c", "c", "scd1"), ("c", "c_history", "scd2")])
@@ -149,16 +149,16 @@ class Round(unittest.TestCase):
 
     def test_each_source_waits_for_its_own_last_transaction(self):
         v, claims = self.fake([("mysql1", "10"), ("mysql2", "20")])
-        self.assertTrue(app.app_round(v, 1))
+        self.assertTrue(vm_app.app_round(v, 1))
         self.assertTrue(claims[0][1])
         v, claims = self.fake([("mysql1", "9"), ("mysql2", "20")])   # source 2 ahead: source 1 is still behind
-        self.assertFalse(app.app_round(v, 1))
+        self.assertFalse(vm_app.app_round(v, 1))
         self.assertIn("mysql1.m1: the last transaction, GTID 10", claims[0][2])
 
 
 class Collector(unittest.TestCase):
     def test_rows_null_and_header(self):
-        self.assertEqual(app.rows_of("a\tb\nx\tNULL\n\n"), [["x", None]])
+        self.assertEqual(vm_app.rows_of("a\tb\nx\tNULL\n\n"), [["x", None]])
 
     def test_the_plan_edit_is_what_plan_py_diff_says(self):   # the script itself on a plan and schema
         import json
@@ -172,7 +172,7 @@ class Collector(unittest.TestCase):
                     yaml.safe_dump({"tables": {t: {"silver": x} for t, x in zip("abc", sv)}}, f)
             with open(os.path.join(w, "schema.yaml"), "w") as f:
                 yaml.safe_dump(schema, f)
-            p = subprocess.run([sys.executable, "-I", os.path.join(app.PLANS, "scripts", "plan.py"), "diff",
+            p = subprocess.run([sys.executable, "-I", os.path.join(vm_app.PLANS, "scripts", "plan.py"), "diff",
                                 os.path.join(w, "before.yaml"), os.path.join(w, "after.yaml"), "--schema",
                                 os.path.join(w, "schema.yaml"), "--json"], capture_output=True, text=True)
             got = sorted(f"{x['action']} {x['target']}" for x in json.loads(p.stdout)["actions"])

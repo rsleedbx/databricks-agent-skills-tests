@@ -46,7 +46,7 @@ class Steps(unittest.TestCase):
         for args in (("--rounds", "0"), ("--phase", "1"), ("--phase", "2"), ("--mix", "20"),
                      ("--round-hook", "x:y")):
             self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", *args)), "", args)
-        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--plan", "p.yaml")), "")   # app.py
+        self.assertEqual(vm.refuse(parse("--engine", "cockroachdb", "--plan", "p.yaml")), "")   # vm_app.py
         self.assertIn("--plan with --silver merge",
                       vm.refuse(settings.parse(["--catalog", "c", "--vm-ip", "203.0.113.10", "--plan", "p.yaml"])))
         mautic = parse("--engine", "mysql", "--app", "mautic", "--snap", "remote_query")

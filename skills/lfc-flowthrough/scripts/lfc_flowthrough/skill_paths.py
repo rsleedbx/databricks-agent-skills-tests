@@ -1,4 +1,4 @@
-"""_skills: this repo's sibling skill packages on sys.path, found from this file's place in the checkout
+"""skill_paths: this repo's sibling skill packages on sys.path, found from this file's place in the checkout
 (skills/lfc-flowthrough/scripts/lfc_flowthrough/), so FlowThrough's apply and rounds import them by name with nothing
 else installed. A skill's folder can be pointed elsewhere with LFC_<SKILL> (upper case, - as _), e.g.
 LFC_LFC_CHANGE_SOURCE=<a worktree>/skills/lfc-change-source/scripts."""

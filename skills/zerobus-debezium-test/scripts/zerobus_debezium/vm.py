@@ -3,7 +3,7 @@ log through Zerobus, silver by lfc_log_silver's FlowThrough rounds on the SQL wa
 its claims, round by round. CockroachDB, PostgreSQL, MySQL, SQL Server, Oracle and YugabyteDB (--snap
 remote_query) and Informix and Db2 (--snap files, ROUNDS=3) with SILVER=merge or pipeline; --rounds
 0, --phase 1 and 2, --mix and --round-hook (zerobus_debezium.modes); --app mautic (MySQL) and --plan
-(zerobus_debezium.app); MySQL's foreign key actions, where its binlog lacks them (fk_mode: by version,
+(zerobus_debezium.vm_app); MySQL's foreign key actions, where its binlog lacks them (fk_mode: by version,
 --fk-actions apply|logged), derived in silver (with_fk_actions).
 CockroachDB with --dbz-shards K: K Debezium Servers a source, server k the tables of crc32(name) % K == k, each its own
 changefeed from T, started one at a time (each polls before the next starts). --pipes K --split: silver over K schemas
@@ -164,7 +164,7 @@ from lfc_source_contract import federation  # noqa: E402
 from zerobus_debezium.remote_schema import (  # noqa: E402  (the schema through a UC connection: the route's)
     CONN_TYPE, HIDDEN, DTYPE, PG_TYPES, LITERAL_DEFAULT, FETCH_INNER, FETCH, FETCH_MANY, FETCH_MYSQL, ORACLE_FETCH)
 from zerobus_debezium import (  # noqa: E402
-    app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
+    vm_app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
     silver_pipeline,
     remote_schema, run_in_vm, snaps, source, source_master, synth_source)
 
@@ -323,8 +323,8 @@ class Vm:
         self.e, self.seqx, self.replay = ordering(s.engine, s.sink)
         self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
-        self.model_yaml = (modes.mix_model(s.mix, work) if s.mix else app.placeholder(work) if s.app else
-                           self._model())   # --app: the app makes it (app.make_source)
+        self.model_yaml = (modes.mix_model(s.mix, work) if s.mix else vm_app.placeholder(work) if s.app else
+                           self._model())   # --app: the app makes it (vm_app.make_source)
         if s.engine in modes.NO_BOOLEAN:
             self.model_yaml, nb = modes.no_boolean(self.model_yaml, os.path.join(work, "model-nobool.yaml"))
             if nb:
@@ -356,7 +356,7 @@ class Vm:
         self.src_kept = False   # a round moved a baseline by its changed rows: source_check reads them all at the end
         self.src_wrong: dict = {}   # {pair: what}: kept digests a check found wrong reading the source again (recheck)
         self.src_used: set = set()   # the pairs the last source_digests took from the baseline
-        self.apps, self.app_ports = [], {}   # --app: each source's web container, its port (app.installer)
+        self.apps, self.app_ports = [], {}   # --app: each source's web container, its port (vm_app.installer)
         self.plan, self.hist, self.appended = None, None, set()   # --plan: it, its history tables, its append ones
         self.moved, self.extra, self.last_to = {}, {}, {}   # {table: its own log}; per source
         self.pipes, self.pipe_lists = {}, {}   # SILVER=pipeline: {(source, shard): its id, its lists}
@@ -486,7 +486,7 @@ def on_sources(v: Vm, fn, at_once: int | None = None) -> list:
 def make_source(v: Vm) -> None:
     s, n = v.s, v.n
     if s.app:   # the app makes the tables and rows
-        return app.make_source(v)
+        return vm_app.make_source(v)
     shaped, expected, ddl_text, ddl_run = source.model_ddl(v.model_yaml, s.sf, s.engine, s.empty)
     v.write("shaped.yaml", shaped)
     try:
@@ -1518,7 +1518,7 @@ def trace(v: Vm, step: str) -> None:
 
 
 def hist_tables(v: Vm) -> set:
-    """The tables whose history silver keeps: every keyed one, or those the plan gives scd2 (app.use_plan)."""
+    """The tables whose history silver keeps: every keyed one, or those the plan gives scd2 (vm_app.use_plan)."""
     h = getattr(v, "hist", None)
     return v.keyed if h is None else h
 
@@ -3164,7 +3164,7 @@ def vm_run(v: Vm, do: dict) -> None:
         if do["snapshot"]:
             snapshot_phase(v)
             v.extra = {db.i: snapshots(v, db.i) for db in v.dbs}
-            app.make_plan(v)   # --plan: what each table gets in silver
+            vm_app.make_plan(v)   # --plan: what each table gets in silver
             if do["gold"]:
                 prepare_gold(v)
             trace(v, "1-at-T")
@@ -3172,7 +3172,7 @@ def vm_run(v: Vm, do: dict) -> None:
         silver_rounds(v)
     if do["app"]:
         with round_trace(v, "app"):
-            app.rounds(v, run_silver, hook)
+            vm_app.rounds(v, run_silver, hook)
     if do["scale"]:
         with round_trace(v, "scale"):
             modes.scale(v, run_silver, schema_tables(v))

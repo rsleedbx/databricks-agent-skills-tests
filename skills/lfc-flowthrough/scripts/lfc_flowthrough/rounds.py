@@ -90,8 +90,8 @@ def land(w, session, d: dict) -> dict:
         if d.get("route") == "integrated_cdc":
             from lfc_rest import Rest
 
-            from lfc_gateway_control import integrated
-            upd = integrated.capture(Rest.of(w), g["id"])
+            from lfc_gateway_control import integrated_gateway
+            upd = integrated_gateway.capture(Rest.of(w), g["id"])
         out[g["name"]] = {"rows": producer(w, session, d, g).land(), "s": round(time.time() - t0, 1),
                           **({"update": upd} if d.get("route") == "integrated_cdc" else {})}
     return out

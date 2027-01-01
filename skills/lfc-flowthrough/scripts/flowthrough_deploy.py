@@ -8,9 +8,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lfc_flowthrough import _skills  # noqa: E402
+from lfc_flowthrough import skill_paths  # noqa: E402
 
-_skills.add()
+skill_paths.add()
 from lfc_flowthrough import apply as flowthrough_apply  # noqa: E402
 
 if __name__ == "__main__":
