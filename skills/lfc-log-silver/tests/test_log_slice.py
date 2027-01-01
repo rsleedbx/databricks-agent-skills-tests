@@ -259,5 +259,59 @@ class Writes(unittest.TestCase):
         self.assertEqual(cdc_log.SLICES, {})
 
 
+class PerContextSlices(unittest.TestCase):
+    """cdc_log.SLICES is held per context: a thread (a landing's round) starts with none, its clear() leaves another
+    thread's slices as they are, and the worker threads of a round (tracing.child: a copy of its context) read its slices."""
+
+    def tearDown(self):
+        cdc_log.SLICES.clear()
+
+    def test_a_thread_starts_with_no_slices_and_its_clear_leaves_the_callers(self):
+        import threading
+        cdc_log.SLICES[LOG] = (SL, "lsn", {"a.dbo.t": "5"})
+        seen = {}
+
+        def landing():
+            seen["start"] = LOG in cdc_log.SLICES   # no caller's slice
+            cdc_log.SLICES.reset()
+            cdc_log.SLICES[LOG + "_own"] = (SL, "lsn", {})
+            cdc_log.SLICES.clear()
+            seen["own_cleared"] = LOG + "_own" not in cdc_log.SLICES
+        t = threading.Thread(target=landing)
+        t.start()
+        t.join()
+        self.assertEqual(seen, {"start": False, "own_cleared": True})
+        self.assertIn(LOG, cdc_log.SLICES)   # the caller's slice: not cleared by the other thread
+
+    def test_a_worker_of_a_round_reads_the_rounds_slices(self):
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        from lfc_change_source import tracing
+        cdc_log.SLICES.reset()
+        cdc_log.SLICES[LOG] = (SL, "lsn", {"a.dbo.t": "5"})
+        with ThreadPoolExecutor(1) as pool:
+            got = pool.submit(tracing.child(lambda: read_from(LOG, "lsn", [("a.dbo.t", Position("lsn", "6"))], Position("lsn", "9")))).result()
+        self.assertEqual(got, SL)
+        self.assertEqual(contextvars.Context().run(lambda: LOG in cdc_log.SLICES), False)   # a fresh context has none
+
+
+class RoundPoolsCarryTheContext(unittest.TestCase):
+    """Every thread pool of a round's modules maps its work through tracing.child: a worker then runs in a copy of the
+    round's context, so the round's slices (cdc_log.SLICES) are the ones its reads see (a plain worker has none), and the
+    round's trace spans and batch count in its threads. The landings' pool (applier) is checked too."""
+
+    def test_every_pool_map_and_submit_is_wrapped(self):
+        import re
+        scripts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        modules = [os.path.join(scripts, "lfc-log-silver", "scripts", "lfc_log_silver", n)
+                   for n in ("silver.py", "history.py", "flowthrough.py")]
+        modules.append(os.path.join(scripts, "lfc-flowthrough", "scripts", "lfc_flowthrough", "applier.py"))
+        for path in modules:
+            with open(path) as fh:
+                for n, line in enumerate(fh, 1):
+                    if re.search(r"\bpool\.(map|submit)\(", line):
+                        self.assertIn("tracing.child(", line, f"{os.path.basename(path)}:{n} runs work in a pool untraced")
+
+
 if __name__ == "__main__":
     unittest.main()

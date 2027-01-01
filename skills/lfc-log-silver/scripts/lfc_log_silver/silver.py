@@ -1278,8 +1278,9 @@ def build_shared(session, tables: dict, schema: str, to, threads: int = 16) -> d
             raise ValueError(f"shared group {g}: {n:,} events with no key: land with keys (lfc_change_source "
                              "land.gateway_keys), or fill them in (land.backfill_keys)")
 
+    from lfc_change_source import tracing   # each group's build in a thread of its own, under this round's context (its slices)
     with ThreadPoolExecutor(threads) as pool:
-        done = dict(pool.map(lambda kv: (kv[0], _build_group(session, schema, kv[0], kv[1], to)), groups.items()))
+        done = dict(pool.map(tracing.child(lambda kv: (kv[0], _build_group(session, schema, kv[0], kv[1], to))), groups.items()))
     _drop_tables(session, schema, list(tables))
     _member_views(session, tables, schema, to, threads)
     _save(session, schema, [(SHARED.format(group=g), *_at(to), n, s) for g, (n, s) in done.items()])

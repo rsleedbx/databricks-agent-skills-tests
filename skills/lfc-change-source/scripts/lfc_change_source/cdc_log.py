@@ -13,6 +13,7 @@ snapshot is a Delta table of its own (intake, qbc), not part of this source: sil
 """
 from __future__ import annotations
 
+import contextvars
 import re
 from dataclasses import dataclass, field
 
@@ -142,10 +143,51 @@ def newest_by_round(session, fq: str, rows_sql: str, bound: bool = False) -> tup
     at = round_position(session, fq) if bound else None
     return at, session.sql(rows_sql).collect()
 
-# a round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds
-# every event of its destinations past their floors, up to the round's `to` at least (lfc_log_silver log_slice writes
-# them and clears this after the round). A read takes its log's slice only when the slice holds all it wants (read_from)
-SLICES: dict = {}
+class _RoundSlices:
+    """A round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds
+    every event of its destinations past their floors, up to the round's `to` at least (lfc_log_silver log_slice writes
+    them and clears them after the round). A read takes its log's slice only when the slice holds all it wants (read_from).
+    Held per context (a ContextVar), not per process: a multi-landing round runs each landing's round in a thread of its
+    own (applier.apply_landings), and one landing's round must neither see nor clear another's slices. A thread starts
+    with none (reset); the worker threads of a round copy its context (tracing.child), so they read its slices."""
+
+    def __init__(self):
+        self._var = contextvars.ContextVar("lfc_round_slices", default=None)
+
+    def _d(self) -> dict:
+        d = self._var.get()
+        if d is None:
+            d = {}
+            self._var.set(d)
+        return d
+
+    def reset(self) -> None:
+        """This context's slices: none (a landing's round starts with its own)."""
+        self._var.set({})
+
+    def get(self, log, default=None):
+        return self._d().get(log, default)
+
+    def __getitem__(self, log):
+        return self._d()[log]
+
+    def __setitem__(self, log, value) -> None:
+        self._d()[log] = value
+
+    def __contains__(self, log) -> bool:
+        return log in self._d()
+
+    def __eq__(self, other) -> bool:
+        return self._d() == other
+
+    def __repr__(self) -> str:
+        return f"SLICES({self._d()!r})"
+
+    def clear(self) -> None:
+        self._d().clear()
+
+
+SLICES = _RoundSlices()
 
 
 def _at_or_past(kind: str, a, b) -> bool:

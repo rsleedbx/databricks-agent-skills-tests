@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .hot import hot_tables
 
@@ -416,13 +417,27 @@ def base_refusals(session, d: dict, tables: set) -> None:
                          "their __history) and run the round again, or keep one landing")
 
 
+def _landing_round(session, d: dict, landing: dict, name: str) -> dict:
+    """One landing's round (apply_round, checked), run in its own thread: its round slices (cdc_log.SLICES) are its own,
+    set up here, and its statements are its landing's alone. Its result names when it started and ended (job side
+    time.time) and its seconds, so a check can see whether the landings overlapped."""
+    from lfc_change_source import cdc_log
+    cdc_log.SLICES.reset()
+    t0 = time.time()
+    out = apply_round(session, landing_d(d, name, landing), landing["members"], landing["extra"], landing["to"],
+                      history=landing.get("history"), edges=landing.get("edges"), checked=True)
+    t1 = time.time()
+    return {**out, "started": t0, "ended": t1, "seconds": round(t1 - t0, 1)}   # full precision: the claims compare them
+
+
 def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None, idle: set | None = None) -> dict:
     """The one FlowThrough silver round over one or more landing groups (module doc). landings: {landing name: {"members",
     "extra", "to", and optional "edges", "history", "log", "copied"}}, each as apply_round takes them. One landing: apply_round,
     unchanged (the same statements, the deployment's silver schema). More than one: every landing's refusals gathered
     first (landing_refusals, then built_refusals for each landing, warehouse reads, before the first write), then each
-    landing's round in turn, into its own schema <silver>__<landing> with its own position, history and cells; a landing
-    that raises doesn't undo the others' commits, the rest still run, and the run fails naming it. Then union_views
+    landing's round in its own thread (concurrently: a landing's latency is its own, not the others' rounds'), into its
+    own schema <silver>__<landing> with its own position, history and cells; a landing that raises doesn't undo the
+    others' commits, the rest still run, and the run fails naming it. Then union_views
     (skipped when no landing ran). Returns apply_round's result for one landing, else {"landings": {name: result},
     "views": [tables written], "waiting": [names], "idle": [names]}.
     waiting: {landing name: {"members" (as far as they are staged), "labels" (the landing's tenants' member names),
@@ -467,12 +482,15 @@ def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None
     if not ran_names:   # every landing waits or is idle: nothing runs and no view changes
         return {"landings": {}, "views": [], "waiting": sorted(waiting), "idle": out_idle}
     ran, failed = {}, {}
-    for name in ran_names:   # one after another: no two landings' rounds interleave
-        landing = landings[name]
+    from lfc_change_source import tracing   # each landing's thread runs under this round's span and batch
+    futures = {}
+    with ThreadPoolExecutor(max_workers=len(ran_names)) as pool:   # each landing's round in its own thread: its own latency
+        for name in ran_names:
+            futures[name] = pool.submit(tracing.child(_landing_round), session, d, landings[name], name)
+    for name, fut in futures.items():
         try:
-            ran[name] = apply_round(session, landing_d(d, name, landing), landing["members"], landing["extra"], landing["to"],
-                                    history=landing.get("history"), edges=landing.get("edges"), checked=True)
-        except Exception as e:  # noqa: BLE001 -- the other landings still run; the run fails below, naming this one
+            ran[name] = fut.result()
+        except Exception as e:  # noqa: BLE001 -- the other landings still ran (and committed); the run fails below, naming this one
             failed[name] = e
     if failed:
         raise RuntimeError("FlowThrough landing(s) failed; the other landings' rounds committed: "

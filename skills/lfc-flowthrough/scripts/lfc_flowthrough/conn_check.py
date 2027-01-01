@@ -296,6 +296,9 @@ class ConnCheck:
         self.waiting: set = set()   # the landings the last silver round skipped (its "waiting": snapshot not yet)
         self.leaked: list = []   # (tenant, landing, table, rows): a tenant's rows in a landing it doesn't land through
         self.leak_checks = 0     # the leak reads made (one at the end of each wait of a mixed run)
+        self.runs: list = []     # each silver pass of a mixed run since the last wait's row: {landing: started, ended, seconds}
+        self.last_runs: list = []   # wait()'s runs (the round's silver passes), read by the round for not_held_back
+        self.poll_no = 0         # the polls made in a mixed run: the read order alternates (read_order)
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -456,7 +459,12 @@ class ConnCheck:
         self.waiting = set(got.get("waiting") or [])   # job.silver_landings' waiting landings (none for one landing)
         res = (got.get("silver") or {}) if self.mixed else got   # a mixed round's result is apply_landings' under silver
         self.mark(mark)
-        self.pumps.append({"round": n, "mark": mark, "silver_s": res.get("silver_s"), "moves": res.get("moves")})
+        timing = {k: {"started": v["started"], "ended": v["ended"], "seconds": v["seconds"]}
+                  for k, v in (res.get("landings") or {}).items() if "started" in v} if self.mixed else {}
+        if timing:
+            self.runs.append(timing)
+        self.pumps.append({"round": n, "mark": mark, "silver_s": res.get("silver_s"), "moves": res.get("moves"),
+                           "landings": timing})
 
     # -- digests
     def source_digests(self) -> dict:
@@ -537,21 +545,34 @@ class ConnCheck:
             self.silver(mark)
 
     def landings_in_order(self) -> list:
-        """The deployment's landings, the faster one first (flowthrough_test.faster, else the config's own): a poll reads
-        the faster landing's tenants first, so a tenant caught in the same poll as the other is stamped first."""
+        """The deployment's landings, the faster one first (flowthrough_test.faster, else the config's own)."""
         faster = self.test.get("faster") or fr.landings_of(self.d)[0]["name"]
         return sorted(fr.landings_of(self.d), key=lambda L: L["name"] != faster)
+
+    def read_order(self) -> list:
+        """The landings in the order this poll reads them: the faster first on even polls, the slower first on odd ones
+        (each poll alternates, so neither landing is always read first: a stamp is the read's clock, not an order)."""
+        order = self.landings_in_order()
+        if self.poll_no % 2:
+            order = order[::-1]
+        self.poll_no += 1
+        return order
+
+    def take_runs(self) -> list:
+        """The silver passes recorded since the last call (a round's passes: its change pass and its catch-up passes)."""
+        runs, self.runs = self.runs, []
+        return runs
 
     def poll(self, only: set | None, skip: set) -> tuple:
         """One poll: ({(tenant, table): (rows, digest)}, [tables not made yet], {tenant: the clock at the read that showed it}).
         One landing: one read of every tenant, as before (the stamps empty). A mixed run reads each landing's tenants on
-        their own, in landings_in_order, and stamps each read with the clock after it: a tenant's catch-up is then its
-        landing's read, not the poll's (not_held_back compares those). A waiting landing (skip) is not read."""
+        their own, in read_order, and stamps each read with the clock after it: a tenant's catch-up is then its landing's
+        read, not the poll's (the latency numbers). A waiting landing (skip) is not read."""
         if not self.mixed:
             got, missing = self.silver_digests()
             return got, missing, {}
         got, missing, at = {}, [], {}
-        for L in self.landings_in_order():
+        for L in self.read_order():
             ts = {t for t in fr.tenant_names(L) if t not in skip and (only is None or t in only)}
             if not ts:
                 continue
@@ -593,6 +614,7 @@ class ConnCheck:
             self.sleep(self.every_s)
             if catch_up:
                 self.pass_(silver_mark)
+        self.last_runs = self.take_runs()   # the silver passes of this round (none for one landing)
         leaks = self.leaks()   # a mixed run: the tenants' rows in other landings' tables, once a round (none for one landing)
         if self.mixed:
             diff += [f"{t}.{x} in {name} (not its landing)" for t, name, x, _ in leaks]
@@ -625,29 +647,32 @@ class ConnCheck:
         row["caught_up"] = row["caught_up"] and not matched
         return row
 
-    def not_held_back(self, row: dict, written: float) -> list:
-        """The timing claim of one round (mixed): the faster landing's tenants caught up before each other landing's
-        tenants ([{faster, slower, ok, tie, faster_caught_at_s, slower_caught_at_s}]). A landing's catch-up is its last
-        tenant's caught_at (the read of its landing that first matched). ok: the faster's is strictly earlier. A tie (the
-        same stamp: both read at one moment) is not ok: the order isn't shown. ok None when a tenant of either hasn't
-        caught up (the round's own failure says so). faster: flowthrough_test.faster, else the config's own landing."""
+    def not_held_back(self, runs: list) -> list:
+        """The overlap claim (mixed), one entry per silver pass in which both landings ran: [{faster, slower, ok, tie,
+        faster_started_s, faster_ended_s, slower_started_s, slower_ended_s}], the times from the pass's first start.
+        faster: flowthrough_test.faster, else the config's own landing. ok: the faster landing's round started before
+        the slower one ended and ended before it ended: a serial pass (the faster started after the slower finished)
+        fails, and so does a faster round that waited for the slower's end. tie: the faster's end or start equals the
+        slower's end (ok is False: the order isn't shown). No pass with both landings: one entry, ok None (the claim
+        needs both landings). The times are the passes' (applier's per-landing started and ended, job side)."""
         names = [L["name"] for L in fr.landings_of(self.d)]
         faster = self.test.get("faster") or names[0]
-        tenants = row.get("tenants") or {}
-
-        def last(name):   # the landing's latest caught_at, None while one of its tenants hasn't caught up
-            ts = [t for t in tenants if fr.landing_of(self.d, t)["name"] == name]
-            at = [tenants[t]["caught_at"] for t in ts]
-            return max(at) if ts and all(a is not None for a in at) else None
-        f = last(faster)
         out = []
-        for slow in (x for x in names if x != faster):
-            s = last(slow)
-            ok = None if f is None or s is None else f < s
-            out.append({"faster": faster, "slower": slow, "ok": ok, "tie": f is not None and f == s,
-                        "faster_caught_at_s": None if f is None else round(f - written, 1),
-                        "slower_caught_at_s": None if s is None else round(s - written, 1)})
-        return out
+        for run in runs:
+            f = run.get(faster)
+            for slow in (x for x in names if x != faster):
+                s = run.get(slow)
+                if not f or not s:
+                    continue
+                base = min(f["started"], s["started"])
+                out.append({"faster": faster, "slower": slow,
+                            "ok": f["started"] < s["ended"] and f["ended"] < s["ended"],
+                            "tie": f["ended"] == s["ended"] or f["started"] == s["ended"],
+                            "faster_started_s": round(f["started"] - base, 3), "faster_ended_s": round(f["ended"] - base, 3),
+                            "slower_started_s": round(s["started"] - base, 3), "slower_ended_s": round(s["ended"] - base, 3)})
+        if out:
+            return out
+        return [{"faster": faster, "slower": next((x for x in names if x != faster), None), "ok": None, "tie": False}]
 
     def versioned(self, tenant: str | None = None) -> bool:
         """The writes read the source's change-tracking version and the staging wait uses it: a gateway route whose
@@ -817,7 +842,7 @@ class ConnCheck:
                     self.rows.append(self.wait(r, written, want, self.wait_s, catch_up=catch))
                 row = self.rows[-1]
                 if self.mixed and not held:
-                    row["not_held_back"] = self.not_held_back(row, written)
+                    row["not_held_back"] = self.not_held_back(self.last_runs)
                 if row["caught_up"]:
                     self.mark("check2")
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
