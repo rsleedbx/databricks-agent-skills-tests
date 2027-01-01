@@ -108,7 +108,10 @@ def built_refusals(session, d: dict, members: dict, split: set, bound: bool) -> 
                 raise ValueError(f"{own[m]}: built without the version bound (a __seen side table): run DROP SCHEMA {own[m]} "
                                  "CASCADE, then land and run the round again (it is rebuilt on the bound)")
     if split:   # a table the round now keeps per member, grouped in the silver schema by an earlier round: refused
-        shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()}   # once per round
+        try:
+            shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {silver_schema(d)}").collect()}   # once per round
+        except Exception:  # noqa: BLE001  the silver schema isn't made yet (a landing's first round): nothing built
+            shown = set()
         built = sorted(t for t in split if t in shown)
         if built:
             raise ValueError(f"{silver_schema(d)}: {', '.join(built)} grouped here by an earlier round; a keyless or "
@@ -239,6 +242,23 @@ def union_views(session, d: dict, landings: dict) -> list:
     return out
 
 
+def base_refusals(session, d: dict, tables: set) -> None:
+    """Refuses a round with more than one landing over a silver schema a one-landing round built: its tables named as
+    a union view are tables there, and CREATE OR REPLACE VIEW can't replace them. Warehouse reads (SHOW TABLES and SHOW
+    VIEWS of the silver schema), a missing schema is nothing built. Raises ValueError naming the tables to drop."""
+    def names(statement):
+        try:
+            return {str(r[1]) for r in session.sql(statement).collect()}
+        except Exception:  # noqa: BLE001  the silver schema isn't made yet: nothing built there
+            return set()
+    tabs = names(f"SHOW TABLES IN {silver_schema(d)}")
+    views = names(f"SHOW VIEWS IN {silver_schema(d)}")
+    clash = sorted(t for t in tables if t in tabs and t not in views)
+    if clash:
+        raise ValueError(f"{silver_schema(d)}: {', '.join(clash)} are tables, built by a one-landing round: DROP them (and "
+                         "their __history) and run the round again, or keep one landing")
+
+
 def apply_landings(session, d: dict, landings: dict) -> dict:
     """The one FlowThrough silver round over one or more landing groups (module doc). landings: {landing name: {"members",
     "extra", "to", and optional "edges", "history", "log"}}, each as apply_round takes them. One landing: apply_round,
@@ -263,6 +283,10 @@ def apply_landings(session, d: dict, landings: dict) -> dict:
     if refused:   # every landing's reasons, before any SQL
         raise ValueError("FlowThrough can't run this round: " + "; ".join(refused))
     built = []   # the warehouse's checks, every landing before the first write
+    try:
+        base_refusals(session, d, {t for landing in landings.values() for t in landing["members"]})
+    except ValueError as e:
+        built.append(str(e))
     for name, landing in landings.items():
         members = landing["members"]
         try:

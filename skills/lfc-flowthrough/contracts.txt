@@ -1,6 +1,7 @@
 # contracts.txt: each function before its code, one line: module.function: what it does | inputs -> outputs (AGENTS.md).
 # Lines for the applier's functions; the rest of lfc_flowthrough has none yet.
 lfc_flowthrough.applier.built_refusals: refuses a round whose silver was built before its layout (a member's __seen side table, a per-member table grouped by an earlier round), by reading the silver schemas [x] | session, deployment settings, members, split tables, bound -> none (raises)
+lfc_flowthrough.applier.base_refusals: refuses a multi-landing round over a silver schema a one-landing round built (its tables named as a union view), by reading the silver schema's tables and views [x] | session, deployment settings, table names -> none (raises)
 lfc_flowthrough.applier.landing_d: one landing's deployment settings: its own silver schema <silver>__<landing> and its change log | deployment settings, landing name, landing -> deployment settings
 lfc_flowthrough.applier.landing_refusals: every landing's refusals before any SQL, one line each naming its landing: hot tables with more than one landing, a change log two landings share, each version-bound refusal | deployment settings, {landing: landing} -> [str]
 lfc_flowthrough.applier.landing_relations: the SQL names one landing holds for a table: its schema's table, or each member's table in the member's schema for a per-member table | landing settings, landing, table -> [sql name]

@@ -233,5 +233,38 @@ class LandingsRun(unittest.TestCase):
         self.assertEqual([c["bound"] for c in step.calls], [True, False])   # the gateway's round on the bound, Debezium's not
 
 
+class FirstRoundAndBaseCollisions(unittest.TestCase):
+    """A landing's first round has no schema yet (its checks read nothing); a one-landing table named as a union view is
+    refused before the first write."""
+
+    def test_a_first_round_with_no_landing_schema_yet_runs(self):
+        class NoSchema(Session):
+            def sql(self, text):
+                if text.startswith("SHOW TABLES IN"):
+                    raise RuntimeError("SCHEMA_NOT_FOUND")
+                return super().sql(text)
+        session = NoSchema()
+        landings = {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()}
+        with mock.patch("lfc_log_silver.flowthrough.step", Steps()):
+            out = applier.apply_landings(session, D, landings)
+        self.assertEqual(out["views"], ["t1"])
+
+    def test_a_one_landing_table_named_as_a_view_is_refused_before_any_write(self):
+        class Built(Session):
+            def sql(self, text):
+                if text.startswith("SHOW TABLES IN"):
+                    return mock.Mock(collect=lambda: [("cat", "t1", False)])
+                if text.startswith("SHOW VIEWS IN"):
+                    return mock.Mock(collect=lambda: [])
+                return super().sql(text)
+        session = Built()
+        step = Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            with self.assertRaisesRegex(ValueError, "t1 are tables, built by a one-landing round"):
+                applier.apply_landings(session, D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        self.assertEqual(step.calls, [])
+        self.assertFalse(any(s.startswith(("MERGE", "CREATE OR REPLACE", "CREATE SCHEMA")) for s in session.statements))
+
+
 if __name__ == "__main__":
     unittest.main()
