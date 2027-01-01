@@ -73,6 +73,10 @@ JOB_SOURCE = ("import os, sys\nsrc = sys.argv[sys.argv.index('--src') + 1]\n"
               "if rc:   # sys.exit(0) in a job's Python task fails the run (SystemExit: 0)\n    sys.exit(rc)\n")
 
 
+class RemoveFailed(RuntimeError):
+    """remove() went through every step; these failed (not-found steps count as removed)."""
+
+
 class Refused(RuntimeError):
     """apply() won't go ahead: a check failed, the cost ceiling is exceeded, or the config asks for what it can't
     make yet."""
@@ -315,9 +319,8 @@ def refusals(p) -> list:
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
-        if dbz and not dbz.get("cluster") and not dbz.get("source_catalog"):   # the silver's contract: from the catalog file
-            out.append("flowthrough.debezium.source_catalog: an outside source needs its catalog file, a /Volumes/ path "
-                       "(the silver's contract is written from it)")
+        # an outside source with no source_catalog: its silver contract is read through the connection (the zerobus
+        # route's columns_read -> remote_schema: columns, keys, precision), so no refusal here
         if dbz and len(p.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
             if dbz["snapshot"] != "debezium":
                 out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "
@@ -334,6 +337,34 @@ def refusals(p) -> list:
     if not p.tables:
         out.append("no tables: list them in include_tables (or let --check read them)")
     return out
+
+
+def secret_refusals(api, p) -> list:
+    """Why the plan can't run for want of a secret: the Debezium route reads zb-client-secret from
+    zerobus.secret_scope, and an outside source's password_key from there too (a classic cluster's run puts its own
+    password there). The scope's keys are listed (the secrets list API), never read: a missing key, or a scope that
+    isn't there, is named. [] for any other route, or a config that doesn't validate (its own refusal names that)."""
+    from lfc_rest import not_found
+    if p.settings.route != "debezium_zerobus":
+        return []
+    try:
+        d = debezium_of(p.settings)
+    except ValueError:
+        return []
+    if not d:
+        return []
+    scope = d["zerobus.secret_scope"]
+    keys = ["zb-client-secret"] + ([d["password_key"]] if not d["cluster"] and d["password_key"] else [])
+    try:
+        got = api.get("/api/2.0/secrets/list", scope=scope) or {}
+    except Exception as e:  # noqa: BLE001 -- a scope that isn't there is named; anything else raises
+        if not_found(e):
+            return [f"flowthrough.debezium.zerobus.secret_scope {scope}: no such secret scope (it must hold "
+                    f"{', '.join(keys)})"]
+        raise
+    have = {str(x.get("key")) for x in got.get("secrets") or []}
+    return [f"secret {scope}/{k}: missing (put it in the scope; the plan reads its key, never its value)"
+            for k in keys if k not in have]
 
 
 def folder(api, p) -> str:
@@ -478,7 +509,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     rows = manifest(session, c)   # read once: the epoch, then what an earlier apply made
     p = fp.plan(c, session, check=True, coefficients=coefficients, epoch=previous_epoch(session, c, rows))
     out(p.summary())
-    why = refusals(p)
+    why = refusals(p) + secret_refusals(api, p)
     if why:
         raise Refused("; ".join(why))
     cs = p.settings   # read once; the deployment table's calls below take it
@@ -777,7 +808,7 @@ def status(config, w, session) -> dict:
 def remove(config, w, session, delete: bool = False, out=print) -> list:
     """What the deployment's table lists, deleted in reverse order (jobs, folder, gateways, then the schemas this
     deployment made, the silver one last since the table is in it): the steps, run only with delete=True."""
-    from lfc_rest import Rest
+    from lfc_rest import Rest, not_found
     api, c = Rest.of(w), settings(config)
     from lfc_change_source import jobs
     rows = mine(session, c)
@@ -837,9 +868,29 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
     shared = [r["name"] for r in rows if r["kind"] == "code"]
     if shared:   # another deployment's jobs may run from it; a later deploy of the same code reuses it
         out(f"kept (shared code folder): {', '.join(shared)}")
-    if delete:
-        for _, _, fn in steps:
-            fn()
+    if delete:   # every step runs: one that fails is said at the end, the rest still go (below: what waits)
+        failed, kept, stopping = [], [], []
+        for kind, name, fn in steps:
+            if stopping:   # a stop that failed: what runs still runs, so its code, gateways and jobs stay
+                kept.append(f"{kind} {name}")
+                continue
+            if failed and kind in ("schema", "table"):   # the record and the schema holding it stay: a retry finds the rest
+                kept.append(f"{kind} {name}")
+                continue
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 -- a step's failure is reported below, the next step still runs
+                if not_found(e):   # already gone (a producer that never started has no secret): removed
+                    continue
+                failed.append(f"{kind} {name}: {type(e).__name__}: {str(e)[:200]}")
+                if kind in ("debezium", "stop pipeline"):   # still running: nothing it runs from is deleted under it
+                    stopping.append(name)
+        if kept:
+            out(f"kept (a step failed, so the rest waits for a retry): {', '.join(kept)}")
+        if failed:
+            for x in failed:
+                out(f"failed {x}")
+            raise RemoveFailed(f"{len(failed)} of {len(steps)} step(s) failed: " + "; ".join(failed))
     return [(k, nm) for k, nm, _ in steps]
 
 
@@ -923,6 +974,9 @@ def main(argv=None) -> int:
             remove(text, w, session, delete=a.delete)
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
+        return 1
+    except RemoveFailed as e:
+        print(f"remove failed: {e}", file=sys.stderr)
         return 1
     return 0
 

@@ -24,10 +24,19 @@ def save(spark, p: dict) -> None:
 
 
 def not_yet(e: Exception) -> bool:
-    """A Volume folder not written yet (not a missing table, schema or pipeline)."""
+    """A Volume folder not written yet (not a missing table, schema or pipeline). The one test every read of a staging
+    or fan-in folder uses: the folder is missing (PATH_NOT_FOUND, CF_PATH_DOES_NOT_EXIST_FOR_READ_FILES), it has no data
+    file to infer a schema from (UNABLE_TO_INFER_SCHEMA), or it has no file to list `path` from (UNRESOLVED_COLUMN `path`).
+    The SQL connector raises these as its server error, the codes in the message."""
     t = str(e)
-    return ("PATH_NOT_FOUND" in t or "CF_PATH_DOES_NOT_EXIST" in t   # read_files on a folder not written yet
-            or (type(e).__name__ in ("NotFound", "ResourceDoesNotExist") and "/Volumes/" in t))
+    if any(code in t for code in NOT_YET_CODES):
+        return True
+    if "UNRESOLVED_COLUMN" in t and "`path`" in t:
+        return True
+    return type(e).__name__ in ("NotFound", "ResourceDoesNotExist") and "/Volumes/" in t
+
+
+NOT_YET_CODES = ("PATH_NOT_FOUND", "CF_PATH_DOES_NOT_EXIST", "UNABLE_TO_INFER_SCHEMA")
 
 
 def _q(name: str) -> str:

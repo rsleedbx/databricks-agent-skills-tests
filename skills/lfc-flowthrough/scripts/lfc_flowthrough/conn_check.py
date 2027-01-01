@@ -221,14 +221,17 @@ def digest_rows(engine: str, items: list, run) -> tuple:
 
 class ConnCheck:
     def __init__(self, config, w, session, runner, rounds: int = 4, keep: bool = False, wait_s: float = 900,
-                 snapshot_wait_s: float = 1800, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep):
+                 snapshot_wait_s: float = 1800, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep,
+                 profile: str | None = None):
         """config: the flowthrough config (YAML text); w: a signed-in WorkspaceClient (apply's); session: the
         warehouse; runner(sql, database) -> output: the source's SQL command (srcsql.Runner); rounds: rounds of
         changes after the snapshot (MIN_ROUNDS or more); keep: stop the deployment, don't remove it; wait_s: how long
-        a round may take to show in silver (snapshot_wait_s: round 0's)."""
+        a round may take to show in silver (snapshot_wait_s: round 0's); profile: the laptop's CLI profile (apply's
+        Debezium start signs in with it; None in a workspace)."""
         if rounds < MIN_ROUNDS:
             raise ValueError(f"ConnCheck: rounds {rounds}: {MIN_ROUNDS} or more (round 3 is the first delete)")
         self.config, self.w, self.session, self.runner = config, w, session, runner
+        self.profile = profile
         self.rounds, self.keep, self.wait_s, self.snapshot_wait_s = rounds, keep, wait_s, snapshot_wait_s
         self.every_s, self.out, self.clock, self.sleep = every_s, out, clock, sleep
         self.d = None
@@ -269,7 +272,7 @@ class ConnCheck:
         t0 = self.clock()
         try:
             apply.apply(self.config, self.w, self.session, yes=True, out=self.out, hot_wait_s=self.snapshot_wait_s,
-                        timings=self.timings)
+                        timings=self.timings, profile=self.profile)
         finally:   # the parts apply got through: marks, a failed apply's too
             at = t0
             for name, keys in APPLY_MARKS:

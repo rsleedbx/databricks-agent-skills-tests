@@ -617,6 +617,90 @@ class Remove(unittest.TestCase):
         self.assertEqual(steps[-1], ("table", "`cat`.`silver`.`_flowthrough_deploy`"))
         self.assertIn("DROP TABLE IF EXISTS `cat`.`silver`.`_flowthrough_deploy`", s.statements)
 
+    def test_a_secret_already_gone_is_removed_and_the_steps_after_it_still_go(self):   # B27
+        class NotFound(Exception):   # the SDK's: the producer never started, so its secret was never made
+            pass
+        rows = list(self.ROWS) + [("producer", "dbz-ft-1", "/Volumes/c/s/v/dbz-x", True, '{"secret": "ft-1-dbz-password"}')]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        api = mock.MagicMock()
+        api.post.side_effect = NotFound("Secret ft-1-dbz-password does not exist")
+        said = []
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch.object(fa, "debezium_of", return_value={"zerobus.secret_scope": "scope"}), \
+             mock.patch("lfc_change_source.jobs.active_runs", return_value=[]), \
+             mock.patch("lfc_change_source.jobs.delete_job") as dj, \
+             mock.patch("lfc_change_source.jobs.delete_folder") as df, \
+             mock.patch("lfc_change_source.pipeline.delete") as pd:
+            fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=said.append)
+        api.post.assert_called_once()   # the secret's delete was tried, once
+        dj.assert_called_once()
+        df.assert_called_once()
+        pd.assert_called_once()
+        self.assertIn("DROP SCHEMA IF EXISTS `cat`.`silver` CASCADE", s.statements)   # the last step still ran
+        self.assertFalse(any(x.startswith("failed") for x in said))
+
+    def test_a_real_failure_is_said_at_the_end_and_the_rest_still_goes(self):   # B27
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
+        said = []
+        with mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+             mock.patch("lfc_change_source.jobs.delete_job", side_effect=RuntimeError("job is busy")), \
+             mock.patch("lfc_change_source.jobs.delete_folder") as df, \
+             mock.patch("lfc_change_source.pipeline.delete"):
+            with self.assertRaises(fa.RemoveFailed) as cm:
+                fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=said.append)
+        self.assertIn("job j1", str(cm.exception))
+        self.assertIn("RuntimeError: job is busy", str(cm.exception))
+        self.assertIn("failed job j1: RuntimeError: job is busy", said)   # reported at the end
+        df.assert_called_once()   # the folder still went
+        # the record and its schema stay after a real failure: a retried remove finds the job that failed
+        self.assertFalse(any(x.startswith("DROP SCHEMA IF EXISTS `cat`.`silver`") for x in s.statements))
+        self.assertTrue(any(x.startswith("kept (a step failed") and "schema `cat`.`silver`" in x for x in said))
+
+    def test_a_stop_that_failed_keeps_what_runs_from_under_it(self):   # B27: a producer still running is not deleted under
+        rows = list(self.ROWS) + [("producer", "dbz-ft-1", "/Volumes/c/s/v/dbz-x", True, '{"secret": "ft-1-dbz-password"}')]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        api = mock.MagicMock()
+        said = []
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch.object(fa, "debezium_of", return_value={"zerobus.secret_scope": "scope"}), \
+             mock.patch.object(fa, "stop_debezium", side_effect=RuntimeError("no stop in time")), \
+             mock.patch("lfc_change_source.jobs.delete_job") as dj, \
+             mock.patch("lfc_change_source.jobs.delete_folder") as df, \
+             mock.patch("lfc_change_source.pipeline.delete") as pd:
+            with self.assertRaises(fa.RemoveFailed) as cm:
+                fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=said.append)
+        self.assertIn("debezium dbz-ft-1: RuntimeError: no stop in time", str(cm.exception))
+        dj.assert_not_called()   # the job, the folder and the gateways run from it: kept
+        df.assert_not_called()
+        pd.assert_not_called()
+        api.post.assert_not_called()   # its secret too
+        self.assertFalse(any(x.startswith("DROP") for x in s.statements))
+        self.assertTrue(any(x.startswith("kept (a step failed, so the rest waits") and "job j1" in x for x in said))
+
+    def test_main_exits_non_zero_when_a_step_failed(self):   # B27: the CLI's exit code
+        import contextlib
+        import io
+        import tempfile
+        from lfc_flowthrough import _skills as sk
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "flowthrough.yaml")
+            with open(path, "w") as f:
+                f.write(json.dumps(CONFIG))   # YAML's JSON subset: the file's text, as flowthrough_deploy reads it
+            s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", list(self.ROWS))])
+            err = io.StringIO()
+            sdk = mock.MagicMock()   # the SDK isn't needed for this: main's client and config are stand-ins
+            with mock.patch.object(sk, "add"), \
+                 mock.patch.dict(sys.modules, {"databricks": sdk, "databricks.sdk": sdk.sdk,
+                                               "databricks.sdk.core": sdk.sdk.core}), \
+                 mock.patch("lfc_change_source.engine.Warehouse.pick", return_value=s), \
+                 mock.patch("lfc_rest.Rest.of", return_value=mock.MagicMock()), \
+                 mock.patch("lfc_change_source.jobs.delete_job", side_effect=RuntimeError("job is busy")), \
+                 mock.patch("lfc_change_source.jobs.delete_folder"), mock.patch("lfc_change_source.pipeline.delete"), \
+                 contextlib.redirect_stderr(err):
+                rc = fa.main(["remove", path, "--delete"])
+        self.assertEqual(rc, 1)
+        self.assertIn("remove failed: 1 of", err.getvalue())
+        self.assertIn("job j1", err.getvalue())
 
 class Round(unittest.TestCase):
     D: ClassVar[dict] = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "`cat`.`ctl`.cdc_log", "database": "db",
@@ -1140,14 +1224,55 @@ class Debezium(unittest.TestCase):
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
         self.assertTrue(any("slot: needs cluster" in w for w in fa.refusals(fp.plan(part, epoch=1000))))
 
-    def test_an_outside_source_needs_its_catalog_file(self):   # the silver's contract is written from it
+    def test_an_outside_source_without_a_catalog_file_reads_its_contract_through_the_connection(self):   # B25
         conf = {"flowthrough.debezium.host": "sql.example", "flowthrough.debezium.port": "1433",
                 "flowthrough.debezium.user": "lfc", "flowthrough.debezium.password_key": "src-pw",
                 "flowthrough.debezium.zerobus.client_id": "00000000-0000-0000-0000-000000000000",
                 "flowthrough.debezium.zerobus.secret_scope": "my_scope"}
-        self.assertTrue(any("source_catalog" in w for w in fa.refusals(fp.plan(dbz(conf=conf), epoch=1000))))
+        p = fp.plan(dbz(conf=conf), epoch=1000)
+        self.assertFalse(any("source_catalog" in w for w in fa.refusals(p)))   # the route reads the connection's contract
+        args = fa.debezium_args(p, "/Users/u/nb", "pkg.tgz")
+        self.assertEqual(args[args.index("--connection") + 1], p.settings.connection)   # no --source-catalog: the connection
+        self.assertNotIn("--source-catalog", args)
         conf["flowthrough.debezium.source_catalog"] = "/Volumes/cat/io/lfc.t1.json"
-        self.assertFalse(any("source_catalog" in w for w in fa.refusals(fp.plan(dbz(conf=conf), epoch=1000))))
+        args = fa.debezium_args(fp.plan(dbz(conf=conf), epoch=1000), "/Users/u/nb", "pkg.tgz")
+        self.assertEqual(args[args.index("--source-catalog") + 1], "/Volumes/cat/io/lfc.t1.json")
+
+    def test_secret_refusals_name_each_missing_key_and_list_keys_only(self):   # B22
+        outside = {"flowthrough.debezium.host": "sql.example", "flowthrough.debezium.port": "1433",
+                   "flowthrough.debezium.user": "lfc", "flowthrough.debezium.password_key": "src-pw",
+                   "flowthrough.debezium.zerobus.client_id": "00000000-0000-0000-0000-000000000000",
+                   "flowthrough.debezium.zerobus.secret_scope": "my_scope"}
+        p = fp.plan(dbz(conf=outside), epoch=1000)
+
+        def api_with(keys):   # the secrets list answers; any other read is a test failure (values are never read)
+            api = mock.MagicMock()
+            api.get.side_effect = lambda path, **q: ({"secrets": [{"key": k} for k in keys]}
+                                                     if path == "/api/2.0/secrets/list" else _not_listed(path))
+            return api
+
+        def _not_listed(path):
+            raise AssertionError(f"only the secrets list is read, not {path}")
+        self.assertEqual(fa.secret_refusals(api_with(["zb-client-secret", "src-pw"]), p), [])
+        missing = fa.secret_refusals(api_with(["zb-client-secret"]), p)
+        self.assertEqual(len(missing), 1)
+        self.assertIn("my_scope/src-pw", missing[0])   # the missing key is named
+        both = fa.secret_refusals(api_with([]), p)
+        self.assertEqual(sorted(x.split()[1].rstrip(":") for x in both), ["my_scope/src-pw", "my_scope/zb-client-secret"])
+        api = api_with(["zb-client-secret"])
+        fa.secret_refusals(api, p)
+        self.assertEqual([c.args[0] for c in api.get.call_args_list], ["/api/2.0/secrets/list"])   # values never read
+        self.assertEqual(api.get.call_args.kwargs, {"scope": "my_scope"})
+
+        class NotFound(Exception):   # the SDK's: the scope isn't there
+            pass
+        gone = mock.MagicMock()
+        gone.get.side_effect = NotFound("Scope my_scope does not exist")
+        self.assertIn("no such secret scope", fa.secret_refusals(gone, p)[0])
+        # a cluster's run puts its own password there: only zb-client-secret; a gateway plan has no secrets to read
+        cluster = fp.plan(DBZ_CONFIG, epoch=1000)
+        self.assertEqual(len(fa.secret_refusals(api_with(["zb-client-secret"]), cluster)), 0)
+        self.assertEqual(fa.secret_refusals(mock.MagicMock(), a_plan()), [])
 
     def test_several_tenants_need_the_classic_snapshot(self):
         two = fp.plan(dbz(tenants=("t1", "t2")), epoch=1000)
@@ -1188,7 +1313,8 @@ class Debezium(unittest.TestCase):
         s = Recorder()
         p = fp.plan(DBZ_CONFIG, epoch=1000)
         api = mock.MagicMock(me=lambda: {"userName": "u@x"})
-        api.get.return_value = {"runs": []}
+        api.get.side_effect = lambda *a, **q: ({"secrets": [{"key": "zb-client-secret"}]}
+                                               if a[0] == "/api/2.0/secrets/list" else {"runs": []})
         with mock.patch.object(fa._plan_mod(), "plan", return_value=p), mock.patch("lfc_rest.Rest.of", return_value=api), \
              mock.patch.object(fa, "upload", return_value=3), \
              mock.patch("lfc_change_source.jobs.upsert_job", return_value=(7, True)), \

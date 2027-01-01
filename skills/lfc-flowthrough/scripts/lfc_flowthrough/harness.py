@@ -380,6 +380,11 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     p = fp.plan(text)
     runner = source_runner(a)
     why = connection_refusals(test, p, runner)
+    if p.settings.route == "debezium_zerobus":   # the secrets the run reads are in their scope (keys listed, no values)
+        from lfc_rest import Rest
+
+        from lfc_flowthrough import apply
+        why += apply.secret_refusals(Rest.connect(a.profile), p)
     print(connection_plan_text(s, test, p, runner.cmd if runner else "", why))
     if why:
         return 2
@@ -396,30 +401,37 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     out_dir = a.out_dir or tempfile.mkdtemp(prefix="ft-test-")
     os.makedirs(out_dir, exist_ok=True)
     chk = (check or cc.ConnCheck)(text, ws, session, runner, rounds=int(test.get("rounds", 4)),
-                                  keep=bool(test.get("keep")))
-    t, rc = time.time(), 0
+                                  keep=bool(test.get("keep")), profile=a.profile)
+    t, rc, failure = time.time(), 0, None
     try:
         chk.run()
     except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
         print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
-        rc = 1
+        rc, failure = 1, e
     name = run_name(p, test, getattr(chk, "jobs", None))   # None (deploy never got that far): the plan's
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
          "route": name, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
          "wall_s": round(time.time() - t), "hot": chk.result()}
-    r["marks"] = r["hot"].get("marks", {}) if r["hot"]["ok"] else {}   # a failed run's marks are not judged
     rc = rc or (0 if r["hot"]["ok"] else 1)
+    # a failed run's marks are its own: the ones it got through, failed_at (when it failed) and the error class, so
+    # stage_check shows the stages it completed and doesn't judge its total
+    failed_at = None if r["hot"]["ok"] else time.time()
+    r["marks"] = dict(r["hot"].get("marks") or {})
+    if failed_at is not None:
+        r["marks"]["failed_at"] = failed_at
+        r["error"] = type(failure).__name__ if failure is not None else "NotCaughtUp"
     m = r["hot"]["measured"]
     kind = "silver" if getattr(chk, "jobs", None) else "hot silver"   # merge and hybrid: the jobs' silver; hot-only: the hot tier
     print(f"{kind} {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
           f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
     times = os.path.join(out_dir, f"{name}-n{len(p.tenants)}.times")
-    if r["hot"]["ok"]:   # a run that failed has no stage marks to judge: its results line only
-        with open(times, "w") as f:
-            f.write(chk.times_text())
-        print(f"stage marks: {times}")
-    elif os.path.exists(times):   # a reused folder's earlier run is not this run's
-        os.remove(times)
+    text_times = chk.times_text()
+    if failed_at is not None:
+        text_times += (f"failed_at {time.strftime('%H:%M:%S', time.gmtime(failed_at))} {failed_at:.1f}\n"
+                       f"# error: {r['error']}\n")
+    with open(times, "w") as f:
+        f.write(text_times)
+    print(f"stage marks: {times}")
     body = json.dumps(r, default=str) + "\n"
     local = os.path.join(out_dir, "results.jsonl")
     with open(local, "w") as f:

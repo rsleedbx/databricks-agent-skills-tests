@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass, field
 
 from .contract import DELETE, OP, SEQ, UPSERT, Position, Stats, order_sql, quote
+from .fanin_state import not_yet
 
 KIND = "cursor"
 TYPES = {"INTEGER": "INT", "LONG": "BIGINT", "SHORT": "SMALLINT", "BYTE": "TINYINT"}
@@ -94,12 +95,6 @@ def schemas(session, root: str) -> dict:
     return out
 
 
-def _no_files(e: Exception, column: str = "path") -> bool:
-    """True when a read_files over a folder found no file: Spark can't resolve the listing's column then (folders
-    with no data file yet, a gateway's first snapshot is still being written). Any other error is the caller's."""
-    return "UNRESOLVED_COLUMN" in str(e) and f"`{column}`" in str(e)
-
-
 def newest_snapshots(session, root: str) -> dict:
     """{table id: its newest snapshot folder (<snapshot time>)}: every table's snapshot folders, in one listing of the
     snapshot folder (file paths only); a table with no snapshot file yet left out, and a snapshot folder with no
@@ -110,7 +105,7 @@ def newest_snapshots(session, root: str) -> dict:
                            f"'{root}/snapshot/', format => 'binaryFile', pathGlobFilter => '*.parquet', "
                            "recursiveFileLookup => true) GROUP BY 1").collect()
     except Exception as e:  # noqa: BLE001  classified below: a folder with no file yet is not staged, the rest raise
-        if _no_files(e):
+        if not_yet(e):
             return {}
         raise
     return {r[0]: r[1] for r in rows if r[0] and r[1]}
@@ -124,7 +119,7 @@ def change_version(session, root: str):
         rows = session.sql("SELECT max(try_cast(cursor.sequence AS BIGINT)) FROM read_files("
                            f"'{root}/cdc/', format => 'json')").collect()
     except Exception as e:  # noqa: BLE001  no cdc folder or no change file yet: not staged; anything else raises
-        if any(w in str(e) for w in ("UNABLE_TO_INFER_SCHEMA", "PATH_NOT_FOUND")):
+        if not_yet(e):
             return None
         raise
     return int(rows[0][0]) if rows and rows[0][0] is not None else None
@@ -144,7 +139,13 @@ def snapshot_positions(session, root: str, folders: dict, chunk: int = POSITIONS
                                f"'{root}/snapshot/{t}/{folders[t]}/', format => 'parquet', pathGlobFilter => '*.parquet', "
                                "schema => '__sequence STRING')"
                                for t in ids[i:i + chunk])
-        out.update({r[0]: Position(KIND, str(r[1])) for r in session.sql(q).collect() if r[1] is not None})
+        try:
+            rows = session.sql(q).collect()
+        except Exception as e:  # noqa: BLE001  a snapshot folder not readable yet: its tables wait; the rest raise
+            if not_yet(e):
+                continue
+            raise
+        out.update({r[0]: Position(KIND, str(r[1])) for r in rows if r[1] is not None})
     return out
 
 

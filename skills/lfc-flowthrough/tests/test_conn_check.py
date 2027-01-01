@@ -312,8 +312,8 @@ class Harness(unittest.TestCase):
         made = []
 
         class Fake:
-            def __init__(self, text, w, session, runner, rounds, keep):
-                made.append((rounds, keep, runner.cmd))
+            def __init__(self, text, w, session, runner, rounds, keep, profile=None):
+                made.append((rounds, keep, runner.cmd, profile))
 
             def run(self):
                 return {}
@@ -325,15 +325,46 @@ class Harness(unittest.TestCase):
                 return "plan_ok 00:00:06 1006.0\n"
         with mock.patch.object(h, "workspace"), mock.patch("lfc_rest.Rest.of"), \
              mock.patch.object(h.Warehouse, "pick", return_value=mock.MagicMock(id="wh")):
-            rc, out = self.main(["run", self.write(config()), "--source-sql", "x", "--yes", "--out-dir", self.d],
-                                check=Fake)
+            rc, out = self.main(["run", self.write(config()), "--source-sql", "x", "--yes", "--out-dir", self.d,
+                                 "--profile", "P"], check=Fake)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(made, [(4, False, "x")])
+        self.assertEqual(made, [(4, False, "x", "P")])   # the CLI profile reaches the check (apply's Debezium start)
         with open(os.path.join(self.d, "results.jsonl")) as f:
             line = json.loads(f.read())
         self.assertEqual(line["hot"]["measured"]["latency_s"], 40.0)
         self.assertIn("caught up every round; steady latency 40.0s (2 round(s))", out)
         self.assertTrue(os.path.exists(os.path.join(self.d, "gateway_hot-n2.times")))   # <route>[_hot]-n<tenants>.times
+
+    def test_a_failed_run_writes_the_marks_it_got_with_failed_at_and_the_error(self):   # B24
+        class Fake:
+            def __init__(self, text, w, session, runner, rounds, keep, profile=None):
+                pass
+
+            def run(self):
+                raise RuntimeError("the source went away")
+
+            def result(self):
+                return {"ok": False, "measured": {"latency_s": None, "steady_rounds": 0},
+                        "marks": {"start": 1000.0, "plan_ok": 1006.0}}
+
+            def times_text(self):
+                return "start 00:16:40 1000.0\nplan_ok 00:16:46 1006.0\n"
+        with mock.patch.object(h, "workspace"), mock.patch("lfc_rest.Rest.of"), \
+             mock.patch.object(h.Warehouse, "pick", return_value=mock.MagicMock(id="wh")):
+            rc, out = self.main(["run", self.write(config()), "--source-sql", "x", "--yes", "--out-dir", self.d],
+                                check=Fake)
+        self.assertEqual(rc, 1, out)
+        from lfc_flowthrough import stage_check as sc
+        with open(os.path.join(self.d, "gateway_hot-n2.times")) as f:
+            text = f.read()
+        marks = sc.marks_of(text)
+        self.assertEqual(sorted(marks), ["failed_at", "plan_ok", "start"])   # the marks it got through, and failed_at
+        self.assertIn("# error: RuntimeError", text)
+        with open(os.path.join(self.d, "results.jsonl")) as f:
+            line = json.loads(f.readline())
+        self.assertEqual(line["error"], "RuntimeError")
+        self.assertLess(abs(line["marks"]["failed_at"] - marks["failed_at"]), 0.1)   # the file's epoch is to 0.1 s
+        self.assertIn("NOT caught up", out)
 
     def test_run_names_its_route_by_variant_and_hot_only(self):
         # a merge run is named by its transport; a variant label (a login granted only the tenant schemas) and a
@@ -478,7 +509,7 @@ class MergeRun(unittest.TestCase):
         now = [1000.0]   # the clock moves as the stand-ins take their time: apply's parts, then each land and silver
         src = Source()
         c = cc.ConnCheck(config(mode="merge"), "W", src, src.runner, rounds=3, every_s=1,
-                         out=lambda *_: None, clock=lambda: now[0], sleep=lambda s: None)
+                         out=lambda *_: None, clock=lambda: now[0], sleep=lambda s: None, profile="P")
         calls = []
 
         def fake_run(w, session, d, what):
@@ -488,7 +519,10 @@ class MergeRun(unittest.TestCase):
                 return {"land": {"g1": {"rows": 3}}}
             return {"missing": 0, "silver_s": 5.0} if what == "silver" else {}
 
-        def fake_apply(config, w, session, yes, out, hot_wait_s, timings):
+        seen_profile = []
+
+        def fake_apply(config, w, session, yes, out, hot_wait_s, timings, profile=None):
+            seen_profile.append(profile)
             for k, v in {"plan_check_s": 4.0, "schemas_s": 10.0, "change_log_s": 3.0, "gateways_up_s": 300.0,
                          "code_s": 18.0, "jobs_s": 7.0}.items():
                 timings[k] = v
@@ -507,6 +541,7 @@ class MergeRun(unittest.TestCase):
                 jobs=[{}], hot=[], tenants=["t1", "t2"], settings=mock.Mock(route="gateway", capture="ct", type="sqlserver"))
             got = c.run()
         self.assertTrue(got["ok"], got)
+        self.assertEqual(seen_profile, ["P"])   # B26: deploy hands the profile to apply, which starts Debezium with it
         # round 0 lands and snapshots, then silver; each change round lands, then silver (no hot polling)
         self.assertEqual(calls, ["land", "snapshots", "silver", "land", "silver", "land", "silver", "land", "silver"])
         m = c.marks

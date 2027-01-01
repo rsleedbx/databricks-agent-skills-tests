@@ -427,6 +427,50 @@ class GatewayStaging(unittest.TestCase):
             gs.change_version(other, "/V/g")
 
 
+    def test_every_staging_read_takes_a_folder_not_written_yet_as_not_staged(self):   # B23: the live round's codes
+        from lfc_change_source import fanin_state
+        from lfc_change_source import gateway_staging as gs
+
+        class ServerOperationError(Exception):   # databricks-sql-connector's server error: the message is the server's
+            pass
+        not_staged = (   # the codes seen live: a cdc folder with no file, a snapshot folder with no parquet yet
+            "[CF_PATH_DOES_NOT_EXIST_FOR_READ_FILES] Path does not exist: /Volumes/c/s/lfc/staging/cdc/. "
+            "File or folder must exist before reading.",
+            "[UNABLE_TO_INFER_SCHEMA] Unable to infer schema for JSON. It must be specified manually.",
+            "[PATH_NOT_FOUND] Path does not exist: /Volumes/c/s/lfc/staging/snapshot/T1/.",
+            "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `path` "
+            "cannot be resolved.")
+        entry = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1")]}
+        st = gs.Staging("gw_1", "/V/g", entry)
+        for msg in not_staged:
+            def failing(q, msg=msg):
+                raise ServerOperationError(msg)
+            s = types.SimpleNamespace(sql=failing)
+            self.assertIsNone(gs.change_version(s, "/V/g"), msg)
+            self.assertEqual(gs.newest_snapshots(s, "/V/g"), {}, msg)
+            with self.assertRaises(ServerOperationError) as cm:   # the caller's wait: the shared test says so
+                st.snapshot_position(s)
+            self.assertTrue(fanin_state.not_yet(cm.exception), msg)
+            self.assertEqual(gs.snapshot_positions(s, "/V/g", {"T1": "100"}), {}, msg)
+        # a watermark whose change files are there but whose snapshot is not staged yet: the change cursor stands
+        calls = []
+
+        def cdc_then_no_snapshot(q):
+            calls.append(q)
+            if len(calls) == 1:
+                return types.SimpleNamespace(collect=lambda: [("00000000/00000001-0000000000000000001",)])
+            raise ServerOperationError(not_staged[2])
+        self.assertEqual(st.watermark(types.SimpleNamespace(sql=cdc_then_no_snapshot)).value,
+                         "00000000/00000001-0000000000000000001")
+        for other in ("[PERMISSION_DENIED] no access", "[UNRESOLVED_COLUMN] `other` cannot be resolved"):
+            s = types.SimpleNamespace(sql=lambda q, other=other: (_ for _ in ()).throw(ServerOperationError(other)))
+            with self.assertRaises(ServerOperationError):   # any other error is the caller's
+                gs.change_version(s, "/V/g")
+            with self.assertRaises(ServerOperationError):
+                gs.newest_snapshots(s, "/V/g")
+            with self.assertRaises(ServerOperationError):
+                st.snapshot_position(s)
+
 class Land(unittest.TestCase):
     def test_copy_into_the_shared_log_and_read_by_cursor(self):   # a gateway's files in the Debezium log's shape
         from lfc_change_source import land
