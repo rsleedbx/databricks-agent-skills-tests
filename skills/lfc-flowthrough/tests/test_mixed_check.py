@@ -75,6 +75,7 @@ class Fake:
         self.waiting = set(waiting)   # landings whose snapshot isn't in yet: their silver doesn't move, the round says so
         self.db2 = db2
         self.writes, self.statements, self.remote_calls, self.holds = [], [], [], []
+        self.now = None   # the run's clock (run_mixed): each read takes TICK seconds, so reads of one poll differ in time
 
     # the source: a batch per tenant, through the tenant's database
     def runner(self, sql, database):
@@ -100,6 +101,8 @@ class Fake:
 
     def sql(self, text, args=None):
         self.statements.append(text)
+        if self.now is not None:
+            self.now[0] += TICK
         if args:   # remote_query: the columns, the keys, the digests, through a connection and database
             q = args["q"]
             self.remote_calls.append((args["conn"], args["db"]))
@@ -170,9 +173,14 @@ def patched(fake: Fake, record=MIXED) -> list:
             mock.patch.object(cc.ConnCheck, "staged_version", lambda self, g: fake.staged_version(g))]
 
 
-def run_mixed(fake: Fake, text=None, rounds=3, record=MIXED):
-    """ConnCheck run on the fakes: (the check, its result, or the error it raised)."""
+TICK = 0.01   # seconds a read takes on the fake clock
+
+
+def run_mixed(fake: Fake, text=None, rounds=3, record=MIXED, tick: bool = True):
+    """ConnCheck run on the fakes: (the check, its result, or the error it raised). tick: each read takes TICK seconds
+    (off: every read of the run is at one moment)."""
     now = [0.0]
+    fake.now = now if tick else None
     c = cc.ConnCheck(text or config(rounds=rounds), "W", fake, fake.runner, rounds=rounds, every_s=1, wait_s=60,
                      out=lambda *_: None, clock=lambda: now[0],
                      sleep=lambda s: now.__setitem__(0, now[0] + s))
@@ -220,6 +228,37 @@ class Claims(unittest.TestCase):
         self.assertFalse(got["ok"])
         self.assertFalse(got["claims"]["own_landing_only"]["ok"])
         self.assertEqual(got["claims"]["own_landing_only"]["leaks"][0]["tenant"], "t1")
+
+
+class DistinctStamps(unittest.TestCase):
+    """not_held_back needs each landing's catch-up stamped at its own read: the faster landing's stamp strictly earlier
+    passes; the same stamp (both read at one moment) is a tie and fails; the slower one first fails."""
+
+    def test_the_faster_landing_stamped_earlier_passes(self):
+        c, got = run_mixed(Fake(delay={"dz": 3}))
+        nhb = got["rounds"][1]["not_held_back"][0]
+        self.assertTrue(nhb["ok"])
+        self.assertFalse(nhb["tie"])
+        self.assertLess(nhb["faster_caught_at_s"], nhb["slower_caught_at_s"])
+
+    def test_the_same_stamp_is_a_tie_and_fails(self):
+        c, got = run_mixed(Fake(), tick=False)
+        self.assertTrue(got["ok"], "the rounds catch up; only the claim's order is not shown")
+        nhb = got["rounds"][1]["not_held_back"][0]
+        self.assertIs(nhb["ok"], False)
+        self.assertTrue(nhb["tie"])
+        self.assertFalse(got["claims"]["not_held_back"]["ok"])
+
+    def test_the_slower_landing_stamped_first_fails(self):
+        c, got = run_mixed(Fake(delay={"dz": 3}), text=config(faster="dz"))
+        nhb = got["rounds"][1]["not_held_back"][0]
+        self.assertIs(nhb["ok"], False)
+        self.assertFalse(nhb["tie"])
+
+    def test_the_leaks_are_read_once_a_round_not_at_every_poll(self):
+        c, got = run_mixed(Fake(delay={"dz": 3}))
+        self.assertGreater(got["rounds"][1]["wait_s"], 0)
+        self.assertEqual(c.leak_checks, len(got["rounds"]))
 
 
 class Waiting(unittest.TestCase):

@@ -774,7 +774,9 @@ def _landing_jobs(p: Plan, L: Landing, only: bool) -> list:
                  "schedule": f"every {s.round_minutes} min, before silver"}]
     if L.route == "debezium_zerobus":
         d, where = _placement(p, L)
-        job = {"name": f"{b}_dbz{sfx}_{e}", "does": f"Debezium Server {where} pushing every tenant through "
+        who = "every tenant" if set(L.tenants) >= set(p.tenants) else (   # this landing's tenants only, as many as named
+            ", ".join(L.tenants) if len(L.tenants) <= 5 else f"{len(L.tenants)} tenants")
+        job = {"name": f"{b}_dbz{sfx}_{e}", "does": f"Debezium Server {where} pushing {who} through "
                                                     f"Zerobus into {log}", "schedule": "continuous"}
         if d:
             vol = names(p)["landing_volumes"][L.name]

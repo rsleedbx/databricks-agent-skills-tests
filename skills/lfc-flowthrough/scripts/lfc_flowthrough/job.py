@@ -49,9 +49,10 @@ def run_landings(w, session, d: dict, what: str, landing: str | None = None) -> 
 def silver_landings(w, session, d: dict) -> dict:
     """One silver round over every landing. A gateway landing whose (tenant, table) snapshots aren't all copied is
     waiting: its round doesn't run, the others' do (applier.apply_landings, waiting=: its refusals still run, and its
-    relations that exist stay in the union views). A Debezium landing never waits: the applier builds a member with no
-    snapshot table from the log alone. {"waiting": [landing names], "silver": apply_landings' result or None,
-    "snapshots": {waiting landing: its snapshot summary}}."""
+    relations that exist stay in the union views). A landing with nothing past its kept positions is idle (the same
+    rule: applier.idle_landings): its round doesn't run either. A Debezium landing never waits: the applier builds a
+    member with no snapshot table from the log alone. {"waiting": [landing names], "idle": [landing names], "silver":
+    apply_landings' result or None, "snapshots": {waiting landing: its snapshot summary}}."""
     from lfc_flowthrough import applier, dbz_landing, rounds
     landings, waiting, snaps = {}, {}, {}
     for x in d["landings"]:   # each gateway landing's inputs; a waiting one is named, its round not run
@@ -59,18 +60,23 @@ def silver_landings(w, session, d: dict) -> dict:
             continue
         v = rounds.landing_view(d, x["name"])
         snap, got, missing = rounds.inputs(w, session, v, members_when_waiting=True)
+        labels = [rounds.member(v, t["tenant"]) for t in v["tenants"]]
         if not got["ready"]:
             snaps[x["name"]] = {"copied": snap["copied"], "waiting": len(missing), "first_missing": missing[:5]}
-            waiting[x["name"]] = {"members": got["members"], "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]],
-                                  "log": v["log"]}
+            waiting[x["name"]] = {"members": got["members"], "labels": labels, "log": v["log"]}
             continue
-        landings[x["name"]] = {"members": got["members"], "extra": got["extra"], "to": got["to"], "log": v["log"]}
+        landings[x["name"]] = {"members": got["members"], "extra": got["extra"], "to": got["to"], "log": v["log"],
+                               "copied": snap["copied"], "labels": labels}
     for x in d["landings"]:
         if x["route"] == "debezium_zerobus":
-            landings[x["name"]] = dbz_landing.landing(w, session, d, rounds.landing_view(d, x["name"]))
-    out = {"waiting": sorted(waiting), "snapshots": snaps, "silver": None}
+            v = rounds.landing_view(d, x["name"])
+            landings[x["name"]] = {**dbz_landing.landing(w, session, d, v), "copied": 0,
+                                   "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]]}
+    multi = len(d["landings"]) > 1   # a one-landing record is never idle: its round always runs (as before)
+    idle = applier.idle_landings(session, d, landings) if landings and multi else set()   # nothing past each landing's position
+    out = {"waiting": sorted(waiting), "idle": sorted(idle), "snapshots": snaps, "silver": None}
     if landings or waiting:
-        out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting)
+        out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting, idle=idle)
     return out
 
 

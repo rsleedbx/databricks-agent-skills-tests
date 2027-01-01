@@ -384,8 +384,8 @@ def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> s
 def mixed_lines(test: dict, p) -> list:
     """A mixed plan's hold and claims, as run makes them (flowthrough_test.hold, faster; conn_check's claims)."""
     faster = test.get("faster") or p.settings.landings[0].name
-    out = [f"claims (results, each round): not_held_back (the faster landing {faster}'s tenants caught up no later than "
-           "each other landing's), own_landing_only (no tenant's rows in another landing's table), each_tenant_correct"]
+    out = [f"claims (results, each round): not_held_back (the faster landing {faster}'s tenants caught up before "
+           "each other landing's, strictly), own_landing_only (no tenant's rows in another landing's table), each_tenant_correct"]
     h = test.get("hold")
     if h:
         k = int(h.get("rounds", 1))

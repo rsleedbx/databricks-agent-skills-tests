@@ -472,22 +472,24 @@ class ConnCheck:
                 out[(t, x)] = (int(n), int(dg or 0))
         return out
 
-    def silver_digests(self) -> tuple:
+    def silver_digests(self, tenants: set | None = None) -> tuple:
         """({(tenant, table): (rows, digest)}, [tables not made yet]) in the deployment's silver: the silver schema's
         table is the union view a reader sees (every landing's rows). By _source, each tenant's own rows: one batch of
         digests like source_digests (digest_rows). A table whose tenants' checksum columns differ (their sources do)
-        is read per group of tenants, each filtered to the group's _source. [x]"""
+        is read per group of tenants, each filtered to the group's _source. tenants: only these tenants (one landing's
+        read of a mixed run), always filtered by _source. [x]"""
         cat, sch = hot._q(self.d["catalog"]), hot._q(self.d["silver"])
         label = {r["tenant"]: r["label"] for r in fr.tenants_of(self.d)}
         items = []
         for x in sorted({t for _, t in self.tables}):
             groups: dict = {}
-            for t in sorted(t for t, xx in self.tables if xx == x):
+            for t in sorted(t for t, xx in self.tables if xx == x and (tenants is None or t in tenants)):
                 cols = self.tables[(t, x)]["columns"]
                 groups.setdefault(json.dumps(cols, sort_keys=True), (cols, []))[1].append(label.get(t, fr.member(self.d, t)))
             rel = f"{cat}.{sch}.{hot._q(x)}"
             for cols, labels in groups.values():
-                items.append((x, cols, rel, "" if len(groups) == 1 else source_in(labels)))
+                whole = len(groups) == 1 and tenants is None   # one group of every tenant: the union view as it is
+                items.append((x, cols, rel, "" if whole else source_in(labels)))
         rows, missing = digest_rows("databricks", items, lambda q: self.session.sql(q).collect())
         by_label = {v: k for k, v in label.items()}
         got = {}
@@ -498,7 +500,8 @@ class ConnCheck:
 
     def leaks(self) -> list:
         """[(tenant, landing, table, rows)]: a tenant's rows in a landing's table it doesn't land through (the own
-        landing only; a mixed run's). One statement per landing over the tables; none for one landing. [x]"""
+        landing only; a mixed run's). One statement per landing over the tables; none for one landing. wait() reads it
+        once a round, after the catch-up (its polls don't). [x]"""
         if not self.mixed:
             return []
         self.leak_checks += 1
@@ -533,19 +536,47 @@ class ConnCheck:
             self.land()
             self.silver(mark)
 
+    def landings_in_order(self) -> list:
+        """The deployment's landings, the faster one first (flowthrough_test.faster, else the config's own): a poll reads
+        the faster landing's tenants first, so a tenant caught in the same poll as the other is stamped first."""
+        faster = self.test.get("faster") or fr.landings_of(self.d)[0]["name"]
+        return sorted(fr.landings_of(self.d), key=lambda L: L["name"] != faster)
+
+    def poll(self, only: set | None, skip: set) -> tuple:
+        """One poll: ({(tenant, table): (rows, digest)}, [tables not made yet], {tenant: the clock at the read that showed it}).
+        One landing: one read of every tenant, as before (the stamps empty). A mixed run reads each landing's tenants on
+        their own, in landings_in_order, and stamps each read with the clock after it: a tenant's catch-up is then its
+        landing's read, not the poll's (not_held_back compares those). A waiting landing (skip) is not read."""
+        if not self.mixed:
+            got, missing = self.silver_digests()
+            return got, missing, {}
+        got, missing, at = {}, [], {}
+        for L in self.landings_in_order():
+            ts = {t for t in fr.tenant_names(L) if t not in skip and (only is None or t in only)}
+            if not ts:
+                continue
+            g, miss = self.silver_digests(ts)
+            got.update(g)
+            missing += [m for m in miss if m not in missing]
+            now = self.clock()
+            at.update({t: now for t in ts})
+        return got, missing, at
+
     def wait(self, n: int, written: float, want: dict, wait_s: float, silver_mark: str = "silver2",
              catch_up: bool = False, only: set | None = None) -> dict:
         """Round n's row: silver polled until it equals want (no pair missing, differing or extra) or wait_s. catch_up:
         a pass (pass_) between the polls, for a round whose changes don't reach silver by themselves (the snapshot,
         Debezium's route); a gateway's change round lands and runs silver once, before its wait, and only polls. only:
         the tenants the row is about (a held round's other landings). A mixed run's row also says each tenant: caught_up,
-        caught_at (the clock at its first matching poll), latency_s (from the writes), and the leaks read at the end."""
+        caught_at (the clock at the read of its landing that first matched: poll), latency_s (from the writes), and the
+        leaks read once, after the catch-up."""
         t0, polls = self.clock(), 0
-        first: dict = {}   # tenant -> the clock at its first poll where all its pairs match (mixed)
+        first: dict = {}   # tenant -> the clock at the read of its landing where all its pairs first match (mixed)
+        only_t = None if only is None else set(only)
         while True:
-            got, missing = self.silver_digests()
-            polls += 1
             skip = self.waiting_tenants(want)
+            got, missing, at = self.poll(only_t, skip)
+            polls += 1
             keys = set(want) | set(got)
             if only is not None:
                 keys = {k for k in keys if k[0] in only}
@@ -553,18 +584,19 @@ class ConnCheck:
             bad = {k[0] for k in keys if got.get(k) != want.get(k)} | {t for t, x in want if x in missing and t not in skip}
             diff = sorted([f"{t}.{x}" for k in keys if got.get(k) != want.get(k) for t, x in [k]]
                           + [f"{x} (not made)" for x in missing])
-            leaks = self.leaks()   # a mixed run: the tenants' rows in other landings' tables (none for one landing)
             if self.mixed:
-                now = self.clock()
-                for t in {k[0] for k in keys} - bad - {lk[0] for lk in leaks}:
-                    first.setdefault(t, now)
-                bad |= {lk[0] for lk in leaks}
-                diff += [f"{t}.{x} in {name} (not its landing)" for t, name, x, _ in leaks]
+                for t in {k[0] for k in keys} - bad:
+                    if t in at:
+                        first.setdefault(t, at[t])
             if not diff or self.clock() - t0 > wait_s:
                 break
             self.sleep(self.every_s)
             if catch_up:
                 self.pass_(silver_mark)
+        leaks = self.leaks()   # a mixed run: the tenants' rows in other landings' tables, once a round (none for one landing)
+        if self.mixed:
+            diff += [f"{t}.{x} in {name} (not its landing)" for t, name, x, _ in leaks]
+            bad |= {lk[0] for lk in leaks}
         now = self.clock()
         row = {"round": n, "caught_up": not diff, "latency_s": round(now - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10]}
@@ -594,10 +626,11 @@ class ConnCheck:
         return row
 
     def not_held_back(self, row: dict, written: float) -> list:
-        """The timing claim of one round (mixed): the faster landing's tenants caught up no later than each other
-        landing's tenants ([{faster, slower, ok, faster_caught_at_s, slower_caught_at_s}]); ok None when a tenant of
-        either hasn't caught up (the round's own failure says so). faster: flowthrough_test.faster, else the config's own
-        landing."""
+        """The timing claim of one round (mixed): the faster landing's tenants caught up before each other landing's
+        tenants ([{faster, slower, ok, tie, faster_caught_at_s, slower_caught_at_s}]). A landing's catch-up is its last
+        tenant's caught_at (the read of its landing that first matched). ok: the faster's is strictly earlier. A tie (the
+        same stamp: both read at one moment) is not ok: the order isn't shown. ok None when a tenant of either hasn't
+        caught up (the round's own failure says so). faster: flowthrough_test.faster, else the config's own landing."""
         names = [L["name"] for L in fr.landings_of(self.d)]
         faster = self.test.get("faster") or names[0]
         tenants = row.get("tenants") or {}
@@ -610,8 +643,8 @@ class ConnCheck:
         out = []
         for slow in (x for x in names if x != faster):
             s = last(slow)
-            ok = None if f is None or s is None else f <= s
-            out.append({"faster": faster, "slower": slow, "ok": ok,
+            ok = None if f is None or s is None else f < s
+            out.append({"faster": faster, "slower": slow, "ok": ok, "tie": f is not None and f == s,
                         "faster_caught_at_s": None if f is None else round(f - written, 1),
                         "slower_caught_at_s": None if s is None else round(s - written, 1)})
         return out
@@ -877,7 +910,7 @@ class ConnCheck:
 
     def claims(self) -> dict:
         """A mixed run's claims, each with what it checked (result()["claims"]): not_held_back (each round all tenants
-        caught up, the faster landing's tenants no later than each other landing's), own_landing_only (no tenant's rows
+        caught up, the faster landing's tenants strictly before each other landing's), own_landing_only (no tenant's rows
         in another landing's table, read at each round's end), each_tenant_correct (every round's tenants each caught up,
         the held rounds' held tenants excepted), and hold (flowthrough_test.hold: the held rounds held the held
         landing's tenants while the others caught up, and the round after the restart caught it up)."""

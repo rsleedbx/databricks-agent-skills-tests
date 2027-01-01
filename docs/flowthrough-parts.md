@@ -137,13 +137,18 @@ landing group, and its rounds are today's, unchanged.
   `_flowthrough`, log slice, drift and shared groups. A landing group's rows keep one position kind each, as today.
 - **The union view.** The silver schema's `<table>` is a view that unions every landing group's table: an explicit
   column list, the union of the columns in the first landing's order, then each new column in landing order. A
-  relation lacking a column selects `CAST(NULL AS <type>)` for it. The columns are read in one query a round. A tenant
-  of any landing reads the same table name from `<silver>`.
+  relation lacking a column selects `CAST(NULL AS <type>)` for it. A tenant of any landing reads the same table name
+  from `<silver>`. A view is written only when its fingerprint (a hash of its SQL, kept as the view's comment) changed:
+  the relations or their columns changed. A round where no landing ran reads nothing for the views and writes none.
 - **Positions per landing.** Each landing group keeps its own positions and its own round's `to`; a slower landing
   never holds another back, and each tenant stays correct on its own. A landing that isn't ready (a gateway landing
   whose (tenant, table) snapshots aren't all copied) is skipped this round: its round doesn't run, the other landings'
   do, its refusals still run, and its relations that exist stay in the union views. The round's result names it
   (`waiting`). A Debezium landing never waits: a member with no snapshot table is built from the log alone.
+- **Idle landings.** A landing with nothing to apply this round is idle (`idle`; applier.idle_landings): no snapshot
+  copied for it, and each member's newest landed position is at or before the position its silver schema keeps for
+  it, and every table is built. Its round doesn't run, its refusals still do, and it doesn't hold the others back. A
+  one-landing deployment always runs its round.
 - **Refusals per landing.** Each landing group's refusals (the version bound's, one log a landing) are gathered before
   any SQL, and any refusal refuses the round. A mixed round inside one landing stays refused as before.
 - **Types.** A column must have the same type in every landing that has it: a different type is refused before any
