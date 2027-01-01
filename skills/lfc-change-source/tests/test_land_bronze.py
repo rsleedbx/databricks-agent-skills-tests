@@ -211,6 +211,22 @@ class Hydrate(unittest.TestCase):
         self.assertIn("('t002.account', 7, 7, current_timestamp())", s.progress_inserts[1])
         self.assertEqual(n, 7)
 
+    def test_the_checks_come_before_the_snapshot_is_written(self):
+        s = Session({T1: {5: 5}, T2: {7: 7}}, log_rows=["t002.account"])
+        with self.assertRaisesRegex(ValueError, "the log holds its rows"):
+            land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), src("t002")], {"t001": 5, "t002": 7}, LOG)
+        self.assertFalse(any(q.startswith("CREATE OR REPLACE") for q in s.seen))
+        s = Session({T1: {5: 5}, T2: {7: 7}})
+        with self.assertRaisesRegex(ValueError, "no version 9 in its history"):
+            land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), src("t002")], {"t001": 5, "t002": 9}, LOG)
+        self.assertFalse(any(q.startswith("CREATE OR REPLACE") for q in s.seen))
+
+    def test_the_tenants_columns_must_match(self):
+        s = Session({T1: {5: 5}, T2: {7: 7}})
+        other = Bronze("t002", T2, "account", ["id"], ["v", "id"])
+        with self.assertRaisesRegex(ValueError, "the tenants' columns differ"):
+            land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), other], {"t001": 5, "t002": 7}, LOG)
+
     def test_one_table_and_a_version_for_every_tenant(self):
         s = Session({T1: {5: 5}})
         with self.assertRaisesRegex(ValueError, "one table's tenants"):
