@@ -1,4 +1,4 @@
-"""lfc_rest (the tests repo's lfc-rest skill): installed (pip install its scripts), else beside this skill in a checkout.
+"""_rest: this package's one import of lfc_rest (the tests repo's lfc-rest skill: Rest, not_found, target_catalog), from the installed package, else from the checkout beside this skill.
 Imported by the functions that call a workspace, so modules that don't (debezium, contract) load without it."""
 from __future__ import annotations
 
