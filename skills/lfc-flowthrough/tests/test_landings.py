@@ -28,9 +28,9 @@ def gateway(prefix, keys=("id",), log=GW_LOG):
     return from_gateway(prefix, log, entry, f"{prefix}.a")
 
 
-def dbz(prefix, keys=("id",), log=DBZ_LOG):
+def dbz(prefix, keys=("id",), log=DBZ_LOG, cols=None):
     """Debezium's change log source (the sequence path)."""
-    return CdcLog(prefix, log, "a", f"{prefix}.a", list(keys), {"id": "INT", "v": "STRING"}, seq="lsn")
+    return CdcLog(prefix, log, "a", f"{prefix}.a", list(keys), cols or {"id": "INT", "v": "STRING"}, seq="lsn")
 
 
 def gateway_landing(keys=("id",), log=GW_LOG):
@@ -40,21 +40,36 @@ def gateway_landing(keys=("id",), log=GW_LOG):
             "to": {"db.t1": Position(cdc_log.VERSION_KIND, "5"), "db.t2": Position(cdc_log.VERSION_KIND, "6")}}
 
 
-def dbz_landing(log=DBZ_LOG):
+def dbz_landing(log=DBZ_LOG, cols=None):
     """One Debezium landing: table t1 grouped over two members (the sequence path), its snapshots read in place."""
-    return {"members": {"t1": {"dbz.t1": dbz("dbz_t1", log=log), "dbz.t2": dbz("dbz_t2", log=log)}},
+    return {"members": {"t1": {"dbz.t1": dbz("dbz_t1", log=log, cols=cols), "dbz.t2": dbz("dbz_t2", log=log, cols=cols)}},
             "extra": {"t1": {"snapshot_table": {"dbz.t1": "`cat`.`ctl_snap`.`t1`", "dbz.t2": "`cat`.`ctl_snap`.`t2`"},
                              "position": {"dbz.t1": Position("lsn", "100"), "dbz.t2": Position("lsn", "100")}}},
             "to": {"dbz.t1": Position("lsn", "250"), "dbz.t2": Position("lsn", "251")}}
 
 
+DEFAULT_COLUMNS = [("id", "INT"), ("v", "STRING"), ("_source", "STRING")]
+
+
 class Session:
-    """Records every statement in order, and each step's start as a marker (the step's schema)."""
-    def __init__(self):
+    """Records every statement in order, and each step's start as a marker (the step's schema). Its information_schema
+    reads answer each landing schema's t1 and t2 with DEFAULT_COLUMNS, unless columns gives {(schema, table): [(column,
+    type)]} (a relation absent from it has no columns: not made yet)."""
+    def __init__(self, columns=None):
         self.statements, self.marks = [], []
+        self.columns = columns
+
+    def relations(self):
+        if self.columns is not None:
+            return self.columns
+        return {(f"silver__{n}", t): DEFAULT_COLUMNS for n in ("gateway", "debezium_zerobus", "gateway_b")
+                for t in ("t1", "t2")}
 
     def sql(self, text):
         self.statements.append(text)
+        if "information_schema.columns" in text:
+            rows = [(s, t, c, typ) for (s, t), cols in self.relations().items() for c, typ in cols]
+            return mock.Mock(collect=lambda: rows)
         return mock.Mock(collect=lambda: [])
 
 
@@ -138,7 +153,7 @@ class LandingsRun(unittest.TestCase):
         marks = [i for i, s in enumerate(session.statements) if s.startswith("MERGE INTO `cat`.`silver__debezium_zerobus`")]
         self.assertTrue(marks)
         b_start = marks[0]
-        view_at = next(i for i, s in enumerate(session.statements) if s.startswith("CREATE OR REPLACE VIEW"))
+        view_at = next(i for i, s in enumerate(session.statements) if "information_schema" in s)   # the views' read is after
         b_stmts = session.statements[b_start:view_at]
         self.assertTrue(all("silver__debezium_zerobus" in s or s.startswith("CREATE SCHEMA") for s in b_stmts), b_stmts)
         self.assertFalse(any("silver__gateway" in s for s in b_stmts))
@@ -186,9 +201,10 @@ class LandingsRun(unittest.TestCase):
         views = [s for s in session.statements if s.startswith("CREATE OR REPLACE VIEW")]
         self.assertEqual(len(views), 1)   # t1 only: t2 is a member of the gateway group and dbz, both in t1's table list
         self.assertTrue(views[0].startswith("CREATE OR REPLACE VIEW `cat`.`silver`.`t1` AS "))
-        self.assertIn("(SELECT * FROM `cat`.`silver__gateway`.`t1`)", views[0])
-        self.assertIn("(SELECT * FROM `cat`.`silver__debezium_zerobus`.`t1`)", views[0])
-        self.assertIn("UNION ALL BY NAME ALLOW MISSING COLUMNS", views[0])
+        self.assertIn("(SELECT `id`, `v`, `_source` FROM `cat`.`silver__gateway`.`t1`)", views[0])
+        self.assertIn("(SELECT `id`, `v`, `_source` FROM `cat`.`silver__debezium_zerobus`.`t1`)", views[0])
+        self.assertIn(" UNION ALL ", views[0])
+        self.assertNotIn("BY NAME", views[0])
         self.assertEqual(out["views"], ["t1"])
         self.assertEqual(sorted(out["landings"]), ["debezium_zerobus", "gateway"])
 
@@ -264,6 +280,66 @@ class FirstRoundAndBaseCollisions(unittest.TestCase):
                 applier.apply_landings(session, D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
         self.assertEqual(step.calls, [])
         self.assertFalse(any(s.startswith(("MERGE", "CREATE OR REPLACE", "CREATE SCHEMA")) for s in session.statements))
+
+
+class ExplicitColumnViews(unittest.TestCase):
+    """The union views are explicit column lists: a relation lacking a column selects CAST(NULL AS type), the order is
+    the first relation's then each new column in landing order, one information_schema read for every relation, and a
+    column whose type differs is refused (before any view write; before any SQL when the readers disagree)."""
+
+    def setUp(self):
+        self.landings = {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()}
+
+    def view_of(self, session, landings=None):
+        with mock.patch("lfc_log_silver.flowthrough.step", Steps()):
+            applier.apply_landings(session, D, landings or self.landings)
+        return [s for s in session.statements if s.startswith("CREATE OR REPLACE VIEW")]
+
+    def test_a_missing_column_is_cast_to_null_with_its_type(self):
+        session = Session({("silver__gateway", "t1"): DEFAULT_COLUMNS,
+                           ("silver__debezium_zerobus", "t1"): [("id", "INT")]})
+        (view,) = self.view_of(session)
+        self.assertIn("(SELECT `id`, CAST(NULL AS STRING) AS `v`, CAST(NULL AS STRING) AS `_source` "
+                      "FROM `cat`.`silver__debezium_zerobus`.`t1`)", view)
+
+    def test_the_column_order_is_the_first_relation_then_new_columns_in_landing_order(self):
+        session = Session({("silver__gateway", "t1"): DEFAULT_COLUMNS,
+                           ("silver__debezium_zerobus", "t1"): [("extra", "STRING")] + DEFAULT_COLUMNS})
+        (view,) = self.view_of(session)
+        self.assertIn("(SELECT `id`, `v`, `_source`, CAST(NULL AS STRING) AS `extra` FROM `cat`.`silver__gateway`.`t1`)", view)
+        self.assertIn("(SELECT `id`, `v`, `_source`, `extra` FROM `cat`.`silver__debezium_zerobus`.`t1`)", view)
+
+    def test_a_relation_not_made_yet_is_left_out_of_the_view(self):
+        session = Session({("silver__gateway", "t1"): DEFAULT_COLUMNS})   # the Debezium landing's table not built
+        (view,) = self.view_of(session)
+        self.assertNotIn("debezium_zerobus", view)
+        self.assertIn("(SELECT `id`, `v`, `_source` FROM `cat`.`silver__gateway`.`t1`)", view)
+
+    def test_the_column_read_is_one_statement_for_every_relation(self):
+        landings = {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing(),
+                    "gateway_b": gateway_landing(log="cat.ctl2.cdc_log")}
+        session = Session()
+        self.view_of(session, landings)
+        reads = [x for x in session.statements if "information_schema.columns" in x]
+        self.assertEqual(len(reads), 1)
+        self.assertIn("`cat`.information_schema.columns", reads[0])
+        self.assertIn("'silver__gateway_b'", reads[0])
+
+    def test_a_type_the_readers_disagree_on_is_refused_before_any_sql(self):
+        landings = {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing(cols={"id": "STRING", "v": "STRING"})}
+        session = Session()
+        with self.assertRaisesRegex(ValueError, r"t1\.id has different types in the landings \(debezium_zerobus STRING, "
+                                                r"gateway INT\)"):
+            applier.apply_landings(session, D, landings)
+        self.assertEqual(session.statements, [])
+
+    def test_a_type_the_silver_tables_disagree_on_is_refused_before_any_view(self):
+        session = Session({("silver__gateway", "t1"): [("id", "INT")],
+                           ("silver__debezium_zerobus", "t1"): [("id", "STRING")]})
+        with mock.patch("lfc_log_silver.flowthrough.step", Steps()):
+            with self.assertRaisesRegex(ValueError, "t1.id: the silver tables hold INT and STRING"):
+                applier.apply_landings(session, D, self.landings)
+        self.assertFalse(any(s.startswith("CREATE OR REPLACE VIEW") for s in session.statements))
 
 
 if __name__ == "__main__":

@@ -212,34 +212,99 @@ def landing_refusals(d: dict, landings: dict) -> list:
             keep = d.get("history") if landing.get("history") is None else landing["history"]
             split = silver_round.split_tables(members, edges)
             out += [f"{name}: {line}" for line in version_refusals(landing_d(d, name, landing), members, edges, keep, split)]
-    return out
+    return out + type_refusals(landings)
 
 
-def landing_relations(ld: dict, landing: dict, table: str) -> list:
-    """The relations one landing's silver holds for a table, as SQL names: the landing schema's table, or for a table
-    the landing keeps per member (keyless or foreign keys), each member's table in the member's own schema."""
+
+def landing_relation_keys(ld: dict, landing: dict, table: str) -> list:
+    """The relations one landing holds for a table, as (schema, table) names: the landing's own schema's table, or for a
+    table the landing keeps per member (keyless or foreign keys), each member's table in the member's schema. ld:
+    landing_d of the deployment."""
     from lfc_log_silver import round as silver_round
     from lfc_log_silver.flowthrough_plan import base_name
     members = landing["members"]
     if table not in silver_round.split_tables(members, landing.get("edges")):
-        return [f"{silver_schema(ld)}.{_q(table)}"]
-    return [f"{_q(ld['catalog'])}.{_q(ld['silver'] + '_' + base_name(m))}.{_q(table)}" for m in sorted(members[table])]
+        return [(ld["silver"], table)]
+    return [(ld["silver"] + "_" + base_name(m), table) for m in sorted(members[table])]
+
+
+def type_refusals(landings: dict) -> list:
+    """The same column of a table with a different type in two landings, one line each, from the change-log readers'
+    column types (before any SQL). FlowThrough doesn't reconcile a column's type across landings yet (a later step, for
+    the types across database products): each landing that has the column must give it the same type."""
+    out = []
+    for table in sorted({t for landing in landings.values() for t in landing["members"]}):
+        per: dict = {}   # column -> {landing: its types}
+        for name, landing in landings.items():
+            if table not in landing["members"]:
+                continue
+            for mem in landing["members"][table].values():
+                for c, t in (getattr(mem, "columns", None) or {}).items():
+                    per.setdefault(c, {}).setdefault(name, set()).add(str(t).upper())
+        for c, by_landing in sorted(per.items()):
+            if len(by_landing) > 1 and len({tuple(sorted(v)) for v in by_landing.values()}) > 1:
+                detail = ", ".join(f"{n} {'/'.join(sorted(v))}" for n, v in sorted(by_landing.items()))
+                out.append(f"{table}.{c} has different types in the landings ({detail}): FlowThrough doesn't reconcile a "
+                           "column's type across landings yet (a later step); make the type the same in each landing")
+    return out
+
+
+def relation_columns(session, d: dict, keys: list) -> dict:
+    """{(schema, table): [(column, full type)]} of the relations in keys, each in its column order: one information_schema
+    read for all of them. A relation not made yet has no columns."""
+    if not keys:
+        return {}
+    schemas = sorted({s for s, _ in keys})
+    tables = sorted({t for _, t in keys})
+    rows = session.sql(
+        f"SELECT table_schema, table_name, column_name, full_data_type FROM {_q(d['catalog'])}.information_schema.columns "
+        f"WHERE table_schema IN ({', '.join(_lit(s) for s in schemas)}) "
+        f"AND table_name IN ({', '.join(_lit(t) for t in tables)}) ORDER BY table_schema, table_name, ordinal_position").collect()
+    want, out = set(keys), {}
+    for schema, table, column, typ in rows:
+        if (schema, table) in want:
+            out.setdefault((schema, table), []).append((column, str(typ)))
+    return out
 
 
 def union_views(session, d: dict, landings: dict) -> list:
-    """The silver schema's union views: one view a table, named as the table, over every landing's relations of it, by
-    column name (UNION ALL BY NAME ALLOW MISSING COLUMNS: the union of the columns, NULL where a landing lacks one).
-    Replaced every round: one CREATE OR REPLACE VIEW a table and no read, so a landing's new column or a new landing
-    shows at once; the views are cheap to make and hold no data. Returns the tables' names."""
+    """The silver schema's union views: one view a table, named as the table, over every landing's relations of it. Each
+    view is an explicit column list: the union of the columns in the first relation's order, then each new column in
+    landing order; a relation lacking a column selects CAST(NULL AS <its type>). The columns are read in one query (the
+    relations that exist; a relation not made yet is left out). Every view's SQL is built before the first is written: a
+    column whose type differs between the silver tables is refused then. Replaced every round (a view holds no data; a
+    new column or landing shows at once). Returns the tables whose view was written."""
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
-    out = []
+    plan, keys = [], []
     for table in sorted({t for landing in landings.values() for t in landing["members"]}):
-        rels = [r for name, landing in landings.items() if table in landing["members"]
-                for r in landing_relations(landing_d(d, name, landing), landing, table)]
-        body = " UNION ALL BY NAME ALLOW MISSING COLUMNS ".join(f"(SELECT * FROM {r})" for r in rels)
+        rels = [k for name, landing in landings.items() if table in landing["members"]
+                for k in landing_relation_keys(landing_d(d, name, landing), landing, table)]
+        plan.append((table, rels))
+        keys += rels
+    have = relation_columns(session, d, keys)
+    bodies = []
+    for table, rels in plan:
+        made = [(k, have[k]) for k in rels if have.get(k)]
+        if not made:
+            continue
+        order, types = [], {}
+        for _, cols in made:
+            for c, typ in cols:
+                if c not in types:
+                    types[c] = typ
+                    order.append(c)
+                elif types[c] != typ:
+                    raise ValueError(f"{table}.{c}: the silver tables hold {types[c]} and {typ}: FlowThrough doesn't "
+                                     "reconcile a column's type across landings yet (a later step)")
+        selects = []
+        for (schema, name), cols in made:
+            present = dict(cols)
+            listed = ", ".join(_q(c) if c in present else f"CAST(NULL AS {types[c]}) AS {_q(c)}" for c in order)
+            selects.append(f"(SELECT {listed} FROM {_q(d['catalog'])}.{_q(schema)}.{_q(name)})")
+        bodies.append((table, " UNION ALL ".join(selects)))
+    for table, body in bodies:
         session.sql(f"CREATE OR REPLACE VIEW {silver_schema(d)}.{_q(table)} AS {body}").collect()
-        out.append(table)
-    return out
+    return [table for table, _ in bodies]
 
 
 def base_refusals(session, d: dict, tables: set) -> None:
