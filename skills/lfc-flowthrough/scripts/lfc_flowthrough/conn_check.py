@@ -19,7 +19,8 @@ Each round's changes touch only rows the check inserted itself, in an id range a
 start's largest key + 1,000,000): round r inserts CHANGE_ROWS rows a (tenant, table) (copies of its first row, the key
 replaced), updates the rows of round r-1 (a numeric column + 1), and deletes the first row of round r-2, so by round 3
 each table has had an insert, an update and a delete. A table whose key isn't one integer column, or that is empty,
-isn't changed (still compared). The teardown deletes the check's rows from the source last, whatever happened.
+isn't changed (still compared). The teardown deletes the check's rows from the source last, whatever happened; with
+keep they stay (the kept silver has them, so the two agree) and the teardown prints the statements that remove them.
 
 Assumed: nothing else writes the tenants' tables during the run (the expected state is read from the source after
 each round's writes). Columns of a type the digest can't render on both sides (binary, xml, spatial, rowversion,
@@ -578,6 +579,9 @@ class ConnCheck:
                 if s:
                     by.setdefault(t, []).append(s)
             for t, stmts in by.items():
+                if self.keep:   # kept silver has these rows: deleting them here would leave silver a round ahead (B32)
+                    out += [f"kept on the source (the kept silver has them; remove with): {s}" for s in stmts]
+                    continue
                 try:
                     self.runner("SET NOCOUNT ON; " + "\n".join(stmts), self.d["database"])
                     out.append(f"deleted the check's rows from {len(stmts)} table(s) of {t} on the source")

@@ -581,9 +581,13 @@ def _table_checks(p: Plan, rows: list, unread: list = ()) -> None:
                      f"read grant (VIEW CHANGE TRACKING / SELECT): {len(found) - len(no_grant)} of {len(found)}"))
 
 
-def plan(config, session=None, check: bool = False, coefficients=None, epoch: int | None = None) -> Plan:
+EPOCH_AT_APPLY = "<epoch>"   # a plan whose epoch apply assigns when it runs (apply's own plan uses the time then)
+
+
+def plan(config, session=None, check: bool = False, coefficients=None, epoch: int | str | None = None) -> Plan:
     """A flowthrough config's setup plan (a dry run, nothing created). check=True with a session also reads the
-    source and the workspace, read-only. coefficients: a dict, a JSON file or a UC table of estimate coefficients."""
+    source and the workspace, read-only. coefficients: a dict, a JSON file or a UC table of estimate coefficients.
+    epoch: the names' epoch (default: now); EPOCH_AT_APPLY when the plan is shown before a run that assigns its own."""
     c = load(config)
     if check and session is None:
         raise ValueError("check=True needs a session (a Spark session or an lfc_change_source Warehouse)")

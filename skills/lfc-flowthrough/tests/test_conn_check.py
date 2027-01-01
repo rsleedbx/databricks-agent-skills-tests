@@ -258,12 +258,30 @@ class Run(unittest.TestCase):
             c.run()
         st.assert_called_once()
         rm.assert_not_called()
-        self.assertEqual(len(src.writes), 2 + 2)                            # round 1's, then its rows deleted
-        self.assertIn("DELETE FROM [t1].[a] WHERE [id] > 1001000", src.writes[-2][0])
+        self.assertEqual(len(src.writes), 2)                                # round 1's only: keep leaves the rows
         got = c.result()
+        self.assertIn("kept on the source (the kept silver has them; remove with): DELETE FROM [t1].[a] WHERE "
+                      "[id] > 1001000 AND [id] <= 1001009;", got["teardown"])
         self.assertFalse(got["ok"])
         self.assertEqual([r["caught_up"] for r in got["rounds"]], [True, False])
         self.assertIn("round 1: silver not caught up", got["error"])
+
+    def test_keep_a_whole_run_leaves_the_check_rows_on_the_source(self):
+        # B32: keep stops the deployment; the rows stay with the kept silver (so the source and silver agree after
+        # teardown), and the teardown prints the statements that would remove them
+        src = Source()
+        c = self.check(src, keep=True)
+        p = self.patches()
+        with p[0], p[1] as rm, p[2] as st, p[3], p[4]:
+            got = c.run()
+        st.assert_called_once()
+        rm.assert_not_called()
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(len(src.writes), 3 * 2)                             # the rounds' writes, no cleanup batch
+        kept = [x for x in got["teardown"] if x.startswith("kept on the source")]
+        self.assertEqual(len(kept), 2)                                       # t1.a and t2.a (the keyed tables)
+        self.assertIn("DELETE FROM [t2].[a] WHERE [id] > 1002000 AND [id] <= 1002009;", kept[-1])
+        self.assertFalse(any("deleted the check's rows" in x for x in got["teardown"]))
 
     def test_refusals(self):
         from lfc_log_silver import flowthrough_plan as fp
@@ -292,6 +310,30 @@ class Run(unittest.TestCase):
         self.assertEqual(cc.refusals(fp.plan(classic)), [])
         with self.assertRaisesRegex(ValueError, "rounds 2: 3 or more"):
             cc.ConnCheck(config(), None, None, None, rounds=2)
+
+
+class PlanEpoch(unittest.TestCase):
+    """B31: flowthrough_test plan prints no epoch of its own: apply assigns the run's epoch when it applies, so the
+    plan's names carry <epoch> (a time printed at plan time was never the one the run used)."""
+
+    def test_plan_prints_the_placeholder_not_a_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ft.yaml")
+            with open(path, "w") as f:
+                f.write(config())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = h.main(["plan", path, "--source-sql", "cat"])
+        text = out.getvalue()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("epoch <epoch>: assigned when the run applies", text)
+        self.assertIn("_gw_<epoch>", text)                                   # the gateway names carry the placeholder
+        self.assertNotRegex(text, r"epoch \d+")
+        self.assertNotRegex(text, r"_\d{9,}")                                # no time-stamped name
+
+    def test_a_plan_with_an_epoch_still_prints_it(self):
+        from lfc_log_silver import flowthrough_plan as fp
+        self.assertIn("epoch 1000", fp.plan(config(), epoch=1000).summary())
 
 
 class WriteVersion(unittest.TestCase):
