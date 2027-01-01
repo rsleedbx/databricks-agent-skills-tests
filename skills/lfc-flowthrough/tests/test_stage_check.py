@@ -313,7 +313,8 @@ class ResultsLine(unittest.TestCase):
                                                           '"gateways_up_s": 200.0, "code_s": 9.0, "jobs_s": 7.0}}\n')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = sc.main(["check", str(p), "--expect", str(sc.DEFAULT_EXPECT)])
+                # iteration 3's bands, fixed: the latest ones move with each build (gateways_up 200 s was in them)
+                rc = sc.main(["check", str(p), "--expect", str(sc.DEFAULT_EXPECT), "--iteration", "3"])
             self.assertEqual(rc, 0)
             # the marks give plan and the whole apply; the apply log's parts give the split stages
             self.assertIn("apply_gateways", out.getvalue())
@@ -327,10 +328,10 @@ class RealFile(unittest.TestCase):
     def test_real_file_has_bands_for_gateway_rows(self):
         data = sc.load(sc.DEFAULT_EXPECT)
         self.assertEqual(data["route_status"]["debezium_zerobus"], "complete")   # iteration 7: its first complete run
-        self.assertEqual(sc.latest_expectation(data)["for_iteration"], 8)   # iteration 7 measured debezium_zerobus only
-        self.assertIn("n3", sc.latest_expectation(data)["cells"]["debezium_zerobus"])
-        exp = sc.latest_expectation(data, route="gateway", n=1)                 # the gateway's newest: iteration 3's
-        self.assertEqual(exp["for_iteration"], 3)
+        newest = max(m["iteration"] for m in data["measurements"])
+        self.assertEqual(sc.latest_expectation(data)["for_iteration"], newest + 1)   # bands for the next iteration
+        self.assertIn("n3", sc.latest_expectation(data, route="debezium_zerobus", n=3)["cells"]["debezium_zerobus"])
+        exp = sc.latest_expectation(data, route="gateway", n=1)                 # the gateway's newest bands
         for n in ("n1", "n2", "n3"):
             for st in ("apply_schema", "apply_gateways", "apply_code", "apply_jobs", "snapshot", "churn", "silver_2", "total"):
                 cell = exp["cells"]["gateway"][n][st]
