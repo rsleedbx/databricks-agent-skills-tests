@@ -138,7 +138,7 @@ class Fake:
 
     # the deployment's jobs: a land copies the gateway's changes (not while held); a silver round moves each landing's
     # tenants after its delay in passes
-    def job_run(self, w, session, d, what):
+    def job_run(self, w, session, d, what, landing=None, applied=None):
         self.calls.append(what)
         if what == "land":
             if "gateway" not in self.held:
@@ -165,10 +165,11 @@ class Fake:
                     self.silver[t], self.passes[t] = target, 0
             # job.silver_landings' shape: the waiting landings, the idle (held) ones, their snapshots, apply_landings' result
             return {"waiting": sorted(self.waiting), "idle": sorted(self.held), "snapshots": {},
-                    "silver": {"silver_s": 1.0, "landings": timing}}
-        if what == "pending":   # job.pending_landings: the landings with something past their silver positions
-            new = [landing for t, landing in LAND.items() if self.has_new(t, landing)]
-            return {"new": sorted(new), "idle": sorted(self.held), "waiting": sorted(self.waiting)}
+                    "silver": {"silver_s": 1.0, "landings": timing},
+                    "to": {"dz": {"t2": ["n", self.src["t2"]]}}}   # the Debezium landing's positions this round read
+        if what == "pending":   # job.pending_landings: the Debezium landing with something past the positions it read
+            new = [landing for t, landing in LAND.items() if landing == "dz" and self.has_new(t, landing)]
+            return {"new": sorted(new)}
         return {}
 
     def has_new(self, t, landing) -> bool:
@@ -567,7 +568,7 @@ class GatedFake(Fake):
             self.applied.wait(5)   # a digest read of the gated round: after the gateway's rows moved
         return super().sql(text, args)
 
-    def job_run(self, w, session, d, what):
+    def job_run(self, w, session, d, what, landing=None, applied=None):
         if what != "silver" or not self.gated():
             return super().job_run(w, session, d, what)
         self.calls.append(what)
@@ -613,6 +614,7 @@ class Background(unittest.TestCase):
         row = got["rounds"][1]
         self.assertEqual(row["passes"], 2)
         self.assertEqual(fake.calls.count("silver"), 7)   # round 0's pass, and two a change round (the lag is every round's)
+        self.assertEqual([p["round"] for p in c.pumps if p["mark"] is None], [None] * 3)   # catch-up passes: no round
         self.assertTrue(row["tenants"]["t2"]["caught_up"])
         self.assertIsNotNone(row["tenants"]["t2"]["landing_latency_s"])
 
@@ -644,7 +646,9 @@ class Background(unittest.TestCase):
 
     def test_the_silver_end_marks_go_in_the_times_file_and_stage_check_reads_them(self):
         c, got = run_mixed(Fake(delay={"dz": 2}))
+        c.marks["failed_at"] = 1.0   # an ad-hoc mark is not a stage mark of the times file
         text = c.times_text()
+        self.assertNotIn("failed_at", text)
         marks = sc.marks_of(text)
         self.assertIn("silver_end_dz_r1", marks)
         self.assertIn("silver_end_gateway_r1", marks)
@@ -654,8 +658,8 @@ class Background(unittest.TestCase):
 
 class BackgroundRules(unittest.TestCase):
     """The rules around the background rounds: a landing's timing survives an idle or waiting round after it, the
-    pending read never copies a gateway's snapshots (a gateway's read is no read at all), and the run waits for a
-    background round before its failure's check and the teardown."""
+    pending read compares a Debezium landing's newest positions with the ones its last silver round read (no read of a
+    gateway's landing: its inputs copy snapshots), and a background round that failed is the run's error."""
 
     def test_an_idle_round_after_a_run_keeps_that_runs_timing(self):
         recs = [{"landings": {"gateway": {"started": 1.0, "ended": 5.0, "seconds": 4.0}}},
@@ -668,17 +672,41 @@ class BackgroundRules(unittest.TestCase):
         self.assertEqual(by["dz"], {"name": "dz", "started": None, "ended": None, "seconds": None, "idle": False,
                                     "waiting": False})
 
-    def test_a_gateway_only_record_is_no_read_for_pending(self):
-        gw_only = {**MIXED, "landings": MIXED["landings"][:1]}
-        with mock.patch.object(fr, "inputs", side_effect=AssertionError("a gateway's inputs copy snapshots")), \
-                mock.patch.object(fr, "landing_view", side_effect=AssertionError("no read")):
-            self.assertEqual(job.pending_landings("W", Fake(), gw_only), {"new": [], "idle": []})
+    def test_pending_compares_the_debezium_landings_positions_with_the_last_round_read(self):
+        P = lambda v: SimpleNamespace(kind="lsn", value=v)   # noqa: E731
+        with mock.patch.object(job, "dbz_inputs", return_value={"dz": {"to": {"t2": P(7)}}}):
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t2": ["lsn", 5]}}), {"new": ["dz"]})
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t2": ["lsn", 7]}}), {"new": []})
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t2": ["lsn", 9]}}), {"new": []})   # ahead
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {"dz": {"t3": ["lsn", 1]}}), {"new": ["dz"]})
+        with mock.patch.object(job, "dbz_inputs", return_value={"dz": {"to": {}}}):   # an empty log: nothing new, ever
+            self.assertEqual(job.pending_landings("W", Fake(), MIXED, {}), {"new": []})
 
-    def test_a_round_that_ends_in_the_failure_waits_for_its_background_pass(self):
-        fake = Fake(delay={"dz": 99})
-        c, err = run_mixed(fake, spawn=direct)
-        self.assertIsInstance(err, RuntimeError)
-        self.assertEqual(c.background, [])   # settled before the check and the teardown ran
+    def test_the_debezium_positions_a_round_read_reach_the_check(self):
+        fake = Fake()
+        c, got = run_mixed(fake)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(set(c.applied_to), {"dz"})   # the gateway's landing is never read for pending
+        self.assertIn("t2", c.applied_to["dz"])
+
+    def test_a_gateway_is_not_read_by_pending(self):
+        gw_only = {**MIXED, "landings": MIXED["landings"][:1]}
+        with mock.patch.object(job, "dbz_inputs", side_effect=AssertionError("no Debezium landing: no read")), \
+                mock.patch.object(fr, "inputs", side_effect=AssertionError("a gateway's inputs copy snapshots")):
+            self.assertEqual(job.pending_landings("W", Fake(), gw_only, {}), {"new": []})
+        with mock.patch.object(fr, "inputs", side_effect=AssertionError("a gateway's inputs copy snapshots")), \
+                mock.patch.object(job, "dbz_inputs", return_value={}) as dbz:
+            job.pending_landings("W", Fake(), MIXED, {})   # the mixed record: only the Debezium landings are read
+            dbz.assert_called_once()
+
+    def test_a_background_round_that_failed_is_the_runs_error(self):
+        c = cc.ConnCheck(config(), "W", Fake(), lambda *a: "", rounds=3, out=lambda *_: None)
+        bad = futures.Future()
+        bad.set_exception(RuntimeError("boom"))
+        c.background = [bad]
+        c.settle()
+        self.assertEqual(c.error, "RuntimeError: boom")
+        self.assertEqual(c.background, [])
 
 
 class GoldenOneLanding(unittest.TestCase):
