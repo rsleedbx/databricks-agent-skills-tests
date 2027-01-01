@@ -39,8 +39,8 @@ zerobus_debezium.source_master.remove_run: the shell that removes a run's clone 
 zerobus_debezium.source_master.shutdown: the shell that stops SQL Server through its client (SHUTDOWN) | client -> -
 zerobus_debezium.source_master.setup_code: one hash of the code that sets up what a source master keeps (audit triggers, CDC, the availability group), part of its key | setup code [x] -> hash
 zerobus_debezium.source_master.stopped: the shell that waits for a build's nodes to stop after SHUTDOWN, failing after a time | containers -> -
-zerobus_debezium.vm.master_files: a cloned run's read-backs from its source master into its work folder | run, source master [x] -> read-backs
-zerobus_debezium.vm.master_save: a build's read-backs into its source master, then master.json | run, read-backs [x] -> source master
+zerobus_debezium.source_changes.master_files: a cloned run's read-backs from its source master into its work folder | run, source master [x] -> read-backs
+zerobus_debezium.source_changes.master_save: a build's read-backs into its source master, then master.json | run, read-backs [x] -> source master
 zerobus_debezium.vm.park: a kept run's producers and SQL Server capture jobs stopped, its containers and data left | run [x] -> what was parked
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
@@ -137,8 +137,8 @@ zerobus_debezium.compare_routes.table: the comparison as markdown, each table's 
 zerobus_debezium.compare_routes.main: both routes side by side on one source, the workload once they stream, then the comparison | argv [x] -> exit code
 zerobus_debezium.run_in_vm.zerobus_sink: Debezium Server's Zerobus sink settings into the change log, its secret a placeholder the host fills | workspace, principal, log [x] -> settings
 zerobus_debezium.run_in_vm.host_producer: a Debezium Server in a container on the host, its settings template written there, not started | host runner, settings, names, image, network, secrets [x] -> producer
-zerobus_debezium.vm.schema_jobs_done: on CockroachDB, waits for a round's ALTERs' schema-change jobs before its changes and checks | run, round [x] -> -
-zerobus_debezium.vm.new_capture: on SQL Server, after a round's ALTERs, the altered table's next capture instance, so its changes carry the new columns | run, round [x] -> -
+zerobus_debezium.source_changes.schema_jobs_done: on CockroachDB, waits for a round's ALTERs' schema-change jobs before its changes and checks | run, round [x] -> -
+zerobus_debezium.source_changes.new_capture: on SQL Server, after a round's ALTERs, the altered table's next capture instance, so its changes carry the new columns | run, round [x] -> -
 zerobus_debezium.route.Route.source_columns: each table's columns now, read through the source's UC connection, for the drift its schema shows | route [x] -> {table: columns}
 zerobus_debezium.schema_document.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
 zerobus_debezium.schema_document.group_columns: each table group member's source columns now, one query a source database, for the drift each member's schema shows | run [x] -> {table: {member: columns}}
@@ -186,7 +186,7 @@ zerobus_debezium.run_claims.digest_spec: a table's columns as lfc_medallion.chec
 zerobus_debezium.run_claims.rendering: a short name for a table's row text on the source; a baseline checksum holds only for its own | run, columns -> text
 zerobus_debezium.run_claims.recheck: the sources of silver tables that differ from a kept baseline checksum read again in full, a wrong baseline recorded | run, checksum [x] -> checksum
 zerobus_debezium.run_claims.source_check: once at the end, the baseline checksums the rounds kept against every source read in full | run [x] -> claim
-zerobus_debezium.vm.digests_at_t: each source table's baseline checksum at T, from the master's read-backs or read before round 1 | run, source master [x] -> read-backs
+zerobus_debezium.source_changes.digests_at_t: each source table's baseline checksum at T, from the master's read-backs or read before round 1 | run, source master [x] -> read-backs
 zerobus_debezium.harness_run.on_sources: one step's call on every source, several at a time where the engine takes them, the results in the sources' order | run, call [x] -> each source's result
 zerobus_debezium.run_claims.same_all: every silver table against the source by checksum, a table that differs named with its offending rows, one the checksum can't take compared row by row | run [x] -> claim
 zerobus_debezium.run_claims.offending: the rows a silver table differs from its source in, by checksum bisection | run, source [x] -> key rows
@@ -212,8 +212,8 @@ zerobus_debezium.calibrate.main: the capture calibration from the command line |
 zerobus_debezium.harness_run.sources_of: the run's sources, v.sources (main sets it from the settings: the VM's databases or synthetic sources) | run -> sources
 zerobus_debezium.vm.synth_upto: the events a reader up to the complete position holds in a synthetic run, as the last round every producer has landed | run -> round
 zerobus_debezium.vm.vm_run: a run's steps on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds | run [x] -> claims
-zerobus_debezium.vm.vm_round: a round's changes on each of the VM's sources at once, by model-sql.py, each source table's baseline checksum moved by the rows it changed | run [x] -> manifests, checksum
-zerobus_debezium.vm.synth_round_: a round's change events of every synthetic source into the change log, and its manifests | run [x] -> change log, manifests
+zerobus_debezium.source_changes.vm_round: a round's changes on each of the VM's sources at once, by model-sql.py, each source table's baseline checksum moved by the rows it changed | run [x] -> manifests, checksum
+zerobus_debezium.source_changes.synth_round_: a round's change events of every synthetic source into the change log, and its manifests | run [x] -> change log, manifests
 zerobus_debezium.schema_document.vm_schema: each VM source's schema into the volume, from the model, the host or the run's connection | run [x] -> schema.yaml
 zerobus_debezium.schema_document.synth_schema: the synthetic sources' schema, the model's, into the volume | run [x] -> schema.yaml
 zerobus_debezium.run_claims.vm_digests: every table's checksum at each VM source, by source_digests | run [x] -> checksum

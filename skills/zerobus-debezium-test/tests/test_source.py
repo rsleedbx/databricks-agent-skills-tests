@@ -464,7 +464,8 @@ class MasterFiles(unittest.TestCase):
     def test_the_read_backs_go_into_the_master_and_come_back(self):
         import types
 
-        from zerobus_debezium import source_master, vm as vmod
+        from zerobus_debezium import source_master
+        from zerobus_debezium import source_changes
         stored, seen = {}, []
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
             for name, text in (("counts-1.tsv", "customers\t5\n"), ("snapT-2-orders.tsv", "id\n1\n"),
@@ -486,10 +487,10 @@ class MasterFiles(unittest.TestCase):
                 v.write = lambda n, t: open(v.file(n), "w").write(t)
                 return v
             src = source.Source("sqlserver", master=source_master.paths("m1", "c1"), meta={"key": {}})
-            vmod.master_save(mk(a), src)
+            source_changes.master_save(mk(a), src)
             self.assertTrue(seen[-1].endswith("mv /mnt/jfs/masters/vm/m1/master.json.tmp "
                                               "/mnt/jfs/masters/vm/m1/master.json"))   # last, moved into place
-            vmod.master_files(mk(b), src)
+            source_changes.master_files(mk(b), src)
             self.assertEqual(sorted(os.listdir(b)), ["counts-1.tsv", "snapT-2-orders.tsv", "state-1.tsv"])
             with open(os.path.join(b, "snapT-2-orders.tsv")) as f:
                 self.assertEqual(f.read(), "id\n1\n")

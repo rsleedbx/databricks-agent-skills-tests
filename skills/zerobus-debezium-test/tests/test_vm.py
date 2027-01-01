@@ -24,7 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import producers, routing_policy, run_claims, schema_document, snapshot_export, snapshot_tables  # noqa: E402
+from zerobus_debezium import producers, routing_policy, run_claims, schema_document, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -937,7 +937,7 @@ class Silver(unittest.TestCase):
             self.assertEqual(sorted({p.split("/metadata/")[0] for p in put}), sorted(roots))   # each in its own staging
             self.assertEqual(len(put), 3)   # a schema file a source's table
             seen.clear()
-            vm.round_(v, 1)
+            source_changes.round_(v, 1)
             dirs = sorted(q.split("'")[1] for q in seen if q.startswith("INSERT OVERWRITE DIRECTORY"))
             self.assertEqual(dirs, sorted(f"{r}/cdc/r000001-0000" for r in roots))
             self.assertEqual(sorted(v.gateway_keys), sorted(synth_source.gateways(v)))   # each gateway's keys, once
@@ -998,9 +998,7 @@ class Silver(unittest.TestCase):
         self.assertEqual(harness_run.sources_of(real).later_rounds(real), [])
         self.assertEqual([n for n, _ in harness_run.sources_of(synth).later_rounds(synth)], ["round-3", "round-4"])
         ran = []
-        with mock.patch.multiple(vm, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth"),
-                                 vm_round=lambda v, n, p: ran.append(f"vm {n}"),
-                                 synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
+        with mock.patch.multiple(vm, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth")), mock.patch.multiple(source_changes, vm_round=lambda v, n, p: ran.append(f"vm {n}"), synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
             for v in (real, synth):
                 harness_run.sources_of(v).run(v, {})
                 harness_run.sources_of(v).round_(v, 2, "before")
@@ -1087,7 +1085,7 @@ class Silver(unittest.TestCase):
             v.wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
             said = []
             v.log = said.append
-            vm.round_(v, 1)
+            source_changes.round_(v, 1)
             self.assertEqual(v.synth_round, 1)
             self.assertTrue(said and said[0].startswith("landing count skipped"))   # a record only: the round went on
             self.assertTrue(any(q.startswith(f"INSERT INTO {v.T}._synth_events") for q in seen))
@@ -1125,7 +1123,7 @@ class Silver(unittest.TestCase):
                     history[0] = [hist(8, "WRITE", 8, 640)] + history[0]
                 return SimpleNamespace(collect=list)
             v.wh = SimpleNamespace(sql=sql)
-            vm.round_(v, 1)
+            source_changes.round_(v, 1)
             self.assertEqual(v.landing[1]["rows"], 8)
             self.assertEqual(v.landing[1]["bytes"], 640)
             self.assertGreaterEqual(v.landing[1]["seconds"], 0)
@@ -1707,14 +1705,14 @@ class MySql(unittest.TestCase):
                             src=lambda q: sent.append(q) or (cols if len(sent) == 1 else ""),
                             observe=lambda n, t: obs.append(n))
         set_sources(v)
-        vm.audit_redo(v, "customers")
+        source_changes.audit_redo(v, "customers")
         self.assertIn("table_schema = 'shop1' AND table_name = 'customers'", sent[0])
         self.assertIn("DROP TRIGGER IF EXISTS `customers_ai`;", sent[1])
         self.assertIn("'tier', NEW.`tier`", sent[1])
         self.assertIn("IF(NEW.`paid` IS NULL", sent[1])   # a boolean as JSON true/false
         self.assertNotIn("CREATE TABLE audit", sent[1])
         self.assertEqual(obs, [])
-        vm.audit_redo(SimpleNamespace(s=parse("--engine", "postgres")), "customers")   # MySQL's only
+        source_changes.audit_redo(SimpleNamespace(s=parse("--engine", "postgres")), "customers")   # MySQL's only
 
     def test_oracle_dates_come_as_milliseconds(self):   # Debezium's Timestamp: a DATE as epoch ms, not micro
         import subprocess
@@ -2480,7 +2478,7 @@ class OnSources(unittest.TestCase):
                             file=lambda f: f, src_on=src_on, claim=lambda *a: claims.append(a),
                             msql=lambda *a, db=None: f"-- {db.i}")
         set_sources(v)
-        vm.round_(v, 2)
+        source_changes.round_(v, 2)
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("workload-2", False)])
         self.assertIn("d3: deadlock", claims[0][2])
 
@@ -2524,7 +2522,7 @@ class IncrementalDigest(unittest.TestCase):
                 k = sum(1 for i, _ in calls if i == db.i) - 1
                 return {t: digests[t][k] for t in where}
             with mock.patch.object(run_claims, "touched_digests", td):
-                vm.round_(v, 1)
+                source_changes.round_(v, 1)
         return v, claims, calls, sig
 
     def test_a_round_moves_the_baseline_by_its_changed_rows(self):
@@ -2559,7 +2557,7 @@ class IncrementalDigest(unittest.TestCase):
                 seen[db.i] = seen.get(db.i, 0) + 1
                 return {"a": (1, 10) if seen[db.i] == 1 else (2, 30)}
             with mock.patch.object(run_claims, "touched_digests", td):
-                vm.round_(v, 1)
+                source_changes.round_(v, 1)
         self.assertEqual([n for n, ok, _ in claims], ["workload-1"])
         self.assertEqual(v.src_base, {("a", "p1"): (sig, (101, 1020))})   # p1 moved; p2 failed: read again
 
@@ -2570,7 +2568,7 @@ class IncrementalDigest(unittest.TestCase):
             v, _, _, _ = self._v(w, {"a": "id = 1"}, base)
             v.src_base[("a", "p1")] = ("other", (100, 1000))
             with mock.patch.object(run_claims, "touched_digests", lambda *a: {}):
-                vm.round_(v, 1)
+                source_changes.round_(v, 1)
         self.assertEqual(v.src_base, {})
 
     def test_source_digests_take_the_baseline_and_read_the_rest(self):
@@ -2641,7 +2639,7 @@ class IncrementalDigest(unittest.TestCase):
         from types import SimpleNamespace
         v = SimpleNamespace(src_base={("a", "p1"): ("x", (1, 1))}, file=lambda f: f, i=1, gold_file="",
                             msql=lambda *a: "-- alter")
-        vm.alter(v, 4, "ddl")
+        source_changes.alter(v, 4, "ddl")
         self.assertEqual(v.src_base, {})
 
 
@@ -2702,7 +2700,7 @@ class RoundTables(unittest.TestCase):
                                   file=lambda f: f, src_on=lambda db, sql: None, claim=lambda *a: None,
                                   msql=lambda *a, db=None: seen.append(a) or "")
         set_sources(v)
-        vm.round_(v, 2)
+        source_changes.round_(v, 2)
         return seen[0]
 
     def test_only_those_tables_change(self):

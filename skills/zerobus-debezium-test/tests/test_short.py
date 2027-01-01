@@ -1,4 +1,4 @@
-"""zerobus_debezium.vm.short offline, the check behind every change-arrival claim (changes-<n>), with the change
+"""zerobus_debezium.source_changes.short offline, the check behind every change-arrival claim (changes-<n>), with the change
 log's counts faked: an empty log is short, a log with every expected event is not, and a manifest it can't read
 never passes (a jq error once made the shell's expect nothing, so an empty log passed).
 
@@ -15,8 +15,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
-from zerobus_debezium import vm  # noqa: E402
-from zerobus_debezium import harness_run  # noqa: E402
+from zerobus_debezium import harness_run, source_changes  # noqa: E402
 
 MANIFEST = {"expect": {"orders": {"create": 3, "update": 1, "delete": 1}}}
 ALL = {("shop1.public.orders", "create"): 3, ("shop1.public.orders", "update"): 1,
@@ -32,7 +31,7 @@ class Short(unittest.TestCase):
             v = SimpleNamespace(s=SimpleNamespace(nsrc=len(manifests)), file=lambda f: os.path.join(w, f),
                                 destp={i: f"shop{i}.public" for i in range(1, len(manifests) + 1)})
             with mock.patch.object(harness_run, "have", return_value=have):
-                return vm.short(v, "1before")
+                return source_changes.short(v, "1before")
 
     def test_an_empty_log_is_short(self):
         self.assertIn("shop1.public.orders create 0 of 3", self.short({}, MANIFEST))
