@@ -90,7 +90,11 @@ def position_of(kind: str, n) -> str:
     """A position's value of kind from a number (a snapshot's T, a start of 0), in the form the kind's events compare
     in: scn_rs's SCN zero-padded to 20 digits (with no rs_id it sorts before that SCN's changes, which carry whole rows
     and reapply harmlessly); the other kinds as the number's text."""
-    return str(n).zfill(20) if kind == "scn_rs" else str(n)
+    if kind == "scn_rs":
+        return str(n).zfill(20)
+    if kind == "bronze_version":   # the version's largest text (o 1): a read after it skips every change of that version
+        return str(n).zfill(20) + "1"
+    return str(n)
 # a kind whose transport says how far every change has arrived (CockroachDB's RESOLVED files, landed as rows)
 RESOLVED = {"hlc": "value:resolved::STRING"}
 EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark

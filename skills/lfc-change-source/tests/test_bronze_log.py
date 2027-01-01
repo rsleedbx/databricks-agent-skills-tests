@@ -68,6 +68,17 @@ class Order(unittest.TestCase):
         self.assertEqual(by_feed, by_text)
 
 
+class Start(unittest.TestCase):
+    def test_a_start_at_a_version_is_after_all_its_changes(self):
+        from lfc_change_source.cdc_log import position_of
+        start = position_of("bronze_version", 5)   # a snapshot taken at version 5: its changes are in it
+        self.assertEqual(start, landed_text(5, False))
+        for delete in (False, True):
+            self.assertLessEqual(landed_text(5, delete), start)   # not read again
+        self.assertGreater(landed_text(6, True), start)           # the next version's changes are read
+        self.assertLess(position_of("bronze_version", 0), landed_text(1, True))
+
+
 class Bound(unittest.TestCase):
     def test_a_round_of_bronze_members_is_on_the_version_bound(self):
         from lfc_change_source import group_log
