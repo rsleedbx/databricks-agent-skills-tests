@@ -285,7 +285,7 @@ def _tables_in(session, d: dict, schemas: list) -> list:
 
 
 def idle_landings(session, d: dict, landings: dict) -> set:
-    """The landings whose round has nothing to apply this time (a multi-landing round only; job.silver_landings calls it).
+    """The landings whose round has nothing to apply this time (a multi-landing record only: job.silver_landings says so).
     A landing is idle when no snapshot was copied for it this round (landing["copied"] == 0), every member's newest
     landed position (landing["to"], the log's: read by its inputs already) is at or before the position its silver
     schema keeps for that member, every member has a kept position, and every table of the landing is built in its

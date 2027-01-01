@@ -72,7 +72,8 @@ def silver_landings(w, session, d: dict) -> dict:
             v = rounds.landing_view(d, x["name"])
             landings[x["name"]] = {**dbz_landing.landing(w, session, d, v), "copied": 0,
                                    "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]]}
-    idle = applier.idle_landings(session, d, landings) if landings else set()   # nothing past each landing's position
+    multi = len(d["landings"]) > 1   # a one-landing record is never idle: its round always runs (as before)
+    idle = applier.idle_landings(session, d, landings) if landings and multi else set()   # nothing past each landing's position
     out = {"waiting": sorted(waiting), "idle": sorted(idle), "snapshots": snaps, "silver": None}
     if landings or waiting:
         out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting, idle=idle)
