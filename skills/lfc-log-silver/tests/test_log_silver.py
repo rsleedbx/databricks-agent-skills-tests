@@ -1866,7 +1866,7 @@ class VersionBound(unittest.TestCase):
                                  Position("log_version", "9"), policy)
         self.assertNotIn("DROP SCHEMA", str(got.exception))   # a hybrid schema: the merge tables only, table by table
 
-    def test_a_version_table_is_kept_by_its_merge_or_its_group_not_by_a_view_or_history(self):
+    def test_a_version_table_is_kept_by_its_merge_or_its_group_not_by_a_view(self):
         route = types.SimpleNamespace(silver="merge_round", group="", history=False)
         self.assertEqual(silver.from_route(self.src(by_version=True), route).method, "merge")
         shared = types.SimpleNamespace(silver="shared", group="0", history=False)
@@ -1874,9 +1874,8 @@ class VersionBound(unittest.TestCase):
         view = types.SimpleNamespace(silver="view", group="", history=False)
         with self.assertRaisesRegex(ValueError, "view"):
             silver.from_route(self.src(by_version=True), view)
-        hist = types.SimpleNamespace(silver="merge_round", group="", history=True)
-        with self.assertRaisesRegex(ValueError, "with history"):
-            silver.from_route(self.src(by_version=True), hist)
+        hist = types.SimpleNamespace(silver="merge_round", group="", history=True)   # SCD type 2 is kept on the bound too
+        self.assertTrue(silver.from_route(self.src(by_version=True), hist).history)
 
     def test_a_table_group_is_read_by_version_member_by_member(self):
         from lfc_change_source.group_log import GroupLog
