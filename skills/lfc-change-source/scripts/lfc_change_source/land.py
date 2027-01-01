@@ -455,3 +455,23 @@ def bronze(session, log: str, name: str, sources: list) -> tuple:
             session.sql(f"INSERT INTO {bronze_progress(log)} (destination, version, commit_us, at) VALUES "
                         + ", ".join(f"({_lit(d)}, {v}, {us}, current_timestamp())" for d, v, us in progress)).collect()
     return added, held
+
+
+def bronze_hydrate(session, snapshot: str, sources: list, versions: dict, log: str) -> int:
+    """A table's snapshot from its tenants' bronze tables, each read at its own version: one CREATE OR REPLACE of the
+    union of every tenant's rows (the tenant in _source), then each tenant's start recorded at its version (bronze_start),
+    so the land reads the changes after it. sources: lfc_bronze.Bronze of one table, each named by its tenant; versions:
+    {tenant: version}. snapshot: the table's snapshot, quoted. The rows written (a count of the union, from the table)."""
+    from .contract import quote
+    if len({s.table for s in sources}) != 1:
+        raise ValueError("bronze_hydrate: one table's tenants (one source table each)")
+    for s in sources:
+        if s.name not in versions:
+            raise ValueError(f"{s.name}: no version to hydrate from")
+    parts = [f"SELECT {', '.join(quote(c) for c in s.columns)}, {_lit(s.name)} AS _source FROM {s.fq} "
+             f"VERSION AS OF {int(versions[s.name])}" for s in sources]
+    session.sql(f"CREATE OR REPLACE TABLE {snapshot} AS " + " UNION ALL ".join(parts)).collect()
+    for s in sources:
+        bronze_start(session, log, s, int(versions[s.name]))
+    rows = session.sql(f"SELECT count(*) FROM {snapshot}").collect()
+    return int(rows[0][0])
