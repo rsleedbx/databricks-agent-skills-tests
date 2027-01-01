@@ -51,6 +51,7 @@ import re
 import sys
 import tempfile
 import time
+import traceback
 from dataclasses import dataclass, field
 
 from lfc_change_source.engine import Warehouse
@@ -409,7 +410,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     try:
         chk.run()
     except Exception as e:  # noqa: BLE001 -- in the results line; the teardown ran
-        print(f"source connection check failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
+        print(f"source connection check failed: {type(e).__name__}: {e}", file=sys.stderr)
+        print(traceback.format_exc(), file=sys.stderr, end="")   # the whole reason, in the run log
         rc, failure = 1, e
     name = run_name(p, test, getattr(chk, "jobs", None))   # None (deploy never got that far): the plan's
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
@@ -422,7 +424,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     r["marks"] = dict(r["hot"].get("marks") or {})
     if failed_at is not None:
         r["marks"]["failed_at"] = failed_at
-        r["error"] = type(failure).__name__ if failure is not None else "NotCaughtUp"
+        r["error"] = f"{type(failure).__name__}: {failure}" if failure is not None else "NotCaughtUp"
+        r["failed_round"] = getattr(chk, "failed_round", None)
     m = r["hot"]["measured"]
     kind = "silver" if getattr(chk, "jobs", None) else "hot silver"   # merge and hybrid: the jobs' silver; hot-only: the hot tier
     print(f"{kind} {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "

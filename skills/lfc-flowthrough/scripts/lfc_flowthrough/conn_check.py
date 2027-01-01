@@ -239,6 +239,9 @@ class ConnCheck:
         self.tables: dict = {}   # (tenant, table) -> layout
         self.base: dict = {}     # (tenant, table) -> the largest key there before + ID_GAP
         self.rows, self.changes, self.lines, self.error = [], [], [], None
+        self.current_round = 0   # the round being run (0 the snapshot): the failed round's number, when one fails
+        self.failed_round: int | None = None
+        self.want: dict | None = None   # the source's digests the round expects (the final check reads silver against it)
         self.applied = self.written = self.torn = False
         self.jobs: list | None = None   # apply's jobs (land, silver), the plan's until apply recorded them; None before
         self.marks: dict = {}    # stage marks (MARKS): each one's epoch, the first time it's set
@@ -507,7 +510,7 @@ class ConnCheck:
             elif self.jobs:
                 self.snapshot_all()
                 self.silver("silver1", 0)
-            want = self.source_digests()
+            want = self.want = self.source_digests()
             left = max(0.0, self.snapshot_wait_s - (self.clock() - t_snap))   # one budget for round 0, not two
             self.rows.append(self.wait(0, self.clock(), want, left, "silver1", catch_up=bool(self.jobs)))
             if self.rows[-1]["caught_up"]:
@@ -517,6 +520,7 @@ class ConnCheck:
                 raise RuntimeError(f"snapshot not in silver after {self.snapshot_wait_s:.0f} s: "
                                    f"{', '.join(self.rows[-1]['differs'])}")
             for r in range(1, self.rounds + 1):
+                self.current_round = r
                 ch = self.write(r)
                 written = self.clock()
                 new = self.source_digests()
@@ -525,7 +529,7 @@ class ConnCheck:
                 ch["pairs_changed"] = moved
                 if not moved:
                     raise RuntimeError(f"round {r}: the source didn't change ({ch['failed_count']} table(s) failed)")
-                want = new
+                want = self.want = new
                 if not self.dbz:
                     if self.versioned():   # the writes staged first: one land, then silver only when the land added rows
                         self.wait_staged(r)
@@ -544,13 +548,33 @@ class ConnCheck:
                     raise RuntimeError(f"round {r}: silver not caught up after {self.wait_s:.0f} s: "
                                        f"{', '.join(row['differs'])}")
         except Exception as e:
-            self.error = f"{type(e).__name__}: {str(e)[:300]}"
+            self.error = f"{type(e).__name__}: {e}"   # the whole reason: the results line and the run log keep it
+            self.failed_round = self.current_round
+            self.final_check()   # silver as the failure left it, before the teardown removes it
             raise
         finally:
             self.mark("rounds_end")   # the rounds' end, a failed one's too: the remove stage starts here
             for line in self.teardown():
                 self.out(f"teardown: {line}")
         return self.result()
+
+    def final_check(self) -> None:
+        """After a failure, before the teardown: silver read against the last digests the source expected (self.want),
+        one row for the failed round (what differs), so the results say which tables were not in silver. A failure
+        here is said, not raised: the run's own error stands. Nothing to read (no expected digests yet, or the round's wait
+        already has its row): nothing. [x]"""
+        if self.want is None or any(r["round"] == self.current_round for r in self.rows):   # a round's own wait said it
+            return
+        try:
+            got, missing = self.silver_digests()
+            diff = sorted([f"{t}.{x}" for k in set(self.want) | set(got) if got.get(k) != self.want.get(k) for t, x in [k]]
+                          + [f"{x} (not made)" for x in missing])
+        except Exception as e:  # noqa: BLE001 -- said; the run's error is the one reported
+            self.out(f"final check failed: {type(e).__name__}: {e}")
+            return
+        self.rows.append({"round": self.current_round, "caught_up": not diff, "final": True, "latency_s": None,
+                          "wait_s": 0, "pairs": len(self.want), "differs": diff[:10], "differs_count": len(diff)})
+        self.out(f"final check before teardown (round {self.current_round}): {len(diff)} (tenant, table) pair(s) differ")
 
     def teardown(self) -> list:
         """The deployment stopped (keep) or removed (apply.remove, delete=True: hot pipelines stopped idle, then
@@ -612,7 +636,8 @@ class ConnCheck:
                 "not_compared": {f"{t}.{x}": v["skipped"] for (t, x), v in sorted(self.tables.items()) if v["skipped"]},
                 "not_changed": sorted(f"{t}.{x}" for (t, x), v in self.tables.items() if not v["key"]),
                 "teardown": list(self.lines), "marks": dict(self.marks), "pumps": list(self.pumps),
-                "jobs": list(self.jobs or []), **({"error": self.error} if self.error else {})}
+                "jobs": list(self.jobs or []),
+                **({"error": self.error, "failed_round": self.failed_round} if self.error else {})}
 
 
 def refusals(p) -> list:
