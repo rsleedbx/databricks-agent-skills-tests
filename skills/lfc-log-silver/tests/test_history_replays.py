@@ -118,7 +118,7 @@ class Snap:
 
 
 class BeforeImages(unittest.TestCase):
-    """A replay snapshot's history from before images (CdcLog.before, history.at_position): each key's version at T is
+    """A replay snapshot's history from before images (CdcLog.before, silver.at_position): each key's version at T is
     the row before its first change after T, a key created after T has none."""
 
     @classmethod
