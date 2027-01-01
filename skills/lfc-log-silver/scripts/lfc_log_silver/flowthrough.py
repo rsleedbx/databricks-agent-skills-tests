@@ -415,7 +415,11 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                     held.append({"table": n, "to": new["silver"], "why": "leaving AUTO CDC: remove it from its "
                                  "pipeline's list (auto_cdc lists) and let the pipeline drop it first"})
                     routes[n] = replace(routes[n], silver="auto_cdc", group="")
-                    tables[n] = silver.from_route(unversioned[n], routes[n], **snapshot_of(prev, n, extra))
+                    # its source as _keyed read it: unversioned where its method is AUTO CDC, versioned where it's a MERGE
+                    # (a collated or whole-row key)
+                    held_src = unversioned[n] if silver.method_of(silver.keyed(unversioned[n]), "auto_cdc")[0] == "auto_cdc" \
+                        else sources[n]
+                    tables[n] = silver.from_route(held_src, routes[n], **snapshot_of(prev, n, extra))
                     continue
                 moves.append((n, old, new))
         _move(session, schema, tables, moves, prev, to, threads)
