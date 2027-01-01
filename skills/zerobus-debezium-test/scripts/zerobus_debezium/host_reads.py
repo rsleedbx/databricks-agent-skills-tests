@@ -13,20 +13,24 @@ import io
 import os
 import tarfile
 
-# vm's: the type map, the literal default rule and the inner query are one, whichever way the schema is read
-from zerobus_debezium import vm as _vm  # a cycle (vm imports this module): only its names are read, at call time
+from zerobus_debezium import remote_schema   # the type map and the literal default rule, whichever way the schema is read
 
 NULL = r"\N"   # COPY's NULL, as export.py writes it: vm.CSV's nullValue reads both the same way
 
 
 def db_type(data_type: str, precision, scale) -> str:
     """A PostgreSQL-dialect data_type's Databricks type, as FETCH's CASE gives it (remote_schema.pg_type)."""
-    return _vm.remote_schema.pg_type(data_type, precision, scale)
+    return remote_schema.pg_type(data_type, precision, scale)
+
+
+def unq(x: str) -> str:
+    """A TSV field cockroach quoted (one with a quote in it)."""
+    return x[1:-1].replace('""', '"') if len(x) > 1 and x[0] == x[-1] == '"' else x
 
 
 def literal(default: str) -> str:
     """A column default kept only when it's a literal (remote_schema.literal)."""
-    return _vm.remote_schema.literal(default)
+    return remote_schema.literal(default)
 
 
 def schema_rows(v, db) -> list[tuple]:
@@ -36,10 +40,10 @@ def schema_rows(v, db) -> list[tuple]:
         text = v.go(f"cat {v.rd}/catalog.tsv 2>/dev/null || true")
         if not text.strip():
             raise RuntimeError(f"SCHEMA_VIA=volume: no catalog.tsv in {v.rd} (the setup reads it; "
-                               f"{v.s.engine} isn't one of {', '.join(_vm.remote_schema.CATALOG_ENGINES)})")
+                               f"{v.s.engine} isn't one of {', '.join(remote_schema.CATALOG_ENGINES)})")
         v.catalog_rows = {}
         for x in text.splitlines()[1:]:
-            f = [_vm.unq(y) for y in (x.split("\t") + [""] * 11)[:11]]
+            f = [unq(y) for y in (x.split("\t") + [""] * 11)[:11]]
             if f[0]:
                 v.catalog_rows.setdefault((f[0], f[1]), []).append(f[2:])
     rows = []

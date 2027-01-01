@@ -13,7 +13,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
-from zerobus_debezium import settings, vm  # noqa: E402
+from zerobus_debezium import harness_run, settings, vm  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
 
 
@@ -202,7 +202,7 @@ class HostModes(unittest.TestCase):
         with mock.patch.object(workspace, "snapshot", side_effect=RuntimeError("run failed")), \
                 mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
                 mock.patch.object(vm.pipeline, "find", return_value=["p1"]):
-            with self.assertRaises(vm.Stop):
+            with self.assertRaises(harness_run.Stop):
                 vm.plan_snapshots(v)
         self.assertEqual((v.qbc, claims[0][:2]), (["p1"], ("snapshot-contract", False)))
 
@@ -370,7 +370,7 @@ class ExportPy(unittest.TestCase):
                             wh=SimpleNamespace(sql=lambda q: None, id="w"), snap_schemas=[], plan_now={},
                             file=lambda n: f"/tmp/{n}", claim=lambda *a: None,
                             py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"))
-        with mock.patch.object(vm, "plan_snapshots"), contextlib.suppress(vm.Stop):
+        with mock.patch.object(vm, "plan_snapshots"), contextlib.suppress(harness_run.Stop):
             vm.snapshot_contract(v, True)
         self.assertEqual(got[got.index("--mode") + 1], "table")
         self.assertEqual(got[got.index("--source") + 1].count("="), 2)   # prefix=target=schema.yaml
@@ -391,7 +391,7 @@ def intake_args(engine: str) -> list:
                         wh=SimpleNamespace(sql=lambda q: None, id="w"), snap_schemas=[], file=lambda n: f"/tmp/{n}",
                         py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"),
                         claim=lambda *a: None)
-    with contextlib.suppress(vm.Stop):
+    with contextlib.suppress(harness_run.Stop):
         vm.snapshot_contract(v, False)
     return got
 
@@ -429,7 +429,7 @@ class Db2(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--engine", "db2"), model_tables=[{"name": "orders"}], tables=["ORDERS"],
                             db=None, src_on=lambda db, q, srcq: seen.append(q) or "TBL\tN\nORDERS\t3\n")
-        self.assertEqual(vm.counts(v), [("ORDERS", 3)])
+        self.assertEqual(harness_run.counts(v), [("ORDERS", 3)])
         self.assertEqual(seen[0], "SELECT 'ORDERS' AS tbl, COUNT(*) AS n FROM orders;\n")
 
     def test_export_py_in_its_schema_of_lfcdb(self):
@@ -514,7 +514,7 @@ class Informix(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--engine", "informix"), model_tables=[{"name": "orders"}], tables=["orders"],
                             db=None, src_on=lambda db, q, srcq: seen.append(q) or "tbl\tn\norders\t3\n")
-        self.assertEqual(vm.counts(v), [("orders", 3)])
+        self.assertEqual(harness_run.counts(v), [("orders", 3)])
         self.assertIn("COUNT(*) AS n FROM orders;", seen[0])
 
     def test_csv_snapshot_once_debezium_streams_in_silvers_layout(self):
@@ -1254,7 +1254,7 @@ class Shards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2, args=("--pipes", "2", "--split", "--nsrc", "2"))
             k = {t: shard_of(t, 2) for t in ("customers", "notes")}
-            self.assertEqual(vm.silver_of(v, 2, "customers"),
+            self.assertEqual(harness_run.silver_of(v, 2, "customers"),
                              f"`c`.`rlee_crdb_shop_dbz_1764400000_silver2_s{k['customers']}`")
             vm.union_views(v)
             notes = next(q for q in seen if "VIEW `c`.rlee_crdb_shop_dbz_1764400000.`notes`" in q)
@@ -1269,7 +1269,7 @@ class Shards(unittest.TestCase):
     def test_one_silver_schema_a_source_without_split(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w)
-            self.assertEqual(vm.silver_of(v, 1, "notes"), "`c`.`rlee_crdb_shop_dbz_1764400000_silver1`")
+            self.assertEqual(harness_run.silver_of(v, 1, "notes"), "`c`.`rlee_crdb_shop_dbz_1764400000_silver1`")
             self.assertEqual(vm.silver_schemas(v), ["rlee_crdb_shop_dbz_1764400000_silver1"])
 
 
@@ -1666,7 +1666,7 @@ class MySql(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--engine", "mysql"), model_tables=[{"name": "orders"}], tables=["orders"],
                             db=None, src_on=lambda db, q, srcq=False: seen.append(q) or "tbl\tn\norders\t5\n")
-        self.assertEqual(vm.counts(v), [("orders", 5)])
+        self.assertEqual(harness_run.counts(v), [("orders", 5)])
         self.assertIn("FROM `orders`;", seen[0])
 
 
@@ -2205,7 +2205,7 @@ class SilverByGroup(unittest.TestCase):
 
     def test_silver_is_the_runs_own_schema(self):
         v, _ = self.fake()
-        self.assertEqual((vm.silver_of(v, 1, "t"), vm.silver_schemas(v)), ("`c`.`run`", []))
+        self.assertEqual((harness_run.silver_of(v, 1, "t"), vm.silver_schemas(v)), ("`c`.`run`", []))
 
 
 class OneDatabase(unittest.TestCase):

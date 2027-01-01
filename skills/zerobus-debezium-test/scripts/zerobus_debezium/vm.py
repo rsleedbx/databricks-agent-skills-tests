@@ -167,6 +167,7 @@ from zerobus_debezium import (  # noqa: E402
     vm_app, audit, control, crdb_export, destination, engines, host_reads, kafka_connect, layout, modes, names, outputs, settings,
     silver_pipeline,
     remote_schema, run_in_vm, snaps, source, source_master, synth_source)
+from zerobus_debezium.harness_run import QUOTE, Stop, counts, hist_tables, silver_of  # noqa: E402  (the run's helpers the app's steps share)
 
 MODELS = os.path.join(SCRIPTS, "..", "models")
 SCHEMAS = os.path.join(SKILLS, "lfc-source-statschema", "schemas")
@@ -174,9 +175,6 @@ from zerobus_debezium.model_sql import SQLD  # noqa: E402,F401  (model-sql.py's 
 LABEL = {"cockroachdb": "CockroachDB", "postgres": "PostgreSQL", "informix": "Informix", "mysql": "MySQL",
          "sqlserver": "SQL Server", "oracle": "Oracle", "db2": "Db2",
          "yugabytedb": "YugabyteDB"}
-# how a table's name is quoted in the source's SQL (Informix: "x" is a string without DELIMIDENT; Oracle:
-# ddl.py's names unquoted, kept in upper case)
-QUOTE = {"informix": "", "mysql": "`", "oracle": "", "db2": ""}
 SCHEMA_MODEL = ("informix", "db2")   # no UC connection type reads it: its schema is the model, in its names
 UPPER = ("oracle", "db2")   # the engines that keep a model's unquoted names in upper case (Informix: lower)
 # Debezium Server's login per engine (CockroachDB's is set in start_producers): user, port; the password from src.pw;
@@ -204,14 +202,6 @@ REFRESH_SQL = """SELECT CONCAT(details:planning_information:incrementalization_s
     TRANSFORM(FILTER(FROM_JSON(details:planning_information:technique_information::STRING,
     'ARRAY<STRUCT<maintenance_type STRING, is_chosen BOOLEAN>>'), x -> x.is_chosen), x -> x.maintenance_type)))
   FROM event_log(TABLE({gold})) WHERE event_type = 'planning_information' ORDER BY timestamp DESC LIMIT 1"""
-
-
-class Stop(Exception):
-    """The run's end before its last step: exit rc (2: a prerequisite or a setup step; 1: a claim that ends it)."""
-
-    def __init__(self, msg: str, rc: int = 2):
-        super().__init__(msg)
-        self.rc = rc
 
 
 def refuse(s: settings.Settings) -> str:
@@ -323,7 +313,7 @@ class Vm:
         self.e, self.seqx, self.replay = ordering(s.engine, s.sink)
         self.LOGQ = f"(SELECT *, {self.seqx} AS _seq, value:ts_ns::BIGINT AS _event_ns FROM {self.log_table})"
         self.vol = f"/Volumes/{s.catalog}/{n.schema}/{n.volume}"
-        self.model_yaml = (modes.mix_model(s.mix, work) if s.mix else vm_app.placeholder(work) if s.app else
+        self.model_yaml = (modes.mix_model(s.mix, work) if s.mix else modes.app_placeholder(work) if s.app else
                            self._model())   # --app: the app makes it (vm_app.make_source)
         if s.engine in modes.NO_BOOLEAN:
             self.model_yaml, nb = modes.no_boolean(self.model_yaml, os.path.join(work, "model-nobool.yaml"))
@@ -450,19 +440,6 @@ class Vm:
 
 
 # --- source: made, filled, T ------------------------------------------------------------------------------------------
-def counts(v: Vm, db=None) -> list[tuple[str, int]]:
-    """Each model table's rows on source db (the current one when not given)."""
-    qt, named = QUOTE.get(v.s.engine, '"'), {x.upper(): x for x in v.tables}   # as the source names it
-    sql = "".join(f"SELECT '{named.get(t['name'].upper(), t['name'])}' AS tbl, COUNT(*) AS n FROM {qt}{t['name']}{qt};\n"
-                  for t in v.model_tables)
-    out = []
-    for x in v.src_on(db or v.db, sql, srcq=True).splitlines():
-        p = x.split("\t")
-        if len(p) == 2 and p[1].isdigit() and p[0] != "tbl":
-            out.append((p[0], int(p[1])))
-    return out
-
-
 SOURCE_AT_ONCE = 8   # a step's calls on its sources at once, on an engine that takes them (source.FILL_TOGETHER)
 
 
@@ -715,11 +692,6 @@ def has_volume(v: Vm) -> bool:
 def snap_location(v: Vm) -> str:
     """The same folder as Databricks reads it (<snap-location>/<run schema>)."""
     return f"{v.s.snap_location.rstrip('/')}/{v.n.schema}"
-
-
-def unq(x: str) -> str:
-    """A TSV field cockroach quoted (one with a quote in it)."""
-    return x[1:-1].replace('""', '"') if len(x) > 1 and x[0] == x[-1] == '"' else x
 
 
 # --- destination and producers ---------------------------------------------------------------------------------------
@@ -1517,24 +1489,9 @@ def trace(v: Vm, step: str) -> None:
             f"schema or pipeline files not written to the volume: {what}")
 
 
-def hist_tables(v: Vm) -> set:
-    """The tables whose history silver keeps: every keyed one, or those the plan gives scd2 (vm_app.use_plan)."""
-    h = getattr(v, "hist", None)
-    return v.keyed if h is None else h
-
-
 def schema_tables(v: Vm) -> list:
     with open(v.file("schema.yaml")) as f:
         return yaml.safe_load(f)["tables"]
-
-
-def silver_of(v: Vm, i: int, t: str | None = None) -> str:
-    """Source i's silver schema, quoted; with PIPES=K and SPLIT=1, table t's shard's (layout); SILVER_BY=group: the
-    run's own schema, every source's (a table group's one silver table)."""
-    if v.s.silver_by == "group":
-        return destination.q(v.s.catalog, v.n.schema)   # both quoted, as silver splits it (v.T quotes the catalog)
-    k = layout.silver_shards(v.s)
-    return destination.q(v.s.catalog, v.n.silver_schema(i, None if k == 1 else layout.shard_of(t, k)))
 
 
 def key_of(v: Vm, i: int, k: int) -> tuple:
