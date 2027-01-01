@@ -1534,6 +1534,32 @@ class VersionBoundRefusals(unittest.TestCase):
         self.assertNotIn("table group", msg)   # groups are on the bound now: read by version, member by member
         session.sql.assert_not_called()   # refused before the schema is made or any statement runs
 
+class PerMemberOnTheBound(unittest.TestCase):
+    """The version bound keeps a keyed table per member (one-member group); keyless and FK ON DELETE stay refused."""
+    def refusals(self, members, edges=None, split=()):
+        from lfc_change_source import cdc_log
+        from lfc_flowthrough import applier
+        cdc_log.VERSION_BOUND = True
+        try:
+            return applier.version_refusals({"tables": {}}, members, {}, edges, False, set(), set(split))
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+    def src(self, keys=("id",)):
+        return types.SimpleNamespace(fq="c.s.cdc_log", keys=list(keys))
+
+    def test_keyed_per_member_is_allowed(self):
+        members = {"a": {"m1": self.src()}}
+        self.assertEqual(self.refusals(members, split={"a"}), [])
+
+    def test_keyless_and_foreign_key_stay_refused(self):
+        keyless = self.refusals({"a": {"m1": self.src(keys=())}}, split={"a"})
+        self.assertTrue(any("keyless table" in r for r in keyless), keyless)
+        fk = self.refusals({"a": {"m1": self.src()}}, edges={"m1": {"a": [{"parent": "b", "on_delete": "CASCADE"}]}},
+                           split={"a"})
+        self.assertTrue(any("ON DELETE" in r for r in fk), fk)
+
+
 class ShowTablesOncePerRound(unittest.TestCase):
     def test_split_tables_check_one_show_tables(self):
         """The built-table set is read once per round, not once per split table (SHOW TABLES is a workspace call)."""

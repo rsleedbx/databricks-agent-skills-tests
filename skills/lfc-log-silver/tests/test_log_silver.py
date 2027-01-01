@@ -1790,6 +1790,27 @@ class VersionBound(unittest.TestCase):
             cdc_log.VERSION_BOUND = False
 
 
+class PerMemberView(unittest.TestCase):
+    def test_a_one_member_group_view_is_the_members_table_without_source(self):
+        """A per-member table on the bound: a one-member group whose view has the member's columns and no _source (the
+        case column and the typed _source are both gone); the group's table and MERGE are the same as a group's."""
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.group_log import GroupLog
+        src = CdcLog("db.s.a", "`c`.`s`.`cdc_log`", "a", "db.s.a", keys=["id"],
+                     columns={"id": "BIGINT", "v": "STRING"}, seq="lsn")
+        g = GroupLog.of({"db.s.a": src})
+        g.own_view = True
+        t = silver.Table(g, "shared", group="0")
+        v = silver.shared_view_sql(t, "`c`.`s`", "`c`.`s`.`a`")
+        self.assertNotIn("_source", v)                       # no case column, no typed _source
+        self.assertNotIn("CASE destination", v)
+        self.assertIn("CAST(data:`id` AS BIGINT) AS `id`, CAST(data:`v` AS STRING) AS `v` FROM `c`.`s`.`_latest_merged_0` "
+                      "WHERE destination IN ('db.s.a') AND NOT coalesce(deleted, false)", v)
+        g.own_view = False
+        shared = silver.shared_view_sql(silver.Table(g, "shared", group="0"), "`c`.`s`", "`c`.`s`.`a`")
+        self.assertIn("_source", shared)                     # a group's own view keeps it
+
+
 class VersionGroup(unittest.TestCase):
     """A table group (N=2 tenants) on the version bound: the B13 repro at group level, on fakes. Each tenant's events
     land in log commits (files), interleaved in sequence; a round reads the commits it hasn't applied, each tenant

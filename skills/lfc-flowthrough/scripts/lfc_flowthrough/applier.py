@@ -66,8 +66,6 @@ def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, ke
     if len(logs) > 1:
         out.append(f"{len(logs)} change logs in one round ({', '.join(sorted(map(str, logs)))}): one log per round")
     for x, mem in members.items():
-        if x in split and x not in fk_tables:
-            out.append(f"{x}: kept per member (keyless or foreign keys in its round) isn't on the version bound yet")
         if x in hot:
             out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet")
         if x in fk_tables:

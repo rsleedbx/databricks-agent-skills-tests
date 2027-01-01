@@ -102,5 +102,42 @@ class Rounds(unittest.TestCase):
         self.assertEqual(sorted(out["members"]), ["db.t1", "db.t2"])
 
 
+class PerMemberOnTheBound(unittest.TestCase):
+    def test_a_keyed_member_without_edges_is_a_one_member_group_with_its_own_view(self):
+        """On the version bound a keyed table kept per member (its round has edges for another member) is a one-member
+        group in the member's schema: its view is the member's table (no _source), its snapshot handed off by member."""
+        from lfc_change_source import cdc_log
+        # tables a and b; member db.t2 has the foreign key edge on a, so db.t1 (no edges) takes the own-group path
+        members = {"a": {"db.t2": cdc("p2")}, "b": {"db.t1": cdc("p1")}}
+        edges = {"db.t2": {"a": [{"parent": "b", "on_delete": "CASCADE"}]}}
+        rec = Recorder()
+        to = {"db.t1": Position("log_version", "4"), "db.t2": Position("log_version", "4")}
+        extra = {"b": {"snapshot_table": {"db.t1": "c.s.snap_t1"}, "position": {"db.t1": Position("lsn", "2")}}}
+        cdc_log.VERSION_BOUND = True
+        try:
+            with mock.patch("lfc_log_silver.flowthrough.step", rec), \
+                    mock.patch.object(silver_round.fk, "with_actions", lambda s, e, snaps=None, depth=4: s):
+                silver_round.apply_round(mock.MagicMock(), "`c`.`silver`", members, to, object(), extra=extra, edges=edges,
+                                         schema_of={"db.t1": "`c`.`s_t1`", "db.t2": "`c`.`s_t2`"},
+                                         policy_for=lambda t, o: object())
+        finally:
+            cdc_log.VERSION_BOUND = False
+        b = [c for c in rec.calls if c["schema"] == "`c`.`s_t1`"][0]
+        group = b["srcs"]["b"]
+        self.assertTrue(group.own_view)                                   # the member's table, no _source
+        self.assertEqual(sorted(group.members), ["db.t1"])
+        self.assertEqual(b["kw"]["extra"]["b"]["snapshot_table"], {"db.t1": "c.s.snap_t1"})
+        self.assertEqual(b["kw"]["extra"]["b"]["position"], {"db.t1": Position("lsn", "2")})
+
+    def test_a_keyless_table_on_the_bound_is_refused_in_the_round(self):
+        from lfc_change_source import cdc_log
+        cdc_log.VERSION_BOUND = True
+        try:
+            with self.assertRaisesRegex(ValueError, "keyless table isn't on the version bound"):
+                silver_round._own_group("db.t1", cdc("p1", keys=()))
+        finally:
+            cdc_log.VERSION_BOUND = False
+
+
 if __name__ == "__main__":
     unittest.main()
