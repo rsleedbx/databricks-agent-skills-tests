@@ -41,10 +41,14 @@ SEQUENCES = {
                   " + CAST(conv(split_part(" + _MS_LSN + ", ':', 3), 16, 10) AS BIGINT)",
     # a Lakeflow Connect gateway's events landed by land.gateway: its cursor, text of fixed width in commit order
     "gateway_cursor": "value:cursor.sequence::STRING",
+    # a lfc_bronze landing's rows (bronze_log): the position the landing wrote, text of fixed width: the bronze table's
+    # Delta commit version zero-padded to 20 digits, then o (0 for a delete, 1 otherwise), so text order is the order of
+    # (version, delete before insert), as Bronze.changes_sql's _seq orders it
+    "bronze_version": "value:cursor.sequence::STRING",
     # a CockroachDB changefeed's events landed by land.changefeed: the HLC, <wall ns>.<logical>, fixed width
     "hlc": "value:updated::STRING",
 }
-TEXT = {"gateway_cursor", "hlc", "scn_rs"}   # positions compared as text
+TEXT = {"gateway_cursor", "hlc", "scn_rs", "bronze_version"}   # positions compared as text
 ORDER_WIDTH = 40   # a gateway cursor's text, zero-padded to this width, orders as its number ('9' before '10')
 
 
