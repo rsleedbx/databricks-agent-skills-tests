@@ -41,10 +41,14 @@ SEQUENCES = {
                   " + CAST(conv(split_part(" + _MS_LSN + ", ':', 3), 16, 10) AS BIGINT)",
     # a Lakeflow Connect gateway's events landed by land.gateway: its cursor, text of fixed width in commit order
     "gateway_cursor": "value:cursor.sequence::STRING",
+    # a lfc_bronze landing's rows (bronze_log): the position the landing wrote, text of fixed width: the bronze table's
+    # Delta commit version zero-padded to 20 digits, then o (0 for a delete, 1 otherwise), so text order is the order of
+    # (version, delete before insert), as Bronze.changes_sql's _seq orders it
+    "bronze_version": "value:cursor.sequence::STRING",
     # a CockroachDB changefeed's events landed by land.changefeed: the HLC, <wall ns>.<logical>, fixed width
     "hlc": "value:updated::STRING",
 }
-TEXT = {"gateway_cursor", "hlc", "scn_rs"}   # positions compared as text
+TEXT = {"gateway_cursor", "hlc", "scn_rs", "bronze_version"}   # positions compared as text
 ORDER_WIDTH = 40   # a gateway cursor's text, zero-padded to this width, orders as its number ('9' before '10')
 
 
@@ -86,7 +90,11 @@ def position_of(kind: str, n) -> str:
     """A position's value of kind from a number (a snapshot's T, a start of 0), in the form the kind's events compare
     in: scn_rs's SCN zero-padded to 20 digits (with no rs_id it sorts before that SCN's changes, which carry whole rows
     and reapply harmlessly); the other kinds as the number's text."""
-    return str(n).zfill(20) if kind == "scn_rs" else str(n)
+    if kind == "scn_rs":
+        return str(n).zfill(20)
+    if kind == "bronze_version":   # the version's largest text (o 1): a read after it skips every change of that version
+        return str(n).zfill(20) + "1"
+    return str(n)
 # a kind whose transport says how far every change has arrived (CockroachDB's RESOLVED files, landed as rows)
 RESOLVED = {"hlc": "value:resolved::STRING"}
 EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark
