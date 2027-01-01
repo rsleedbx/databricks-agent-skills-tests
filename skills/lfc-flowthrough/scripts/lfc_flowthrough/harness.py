@@ -341,13 +341,16 @@ def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> s
     lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.gateways)} real gateway(s), "
               f"{'hot-only' if not p.jobs else 'with its jobs (land, silver run here per round)'}, "
               f"{rounds} rounds of changes after the snapshot, {'stopped and kept' if test.get('keep') else 'removed'}"
-              " at the end", "", "apply makes (run --yes):", *("  " + x for x in p.summary().splitlines()), "",
+              " at the end", "epoch <epoch>: assigned when the run applies (a rerun keeps its deploy row's), so the "
+              "names below carry <epoch>", "", "apply makes (run --yes):",
+              *("  " + x for x in p.summary().splitlines()), "",
               f"source writes: {(source_cmd.split() or ['(none: --source-sql, --source-contract or SRC_SQL)'])[0]} ... "
               f"(each round: {cc.CHANGE_ROWS} rows inserted a (tenant, table) above its largest key + "
               f"{cc.ID_GAP:,}, the round before's updated, one of two rounds before deleted)",
               "expected state: through the UC connection (remote_query), a count and digest a (tenant, table)",
               "teardown: apply remove --delete (hot pipelines stopped idle, then deleted; gateways; schemas), then "
-              "the check's rows deleted from the source",
+              "the check's rows deleted from the source (keep: stopped, and the rows stay with the kept silver; the "
+              "removal statements are printed)",
               f"stage marks: {run_name(p, test)}-n{len(p.tenants)}.times"]
     if test.get("results"):
         lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
@@ -377,7 +380,7 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     (tests pass a fake)."""
     from lfc_flowthrough import conn_check as cc
     from lfc_log_silver import flowthrough_plan as fp
-    p = fp.plan(text)
+    p = fp.plan(text, epoch=fp.EPOCH_AT_APPLY)   # apply assigns the epoch when the run applies (B31)
     runner = source_runner(a)
     why = connection_refusals(test, p, runner)
     if p.settings.route == "debezium_zerobus":   # the secrets the run reads are in their scope (keys listed, no values)
