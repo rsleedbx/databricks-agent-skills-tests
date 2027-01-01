@@ -1166,6 +1166,19 @@ class HotStaging(unittest.TestCase):
 
 @unittest.skipIf(fp is None or not hasattr(fp, "debezium"), "the tests repo checkout has no configuration reader")
 class Debezium(unittest.TestCase):
+    def test_record_tenants_on_every_route(self):
+        """The record's tenants (rounds.tenants_of) carry each tenant's label, source database and connection, with no
+        gateway: debezium_zerobus's record has none, and its tenants are still read through the config's connection."""
+        plan = fp.plan(dbz(tenants=("t1", "t2")), epoch=1000)
+        d = fa.record_of(plan)
+        self.assertEqual(d["gateways"], [])
+        self.assertEqual(d["tenants"], [{"tenant": t, "label": f"lfc.{t}", "database": "lfc",
+                                         "connection": plan.settings.connection} for t in ("t1", "t2")])
+        g = fa.record_of(a_plan())
+        self.assertEqual({t["tenant"]: t["connection"] for t in g["tenants"]},
+                         {t: gw["connection"] for gw in g["gateways"] for t in gw["tenants"]})
+        self.assertEqual([t["tenant"] for t in g["tenants"]], ["t1", "t2", "t3"])
+
     def test_run_in_ws_arguments(self):
         p = fp.plan(DBZ_CONFIG, epoch=1000)
         args = fa.debezium_args(p, "/Users/u/nb", "https://github.com/o/r/archive/abc.zip", "prof")

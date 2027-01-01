@@ -290,7 +290,7 @@ class ConnCheck:
             self.jobs = list(self.d["jobs"])
 
     def connection_of(self, tenant: str) -> str:
-        return next(g["connection"] for g in self.d["gateways"] if tenant in g["tenants"])
+        return next(r["connection"] for r in fr.tenants_of(self.d) if r["tenant"] == tenant)
 
     def remote(self, conn: str, q: str) -> list:
         """q on the source through the UC connection conn (remote_query, its arguments bound)."""
@@ -298,10 +298,10 @@ class ConnCheck:
                                                    {"conn": conn, "db": self.d["database"], "q": q}).collect()]
 
     def by_connection(self) -> dict:
-        """{connection: [tenants]} of the deployment's gateways."""
+        """{connection: [tenants]} of the deployment's tenants."""
         out = {}
-        for g in self.d["gateways"]:
-            out.setdefault(g["connection"], []).extend(g["tenants"])
+        for r in fr.tenants_of(self.d):
+            out.setdefault(r["connection"], []).append(r["tenant"])
         return out
 
     def read_layout(self) -> None:
@@ -309,7 +309,7 @@ class ConnCheck:
         base (its largest key + ID_GAP). [x]"""
         flows = sorted(self.d["tables"])
         absent = {tuple(k) for k in self.d.get("absent") or []}
-        tenant_of = {t.lower(): t for g in self.d["gateways"] for t in g["tenants"]}   # the config's spelling, always:
+        tenant_of = {r["tenant"].lower(): r["tenant"] for r in fr.tenants_of(self.d)}   # the config's spelling, always:
         table_of = {x.lower(): x for x in flows}                                     # the silver tables are named so
         fix = lambda k: (tenant_of.get(k[0].lower(), k[0]), table_of.get(k[1].lower(), k[1]))   # noqa: E731
         for conn, tenants in self.by_connection().items():
@@ -335,8 +335,7 @@ class ConnCheck:
     def snapshot_all(self) -> None:
         """Land and copy the staged snapshots, round after round, until every (tenant, table) is copied: the
         snapshot_landed mark. Refused after snapshot_wait_s. [x]"""
-        tenants = [t for g in self.d["gateways"] for t in g["tenants"]]
-        want = set(fr.pairs(self.d, tenants))
+        want = set(fr.pairs(self.d, [r["tenant"] for r in fr.tenants_of(self.d)]))
         t0 = self.clock()
         while True:
             self.land()
@@ -495,7 +494,7 @@ class ConnCheck:
             self.read_layout()
             if not self.tables:
                 raise ValueError("ConnCheck: none of the tables is in the tenants' schemas on the source")
-            tenants = [t for g in self.d["gateways"] for t in g["tenants"]]
+            tenants = [r["tenant"] for r in fr.tenants_of(self.d)]
             have = {(t.lower(), x.lower()) for t, x in self.tables}   # SQL Server names: case-insensitive
             gone = sorted(k for k in fr.pairs(self.d, tenants) if (k[0].lower(), k[1].lower()) not in have)
             if gone:
