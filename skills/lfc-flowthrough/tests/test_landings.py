@@ -56,9 +56,12 @@ class Session:
     """Records every statement in order, and each step's start as a marker (the step's schema). Its information_schema
     reads answer each landing schema's t1 and t2 with DEFAULT_COLUMNS, unless columns gives {(schema, table): [(column,
     type)]} (a relation absent from it has no columns: not made yet)."""
-    def __init__(self, columns=None):
+    def __init__(self, columns=None, comments=None, state=None, built=None):
         self.statements, self.marks = [], []
         self.columns = columns
+        self.comments = comments or {}   # {view table: its fingerprint comment} in the silver schema
+        self.state = state or {}         # {landing schema: [(target, kind, position, snapshot_table)]} (_log_silver)
+        self.built = built               # {landing schema: [tables built]}; None: the members' tables are built
 
     def relations(self):
         if self.columns is not None:
@@ -71,9 +74,15 @@ class Session:
         if "information_schema.columns" in text:
             rows = [(s, t, c, typ) for (s, t), cols in self.relations().items() for c, typ in cols]
             return mock.Mock(collect=lambda: rows)
-        if "information_schema.tables" in text:   # the relations of the schemas the query names
-            rows = [(s, t) for (s, t) in self.relations() if f"'{s}'" in text]
+        if "information_schema.tables" in text:   # the relations of the schemas the query names: (schema, table, comment)
+            rows = [(s, t, None) for (s, t) in self.relations() if f"'{s}'" in text]
+            rows += [("silver", t, c) for t, c in self.comments.items() if "'silver'" in text]
+            if self.built is not None:
+                rows = [(s, t, c) for s, t, c in rows if s not in self.built or t in self.built[s]]
             return mock.Mock(collect=lambda: rows)
+        for schema, rows in self.state.items():
+            if text.startswith(f"SELECT target, kind, position, snapshot_table FROM {schema}."):
+                return mock.Mock(collect=lambda rows=rows: list(rows))
         return mock.Mock(collect=lambda: [])
 
 
@@ -204,7 +213,7 @@ class LandingsRun(unittest.TestCase):
         out, session, _ = run_apply(self.landings)
         views = [s for s in session.statements if s.startswith("CREATE OR REPLACE VIEW")]
         self.assertEqual(len(views), 1)   # t1 only: t2 is a member of the gateway group and dbz, both in t1's table list
-        self.assertTrue(views[0].startswith("CREATE OR REPLACE VIEW `cat`.`silver`.`t1` AS "))
+        self.assertTrue(views[0].startswith("CREATE OR REPLACE VIEW `cat`.`silver`.`t1` COMMENT '"))
         self.assertIn("(SELECT `id`, `v`, `_source` FROM `cat`.`silver__gateway`.`t1`)", views[0])
         self.assertIn("(SELECT `id`, `v`, `_source` FROM `cat`.`silver__debezium_zerobus`.`t1`)", views[0])
         self.assertIn(" UNION ALL ", views[0])
@@ -378,7 +387,7 @@ class WaitingLandings(unittest.TestCase):
         with mock.patch("lfc_log_silver.flowthrough.step", step):
             applier.apply_landings(session, D, {"debezium_zerobus": dbz_landing()},
                                    waiting={"gateway": waiting_of(gw, ["db.t1", "db.t2"], GW_LOG)})
-        views = {re.search(r"`(\w+)` AS", v).group(1): v for v in self.views(session)}   # table name -> its view
+        views = {re.search(r"`(\w+)` COMMENT", v).group(1): v for v in self.views(session)}   # table name -> its view
         self.assertIn("silver__gateway", views["t1"])          # the gateway's existing t1 stays in its view
         self.assertIn("silver__debezium_zerobus", views["t1"])
         self.assertIn("silver__gateway", views["t2"])         # the debezium landing has t1 only (dbz_landing)
@@ -420,3 +429,123 @@ class WaitingLandings(unittest.TestCase):
         self.assertEqual(session_a.statements, session_b.statements)
         self.assertEqual(a_step.calls, b_step.calls)
 
+
+def landed(v):
+    """A landing's "to" with one version for every member (the gateway's round on the bound)."""
+    return {m: Position(cdc_log.VERSION_KIND, str(v)) for m in ("db.t1", "db.t2")}
+
+
+def gateway_ready(to=5, copied=0):
+    """A gateway landing as job.silver_landings hands it: its inputs, the copies it made this round, its landed position."""
+    return {**gateway_landing(), "to": landed(to), "copied": copied, "labels": ["db.t1", "db.t2"]}
+
+
+def kept_rows(value, schema="`cat`.`silver__gateway`"):
+    """The silver state a gateway landing kept at version value for both members, for one table (t1)."""
+    text = "{" + ", ".join(f'"{m}": "{value}"' for m in ("db.t1", "db.t2")) + "}"
+    return {f"{schema}": [("t1", cdc_log.VERSION_KIND, text, None)]}
+
+
+class IdleLandings(unittest.TestCase):
+    """idle_landings: a landing is idle when nothing past its kept positions landed and nothing was copied; its round then
+    doesn't run (apply_landings idle=): its refusals still run, its relations stay in the union views, and a round where
+    no landing ran reads nothing and writes no view."""
+
+    def idle(self, landing, state, built=("t1", "t2")):
+        session = Session(state=state, built={"silver__gateway": list(built)})
+        return applier.idle_landings(session, D, {"gateway": landing})
+
+    def test_nothing_past_the_kept_positions_is_idle(self):
+        self.assertEqual(self.idle(gateway_ready(5), kept_rows(5)), {"gateway"})
+
+    def test_a_landed_position_past_the_kept_one_is_not_idle(self):
+        self.assertEqual(self.idle(gateway_ready(6), kept_rows(5)), set())
+
+    def test_a_copied_snapshot_is_not_idle(self):
+        self.assertEqual(self.idle(gateway_ready(5, copied=1), kept_rows(5)), set())
+
+    def test_no_state_yet_is_not_idle(self):
+        self.assertEqual(self.idle(gateway_ready(5), {}), set())
+
+    def test_a_table_not_built_is_not_idle(self):
+        self.assertEqual(self.idle(gateway_ready(5), kept_rows(5), built=()), set())   # t1 (the landing's table) not built
+
+    def test_a_member_with_no_kept_position_is_not_idle(self):
+        rows = {"`cat`.`silver__gateway`": [("t1", cdc_log.VERSION_KIND, '{"db.t1": "5"}', None)]}
+        self.assertEqual(self.idle(gateway_ready(5), rows), set())
+
+    def test_a_kept_position_of_another_kind_is_not_idle(self):
+        rows = {"`cat`.`silver__gateway`": [("t1", "lsn", '{"db.t1": "5", "db.t2": "5"}', None)]}
+        self.assertEqual(self.idle(gateway_ready(5), rows), set())
+
+    def test_an_idle_landing_is_skipped_and_the_others_run_with_its_refusals(self):
+        landings = {"gateway": gateway_ready(5), "debezium_zerobus": dbz_landing()}
+        session = Session(state=kept_rows(5))
+        step = Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            out = applier.apply_landings(session, D, landings, idle={"gateway"})
+        self.assertEqual([c["schema"] for c in step.calls], ["`cat`.`silver__debezium_zerobus`"])
+        self.assertEqual(out["idle"], ["gateway"])
+        self.assertEqual(sorted(out["landings"]), ["debezium_zerobus"])
+        views = " ".join(s for s in session.statements if s.startswith("CREATE OR REPLACE VIEW"))
+        self.assertIn("`cat`.`silver__gateway`.`t1`", views)   # the idle landing's relation stays in the view
+
+    def test_an_idle_landings_refusals_still_refuse_the_round(self):
+        landings = {"gateway": gateway_landing(keys=()), "debezium_zerobus": dbz_landing()}
+        step = Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            with self.assertRaisesRegex(ValueError, "gateway: t1: a keyless table"):
+                applier.apply_landings(Session(), D, {**landings, "gateway": {**landings["gateway"], "labels": []}},
+                                       idle={"gateway"})
+        self.assertEqual(step.calls, [])
+
+    def test_every_landing_idle_reads_nothing_but_the_refusal_checks_and_writes_no_view(self):
+        session, step = Session(state=kept_rows(5)), Steps()
+        landings = {"gateway": gateway_ready(5), "debezium_zerobus": {**dbz_landing(), "copied": 0, "labels": ["dbz.t1"]}}
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            out = applier.apply_landings(session, D, landings, idle={"gateway", "debezium_zerobus"})
+        self.assertEqual((step.calls, out["views"], out["idle"]), ([], [], ["debezium_zerobus", "gateway"]))
+        # the two SHOW checks every multi-landing round makes (base_refusals); no information_schema read, no view, no MERGE
+        self.assertEqual(session.statements, ["SHOW TABLES IN `cat`.`silver`", "SHOW VIEWS IN `cat`.`silver`"])
+
+
+class ViewFingerprints(unittest.TestCase):
+    """A union view is written only when its fingerprint (view_fingerprint of its body, the view's comment) differs from
+    what it was written with: the same relations and columns again write nothing; a new column or a new landing writes it."""
+
+    def written(self, session, landings):
+        with mock.patch("lfc_log_silver.flowthrough.step", Steps()):
+            return applier.apply_landings(session, D, landings)
+
+    def fingerprint(self, view):
+        return re.search(r"COMMENT '([0-9a-f]+)'", view).group(1)
+
+    def test_the_first_round_writes_each_view_with_its_fingerprint(self):
+        session = Session()
+        out = self.written(session, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        (view,) = [s for s in session.statements if s.startswith("CREATE OR REPLACE VIEW")]
+        self.assertEqual(out["views"], ["t1"])
+        self.assertEqual(self.fingerprint(view), applier.view_fingerprint(view.split(" AS ", 1)[1]))
+
+    def test_the_same_views_again_write_nothing(self):
+        first = Session()
+        self.written(first, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        (view,) = [s for s in first.statements if s.startswith("CREATE OR REPLACE VIEW")]
+        again = Session(comments={"t1": self.fingerprint(view)})
+        out = self.written(again, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        self.assertEqual(out["views"], [])
+        self.assertFalse(any(s.startswith("CREATE OR REPLACE VIEW") for s in again.statements))
+
+    def test_a_new_column_in_a_relation_writes_the_view(self):
+        first = Session()
+        self.written(first, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        (view,) = [s for s in first.statements if s.startswith("CREATE OR REPLACE VIEW")]
+        changed = Session(columns={**Session().relations(),
+                                   ("silver__debezium_zerobus", "t1"): DEFAULT_COLUMNS + [("extra", "STRING")]},
+                          comments={"t1": self.fingerprint(view)})
+        out = self.written(changed, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        self.assertEqual(out["views"], ["t1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -127,7 +127,8 @@ class Jobs(unittest.TestCase):
             got = job.run(w, sess, d, "silver")
         ap.assert_called_once()
         self.assertEqual(sorted(ap.call_args.args[2]), ["dz", "gateway"])
-        self.assertEqual(ap.call_args.args[2]["dz"], dbz_got)
+        self.assertEqual({k: ap.call_args.args[2]["dz"][k] for k in dbz_got}, dbz_got)   # plus copied and labels
+        self.assertEqual(ap.call_args.args[2]["dz"]["labels"], ["<database>.t002"])
         self.assertEqual(ap.call_args.args[2]["gateway"]["to"], {"db.t001": "p1"})
         self.assertEqual(ap.call_args.args[2]["gateway"]["log"], rounds.landing_view(d, "gateway")["log"])
         self.assertEqual(ap.call_args.kwargs["waiting"], {})
