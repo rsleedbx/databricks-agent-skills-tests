@@ -85,11 +85,11 @@ a log without it is refused with the rebuild. A round reads one log (one positio
 
 | Source | Round | Path |
 |---|---|---|
-| gateway route (`GatewayLog`, `GatewayGroupLog`), every table | all gateway-staged | the bound, by default (supported configuration, below) |
-| integrated_cdc (the same gateway classes) | all gateway-staged | the bound, by default |
+| gateway route (`GatewayLog`, `GatewayGroupLog`), no AUTO CDC table in the round | all gateway-staged | the bound, by default (supported configuration, below) |
+| integrated_cdc (the same gateway classes), no AUTO CDC table | all gateway-staged | the bound, by default |
 | debezium_zerobus (Debezium's change log, `CdcLog` and its groups) | not gateway-staged | today's sequence path, unchanged |
 | lsn, pg, and other `CdcLog` sources | not gateway-staged | today's sequence path, unchanged |
-| hot AUTO CDC pipelines (`pipelines/auto_cdc_from_log.py`, the hot tier's reads) | the pipelines read the log by sequence | today's path, untouched; a gateway round's hot table is refused (below) |
+| a round with an AUTO CDC (hot) table, gateway or not | the hot pipelines read the log by sequence (`pipelines/auto_cdc_from_log.py`) | today's sequence path for the whole round, untouched (B13 stays open for such a round until AUTO CDC has its `sequence_by` design) |
 | a round that mixes gateway-staged and other sources | mixed | refused: one round takes one route's changes |
 
 Refused on a gateway round (each names the setting to change; every reason in one error, before any statement):
@@ -99,11 +99,11 @@ Refused on a gateway round (each names the setting to change; every reason in on
 | history on (SCD2, `history`) | a history table is kept by sequence, and its position kind isn't the bound's | `history: false` in the FlowThrough config |
 | a view cell (`flowthrough.method: view`, or a table's own `view`) | a view reads the log by sequence, so a view on the bound isn't read by version | `flowthrough.method: merge_round` for it |
 | observe rounds (`observe_rounds`, a view over the snapshot) | the same: views read by sequence | `observe_rounds: 0` |
-| an AUTO CDC (hot) table | its pipeline reads by sequence, and it has no `sequence_by` on the bound yet | take it off `auto_cdc` (`flowthrough.method`) |
 | a keyless table (also a keyless per-member table) | its rows have no key to keep the newest change of; the `__seen` path isn't read by version | keyed tables only until the keyless design (a later PR) |
 | foreign key ON DELETE actions (`fk` edges on a table) | the cascade is computed from the sequence | no ON DELETE action on the table's foreign keys (until the FK design) |
 | checkpoint, upkeep (trim or compact) | trim and compact cut the log by sequence | none for a gateway round (no upkeep) |
-| a position kept before the bound: a checkpoint in the silver state, or a member schema built without the bound (a `__seen` table) | its position is a sequence, and the bound reads versions | `DROP SCHEMA <schema> CASCADE`, then land and run the round again (rebuilt on the bound) |
+| a position kept before the bound: a table's silver state (`_log_silver`) or a checkpoint with a sequence position, or a member schema built without the bound (a `__seen` table) | its position is a sequence, and the bound reads versions | `DROP SCHEMA <schema> CASCADE`, then land and run the round again (rebuilt on the bound) |
+| a gateway's change log made before the bound (no change data feed) | the versions written before the feed was on can't be read from it | rebuild it: drop the change log, its ledger and the silver schema, then land again (`ALTER TABLE` can't add the history) |
 | a per-member table with collated keys, a whole-row or a non-shareable source | its view can't be a one-member group's view | none until a later change |
 | more than one change log in a round | a round's position is one log's commit version | one log per deployment |
 

@@ -1787,6 +1787,17 @@ class VersionBound(unittest.TestCase):
         got = flowthrough.step(sess, "`c`.`s`", {"t": lsn()}, Position("lsn", "9"), policy)   # a Debezium round: not refused
         self.assertIn("routes", got)
 
+    def test_a_silver_state_kept_before_the_bound_is_refused_with_the_rebuild(self):
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        kept = [("t", "gateway_cursor", "05", None)]   # _log_silver's row: a sequence position, not a version
+        sess = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(
+            collect=lambda: kept if q.startswith("SELECT target, kind") else []))
+        with self.assertRaisesRegex(ValueError, "t kept before the version bound.*DROP SCHEMA `c`.`s` CASCADE"):
+            flowthrough.step(sess, "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
+        kept[0] = ("t", "log_version", "9", None)   # a version position: the round runs
+        flowthrough.step(sess, "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
+
     def test_a_version_table_is_kept_by_its_merge_or_its_group_not_by_a_view_or_history(self):
         route = types.SimpleNamespace(silver="merge_round", group="", history=False)
         self.assertEqual(silver.from_route(self.src(by_version=True), route).method, "merge")

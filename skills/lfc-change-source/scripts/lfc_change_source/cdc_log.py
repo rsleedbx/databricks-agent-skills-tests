@@ -111,8 +111,9 @@ def round_position(session, fq: str) -> Position | None:
     from .land import log_version   # land imports this module: the lookup is made here
     rows = session.sql(f"SHOW TBLPROPERTIES {fq} ('delta.enableChangeDataFeed')").collect()
     if not rows or str(rows[0][-1]).lower() != "true":
-        raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild the change log "
-                         "with delta.enableChangeDataFeed = true, not migrate it")
+        raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild it (drop the "
+                         "change log, its ledger and the silver schema, then land again): ALTER TABLE can't give the feed "
+                         "to the versions written before it")
     v = log_version(session, fq)
     return Position(VERSION_KIND, str(v)) if v is not None else None
 

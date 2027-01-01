@@ -678,7 +678,7 @@ class Comments(unittest.TestCase):
         self.assertEqual(cdc_log.round_position(session("true", [(7, "WRITE")]), "`c`.`s`.`cdc_log`"),
                          Position("log_version", "7"))
         self.assertIsNone(cdc_log.round_position(session("true", []), "`c`.`s`.`cdc_log`"))
-        with self.assertRaisesRegex(ValueError, "rebuild the change log"):
+        with self.assertRaisesRegex(ValueError, "rebuild it .*ALTER TABLE"):
             cdc_log.round_position(session("false", [(7, "WRITE")]), "`c`.`s`.`cdc_log`")
 
     def test_newest_by_round_reads_the_round_position_before_the_members(self):

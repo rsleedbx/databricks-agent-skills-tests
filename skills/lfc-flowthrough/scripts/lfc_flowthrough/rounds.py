@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import time
 
-from .applier import apply_round, group_snapshot, seq_key, _q, _lit, snap_schema, silver_schema, chosen  # noqa: F401
+from .applier import apply_round, group_snapshot, round_bound, seq_key, _q, _lit, snap_schema, silver_schema, chosen  # noqa: F401
 from .applier import SEQ_WIDTH
 from .hot import hot_sync, hot_tables, roots_of
 
@@ -291,8 +291,7 @@ def silver(w, session, d: dict) -> dict:
             mem[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
             ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
         members[x], extra[x] = mem, ex
-    from lfc_change_source.group_log import staged_by_gateway
-    bound = staged_by_gateway([r for mem in members.values() for r in mem.values()])   # the gateway route: always
+    bound = round_bound(d, members)   # a gateway round (no AUTO CDC table): the bound, its position the log's newest
     ran = apply_round(session, d, members, extra, newest(session, d, bound))
     out = {"snapshots": snap, "silver_s": ran["silver_s"], "routes": ran.get("routes"),
            "moves": len(ran.get("moves") or []), "missing": 0}

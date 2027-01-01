@@ -1554,7 +1554,7 @@ class RoundSource(unittest.TestCase):
         calls = []
 
         def step(session, schema, srcs, to_, pol, **kw):
-            calls.append({"schema": schema, "srcs": srcs, "to": to_})
+            calls.append({"schema": schema, "srcs": srcs, "to": to_, "bound": kw.get("bound")})
             return {"routes": {}, "moves": [], "auto_cdc": [], "silver": {}}
         to = to if to is not None else {m: Position("log_version", "9") for x in members.values() for m in x}
         with mock.patch("lfc_log_silver.flowthrough.step", step), \
@@ -1587,7 +1587,6 @@ class RoundSource(unittest.TestCase):
         cases = [
             ({"members": {"a": gw}, "d": {"history": True}}, "history: false"),
             ({"members": {"a": gw}, "d": {"method": "view"}}, "flowthrough.method: merge_round"),
-            ({"members": {"a": gw}, "d": {"hot": [{"name": "h", "flows": ["a"]}]}}, "take it off auto_cdc"),
             ({"members": {"a": {"db.t1": gateway_src("db.t1.a", keys=())}}}, "a: a keyless table"),
         ]
         for case, want in cases:
@@ -1599,6 +1598,14 @@ class RoundSource(unittest.TestCase):
             edges = {"db.t2": {"a": [{"parent": "a", "on_delete": "CASCADE"}]}}
             applier.apply_round(session, dict(self.D, history=False), fk_members, {}, {}, edges=edges)
         session.sql.assert_not_called()   # refused before any statement
+
+    def test_a_gateway_round_with_an_auto_cdc_table_keeps_the_sequence_path(self):
+        """A hot table's pipeline reads the log by sequence: its round (gateway or not) keeps today's path, whole."""
+        from lfc_change_source.group_log import GatewayGroupLog
+        members = {"a": {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")}}
+        calls = self.run_round(members, d={"hot": [{"name": "h", "flows": ["a"]}]}, to={"db.t1": _pos("lsn", "9")})
+        self.assertIs(calls[-1]["bound"], False)
+        self.assertIsInstance(calls[-1]["srcs"]["a"], GatewayGroupLog)   # its sources are gateway-staged, read as before
 
     def test_a_round_that_mixes_gateway_and_debezium_sources_is_refused(self):
         from lfc_change_source.cdc_log import CdcLog
@@ -1616,7 +1623,7 @@ class RoundSource(unittest.TestCase):
             members = {f"t{i:03d}": {f"db.tenant{n}": gateway_src(f"db.tenant{n}.t{i:03d}")
                                      for n in range(tenants)} for i in range(60)}
             split = set()
-            self.assertEqual(applier.version_refusals(dict(self.D, tables=list(members)), members, None, False, set(), split),
+            self.assertEqual(applier.version_refusals(dict(self.D, tables=list(members)), members, None, False, split),
                              [], tenants)
             self.assertEqual(len(self.run_round(members, d={"tables": list(members)})), 1)
 
@@ -1630,7 +1637,7 @@ class PerMemberOnTheBound(unittest.TestCase):
     """The version bound keeps a keyed table per member (one-member group); keyless and FK ON DELETE stay refused."""
     def refusals(self, members, edges=None, split=()):
         from lfc_flowthrough import applier
-        return applier.version_refusals({"tables": {}}, members, edges, False, set(), set(split))
+        return applier.version_refusals({"tables": {}}, members, edges, False, set(split))
 
     def src(self, keys=("id",)):
         return types.SimpleNamespace(fq="c.s.cdc_log", keys=list(keys))

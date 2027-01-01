@@ -51,10 +51,18 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     return name
 
 
-def version_refusals(d: dict, members: dict, edges: dict | None, keep, hot: set, split: set) -> list:
+def round_bound(d: dict, members: dict) -> bool:
+    """Whether this round is on the version bound: its change sources all gateway-staged (group_log.staged_by_gateway;
+    a mix is refused there) and no AUTO CDC (hot) table in it. A hot table's pipeline reads the log by sequence, so a
+    round with one keeps today's sequence path, whole (its tables and pipelines unchanged)."""
+    from lfc_change_source.group_log import staged_by_gateway
+    return staged_by_gateway([r for mem in members.values() for r in mem.values()]) and not hot_tables(d)
+
+
+def version_refusals(d: dict, members: dict, edges: dict | None, keep, split: set) -> list:
     """Why this gateway round can't run on the version bound, one line per refused table or setting: every reason at
-    once, before any SQL, so a round never stops partway. Called for a round whose members are gateway-staged only
-    (apply_round decides that); [] when nothing is refused. Each line names the setting to change."""
+    once, before any SQL, so a round never stops partway. Called for a round round_bound() puts on the bound; [] when
+    nothing is refused. Each line names the setting to change."""
     out = []
     fk_tables = {c for m_edges in (edges or {}).values() for c, fks in m_edges.items() if fks}
     if keep:
@@ -68,9 +76,6 @@ def version_refusals(d: dict, members: dict, edges: dict | None, keep, hot: set,
             out.append(f"{x}: a view (flowthrough.method: view) isn't on the version bound yet: set flowthrough.method: "
                        "merge_round for it")
     for x, mem in members.items():
-        if x in hot:
-            out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet: take it off auto_cdc "
-                       "(flowthrough.method)")
         if x in fk_tables:
             out.append(f"{x}: foreign key ON DELETE actions aren't on the version bound yet")
         if any(not getattr(r, "keys", None) for r in mem.values()):
@@ -94,12 +99,11 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     from lfc_log_silver import round as silver_round
     from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE, base_name
     from lfc_routing.routing import Policy
-    from lfc_change_source.group_log import staged_by_gateway
     hot, ex_all, members = hot_tables(d), {}, dict(members)
-    bound = staged_by_gateway([r for mem in members.values() for r in mem.values()])   # a gateway round: the bound
+    bound = round_bound(d, members)   # a gateway round without an AUTO CDC table: the bound
     split = silver_round.split_tables(members, edges)
     if bound:
-        refused = version_refusals(d, members, edges, d.get("history") if history is None else history, hot, split)
+        refused = version_refusals(d, members, edges, d.get("history") if history is None else history, split)
         if refused:   # every reason, before any SQL
             raise ValueError("FlowThrough can't run this gateway round on the version bound: " + "; ".join(refused))
     if split & hot:   # a hot pipeline publishes into the one silver schema; a per-member table has no such pipeline
@@ -158,5 +162,5 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
             raise ValueError(f"{silver_schema(d)}: {', '.join(built)} grouped here by an earlier round; a keyless or "
                              "foreign-key table is kept per member now. Drop those tables (and their __history) and land again.")
     ran = silver_round.apply_round(session, base, members, to, policy_for([], {}), extra=ex_all, edges=edges,
-                                   schema_of=own, policy_for=policy_for)
+                                   schema_of=own, policy_for=policy_for, bound=bound)
     return {**ran, **silver_round.merged(ran), "silver_s": round(time.time() - t0, 1)}
