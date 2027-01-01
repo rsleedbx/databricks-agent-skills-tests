@@ -301,10 +301,27 @@ def run_name(p, test: dict, jobs=None) -> str:
     """The route a source connection run is named by (its times file, its results line): the config's transport, then
     _hot (no jobs: hot-only) or _hybrid (jobs and hot pipelines), which have no stage expectations of their own; a
     merge run is the plain transport, the route the stage expectations measure; then _<variant> for the label
-    flowthrough_test.variant gives (a login granted only the tenant schemas: scoped)."""
+    flowthrough_test.variant gives (a login granted only the tenant schemas: scoped). Tenants on more than one landing
+    are named mixed (its stage expectations are partial: no bands yet)."""
+    variant = f"_{test['variant']}" if test.get("variant") else ""
+    if len(p.settings.landings) > 1:
+        return "mixed" + variant
     jobs = p.jobs if jobs is None else jobs   # the jobs apply recorded once run; the plan's before
     kind = "_hot" if not jobs else "_hybrid" if p.hot else ""
-    return p.settings.route + kind + (f"_{test['variant']}" if test.get("variant") else "")
+    return p.settings.route + kind + variant
+
+
+def landings_text(p) -> str:
+    """A mixed plan's landings, each with its route, its tenants and its real gateways (a debezium_zerobus landing runs
+    Debezium Server: no gateway)."""
+    from lfc_log_silver.flowthrough_config import STAGED
+    out = []
+    for L in p.settings.landings:
+        staged = L.route in STAGED
+        gws = [g for g in p.gateways if set(g.tenants) & set(L.tenants)] if staged else []
+        what = f"{len(gws)} real gateway(s)" if staged else "Debezium Server, no gateway"
+        out.append(f"{L.name} ({L.route}): {len(L.tenants)} tenant(s) ({', '.join(L.tenants)}), {what}")
+    return "; ".join(out)
 
 
 def connection_refusals(test: dict, p, runner) -> list:
@@ -339,10 +356,16 @@ def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> s
     if why:
         lines += [f"refused: {w}" for w in why]
     rounds = int(test.get("rounds", 4))
-    lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.gateways)} real gateway(s), "
-              f"{'hot-only' if not p.jobs else 'with its jobs (land, silver run here per round)'}, "
-              f"{rounds} rounds of changes after the snapshot, {'stopped and kept' if test.get('keep') else 'removed'}"
-              " at the end", "epoch <epoch>: assigned when the run applies (a rerun keeps its deploy row's), so the "
+    tail = f"{'stopped and kept' if test.get('keep') else 'removed'} at the end"
+    if len(p.settings.landings) > 1:
+        lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.settings.landings)} landings "
+                  f"(tenants on different routes): {landings_text(p)}; {rounds} rounds of changes after the snapshot, {tail}"]
+        lines += mixed_lines(test, p)
+    else:
+        lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.gateways)} real gateway(s), "
+                  f"{'hot-only' if not p.jobs else 'with its jobs (land, silver run here per round)'}, "
+                  f"{rounds} rounds of changes after the snapshot, {tail}"]
+    lines += ["epoch <epoch>: assigned when the run applies (a rerun keeps its deploy row's), so the "
               "names below carry <epoch>", "", "apply makes (run --yes):",
               *("  " + x for x in p.summary().splitlines()), "",
               f"source writes: {(source_cmd.split() or ['(none: --source-sql, --source-contract or SRC_SQL)'])[0]} ... "
@@ -356,6 +379,20 @@ def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> s
     if test.get("results"):
         lines.append(f"results: {test['results'].rstrip('/')}/results.jsonl")
     return "\n".join(lines)
+
+
+def mixed_lines(test: dict, p) -> list:
+    """A mixed plan's hold and claims, as run makes them (flowthrough_test.hold, faster; conn_check's claims)."""
+    faster = test.get("faster") or p.settings.landings[0].name
+    out = [f"claims (results, each round): not_held_back (the faster landing {faster}'s tenants caught up no later than "
+           "each other landing's), own_landing_only (no tenant's rows in another landing's table), each_tenant_correct"]
+    h = test.get("hold")
+    if h:
+        k = int(h.get("rounds", 1))
+        rounds = f"round {'1' if k == 1 else f'1..{k}'}"
+        out.append(f"hold: landing {h['landing']} (debezium_zerobus): its producer stopped for {rounds} (the other landings' "
+                   f"tenants must catch up, its own must not); started again before round {k + 1}, which must catch them up")
+    return out
 
 
 def workspace(profile: str | None):
@@ -384,7 +421,7 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     p = fp.plan(text, epoch=fp.EPOCH_AT_APPLY)   # apply assigns the epoch when the run applies (B31)
     runner = source_runner(a)
     why = connection_refusals(test, p, runner)
-    if p.settings.route == "debezium_zerobus":   # the secrets the run reads are in their scope (keys listed, no values)
+    if any(L.route == "debezium_zerobus" for L in p.settings.landings):   # the secrets the run reads are in their scope
         from lfc_rest import Rest
 
         from lfc_flowthrough import deploy
@@ -430,6 +467,8 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     kind = "silver" if getattr(chk, "jobs", None) else "hot silver"   # merge and hybrid: the jobs' silver; hot-only: the hot tier
     print(f"{kind} {'caught up every round' if r['hot']['ok'] else 'NOT caught up'}; steady latency "
           f"{m['latency_s']}s ({m['steady_rounds']} round(s))")
+    if r["hot"].get("claims"):   # a mixed run: each claim, its result
+        print("claims: " + "; ".join(f"{k} {'ok' if v['ok'] else 'FAILED'}" for k, v in r["hot"]["claims"].items()))
     times = os.path.join(out_dir, f"{name}-n{len(p.tenants)}.times")
     text_times = chk.times_text()
     if failed_at is not None:

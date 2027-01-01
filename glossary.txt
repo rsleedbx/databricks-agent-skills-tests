@@ -145,6 +145,9 @@ union view: a view in the silver schema named as a table, unioning every landing
 connection group: a connection, where its snapshots are read, and the tenants read through it (the config's own, then each named gateway's)
 flowthrough test: a flowthrough config's flowthrough_test section: the gate, the source (synth or connection), synth shape and master, warehouses (one or a sweep) or a ladder, rounds, keep, results; production ignores it
 gate: a flowthrough test's reason to run (lfc-perf-method): the prediction, the decision it changes, why the docs, system tables and earlier runs can't settle it; run refuses a test without one
+faster landing: flowthrough_test.faster: the landing a mixed connection test's not_held_back claim holds no slower than the other landings (default: the config's own landing)
+hold: flowthrough_test.hold: a debezium_zerobus landing's Debezium Server stopped before the first held rounds' writes and started again before the round after them (a gateway's can't be held; not: a pause of the tenants)
+claim: a statement a mixed connection test checks over its run (not_held_back, own_landing_only, each_tenant_correct, hold), each with its result in results.jsonl (not: an assertion, which fails a run)
 ladder: a flowthrough test's tenants grown step by step on one warehouse: start, start x factor, ... up to target, a round budget, whether to go on after a superlinear phase
 step: one run of a sweep or a ladder: what it varies and its value (tenants, a warehouse), its status (run, predicted, not run) (not: point)
 warm round: a test run's first measured round (round 2; round 1 builds silver): reported, left out of the fit

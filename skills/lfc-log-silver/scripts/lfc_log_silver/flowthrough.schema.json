@@ -136,6 +136,33 @@
           "type": "string",
           "pattern": "^[a-z]+$"
         },
+        "hold": {
+          "description": "Connection test, tenants on more than one landing: one landing's producer (its Debezium Server, or its gateway) is stopped before the first rounds' writes, and started again before the round after them. The other landings' tenants must catch up the held rounds; the held landing's must not, and must catch up the round after the restart.",
+          "type": "object",
+          "properties": {
+            "landing": {
+              "description": "The landing's name (the config's own landing's route, or a flowthrough_gateways entry's name).",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "rounds": {
+              "description": "The held rounds, from round 1 (default 1).",
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "landing"
+          ],
+          "additionalProperties": false
+        },
+        "faster": {
+          "description": "Connection test, tenants on more than one landing: the landing whose tenants must not wait for the others' (the not_held_back claim). Default: the config's own landing.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
         "source": {
           "description": "synth (default): generated tenants written as gateway change files; connection: the real source of ingestion_definition.",
           "type": "string",

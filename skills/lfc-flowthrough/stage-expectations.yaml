@@ -22,6 +22,7 @@ route_status:
   integrated_cdc: complete
   gateway_classic: comparison
   debezium_zerobus: complete
+  mixed: partial   # tenants on more than one landing (flowthrough_test run): no bands until a complete run; not gating
 slack:
   ratio: 1.3
   seconds: 10
