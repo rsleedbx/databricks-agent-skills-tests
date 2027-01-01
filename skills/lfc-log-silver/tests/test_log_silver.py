@@ -1939,6 +1939,24 @@ class VersionGroup(unittest.TestCase):
         self.assertIn("try_element_at(map('t2.public.t001', '" + "100".zfill(40) + "'), destination)", s)   # a gateway cursor: text
         self.assertNotIn("_seq > ", s.split("FROM ", 1)[1].split("WHERE", 1)[0])   # no sequence cut on the feed's rows
 
+    def test_a_history_round_with_no_change_landed_reads_no_change(self):
+        """rounds.silver on a gateway group whose log holds only snapshot rows (or none): newest() reads the log's change
+        rows, so `to` has no member. The first pass builds the history from the snapshot alone (no change read), and a
+        later round with nothing landed reads none either. Through history.statements, as silver_round runs it."""
+        import json
+        from lfc_change_source.contract import Position
+        from lfc_log_silver import history
+        t = silver.Table(src=self.group(), method="merge",
+                         snapshot_table={"t1": "`c`.`snap`.`t1`", "t2": "`c`.`snap`.`t2`"},
+                         position={"t1": Position("gateway_cursor", "05"), "t2": Position("gateway_cursor", "05")})
+        sess = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: []))
+        first = history.statements(sess, {"t001": t}, "`c`.`s`", {}, first=True, kept={})
+        self.assertNotIn("table_changes", first["t001__history"])
+        self.assertIn("`c`.`snap`.`t1`", first["t001__history"])   # the snapshot's rows are the first versions
+        kept = {"t001__history": ("log_version", json.dumps({"t1": "9", "t2": "9"}, sort_keys=True))}
+        later = history.statements(sess, {"t001": t}, "`c`.`s`", {}, first=False, kept=kept)
+        self.assertNotIn("table_changes", later["t001__history"])
+
     def test_b13_two_tenants_every_event_applied_and_the_guard_holds(self):
         # (commit, tenant, key, seq, operation, value), in landing order; commit 1 = round A's files, commit 2 = round B
         commits = {1: [("t1", 1, 1520960, "update", "x"), ("t1", 2, 1520941, "create", "a"),

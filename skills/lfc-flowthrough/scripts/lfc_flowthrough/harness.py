@@ -181,6 +181,35 @@ def make_warehouse(api, name: str, size: str, today: datetime.date | None = None
     return Warehouse.make(api, name, size, after.isoformat(), "flowthrough-test")
 
 
+HISTORY_CLAIM = re.compile(r"^(PASS|FAIL) (history[\w.-]*):", re.M)   # a run's history claims (zerobus_debezium's names)
+
+
+def history_of_hot(hot: dict, scd2: bool) -> dict | None:
+    """A connection run's history record (result["history"]) for an SCD type 2 deployment: the check's own history
+    summary (conn_check.result()), ok only when it says so. None when the deployment keeps no history. A deployment
+    that keeps history with no summary recorded is a failure, never a silent pass."""
+    if not scd2:
+        return None
+    h = (hot or {}).get("history")
+    if h is None:
+        return {"ok": False, "error": "SCD type 2, but the connection check recorded no history claim"}
+    return {**h, "ok": bool(h.get("ok"))}
+
+
+def history_of_output(text: str, scd2: bool) -> dict | None:
+    """A synthetic run's history record for an SCD type 2 deployment, from its output's history claims (PASS or FAIL
+    history-<table> and history-current-<table>, zerobus_debezium's): ok when there are claims and none failed. None
+    when the deployment keeps no history. No claim line at all is a failure: the run checked no history."""
+    if not scd2:
+        return None
+    got = HISTORY_CLAIM.findall(text)
+    failed = [n for r, n in got if r == "FAIL"]
+    out = {"ok": bool(got) and not failed, "claims": len(got), "failed": failed[:10]}
+    if not got:
+        out["error"] = "SCD type 2, but the run's output has no history claim"
+    return out
+
+
 def rounds_of(text: str) -> dict:
     """A harness run's output read: its epoch, round 1's build seconds, each later round's write-and-land and silver
     seconds (from the [+Ns] stamps), and its PASS and FAIL counts."""
@@ -455,7 +484,12 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     r = {"gate": gate_of(test), "workload": f"connection:{s.connection} {len(p.tenants)} tenants",
          "route": name, "n": len(p.tenants), "status": "run", "warehouse_id": getattr(session, "id", ""),
          "wall_s": round(time.time() - t), "hot": chk.result()}
-    rc = rc or (0 if r["hot"]["ok"] else 1)
+    hist = history_of_hot(r["hot"], bool(p.settings.history))
+    if hist is not None:
+        r["history"] = hist
+        if not hist["ok"]:
+            print(f"history: FAILED ({hist.get('error') or hist.get('failed')})", file=sys.stderr)
+    rc = rc or (0 if r["hot"]["ok"] and (hist is None or hist["ok"]) else 1)
     # a failed run's marks are its own: the ones it got through, failed_at (when it failed) and the error class, so
     # stage_check shows the stages it completed and doesn't judge its total
     failed_at = None if r["hot"]["ok"] else time.time()
@@ -587,6 +621,12 @@ def main(argv: list | None = None, vm_main=None, connect=None, check_of=None) ->
             m = lad.steady(got["rounds"])
             r = {**base, "step": p.step, "status": "run", "warehouse": p.step["warehouse"], "warehouse_id": wid or "",
                  "exit": code, "wall_s": round(time.time() - t), **got, "measured": m, "predicted": pred}
+            hist = history_of_output(text, bool(s.history))
+            if hist is not None:
+                r["history"] = hist
+                if not hist["ok"]:
+                    code = r["exit"] = code or 1
+                    print(f"{p.label}: history FAILED ({hist.get('error') or hist.get('failed')})", file=sys.stderr)
             if check:
                 check.teardown_quietly()   # vm closed it before its cleanup; again if that failed
                 r["hot"] = check.result()

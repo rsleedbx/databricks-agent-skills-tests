@@ -2706,3 +2706,30 @@ class RoundTables(unittest.TestCase):
     def test_only_those_tables_change(self):
         a = self._args("--round-tables", "trade,holding")
         self.assertEqual(a[a.index("--only") + 1], "trade,holding")
+
+
+class HistoryClaims(unittest.TestCase):
+    """round_steps.history_claims: after a checked silver round, each history table's claims; nothing for a run that
+    keeps no history (no feed read, no claim)."""
+
+    def fake(self, hist, tables=("t1", "t2")):
+        from types import SimpleNamespace
+        return SimpleNamespace(tables=list(tables), s=SimpleNamespace(), hist=hist)
+
+    def test_nothing_without_history(self):
+        from unittest import mock
+        v = self.fake(hist=set())
+        with mock.patch.object(run_claims, "feeds") as feeds, mock.patch.object(run_claims, "history") as hist:
+            round_steps.history_claims(v, 2)
+        feeds.assert_not_called()
+        hist.assert_not_called()
+
+    def test_each_history_table_is_claimed_after_its_feeds(self):
+        from unittest import mock
+        v = self.fake(hist={"t1"})
+        calls = []
+        with mock.patch.object(run_claims, "feeds", side_effect=lambda x: calls.append("feeds")), \
+             mock.patch.object(run_claims, "history", side_effect=lambda x, t: calls.append(("history", t))), \
+             mock.patch.object(run_claims, "same_hist", side_effect=lambda x, t, n: calls.append(("same", t, n))):
+            round_steps.history_claims(v, 2)
+        self.assertEqual(calls, ["feeds", ("history", "t1"), ("same", "t1", 2)])

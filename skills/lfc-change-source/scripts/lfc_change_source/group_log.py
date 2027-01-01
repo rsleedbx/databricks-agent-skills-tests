@@ -217,8 +217,9 @@ class GroupLog(CdcLog):
     def _from(self, after, to) -> str:
         if self.by_version:   # the feed from the lowest member's version (_where keeps each member past its own)
             lo, hi = self._version_bounds(after, to)
-            if hi is None:
-                raise ValueError(f"{self.table}: no member has a round position on the version bound; give the round's")
+            if hi is None:   # no member has a commit up to the round (newest_by_round: the log holds only snapshot rows,
+                # or none): nothing to read, as shared_changes_sql reads none. The feed's empty shape (not the log).
+                return self._feed(Position("log_version", "0"), Position("log_version", "0"))
             return self._feed(lo, hi)
         return super()._from(after, to)
 
