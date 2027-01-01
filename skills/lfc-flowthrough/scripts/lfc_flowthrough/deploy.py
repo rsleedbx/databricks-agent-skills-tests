@@ -316,6 +316,9 @@ def refusals(p) -> list:
     out = [f"check failed: {what}" for s, what in p.checks if s == "FAIL"]
     out += [w for w in p.warnings if "above flowthrough.max_dbu_per_hour" in w]
     route = p.settings.route
+    if len(p.settings.landings) > 1:   # tenants on different routes: the plan shows each landing; apply makes one so far
+        out.append(f"{len(p.settings.landings)} landings (tenants on different routes): apply makes one landing's log, "
+                   "gateways and jobs so far; the plan shows each landing")
     if route == "debezium_zerobus":
         out += [w for w in p.warnings if "apply refuses" in w]
         try:

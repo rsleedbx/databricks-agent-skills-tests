@@ -60,6 +60,10 @@ CONNECTOR_TYPE_HINT = ("add ingestion_definition.connector_type: FLOWTHROUGH (it
 #   password_key (in zerobus.secret_scope, put there by you); a classic cluster's run puts its own there.
 DEBEZIUM_PREFIX = "flowthrough.debezium."
 STAGED = ("gateway", "integrated_cdc")   # the routes whose changes a gateway stages, and a land job copies into the log
+# A flowthrough_gateways entry with its own configuration is a landing of its own: its keys (the only ones it may carry)
+# and the routes a landing of its own may take (a crdb changefeed's landing is the config's own for now).
+LANDING_KEYS = ("flowthrough.transport", "flowthrough.capture", "flowthrough.snapshot.reader")
+LANDING_ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus")
 DEBEZIUM_KEYS = {
     "cluster": False,         # test and debug only: classic cluster (name or id) with the source on its driver (needs slot)
     "slot": False,            # with cluster: the lfc-source-classic slot on that cluster (postgres, mysql, sqlserver, ...)
@@ -107,6 +111,25 @@ class GatewaySpec:
 
 
 @dataclass
+class Landing:
+    """A landing: one route's adapter with one change log and the tenants that land through it (docs/flowthrough-parts.md,
+    Tenants on different routes). The config's own is first: named for its route, spec None; each flowthrough_gateways
+    entry with its own configuration follows, named for the entry, spec its name. A tenant on an entry without its own
+    configuration is a gateway of the config's own landing, as before."""
+    name: str
+    route: str                       # gateway | integrated_cdc | debezium_zerobus (crdb_changefeed: the config's own)
+    connection: str
+    capture: str | None              # ct | cdc | auto; None until the source type is known
+    debezium: dict                   # flowthrough.debezium.* of this landing, without the prefix
+    snapshot_reader: str             # qbc | flowthrough | gateway
+    tenants: list                    # source_schema of each tenant that lands through it, in config order
+    database: str = ""               # the source catalog its tenants read (landings may differ; one a landing)
+    read_from: str = "primary"       # primary | secondary: where its snapshots read
+    spec: str | None = None          # the flowthrough_gateways entry's name; None for the config's own landing
+    tables_per_gateway: int | None = None
+
+
+@dataclass
 class Settings:
     """A flowthrough config read flat, defaults filled in."""
     name: str
@@ -146,8 +169,10 @@ class Settings:
     capture_given: bool = False
     continuous: bool = False
     pipeline: dict = field(default_factory=dict)     # the other top-level pipeline fields, passed through
-    gateways: list = field(default_factory=list)     # [GatewaySpec]: flowthrough_gateways, each with its tenants
+    gateways: list = field(default_factory=list)     # [GatewaySpec]: flowthrough_gateways without their own configuration
     test: dict | None = None                         # flowthrough_test as given (validated); production ignores it
+    landings: list = field(default_factory=list)    # [Landing]: the config's own first, then each entry with a configuration
+    databases: dict = field(default_factory=dict)    # tenant -> its source catalog (Settings.database: the first tenant's)
 
     def with_source_type(self, source_type: str) -> None:
         """The source type known (given, or the connection's): type and the capture default filled in."""
@@ -155,6 +180,8 @@ class Settings:
         self.type = self.type or self.source_type.lower()
         if self.capture is None:
             self.capture = "ct" if self.source_type == "SQLSERVER" else "cdc"
+        for landing in self.landings:
+            landing.capture = landing.capture or _capture({}, self.source_type)
 
     @property
     def hot_tables(self) -> list:
@@ -227,6 +254,28 @@ def _dest(c: dict, spec: dict) -> tuple:
     return spec.get("destination_catalog") or c["catalog"], spec.get("destination_schema") or c["schema"]
 
 
+def _configured(c: dict) -> dict:
+    """The flowthrough_gateways entries with their own configuration (landings of their own): name -> entry."""
+    return {g["name"]: g for g in c.get("flowthrough_gateways") or [] if "configuration" in g}
+
+
+def _landing_of(c: dict, spec: dict) -> str | None:
+    """The landing a schema object's tenant lands through: its flowthrough_gateways entry with its own configuration, else
+    None (the config's own landing)."""
+    g = (spec.get("table_configuration") or {}).get("flowthrough.gateway")
+    return g if g in _configured(c) else None
+
+
+def _capture(cmap: dict, stype: str | None) -> str | None:
+    """A landing's capture: its flowthrough.capture, else the source type's default (None until the type is known)."""
+    return cmap.get("flowthrough.capture") or (None if stype is None else "ct" if stype == "SQLSERVER" else "cdc")
+
+
+def _debezium_of(cmap: dict) -> dict:
+    """flowthrough.debezium.* of a configuration map, the prefix off (debezium() checks them)."""
+    return {k[len(DEBEZIUM_PREFIX):]: v for k, v in cmap.items() if k.startswith(DEBEZIUM_PREFIX)}
+
+
 def _is_hot(c: dict, t: dict) -> bool:
     own = t.get("table_configuration") or {}
     return own.get("flowthrough.method") == HOT_METHOD or (
@@ -251,9 +300,13 @@ def rules(c: dict) -> list:
     dup = sorted(k for k, n in seen.items() if n > 1)
     if dup:
         out.append(f"ingestion_definition.objects: a tenant has one schema object; more than one for {', '.join(dup)}")
-    dbs = sorted({s["source_catalog"] for _, s in schemas})
-    if len(dbs) > 1:
-        out.append(f"ingestion_definition.objects: one source_catalog a config; got {', '.join(dbs)}")
+    by_landing = collections.defaultdict(set)   # one source catalog a landing: tenants of different landings may differ
+    for _, s in schemas:
+        by_landing[_landing_of(c, s)].add(s["source_catalog"])
+    for key, dbs in by_landing.items():
+        if len(dbs) > 1:
+            where = f" a landing ({key or transport(c)})" if len(by_landing) > 1 else " a config"
+            out.append(f"ingestion_definition.objects: one source_catalog{where}; got {', '.join(sorted(dbs))}")
     if len({json.dumps([s.get("include_tables"), s.get("exclude_tables")]) for _, s in schemas}) > 1:
         out.append("ingestion_definition.objects: every tenant takes the same tables (include_tables and exclude_tables)")
     if len({_tc(c, s, "scd_type", "SCD_TYPE_1") for _, s in schemas}) > 1:
@@ -275,7 +328,7 @@ def rules(c: dict) -> list:
         if (t["source_catalog"], t["source_schema"]) not in tenants:
             out.append(f"ingestion_definition.objects.{i}.table: {t['source_catalog']}.{t['source_schema']} is not a "
                        "tenant (no schema object)")
-    out += gateway_rules(c) + test_rules(c)
+    out += gateway_rules(c) + landing_rules(c) + test_rules(c)
     if (c.get("configuration") or {}).get("flowthrough.source.engine") and idef.get("source_type", "POSTGRESQL") != "POSTGRESQL":
         out.append("configuration.flowthrough.source.engine: cockroachdb goes with source_type POSTGRESQL")
     return out
@@ -293,20 +346,79 @@ def gateway_rules(c: dict) -> list:
     idef = c["ingestion_definition"]
     if "flowthrough.gateway" in (idef.get("table_configuration") or {}):
         out.append("ingestion_definition.table_configuration.flowthrough.gateway: set it on schema objects (a tenant each)")
-    named = False
+    named, configured = False, _configured(c)
     for i, o in enumerate(idef["objects"]):
         if "table" in o and "flowthrough.gateway" in (o["table"].get("table_configuration") or {}):
             out.append(f"ingestion_definition.objects.{i}.table.table_configuration.flowthrough.gateway: set it on the "
                        "tenant's schema object")
         g = (o.get("schema", {}).get("table_configuration") or {}).get("flowthrough.gateway")
         if g is not None:
-            named = True
+            named = named or g not in configured
             if g not in names:
                 out.append(f"ingestion_definition.objects.{i}.schema.table_configuration.flowthrough.gateway: {g} is "
                            "not in flowthrough_gateways")
+    plain = [g for g in gws if g["name"] not in configured]
     route = (c.get("configuration") or {}).get("flowthrough.transport", "gateway")
-    if (gws or named) and route not in STAGED:
+    if (plain or named) and route not in STAGED:
         out.append(f"flowthrough_gateways: gateways of their own need transport gateway or integrated_cdc (got {route})")
+    return out
+
+
+def landing_rules(c: dict) -> list:
+    """The checks on flowthrough_gateways entries with their own configuration (landings of their own), each `path:
+    message`: only the landing keys (and flowthrough.debezium.*), a route a landing of its own takes, the debezium keys
+    checked as debezium() checks them, a tenant for each landing and for the config's own, no two landings on one route
+    and connection, and no hot tier (AUTO CDC tables, mode auto_cdc or hybrid) with more than one landing."""
+    out = []
+    configured = _configured(c)
+    if not configured:
+        return out
+    conf, idef, schemas = c.get("configuration") or {}, c["ingestion_definition"], _schemas(c)
+    own_route = transport(c)
+    landings = [(own_route, idef["connection_name"], "the config's own landing")]
+    allowed = ", ".join(LANDING_KEYS + (DEBEZIUM_PREFIX + "*",))
+    for i, g in enumerate(c.get("flowthrough_gateways") or []):
+        if g["name"] not in configured:
+            continue
+        path, gc = f"flowthrough_gateways.{i}.configuration", g["configuration"]
+        for k in gc:
+            if k not in LANDING_KEYS and not k.startswith(DEBEZIUM_PREFIX):
+                out.append(f"{path}.{k}: not a per-landing key (allowed: {allowed})")
+        if g["name"] in ("gateway", "integrated_cdc", "debezium_zerobus", "crdb_changefeed"):
+            out.append(f"flowthrough_gateways.{i}.name: {g['name']} is a route's name; the config's own landing has it")
+        merged = {**conf, **gc}
+        route = transport({"configuration": merged})
+        if route not in LANDING_ROUTES:
+            out.append(f"{path}.flowthrough.transport: a landing of its own is one of {', '.join(LANDING_ROUTES)} "
+                       f"(got {route})")
+            continue
+        if route != "debezium_zerobus" and any(k.startswith(DEBEZIUM_PREFIX) for k in gc):
+            out.append(f"{path}: flowthrough.debezium.* needs transport debezium_zerobus (got {route})")
+        if route == "debezium_zerobus":
+            try:
+                debezium({"configuration": merged})
+            except ConfigError as e:
+                out += [f"flowthrough_gateways.{i}: {m}" for m in str(e).splitlines()]
+        if not any(_landing_of(c, s) == g["name"] for _, s in schemas):
+            out.append(f"flowthrough_gateways.{i}: a landing with no tenants ({g['name']}: no schema object names it)")
+        landings.append((route, g["connection_name"], f"landing {g['name']}"))
+    if not any(_landing_of(c, s) is None for _, s in schemas):
+        out.append(f"ingestion_definition.objects: the config's own landing ({own_route}) has no tenants: a tenant with "
+                   "no flowthrough.gateway lands through it")
+    seen = {}
+    for route, conn, label in landings:
+        if (route, conn) in seen:
+            out.append(f"flowthrough_gateways: {seen[(route, conn)]} and {label} are both {route} on {conn}: that's one "
+                       "landing (put its tenants on one entry)")
+        seen.setdefault((route, conn), label)
+    if len(landings) > 1:
+        if conf.get("flowthrough.mode") in ("auto_cdc", "hybrid"):
+            out.append(f"configuration.flowthrough.mode {conf['flowthrough.mode']}: hot (AUTO CDC) tables and hybrid rounds "
+                       "with more than one landing are refused in this first cut")
+        for i, t in _tables(c):
+            if _is_hot(c, t):
+                out.append(f"ingestion_definition.objects.{i}.table: a hot (AUTO CDC) table with more than one landing is "
+                           "refused in this first cut")
     return out
 
 
@@ -397,12 +509,14 @@ def settings(config) -> Settings:
     catalog, sv = _dest(c, first)
     read_from = conf.get("flowthrough.snapshot.read_from", "primary")
     gateways = [GatewaySpec(g["name"], g["connection_name"], g.get("snapshot_read_from", read_from),
-                            g.get("tables_per_gateway")) for g in c.get("flowthrough_gateways") or []]
+                            g.get("tables_per_gateway")) for g in c.get("flowthrough_gateways") or []
+                if "configuration" not in g]
     by_name = {g.name: g for g in gateways}
     for _, sc in _schemas(c):
         g = (sc.get("table_configuration") or {}).get("flowthrough.gateway")
-        if g and sc["source_schema"] not in by_name[g].tenants:
+        if g and g in by_name and sc["source_schema"] not in by_name[g].tenants:
             by_name[g].tenants.append(sc["source_schema"])
+    landings = _landings(c, conf, idef, stype, read_from)
     pipeline_keys = ("serverless", "development", "channel", "tags", "budget_policy_id")
     return Settings(
         name=c["name"], connection=idef["connection_name"], source_type=stype,
@@ -410,7 +524,7 @@ def settings(config) -> Settings:
         tables=[] if regexes else kept, table_regexes=regexes, include_names=exact, exclude_names=excl_names,
         exclude_regexes=excl_rx,
         catalog=catalog, schema=sv, history=_tc(c, first, "scd_type", "SCD_TYPE_1") == "SCD_TYPE_2",
-        capture=conf.get("flowthrough.capture") or (None if stype is None else "ct" if stype == "SQLSERVER" else "cdc"),
+        capture=_capture(conf, stype),
         capture_given="flowthrough.capture" in conf,
         read_from=read_from,
         snapshot=conf.get("flowthrough.snapshot.reader", "qbc"),
@@ -424,10 +538,34 @@ def settings(config) -> Settings:
         flows_per_pipeline=_int(conf.get("flowthrough.hot.flows_per_pipeline"), 10),
         max_flows_per_pipeline=_int(conf.get("flowthrough.hot.max_flows_per_pipeline"), MAX_FLOWS_PER_PIPELINE),
         max_dbu_per_hour=float(conf["flowthrough.max_dbu_per_hour"]) if conf.get("flowthrough.max_dbu_per_hour") else None,
-        debezium={k[len(DEBEZIUM_PREFIX):]: v for k, v in conf.items() if k.startswith(DEBEZIUM_PREFIX)},
+        debezium=_debezium_of(conf),
         configuration=dict(conf),
         table_overrides=overrides, unused=unused, continuous=bool(c.get("continuous", False)),
-        pipeline={k: c[k] for k in pipeline_keys if k in c}, gateways=gateways, test=c.get("flowthrough_test"))
+        pipeline={k: c[k] for k in pipeline_keys if k in c}, gateways=gateways, test=c.get("flowthrough_test"),
+        landings=landings, databases={s["source_schema"]: s["source_catalog"] for s in schemas})
+
+
+def _landings(c: dict, conf: dict, idef: dict, stype, read_from: str) -> list:
+    """The landings: the config's own first (its tenants: those not naming an entry with its own configuration), then each
+    such entry (its tenants, in config order). One landing when no entry has a configuration."""
+    configured = _configured(c)
+    schemas = _schemas(c)
+    own_tenants = [s["source_schema"] for _, s in schemas if _landing_of(c, s) is None]
+    db_of = {s["source_schema"]: s["source_catalog"] for _, s in schemas}
+    first = schemas[0][1]
+    route = transport(c)
+    out = [Landing(route, route, idef["connection_name"], _capture(conf, stype), _debezium_of(conf),
+                   conf.get("flowthrough.snapshot.reader", "qbc"), own_tenants,
+                   db_of[own_tenants[0]] if own_tenants else first["source_catalog"], read_from, None,
+                   _int(conf.get("flowthrough.gateway.tables_per_gateway")))]
+    for name, g in configured.items():
+        gc = {**conf, **g["configuration"]}
+        tenants = [s["source_schema"] for _, s in schemas if _landing_of(c, s) == name]
+        out.append(Landing(name, transport({"configuration": gc}), g["connection_name"], _capture(gc, stype),
+                           _debezium_of(gc), gc.get("flowthrough.snapshot.reader", "qbc"), tenants,
+                           db_of[tenants[0]] if tenants else first["source_catalog"],
+                           g.get("snapshot_read_from", read_from), name, _int(g.get("tables_per_gateway"))))
+    return out
 
 
 def _configuration(config) -> dict:

@@ -35,6 +35,7 @@ from .flowthrough_config import (  # noqa: F401 - load, schema, setting, transpo
     SOURCE_TYPE_OF_CONNECTION,
     STAGED,
     ConfigError,
+    Landing,
     Settings,
     classic,
     debezium,
@@ -129,6 +130,27 @@ class Plan:
         d["table_count"] = self.table_count
         return d
 
+    def _landing_lines(self) -> list:
+        """With more than one landing: each one's route, connection, capture, snapshots, tenants, change log and silver
+        schema, then the union views the tenants read through."""
+        s, n = self.settings, names(self)
+        silver = f"{_ident(s.catalog)}.{_ident(s.schema)}"
+        out = [f"Landings ({len(s.landings)}): each its own change log and silver schema; every tenant reads the union "
+               f"views in {silver}"]
+        for L in s.landings:
+            span = L.tenants[0] if len(L.tenants) == 1 else f"{L.tenants[0]}..{L.tenants[-1]}"
+            who = "the config's own" if L.spec is None else "flowthrough_gateways entry"
+            snap = (f"snapshots from the {L.read_from} ({L.snapshot_reader})" if L.route in STAGED else
+                    f"snapshot {L.debezium.get('snapshot', 'debezium')}")
+            out.append(f"  {L.name} ({who}): route {L.route} on {L.connection}, capture "
+                       f"{L.capture or 'the source type default'}, {snap}; {len(L.tenants)} tenant(s) ({span}) "
+                       f"in {L.database}")
+            out.append(f"    change log {n['landing_logs'][L.name]}; silver "
+                       f"{_ident(s.catalog)}.{_ident(landing_silver(s, L))}")
+        out.append(f"  union views in {silver}: one a table name, over every landing's table of that name (the union of "
+                   "the columns; a column a landing lacks is NULL there)")
+        return out
+
     def summary(self) -> str:
         """The plan as text: what apply would create, what it needs first, and what to look at."""
         s, out = self.settings, []
@@ -137,17 +159,22 @@ class Plan:
                    f"capture {s.capture or 'the source type default'}, "
                    f"snapshots from the {s.read_from} ({s.snapshot})")
         n_tables = len(self.tables) if self.tables else "* (read by --check)"
-        out.append(f"Tenants: {len(self.tenants)} in {s.database} x {n_tables} tables a tenant = "
+        catalogs = list(dict.fromkeys(s.databases.values())) or [s.database]
+        out.append(f"Tenants: {len(self.tenants)} in {s.database if len(catalogs) == 1 else ', '.join(catalogs)} x "
+                   f"{n_tables} tables a tenant = "
                    f"{self.table_count or 'unknown'} source tables; silver: one table a table name "
                    f"({len(self.tables) if self.tables else 'read by --check'}), every tenant's rows ({s.tenant_column})")
         out.append("")
-        out.append(f"Transport: {s.route}")
+        out.append(f"Transport: {', '.join(dict.fromkeys(L.route for L in s.landings))}")
         for g in self.gateways:
             span = g.tenants[0] if len(g.tenants) == 1 else f"{g.tenants[0]}..{g.tenants[-1]}"
             on = f" on {g.connection}" + (f" (snapshots from the {g.read_from})" if g.read_from != s.read_from else "") \
                 if g.connection and g.connection != s.connection else ""
             out.append(f"  gateway {g.name}{on}: {len(g.tenants)} tenants ({span}), {g.tables} source tables")
-        out.append(f"Change log: {self.change_log}")
+        if len(s.landings) > 1:
+            out += self._landing_lines()
+        else:
+            out.append(f"Change log: {self.change_log}")
         out.append("Schemas: " + ", ".join(self.schemas))
         for j in self.jobs:
             out.append(f"  job {j['name']}: {j['does']}" + (f" ({j['schedule']})" if j.get("schedule") else ""))
@@ -222,35 +249,62 @@ def split_gateways(tenants: list, tables_per_tenant: int, per_gateway: int) -> l
 
 
 def gateways_of(s: Settings, tenants: list, tables: list, per_gw: int, base: str, epoch: int) -> list:
-    """The gateways: the tenants that name no gateway split on the config's connection (`<base>_gw_<epoch>`, as
-    before), then each flowthrough_gateways entry's tenants split by its own tables_per_gateway (else per_gw), named
-    `<base>_gw_<name>_<epoch>` (more than one: `<base>_gw_<name><i>_<epoch>`). [] until the tables are known."""
+    """The gateways of the staged landings: the config's own landing's tenants that name no gateway split on the config's
+    connection (`<base>_gw_<epoch>`, as before), then each flowthrough_gateways entry's tenants split by its own
+    tables_per_gateway (else per_gw), named `<base>_gw_<name>_<epoch>` (more than one: `<base>_gw_<name><i>_<epoch>`),
+    then each entry with its own configuration on a staged route, split the same way. [] until the tables are known."""
     if not tables:
         return []
     named = {t for g in s.gateways for t in g.tenants}
-    own = [t for t in tenants if t not in named]
-    groups = split_gateways(own, len(tables), per_gw)
-    out = [Gateway(_named(base, epoch, "gw", i, len(groups)), g, len(g) * len(tables), s.connection, s.read_from)
-           for i, g in enumerate(groups)]
+    landed = {t for L in s.landings[1:] for t in L.tenants}
+    out = []
+    if s.route in STAGED:
+        own = [t for t in tenants if t not in named and t not in landed]
+        groups = split_gateways(own, len(tables), per_gw)
+        out += [Gateway(_named(base, epoch, "gw", i, len(groups)), g, len(g) * len(tables), s.connection, s.read_from)
+                for i, g in enumerate(groups)]
     for spec in s.gateways:
         mine = [t for t in tenants if t in spec.tenants]
         parts = split_gateways(mine, len(tables), spec.tables_per_gateway or per_gw)
         out += [Gateway(_named(base, epoch, f"gw_{spec.name}", i, len(parts)), g, len(g) * len(tables), spec.connection,
                         spec.read_from, spec.name) for i, g in enumerate(parts)]
+    for L in s.landings[1:]:
+        if L.route not in STAGED:
+            continue
+        parts = split_gateways(L.tenants, len(tables), L.tables_per_gateway or per_gw)
+        out += [Gateway(_named(base, epoch, f"gw_{L.name}", i, len(parts)), g, len(g) * len(tables), L.connection,
+                        L.read_from, L.name) for i, g in enumerate(parts)]
     return out
 
 
 DBZ_VOLUME = "debezium"   # debezium_zerobus: the Volume Debezium's side writes _sources.yaml and _schema/ into
 
 
+def landing_log(s: Settings, L: Landing) -> str:
+    """A landing's change log, unquoted: the config's own landing's is cdc_log, another landing's cdc_log_<entry>."""
+    return "cdc_log" if L.spec is None else f"cdc_log_{L.name}"
+
+
+def landing_silver(s: Settings, L: Landing) -> str:
+    """A landing's silver schema, unquoted: the silver schema itself with one landing; with more, <silver>__<landing>
+    (the union views of <silver> read each)."""
+    return s.schema if len(s.landings) == 1 else f"{s.schema}__{L.name}"
+
+
 def names(p: Plan) -> dict:
     """The deployment's unquoted names, from the plan (its schemas are quoted): catalog, control (`<base>_<epoch>`),
-    staging, snap, silver, the change log (quoted) and the Debezium volume."""
+    staging, snap, silver, the change log (quoted) and the Debezium volume. Per landing: landing_logs (quoted change
+    logs), landing_silvers (silver schemas) and landing_volumes (Debezium's Volume); `log` and `volume` are the
+    config's own landing's."""
     s = p.settings
     cat, control = s.catalog, f"{p.base}_{p.epoch}"
+    logs = {L.name: f"{_ident(cat)}.{_ident(control)}.{landing_log(s, L)}" for L in s.landings}
+    vols = {L.name: f"/Volumes/{cat}/{control}/{DBZ_VOLUME}" + ("" if L.spec is None else f"_{L.name}")
+            for L in s.landings}
+    own = s.landings[0].name
     return {"catalog": cat, "control": control, "staging": f"{control}_staging", "snap": f"{control}_snap",
-            "silver": s.schema, "log": f"{_ident(cat)}.{_ident(control)}.cdc_log",
-            "volume": f"/Volumes/{cat}/{control}/{DBZ_VOLUME}"}
+            "silver": s.schema, "log": logs[own], "volume": vols[own], "landing_logs": logs,
+            "landing_silvers": {L.name: landing_silver(s, L) for L in s.landings}, "landing_volumes": vols}
 
 
 def coefficients_of(coefficients, session=None, statements: list | None = None) -> dict:
@@ -369,18 +423,21 @@ def tables_query(source_type: str, schemas: list):
 
 def connection_groups(s: Settings) -> list:
     """(connection, snapshots read from, tenants) a connection: the config's own connection with the tenants that name
-    no gateway, then each flowthrough_gateways entry with its tenants (one with none is still listed)."""
+    no gateway or landing, then each flowthrough_gateways entry with its tenants (one with none is still listed), then
+    each landing of its own (its connection, its tenants)."""
     named = {t for g in s.gateways for t in g.tenants}
-    own = [t for t in s.tenants if t not in named]
-    out = [(s.connection, s.read_from, own)] if own or not s.gateways else []
-    return out + [(g.connection, g.read_from, list(g.tenants)) for g in s.gateways]
+    landed = {t for L in s.landings[1:] for t in L.tenants}
+    own = [t for t in s.tenants if t not in named and t not in landed]
+    out = [(s.connection, s.read_from, own)] if own or not (s.gateways or s.landings[1:]) else []
+    return (out + [(g.connection, g.read_from, list(g.tenants)) for g in s.gateways]
+            + [(L.connection, L.read_from, list(L.tenants)) for L in s.landings[1:]])
 
 
 def _connection_check(p: Plan, session, conn: str, read_from: str, first: bool) -> bool:
     """One connection: it exists, its type is the source's (the first one may say the source type), and
     applicationIntent=ReadOnly when its snapshots read a secondary. False when it can't be read."""
     s, st = p.settings, p.statements
-    who = f" {conn}" if s.gateways else ""   # one connection: the messages as before
+    who = f" {conn}" if s.gateways or len(s.landings) > 1 else ""   # one connection: the messages as before
     try:
         info = {r[0]: r[1] for r in _sql(session, f"DESCRIBE CONNECTION {_ident(conn)}", st, None).collect()}
         p.checks.append(("PASS", f"connection {conn} exists"))
@@ -430,8 +487,9 @@ def _check(p: Plan, session) -> None:
             p.checks.append(("NOTE", f"tables not checked: plan reads {s.type} catalogs only through a later version"))
             break
         try:
+            db = s.databases.get(tenants[0], s.database)   # a landing's tenants read their own catalog
             got = [tuple(r) for r in _sql(session, "SELECT * FROM remote_query(:conn, database => :db, query => :q)",
-                                          st, {"conn": conn, "db": s.database, "q": q}).collect()]
+                                          st, {"conn": conn, "db": db, "q": q}).collect()]
             rows += got
             seen.append((conn, tenants, got))
             read = True
@@ -624,17 +682,14 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
                           "every tenant (on AUTO CDC)")
 
     only = hot_only(s, p.methods, hot_names)
-    if s.route in STAGED:
+    if any(L.route in STAGED for L in s.landings):
         p.schemas.insert(1, f"{catalog}.{_ident(f'{b}_{e}_staging')}")
         p.gateways = gateways_of(s, p.tenants, p.tables, per_gw, b, e)
         if not p.tables:
             p.warnings.append('tables "*": gateways are split once --check has read the tables')
-    if s.route in STAGED and not only:
-        p.jobs.append({"name": f"{b}_land_{e}", "does": f"land each gateway's change files into {p.change_log}"
-                       + (" (first starting each integrated pipeline's next validate-only update)"
-                          if s.route == "integrated_cdc" else ""),
-                       "schedule": f"every {s.round_minutes} min, before silver"})
-    if s.route in STAGED:
+    for L in s.landings:
+        p.jobs += _landing_jobs(p, L, only)
+    if any(L.route in STAGED for L in s.landings):
         biggest = max((g.tables for g in p.gateways), default=0)
         if biggest > PIPELINE_TABLES_HARD:
             p.warnings.append(f"a gateway holds {biggest:,} tables (tables_per_gateway {per_gw:,}, from {per_why}): "
@@ -644,31 +699,19 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         if len(p.tables) > per_gw:
             p.warnings.append(f"a tenant's {len(p.tables)} tables are more than tables_per_gateway {per_gw}: each "
                               "gateway takes one tenant")
-    elif s.route == "debezium_zerobus":
-        try:
-            d = debezium(s)
-            where = (f"on cluster {d['cluster']} (slot {d['slot']}, snapshot {d['snapshot']})" if d["cluster"] else
-                     f"reading {d['host'] + ':' + d['port'] if d['host'] else s.connection} (snapshot {d['snapshot']}), "
-                     f"on {d['server_cluster'] or 'serverless'}")
-        except ConfigError as err:
-            d, where = None, f"(yours to run: no {DEBEZIUM_PREFIX}* settings)"
-            if s.debezium:
-                where = "(settings incomplete)"
-                p.warnings += [f"{m}: apply refuses until it is set" for m in str(err).splitlines()]
-        p.jobs.append({"name": f"{b}_dbz_{e}", "does": f"Debezium Server {where} pushing every tenant through "
-                                                       f"Zerobus into {p.change_log}", "schedule": "continuous"})
-        if d:
-            vol = f"/Volumes/{s.catalog}/{b}_{e}/debezium"
-            p.jobs[-1]["files"] = [f"{vol}/_sources.yaml", f"{vol}/_schema/schema.yaml"]
-    else:
-        p.jobs.append({"name": f"{b}_land_{e}", "does": f"land the changefeed files into {p.change_log}",
-                       "schedule": f"every {s.round_minutes} min"})
     bulk = s.bulk_method
     merged = [m for m in p.methods if m.method != HOT_METHOD]
     tiers = "" if not s.mode or not p.methods else (f", {len(merged)} tables on MERGE rounds" if merged else
                                                      ", no table on MERGE rounds: the AUTO CDC flows' snapshots")
+    silver = f"{catalog}.{_ident(s.schema)}"
+    if len(s.landings) > 1:   # one landing schema each, and the union views of the silver schema over them
+        per = [f"{catalog}.{_ident(landing_silver(s, L))}" for L in s.landings]
+        p.schemas += per
+        into = f"{', '.join(per)} (the union views in {silver})"
+    else:
+        into = silver
     if not only:
-        p.jobs.append({"name": f"{b}_silver_{e}", "does": f"FlowThrough rounds into {p.schemas[-1]} ({bulk}"
+        p.jobs.append({"name": f"{b}_silver_{e}", "does": f"FlowThrough rounds into {into} ({bulk}"
                                                           f"{', history' if s.history else ''}{tiers})",
                        "schedule": f"every {s.round_minutes} min"})
     if hot_names:
@@ -695,6 +738,50 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
         elif ceiling and dbu is None:
             p.warnings.append("flowthrough.max_dbu_per_hour is set but DBU an hour isn't estimated (a coefficient is missing)")
     return p
+
+
+def _placement(p: Plan, L: Landing):
+    """A Debezium landing's Debezium Server placement: (its debezium() settings or None, where it runs, in words). Settings
+    that don't check are a warning here (apply refuses until they are set), and the plan says so."""
+    s = p.settings
+    try:
+        d = debezium({"configuration": {DEBEZIUM_PREFIX + k: v for k, v in L.debezium.items()}})
+        where = (f"on cluster {d['cluster']} (slot {d['slot']}, snapshot {d['snapshot']})" if d["cluster"] else
+                 f"reading {d['host'] + ':' + d['port'] if d['host'] else L.connection} (snapshot {d['snapshot']}), "
+                 f"on {d['server_cluster'] or 'serverless'}")
+    except ConfigError as err:
+        d, where = None, f"(yours to run: no {DEBEZIUM_PREFIX}* settings)"
+        if L.debezium:
+            where = "(settings incomplete)"
+            p.warnings += [f"{m}: apply refuses until it is set" for m in str(err).splitlines()]
+    return d, where
+
+
+def _landing_jobs(p: Plan, L: Landing, only: bool) -> list:
+    """The jobs one landing runs: a staged route's land job (its gateways' change files into its log; none on a hot-only
+    deployment), debezium_zerobus's Debezium Server job (continuous, its Volume's files), or the changefeed's land job.
+    The config's own landing's jobs keep their names; another landing's carry its name."""
+    s, b, e = p.settings, p.base, p.epoch
+    sfx = "" if L.spec is None else f"_{L.name}"
+    log = names(p)["landing_logs"][L.name]
+    if L.route in STAGED:
+        if only:
+            return []
+        return [{"name": f"{b}_land{sfx}_{e}",
+                 "does": f"land each gateway's change files into {log}"
+                         + (" (first starting each integrated pipeline's next validate-only update)"
+                            if L.route == "integrated_cdc" else ""),
+                 "schedule": f"every {s.round_minutes} min, before silver"}]
+    if L.route == "debezium_zerobus":
+        d, where = _placement(p, L)
+        job = {"name": f"{b}_dbz{sfx}_{e}", "does": f"Debezium Server {where} pushing every tenant through "
+                                                    f"Zerobus into {log}", "schedule": "continuous"}
+        if d:
+            vol = names(p)["landing_volumes"][L.name]
+            job["files"] = [f"{vol}/_sources.yaml", f"{vol}/_schema/schema.yaml"]
+        return [job]
+    return [{"name": f"{b}_land{sfx}_{e}", "does": f"land the changefeed files into {log}",
+             "schedule": f"every {s.round_minutes} min"}]
 
 
 def hot_only(s: Settings, methods: list, hot_names: list) -> bool:
@@ -751,11 +838,12 @@ def _grants(p: Plan) -> None:
     on_classic = classic(s) is not None
     who = "<Debezium's source login>" if on_classic else "<the connection's user>"
     if s.type == "sqlserver":
-        verbs = "SELECT, VIEW CHANGE TRACKING" if s.capture in ("ct", "auto") else "SELECT"
-        for t in p.tenants[:3]:
-            p.grants.append(("source", f"GRANT {verbs} ON SCHEMA::[{t}] TO [{who}]"))
-        if len(p.tenants) > 3:
-            p.grants.append(("source", f"... the same on each of the {len(p.tenants)} tenant schemas"))
+        for L in s.landings:   # a landing's capture sets its grants (one landing: every tenant, as before)
+            verbs = "SELECT, VIEW CHANGE TRACKING" if L.capture in ("ct", "auto") else "SELECT"
+            for t in L.tenants[:3]:
+                p.grants.append(("source", f"GRANT {verbs} ON SCHEMA::[{t}] TO [{who}]"))
+            if len(L.tenants) > 3:
+                p.grants.append(("source", f"... the same on each of the {len(L.tenants)} tenant schemas"))
     elif s.type in ("postgresql", "cockroachdb"):
         p.grants.append(("source", (f"GRANT USAGE ON SCHEMA <tenant> TO {who}; GRANT SELECT ON ALL TABLES IN SCHEMA "
                                     f"<tenant> TO {who} (each of the {len(p.tenants)} tenant schemas)")))
@@ -763,7 +851,7 @@ def _grants(p: Plan) -> None:
         p.grants.append(("source", f"SELECT on every tenant's tables for {who}"))
     if not on_classic:   # a classic-cluster source: Debezium reads it as localhost, no connection
         for conn, _, tenants in connection_groups(s):
-            whose = "" if not s.gateways else f" ({len(tenants)} tenants)"
+            whose = "" if not (s.gateways or len(s.landings) > 1) else f" ({len(tenants)} tenants)"
             p.grants.append(("Unity Catalog", f"USE CONNECTION on {conn}{whose}"))
     p.grants.append(("Unity Catalog", f"USE CATALOG and CREATE SCHEMA on {s.catalog}"))
     p.grants.append(("workspace", "CAN_VIEW for users on every gateway, pipeline and job it creates"))
@@ -776,24 +864,29 @@ def _secondary_connections(s) -> list:
 
 def _prerequisites(p: Plan) -> None:
     s = p.settings
-    if s.type == "sqlserver" and s.capture in ("ct", "auto"):
+    multi = len(s.landings) > 1
+    captures = {L.capture for L in s.landings}
+    if s.type == "sqlserver" and captures & {"ct", "auto"}:
         p.prerequisites.append("change tracking on the database and on every keyed table")
-    if s.type == "sqlserver" and s.capture in ("cdc", "auto"):
+    if s.type == "sqlserver" and captures & {"cdc", "auto"}:
         p.prerequisites.append("CDC on the database and its tables (capture auto: the tables without a primary key)")
     if s.type == "postgresql":
-        p.prerequisites.append("wal_level = logical; a publication and a replication slot for "
-                               + ("Debezium" if s.route == "debezium_zerobus" else "the gateway"))
+        for who in dict.fromkeys("Debezium" if L.route == "debezium_zerobus" else "the gateway" for L in s.landings):
+            p.prerequisites.append(f"wal_level = logical; a publication and a replication slot for {who}")
     secondary = _secondary_connections(s)
     if secondary:
-        on = f" ({', '.join(secondary)})" if s.gateways else ""
+        on = f" ({', '.join(secondary)})" if s.gateways or multi else ""
         p.prerequisites.append(f"snapshots from the secondary: applicationIntent=ReadOnly on the connection{on}, an AG "
                                "listener with read-only routing (change capture still reads the primary)")
-    if s.route == "debezium_zerobus":
+    dbz = [L for L in s.landings if L.route == "debezium_zerobus"]
+    if dbz:
         p.prerequisites.append("Debezium's own source setup for the engine (its connector's prerequisites)")
-        scope = s.debezium.get("zerobus.secret_scope")
+    for L in dbz:
+        scope = L.debezium.get("zerobus.secret_scope")
         if scope:
             p.prerequisites.append(f"secret scope {scope} holds the Zerobus service principal's secret under "
-                                   "zb-client-secret, and the principal can write the change log")
+                                   "zb-client-secret, and the principal can write the change log"
+                                   + (f" ({L.name})" if multi else ""))
 
 
 def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
@@ -814,8 +907,10 @@ def _warnings(p: Plan, per_gw: int, coef: dict) -> None:
     if _secondary_connections(s) and s.snapshot == "gateway":
         p.warnings.append("snapshot gateway (the older reader) ignores applicationIntent and reads the primary: use "
                           "qbc or flowthrough for secondary snapshots")
-    if s.route != "debezium_zerobus" and s.debezium:
-        p.warnings.append(f"configuration {DEBEZIUM_PREFIX}* is set but transport is {s.route}: it is unused")
+    for L in s.landings:
+        if L.route != "debezium_zerobus" and L.debezium:
+            p.warnings.append(f"configuration {DEBEZIUM_PREFIX}* is set but transport is {L.route}: it is unused"
+                              + (f" ({L.name})" if len(s.landings) > 1 else ""))
     if s.route == "crdb_changefeed" and s.type and s.type != "cockroachdb":
         p.warnings.append("transport crdb_changefeed needs a cockroachdb source (flowthrough.source.engine)")
     for h in s.hot:
