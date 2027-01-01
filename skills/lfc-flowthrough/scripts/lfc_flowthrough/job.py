@@ -47,28 +47,31 @@ def run_landings(w, session, d: dict, what: str, landing: str | None = None) -> 
 
 
 def silver_landings(w, session, d: dict) -> dict:
-    """One silver round over every landing: each gateway landing's inputs (rounds.inputs) and each debezium landing's
-    (dbz_landing.landing), then applier.apply_landings once. While a gateway landing's snapshots are not all copied, no
-    landing's round runs (the union views need every landing's relations: applier's apply_landings has no way to keep
-    a waiting landing's relations in them yet): {"waiting": {landing: snapshot summary}}."""
+    """One silver round over every landing. A gateway landing whose (tenant, table) snapshots aren't all copied is
+    waiting: its round doesn't run, the others' do (applier.apply_landings, waiting=: its refusals still run, and its
+    relations that exist stay in the union views). A Debezium landing never waits: the applier builds a member with no
+    snapshot table from the log alone. {"waiting": [landing names], "silver": apply_landings' result or None,
+    "snapshots": {waiting landing: its snapshot summary}}."""
     from lfc_flowthrough import applier, dbz_landing, rounds
-    landings, waiting = {}, {}
-    for x in d["landings"]:   # the gateway landings first: a waiting one runs no round, so no Debezium landing is read
+    landings, waiting, snaps = {}, {}, {}
+    for x in d["landings"]:   # each gateway landing's inputs; a waiting one is named, its round not run
         if x["route"] == "debezium_zerobus":
             continue
         v = rounds.landing_view(d, x["name"])
-        snap, got, missing = rounds.inputs(w, session, v)
-        if got is None:
-            waiting[x["name"]] = {"snapshots": snap, "missing": len(missing), "first_missing": missing[:5]}
+        snap, got, missing = rounds.inputs(w, session, v, members_when_waiting=True)
+        if not got["ready"]:
+            snaps[x["name"]] = {"copied": snap["copied"], "waiting": len(missing), "first_missing": missing[:5]}
+            waiting[x["name"]] = {"members": got["members"], "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]],
+                                  "log": v["log"]}
             continue
         landings[x["name"]] = {"members": got["members"], "extra": got["extra"], "to": got["to"], "log": v["log"]}
-    if waiting:
-        return {"waiting": waiting, "silver": None,
-                "why": "a landing's (tenant, table) has no snapshot copied yet: no landing's round runs until every one has"}
     for x in d["landings"]:
         if x["route"] == "debezium_zerobus":
             landings[x["name"]] = dbz_landing.landing(w, session, d, rounds.landing_view(d, x["name"]))
-    return {"silver": applier.apply_landings(session, d, landings)}
+    out = {"waiting": sorted(waiting), "snapshots": snaps, "silver": None}
+    if landings or waiting:
+        out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting)
+    return out
 
 
 def job_main(argv=None) -> int:

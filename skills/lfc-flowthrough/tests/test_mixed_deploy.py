@@ -118,7 +118,7 @@ class Jobs(unittest.TestCase):
         sess = Recorder()
         w = mock.MagicMock()
         snap = {"copied": 0}
-        gw_got = {"members": {"trade": {"db.t001": "c1"}}, "extra": {}, "to": {"db.t001": "p1"}, "ent": {}}
+        gw_got = {"ready": True, "members": {"trade": {"db.t001": "c1"}}, "extra": {}, "to": {"db.t001": "p1"}, "ent": {}}
         dbz_got = {"members": {"trade": {"db.t002": "c2"}}, "extra": {}, "to": {}, "edges": {}, "history": True,
                    "log": "cat.ctl.cdc_log_dz"}
         with mock.patch.object(rounds, "inputs", return_value=(snap, gw_got, [])) as inp, \
@@ -130,19 +130,27 @@ class Jobs(unittest.TestCase):
         self.assertEqual(ap.call_args.args[2]["dz"], dbz_got)
         self.assertEqual(ap.call_args.args[2]["gateway"]["to"], {"db.t001": "p1"})
         self.assertEqual(ap.call_args.args[2]["gateway"]["log"], rounds.landing_view(d, "gateway")["log"])
+        self.assertEqual(ap.call_args.kwargs["waiting"], {})
         self.assertEqual(inp.call_args.args[2]["tenants"], rounds.landing_view(d, "gateway")["tenants"])
         self.assertEqual(dl.call_args.args[3]["landing"], "dz")
         self.assertIn("silver", got)
 
-    def test_a_waiting_gateway_landing_runs_no_round_and_names_the_snapshots(self):
+    def test_a_waiting_gateway_landing_is_skipped_and_the_debezium_landing_still_runs(self):
         d = mixed_record()
-        with mock.patch.object(rounds, "inputs", return_value=({"copied": 0}, None, [("t001", "trade")])), \
-             mock.patch.object(dbz_landing, "landing") as dl, \
-             mock.patch("lfc_flowthrough.applier.apply_landings") as ap:
+        gw_wait = {"ready": False, "members": {"trade": {"db.t001": "c1"}}, "extra": {}, "ent": {}}
+        dbz_got = {"members": {"trade": {"db.t002": "c2"}}, "extra": {}, "to": {}, "edges": {}, "history": True,
+                   "log": "cat.ctl.cdc_log_dz"}
+        with mock.patch.object(rounds, "inputs", return_value=({"copied": 0}, gw_wait, [("t001", "trade")])), \
+             mock.patch.object(dbz_landing, "landing", return_value=dbz_got) as dl, \
+             mock.patch("lfc_flowthrough.applier.apply_landings", return_value={"landings": {}, "views": []}) as ap:
             got = job.run(mock.MagicMock(), Recorder(), d, "silver")
-        ap.assert_not_called()
-        self.assertEqual(got["waiting"]["gateway"]["missing"], 1)
-        dl.assert_not_called()
+        dl.assert_called_once()                                   # the Debezium landing's round runs
+        self.assertEqual(sorted(ap.call_args.args[2]), ["dz"])    # the gateway landing is not in the round
+        self.assertEqual(sorted(ap.call_args.kwargs["waiting"]), ["gateway"])
+        w = ap.call_args.kwargs["waiting"]["gateway"]
+        self.assertEqual(w["labels"], ["<database>.t001"])        # its tenants' labels: its existing relations
+        self.assertEqual(got["waiting"], ["gateway"])
+        self.assertEqual(got["snapshots"]["gateway"]["first_missing"], [("t001", "trade")])
 
     def test_land_runs_one_landing_or_every_gateway_landing(self):
         d = mixed_record()
@@ -164,7 +172,8 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(rounds.pairs(g, [r["tenant"] for r in rounds.tenants_of(g)]), [("t001", "trade"), ("t001", "settlement")])
         with mock.patch.object(rounds, "_copy", return_value=({"copied": 0}, {}, {})):
             snap, got, missing = rounds.inputs(mock.MagicMock(), Recorder(), g)
-        self.assertIsNone(got)
+        self.assertFalse(got["ready"])
+        self.assertNotIn("to", got)
         self.assertEqual(missing, [("t001", "trade"), ("t001", "settlement")])
         self.assertTrue(all(k[0] == "t001" for k in missing))
 
