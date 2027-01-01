@@ -194,12 +194,10 @@ class GroupLog(CdcLog):
         return self._lit(p)
 
     def _version_of(self, p) -> int | None:
-        """A member's position as a commit version (None: none). A sequence position here is a log from before the
-        bound: it is refused, not read as a version."""
-        if p is None:
+        """A member's position as a commit version; None when it has none: no position, or a sequence (a snapshot's,
+        which has no version), so a read of the member starts from the log's first commit."""
+        if p is None or p.kind != "log_version":
             return None
-        if p.kind != "log_version":
-            raise ValueError(f"{self.table}: a {p.kind} position on the version bound; rebuild the table group")
         return int(p.value)
 
     def _version_bounds(self, after, to):
