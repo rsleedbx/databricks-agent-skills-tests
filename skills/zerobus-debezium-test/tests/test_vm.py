@@ -24,7 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import producers, routing_policy, run_claims, snapshot_export, snapshot_tables  # noqa: E402
+from zerobus_debezium import producers, routing_policy, run_claims, schema_document, snapshot_export, snapshot_tables  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -452,7 +452,7 @@ class Db2(unittest.TestCase):
                 f.write("tables:\n- name: orders\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
                         "  - {name: at, type: time}\n  - {name: customer_id, type: long}\n  fk_constraints:\n"
                         "  - {parent_table: customers, columns: [customer_id], parent_columns: [id]}\n")
-            vm.model_schema(SimpleNamespace(s=parse("--engine", "db2"), file=lambda n: os.path.join(w, n),
+            schema_document.model_schema(SimpleNamespace(s=parse("--engine", "db2"), file=lambda n: os.path.join(w, n),
                                             write=lambda n, t: open(os.path.join(w, n), "w").write(t)), 1)
             self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read().splitlines()[:2],
                              ["ORDERS\t1\tID\tBIGINT\t1", "ORDERS\t2\tAT\tSTRING\t0"])
@@ -544,7 +544,7 @@ class Informix(unittest.TestCase):
             with open(os.path.join(w, "shaped.yaml"), "w") as f:
                 f.write("tables:\n- name: Orders\n  columns:\n  - {name: ID, type: long, primary_key: true}\n"
                         "  - {name: At, type: time, precision: 6}\n")
-            vm.model_schema(self.fake(w), 1)
+            schema_document.model_schema(self.fake(w), 1)
             self.assertEqual(open(os.path.join(w, "schema-1.tsv")).read(), "orders\t1\tid\tBIGINT\t1\norders\t2\tat\tSTRING\t0\n")
             self.assertIn("precision: 0", open(os.path.join(w, "schema-1.yaml")).read())
 
@@ -1192,7 +1192,7 @@ class Silver(unittest.TestCase):
                                 py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
             set_sources(v)
             with mock.patch.object(harness_run, "tsv_of", return_value=""):
-                vm.fetch_schemas(v)
+                schema_document.fetch_schemas(v)
             tsv = open(os.path.join(w, "schema-1.tsv")).read().splitlines()
         self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7", "3"])   # the schema's too (the fan-in decodes by it)
         self.assertEqual(v.precision, {1: {("orders", "placed"): 7, ("orders", "at"): 3}})
@@ -1221,7 +1221,7 @@ class Silver(unittest.TestCase):
                                 py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
             set_sources(v)
             with mock.patch.object(harness_run, "tsv_of", return_value=""):
-                vm.fetch_schemas(v)
+                schema_document.fetch_schemas(v)
             two = [open(os.path.join(w, f"schema-{i}.tsv")).read().splitlines() for i in (1, 2)]
         self.assertEqual(len(seen), 1)                     # one query for every source: not 2 a source
         self.assertIn("FROM [shop].sys.tables t", seen[0])  # the sys catalog (information_schema grew faster)
@@ -2418,13 +2418,13 @@ class GroupColumns(unittest.TestCase):
 
     def test_one_database_one_query_each_member_its_own(self):
         v, sent = self.v([("shop", "s1"), ("shop", "s2")])
-        self.assertEqual(vm.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
+        self.assertEqual(schema_document.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
         self.assertEqual(len(sent), 1)
         self.assertIn("table_schema IN ('s1', 's2')", sent[0])
 
     def test_a_database_a_source_a_query_each(self):
         v, sent = self.v([("shop1", "s1"), ("shop2", "s2")])
-        self.assertEqual(vm.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
+        self.assertEqual(schema_document.group_columns(v), {"branch": {"m1": ["b_id", "b_filler"], "m2": ["b_id"]}})
         self.assertEqual(len(sent), 2)
 
 

@@ -140,8 +140,8 @@ zerobus_debezium.run_in_vm.host_producer: a Debezium Server in a container on th
 zerobus_debezium.vm.schema_jobs_done: on CockroachDB, waits for a round's ALTERs' schema-change jobs before its changes and checks | run, round [x] -> -
 zerobus_debezium.vm.new_capture: on SQL Server, after a round's ALTERs, the altered table's next capture instance, so its changes carry the new columns | run, round [x] -> -
 zerobus_debezium.route.Route.source_columns: each table's columns now, read through the source's UC connection, for the drift its schema shows | route [x] -> {table: columns}
-zerobus_debezium.vm.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
-zerobus_debezium.vm.group_columns: each table group member's source columns now, one query a source database, for the drift each member's schema shows | run [x] -> {table: {member: columns}}
+zerobus_debezium.schema_document.source_columns: a source's columns now through the run's UC connection, for the drift its schema shows | run, source [x] -> {table: columns}
+zerobus_debezium.schema_document.group_columns: each table group member's source columns now, one query a source database, for the drift each member's schema shows | run [x] -> {table: {member: columns}}
 zerobus_debezium.compare_routes.source_relation: a source table as its engine quotes it | engine, schema, table -> name
 zerobus_debezium.compare_routes.model_sql_workload: model-sql.py's rounds 1 to 3 on a source database's tables, from a statschema model | slot, engine, model, database, schema, tables [x] -> rounds done
 zerobus_debezium.route.resolved_lag_s: how far a producer is behind its source by its transport's resolved marks, the clock less its tables' oldest newest mark | warehouse, log, prefix [x] -> seconds
@@ -214,8 +214,8 @@ zerobus_debezium.vm.synth_upto: the events a reader up to the complete position 
 zerobus_debezium.vm.vm_run: a run's steps on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds | run [x] -> claims
 zerobus_debezium.vm.vm_round: a round's changes on each of the VM's sources at once, by model-sql.py, each source table's baseline checksum moved by the rows it changed | run [x] -> manifests, checksum
 zerobus_debezium.vm.synth_round_: a round's change events of every synthetic source into the change log, and its manifests | run [x] -> change log, manifests
-zerobus_debezium.vm.vm_schema: each VM source's schema into the volume, from the model, the host or the run's connection | run [x] -> schema.yaml
-zerobus_debezium.vm.synth_schema: the synthetic sources' schema, the model's, into the volume | run [x] -> schema.yaml
+zerobus_debezium.schema_document.vm_schema: each VM source's schema into the volume, from the model, the host or the run's connection | run [x] -> schema.yaml
+zerobus_debezium.schema_document.synth_schema: the synthetic sources' schema, the model's, into the volume | run [x] -> schema.yaml
 zerobus_debezium.run_claims.vm_digests: every table's checksum at each VM source, by source_digests | run [x] -> checksum
 zerobus_debezium.vm.close_hook: a round hook's own close (one that wants the run) before the run's cleanup, its failure said | run [x] -> nothing
 zerobus_debezium.synth_source.expected_sql: the query of a table's expected state after a round, every synthetic source's rows | run, table, round -> SQL
