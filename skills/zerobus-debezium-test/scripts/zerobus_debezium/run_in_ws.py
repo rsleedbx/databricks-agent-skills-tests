@@ -134,7 +134,8 @@ def main(argv=None) -> int:
         a.zb_client_id, n["tag"], a.publication or "dbz_publication", 7200,
         db_schema=r.schema if a.engine == "oracle" else "",
         tables=r.e.include_schemas(r.schemas, r.tables, a.database),
-        conn_options=json.dumps(opts) if opts else None)
+        conn_options=json.dumps(opts) if opts else None,
+        log_table=None if a.log_table == "cdc_log" else a.log_table)   # the notebook's default is cdc_log
     cluster = (existing_cluster(r.api, a.debezium_cluster) if a.debezium_cluster
                else jobs.single_node(r.api, a.node_type) if a.node_type else None)
     p = WorkspaceDebeziumServer(Spec(n["name"], log), r.api, a.notebook, n["folder"], params,

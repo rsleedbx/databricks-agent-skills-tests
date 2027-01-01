@@ -116,6 +116,10 @@ class Layers(unittest.TestCase):
         self.assertEqual((p["db_port"], p["max_runtime_sec"], p["secret_key"]), ("5432", "2400", "x-dbz-password"))
         self.assertNotIn("tables", p)
         self.assertNotIn("db_schema", p)
+        self.assertNotIn("log_table", p)                     # the notebook's cdc_log, as before
+        q = workspace.producer_params("postgres", "pkg", "c", "s", "v", {"host": "h", "port": 5432, "user": "u"}, "db",
+                                      "scope", "x-dbz-password", "app-id", "dbz_x", "dbz_pub", 2400, log_table="cdc_log_dz")
+        self.assertEqual(q["log_table"], "cdc_log_dz")      # the Zerobus sink writes this table (the notebook's widget)
         self.assertEqual(workspace.producer_params("oracle", "pkg", "c", "s", "v", {"host": "h", "port": 1, "user": "u"},
                                                    "PDB", "sc", "k", "a", "s", "p", 7200, db_schema="", tables="T")["tables"], "T")
 
