@@ -1798,6 +1798,18 @@ class VersionBound(unittest.TestCase):
         kept[0] = ("t", "log_version", "9", None)   # a version position: the round runs
         flowthrough.step(sess, "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
 
+    def group_src(self):
+        """A table group (two members, one log): the bound's gateway target, as rounds.silver builds it."""
+        from lfc_change_source.group_log import GroupLog
+        return GroupLog.of({"t1": VersionGroup().member("t1"), "t2": VersionGroup().member("t2")})
+
+    def test_a_plain_gateway_target_kept_on_the_bound_is_refused_with_the_rebuild(self):   # unreachable from rounds.silver
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        kept = [("t", "gateway_cursor", "05", None)]
+        with self.assertRaisesRegex(ValueError, "t kept before the version bound.*DROP SCHEMA `c`.`s` CASCADE"):
+            flowthrough.step(self.round0_session(kept, True, []), "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
+
     def round0_session(self, kept, feed: bool, seen: list):
         """Fake warehouse: _log_silver's rows as kept, the log's feed property, every statement recorded."""
         def sql(q):
@@ -1815,7 +1827,7 @@ class VersionBound(unittest.TestCase):
         policy = routing.Policy(LOG, fast_events_per_s=1)
         kept = [("t", "gateway_cursor", "05", None)]   # round 0 saved the snapshot's cursor (a sequence) for t
         seen = []
-        got = flowthrough.step(self.round0_session(kept, True, seen), "`c`.`s`", {"t": src()},
+        got = flowthrough.step(self.round0_session(kept, True, seen), "`c`.`s`", {"t": self.group_src()},
                                Position("log_version", "9"), policy)
         self.assertIn("routes", got)
         updates = [q for q in seen if q.startswith("UPDATE `c`.`s`._log_silver SET position = NULL")]
@@ -1831,7 +1843,7 @@ class VersionBound(unittest.TestCase):
         kept = [("h", "gateway_cursor", "05", None), ("t", "gateway_cursor", "05", None)]
         seen = []
         with mock.patch.object(flowthrough, "load", lambda *_: dict(prev)):
-            flowthrough.step(self.round0_session(kept, True, seen), "`c`.`s`", {"t": src()},
+            flowthrough.step(self.round0_session(kept, True, seen), "`c`.`s`", {"t": self.group_src()},
                              Position("log_version", "9"), policy)
         updates = [q for q in seen if q.startswith("UPDATE `c`.`s`._log_silver SET position = NULL")]
         self.assertEqual(len(updates), 1)

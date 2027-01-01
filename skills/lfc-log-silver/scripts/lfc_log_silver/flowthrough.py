@@ -397,6 +397,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     into the change log for this round (land.landed and its time), recorded with the round (_rounds' landed_*). bound:
     whether the round is on the version bound (the caller's decision; None: by the sources, group_log.staged_by_gateway)."""
     from lfc_change_source import cdc_log, tracing
+    from lfc_change_source.group_log import GroupLog
     from lfc_change_source.group_log import staged_by_gateway
     from lfc_routing import routing
     started = time.time()
@@ -404,6 +405,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     if bound is None:
         bound = staged_by_gateway(sources.values())
     unversioned = dict(sources)   # a held table's source (below): an AUTO CDC table never reads by version
+    grouped = {n for n, s in sources.items() if isinstance(s, GroupLog)}   # before _keyed wraps them
     sources = _keyed(sources, bound, _auto_cdc(policy))
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
@@ -423,16 +425,21 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
             raise ValueError(_kept_message(schema, ckpt, prev))
         seq = sorted(t for t, (kind, pos, _) in silver.state(session, schema).items()
                      if pos is not None and kind != cdc_log.VERSION_KIND)
-        if seq:   # the state round 0 saved at the snapshot's cursor (a sequence, not a version): cleared, so the bound
-            # reads the log from its start; the merge takes each key's latest event, so the rows it reaches are the same.
-            # A log without the change data feed (made before the bound) is refused with the rebuild.
+        if seq:   # the state round 0 saved at the snapshot's cursor (a sequence, not a version)
             logs = {getattr(s, "fq", None) for s in sources.values()}
-            if len(logs) != 1 or not all(cdc_log.has_feed(session, f) for f in logs if f):
+            if len(logs) != 1 or not all(cdc_log.has_feed(session, f) for f in logs if f):   # a log made before the bound
                 raise ValueError(_kept_message(schema, seq, prev))
-            hot = {n for n, (r, _, _) in prev.items() if (r or {}).get("silver") == "auto_cdc"}   # its pipeline's state
+            # a plain (non-group) target isn't built on the bound: rounds.silver and the applier make every gateway table a
+            # table group (a one-member group for a per-member table), so none comes here. Refused if one does, with the rebuild.
+            plain = [t for t in seq if t in sources and t not in grouped]
+            if plain:
+                raise ValueError(_kept_message(schema, plain, prev))
+            # a table group's state (its own target, or a shared group's _latest_merged_<group>): cleared, so the bound reads
+            # the group's log from its start. The replay is bounded by the group's per-key floors (its snapshot's sequence, in
+            # shared_changes_sql / _version_group_sql, applied on every read from the start: silver.py's floors), so the rows
+            # before a snapshot aren't applied again. An AUTO CDC table's state is its pipeline's: left alone.
+            hot = {n for n, (r, _, _) in prev.items() if (r or {}).get("silver") == "auto_cdc"}
             names = ", ".join(silver._lit(t) for t in seq if t not in hot)
-            if not names:
-                seq = []
             if names:
                 session.sql(f"UPDATE {schema}.{silver.STATE} SET position = NULL WHERE kind <> "
                             f"{silver._lit(cdc_log.VERSION_KIND)} AND position IS NOT NULL AND target IN ({names})").collect()
