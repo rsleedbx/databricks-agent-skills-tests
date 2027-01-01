@@ -231,8 +231,8 @@ def run_position(session, log: str, name: str):
 def silver_run(w, session, root: str, log: str, name: str, catalog: str, schema: str, tables: list[str], target: str,
                threads: int, first: bool, n_shape: int, methods: dict | None = None,
                group_size: int | None = None) -> dict:
-    """A silver round, each table by its class's method (lfc-log-silver silver.run). Timings by method."""
-    from lfc_log_silver import silver
+    """A silver round, each table by its class's method (lfc-log-silver silver_round.run). Timings by method."""
+    from lfc_log_silver import silver, silver_round
     t0 = time.time()
     ts = silver_tables(w, session, root, log, name, catalog, schema, tables, n_shape, methods, snapshots=True,
                        threads=threads, group_size=group_size)
@@ -240,7 +240,7 @@ def silver_run(w, session, root: str, log: str, name: str, catalog: str, schema:
     to = run_position(session, log, name)
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {target}")
     t0 = time.time()
-    got = silver.run(session, ts, target, to, threads, first)
+    got = silver_round.run(session, ts, target, to, threads, first)
     return {"silver_run_s": round(time.time() - t0, 1), "silver_prep_s": round(prep, 1), "silver_run_to": to.value,
             "silver_run": got}
 

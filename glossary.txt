@@ -89,6 +89,7 @@ silver table: a source table's typed table or view in a silver schema: its curre
 silver method: how lfc-log-silver keeps a silver table: shared, view, merge, auto_cdc or append
 silver cell: routing's name for how a silver table is kept (shared, view, merge_round, merge_changed, auto_cdc), made a silver method by method_of
 silver spec: an lfc_log_silver silver.Table: a change source with its silver method, snapshot table, position, shared group and versions flag
+silver round: one pass of silver_round.run over a schema's silver specs, each kept by its silver method up to one position (not: round, which is a FlowThrough route's or the applier's)
 silver state: _log_silver's rows: per silver table (or shared group) its kept position, its snapshot table and its last write
 log slice: a round's events of one change log past each destination's floor, in _log_slice_<hash> of the silver schema, read once a round instead of the log by every read it holds (lfc_log_silver log_slice) (not: cache, snapshot)
 floor: the least position any of a round's reads of a destination is after: a log slice holds its events past it

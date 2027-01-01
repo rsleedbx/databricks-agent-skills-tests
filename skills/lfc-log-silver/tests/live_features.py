@@ -1,5 +1,5 @@
 """live_features.py: append-only, foreign key actions and drift on a warehouse, from a synthetic Debezium change log
-and snapshot tables, through silver.run, each table against its known rows. Not an offline test: it needs a warehouse.
+and snapshot tables, through silver_round.run, each table against its known rows. Not an offline test: it needs a warehouse.
 
     PROFILE=<p> WAREHOUSE=<id> CATALOG=<c> python3 -I skills/lfc-log-silver/tests/live_features.py
 """
@@ -14,7 +14,7 @@ from databricks.sdk import WorkspaceClient  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_log_silver import fk, silver  # noqa: E402
+from lfc_log_silver import fk, silver, silver_round  # noqa: E402
 
 from lfc_change_source._rest import Rest, target_catalog  # noqa: E402
 CAT, SCH = target_catalog(Rest.connect(os.environ["PROFILE"]), os.environ.get("CATALOG")), os.environ.get("SCHEMA", "lfc_log_silver_live")
@@ -65,8 +65,8 @@ tables = {t: silver.Table(w[t], "merge" if t != "events" else "append", snapshot
           for t in srcs}
 q(f"DROP TABLE IF EXISTS {S}._log_silver")
 q(f"DROP TABLE IF EXISTS {S}.schema_drift")
-silver.run(wh, tables, S, Position("ts_ns", "200"), threads=1, first=True)
-silver.run(wh, tables, S, Position("ts_ns", "200"), threads=1)   # a round: drift recorded from the kept positions
+silver_round.run(wh, tables, S, Position("ts_ns", "200"), threads=1, first=True)
+silver_round.run(wh, tables, S, Position("ts_ns", "200"), threads=1)   # a round: drift recorded from the kept positions
 
 
 def rows(t):

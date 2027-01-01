@@ -8,7 +8,7 @@ whose positions are when its producer sent each event (replays_ns, CockroachDB's
 new positions: unreplayed() drops them from the versions (a delete within that window after one of its key's, then a
 version the same as its key's point before it). A replay snapshot (read after its position) holds a key changed
 since at its later value; with a source whose events carry before images (src.before), the key's version at the
-snapshot's position is the row before its first change after it, and a key created after it has none (at_position).
+snapshot's position is the row before its first change after it, and a key created after it has none (silver.at_position).
 
     from lfc_log_silver import history
     history.build_sql(table, "`<catalog>`.`silver`.`orders__history`", to)
@@ -16,13 +16,6 @@ snapshot's position is the row before its first change after it, and a key creat
 """
 from __future__ import annotations
 
-SUFFIX = "__history"   # a double underscore (as __START_AT): a source table named <t>_history keeps its own name
-# a history table's comment, what Genie reads: given in its CREATE (a REPLACE drops one), and at dashboard deploy
-COMMENT = ("lfc_log_silver: the SCD type 2 history of one source table (the silver table of this name without "
-           "__history): one row per version of each key, __START_AT the change-log position the version began at, "
-           "__END_AT the one it ended at (NULL: the current version; a delete ends it). Built from the table's snapshot "
-           "and the log, then MERGEd each round with the changed keys; routing_plan.history says which tables keep "
-           "one (a key that isn't the whole row).")
 # ENDS: a history kept in two tables, <t>__history a view joining them (the same columns, the same rows):
 # <t>__history_versions, each version's row and __START_AT, only ever appended to, and <t>__history_ends, each
 # version's key, __START_AT and __END_AT, the table a round MERGEs. A round then reads and rewrites the narrow ends
@@ -114,30 +107,12 @@ def _ended(t, points: str) -> str:
             "WHERE ver = 1")
 
 
-def at_position(t, snapshot: str) -> str:
-    """The snapshot (a table or a parenthesized query, its columns) as of its position, the same kind of FROM item:
-    where the source's events carry before images (src.before), a key whose first change after the position (in any
-    round: the read may come after this build's `to`) says its row then (the row before it, or none for a create)
-    takes that instead of the snapshot's; else the snapshot. One join of the snapshot, typed as the source's columns,
-    with each key's first change. The versions at T are fixed at the first build (a merge doesn't redo them): build
-    once the log holds every change up to the read (as the runs do: the read follows a round whose events arrived)."""
-    if not (getattr(t.src, "before", False) and t.position is not None and t.src.keys
-            and not getattr(t.src, "whole_row", False)):
-        return snapshot
-    keys = [_q(k) for k in t.src.keys]
-    typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
-    pick = ", ".join(f"CASE WHEN b._was = 1 THEN b.{_q(c)} ELSE s.{_q(c)} END AS {_q(c)}" for c in t.src.columns)
-    on = " AND ".join(f"s.{k} <=> b.{k}" for k in keys)
-    return (f"(SELECT {pick} FROM (SELECT {typed}, 1 AS _in FROM {snapshot}) s FULL JOIN "
-            f"(SELECT * FROM ({t.src.before_sql(t.position, None)}) WHERE _was IS NOT NULL) b ON {on} "
-            "WHERE b._was = 1 OR b._was IS NULL AND s._in = 1)")
-
-
 def build_sql(t, target: str, to) -> str:
     """The history from the snapshot's rows and every change after its position up to `to`."""
     from lfc_change_source.cdc_log import TEXT
     from lfc_change_source.comments import sq
     from lfc_change_source.contract import OP, SEQ, UPSERT
+    from .silver import COMMENT, at_position
     cols = ", ".join(_q(c) for c in t.src.columns)
     changes = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(t.position, to)})"
     events = changes
@@ -283,10 +258,11 @@ def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool =
 
 def statements(session, tables: dict, schema: str, to, first: bool = False, rebuild=(), kept: dict | None = None,
                quiet=()) -> dict:
-    """run()'s statements, {target name: SQL}, not run (kept: silver.positions() read already): silver.run runs them
+    """run()'s statements, {target name: SQL}, not run (kept: silver.positions() read already): silver_round.run runs them
     with the round's others. quiet: the history tables (<table>__history) silver.idle() found with no event past
     their kept position: no MERGE, their positions kept where they were (a build or rebuild still runs)."""
     from . import silver
+    from .silver import SUFFIX
     kept = kept if kept is not None else silver.positions(session, schema)
     stmts = {}
     built = {n for n in tables if first or kept.get(n + SUFFIX, (None, None))[1] is None or n in rebuild}

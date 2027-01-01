@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "lfc-routing", "scripts"))
 from lfc_routing import routing  # noqa: E402
 from lfc_change_source.contract import Position, Stats  # noqa: E402
 from lfc_change_source.gateway_log import from_gateway  # noqa: E402
-from lfc_log_silver import silver  # noqa: E402
+from lfc_log_silver import silver, silver_round  # noqa: E402
 
 ENTRY = {"id": "T1", "keys": ["id"], "columns": [("id", "INT", "C1"), ("v", "STRING", "C2")]}
 LOG = "`c`.`x`.`cdc_log`"
@@ -186,7 +186,7 @@ class TableGroup(unittest.TestCase):
                 rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
             return types.SimpleNamespace(collect=lambda: rows)
         to = {"p1.d.s1": Position("lsn", "12"), "p2.d.s2": Position("lsn", "10")}
-        got = silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", to, threads=1)
+        got = silver_round.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", to, threads=1)
         merges = sorted(q.split()[2] for q in seen if q.startswith("MERGE INTO") and "_log_silver" not in q
                         and "schema_drift" not in q)
         self.assertEqual(merges, ["`c`.`s`.`_latest_merged_0`", "`c`.`s`.`t__history`"])
@@ -446,11 +446,11 @@ class Shared(unittest.TestCase):
                       "WHERE destination = 'db.s.a' AND NOT coalesce(deleted, false)", v)     # typed as the source
         self.assertNotIn("UNION ALL", v)                                                     # no snapshot table
         seen = []
-        silver.run(session(seen), tables, "`c`.`s`", Position("gateway_cursor", "09"), threads=1, first=True)
+        silver_round.run(session(seen), tables, "`c`.`s`", Position("gateway_cursor", "09"), threads=1, first=True)
         self.assertEqual(sum(q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`") for q in seen), 1)
         self.assertEqual(sum(q.startswith("CREATE OR REPLACE VIEW") for q in seen), 2)
         seen.clear()
-        got = silver.run(session(seen, kept=[("_latest_merged_0", "gateway_cursor", "05")], newest=[("db.s.a", "07")]),
+        got = silver_round.run(session(seen, kept=[("_latest_merged_0", "gateway_cursor", "05")], newest=[("db.s.a", "07")]),
                          tables, "`c`.`s`", Position("gateway_cursor", "12"), threads=1)
         merges = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.`_latest_merged_0`")]
         self.assertEqual((len(merges), got["shared"]["groups"], got["shared"]["done"]), (1, 1, 1))  # one MERGE
@@ -477,7 +477,7 @@ class Shared(unittest.TestCase):
         self.assertIn(f"UNION ALL SELECT CAST(s.`id` AS INT) AS `id`, CAST(s.`v` AS STRING) AS `v` FROM {SNAP} s WHERE NOT EXISTS (SELECT 1 FROM "
                       "`c`.`s`.`_latest_merged_0` x WHERE x.destination = 'db.s.a' AND try_variant_get(parse_json(x.k), '$[0]', 'INT') <=> s.`id`)", v)
         seen = []
-        silver.run(session(seen), {"a": t}, "`c`.`s`", Position("gateway_cursor", "09"), threads=1, first=True)
+        silver_round.run(session(seen), {"a": t}, "`c`.`s`", Position("gateway_cursor", "09"), threads=1, first=True)
         build = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`_latest_merged_0`"))
         self.assertIn("_op = 'delete' AS deleted", build)                                    # deletes kept as markers
         self.assertNotIn(SNAP, build)                                                        # the snapshot isn't copied
@@ -765,13 +765,13 @@ class Append(unittest.TestCase):
         t = silver.from_route(src, route, SNAP, Position("lsn", "5"))
         self.assertEqual(t.method, "append")                                      # keyless: whatever its route
         seen = []
-        silver.run(session(seen), {"h": t}, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
+        silver_round.run(session(seen), {"h": t}, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
         build = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`h`"))
         self.assertIn(f"FROM {SNAP} UNION ALL", build)                            # its snapshot's rows
         self.assertIn("operation = 'create'", build)                              # then the inserts only
         self.assertIn("value:source:lsn::BIGINT > 5 AND value:source:lsn::BIGINT <= 9", build)
         seen.clear()
-        silver.run(session(seen, kept=[("h", "lsn", "9", SNAP)]), {"h": t}, "`c`.`s`", Position("lsn", "12"), threads=1)
+        silver_round.run(session(seen, kept=[("h", "lsn", "9", SNAP)]), {"h": t}, "`c`.`s`", Position("lsn", "12"), threads=1)
         ins = next(q for q in seen if q.startswith("INSERT INTO `c`.`s`.`h`"))
         self.assertIn("value:source:lsn::BIGINT > 9 AND value:source:lsn::BIGINT <= 12", ins)   # from its kept position
 
@@ -790,13 +790,13 @@ class Drift(unittest.TestCase):
             self.assertIn(kind, d)
         self.assertNotIn("'missing', 'col', 'd'", d)                               # d has a default
         seen = []
-        silver.run(session(seen, kept=[("t", "lsn", "5")]), {"t": silver.Table(src, "view")}, "`c`.`s`",
+        silver_round.run(session(seen, kept=[("t", "lsn", "5")]), {"t": silver.Table(src, "view")}, "`c`.`s`",
                    Position("lsn", "9"), threads=1)
         m = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift"))
         self.assertIn("value:source:lsn::BIGINT > 5", m)                            # from its kept position
         self.assertIn("ON d.tbl = f.tbl AND d._source = f._source AND d.kind = f.kind AND d.col = f.col", m)
         seen = []   # an AUTO CDC table's too: its pipeline applies, this records (from the log's start: no position)
-        silver.run(session(seen), {"t": silver.Table(src, "auto_cdc")}, "`c`.`s`", Position("lsn", "9"), threads=1)
+        silver_round.run(session(seen), {"t": silver.Table(src, "auto_cdc")}, "`c`.`s`", Position("lsn", "9"), threads=1)
         m = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift"))
         self.assertNotIn("value:source:lsn::BIGINT > ", m)
 
@@ -833,7 +833,7 @@ class History(unittest.TestCase):
         t = silver.from_route(src, route, SNAP, Position("lsn", "0"))
         self.assertTrue(t.history)
         seen = []
-        got = silver.run(session(seen), {"t": t}, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
+        got = silver_round.run(session(seen), {"t": t}, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
         self.assertEqual(got["history"]["done"], 1)
         b = next(q for q in seen if q.startswith("CREATE OR REPLACE TABLE `c`.`s`.`t__history`"))
         self.assertIn("p AS __START_AT, e AS __END_AT", b)
@@ -874,18 +874,18 @@ class Round(unittest.TestCase):
         tables = {"v": silver.Table(src("v"), "view"), "m": silver.Table(src("m")),
                   "q": silver.Table(src("q"), "auto_cdc")}
         seen = []
-        got = silver.run(session(seen), tables, "`c`.`silver`", Position("gateway_cursor", "09"), threads=1, first=True)
+        got = silver_round.run(session(seen), tables, "`c`.`silver`", Position("gateway_cursor", "09"), threads=1, first=True)
         self.assertEqual({m: (v["tables"], v["done"]) for m, v in got.items()},
                          {"shared": (0, 0), "view": (1, 1), "merge": (1, 1), "auto_cdc": (1, 0), "append": (0, 0), "history": (0, 0)})
         self.assertTrue(any(q.startswith("CREATE OR REPLACE VIEW `c`.`silver`.`v`") for q in seen))
         self.assertTrue(any(q.startswith("CREATE OR REPLACE TABLE `c`.`silver`.`m`") for q in seen))
         seen.clear()
-        got = silver.run(session(seen, kept=[("m", "gateway_cursor", "05")]), tables, "`c`.`silver`",
+        got = silver_round.run(session(seen, kept=[("m", "gateway_cursor", "05")]), tables, "`c`.`silver`",
                          Position("gateway_cursor", "12"), threads=1)
         self.assertEqual(got["view"]["done"], 0)                                 # views: no work a round
         self.assertTrue(any(q.startswith("MERGE INTO `c`.`silver`.`m`") for q in seen))
         with self.assertRaises(ValueError):
-            silver.run(session([]), {"x": silver.Table(src(), "merge_round")}, "`c`.`s`", Position("gateway_cursor", "1"))
+            silver_round.run(session([]), {"x": silver.Table(src(), "merge_round")}, "`c`.`s`", Position("gateway_cursor", "1"))
 
     def test_auto_cdc_lists(self):
         tables = {n: silver.Table(src(n), "auto_cdc") for n in "abc"}
@@ -1305,7 +1305,7 @@ class FewStatements(unittest.TestCase):
                                                cast="TRY_CAST"), "merge") for i in range(7)}
         import contextlib
         with contextlib.suppress(Exception):   # the fake answers only what this test reads
-            silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
+            silver_round.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("lsn", "9"), threads=1, first=True)
         drift = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift")]
         self.assertEqual(len(drift), 1)
         self.assertEqual(drift[0].count("AS tbl"), 7)   # every table's drift in it
@@ -1394,7 +1394,7 @@ class FewerCalls(unittest.TestCase):
                 rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
             return types.SimpleNamespace(collect=lambda: rows)
         tables = {"a": silver.Table(src("a"), "merge", history=True)}
-        silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
+        silver_round.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
         self.assertEqual(sum(q.startswith("SELECT target") for q in seen), 1)
         self.assertEqual(sum("information_schema" in q for q in seen), 1)
         self.assertFalse([q for q in seen if q.startswith(("CREATE TABLE IF NOT EXISTS", "DESCRIBE"))])
@@ -1439,7 +1439,7 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
                 rows = [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})]
             return types.SimpleNamespace(collect=lambda: rows)
         with self.assertRaises(RuntimeError):
-            silver.run(types.SimpleNamespace(sql=sql), {"a": silver.Table(src("a"), "merge", history=True)},
+            silver_round.run(types.SimpleNamespace(sql=sql), {"a": silver.Table(src("a"), "merge", history=True)},
                        "`c`.`s`", Position("gateway_cursor", "09"), threads=1)
         save = next(q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver"))
         self.assertIn("('a', 'gateway_cursor', '09'", save)   # the table's merge kept at `to`
@@ -1463,7 +1463,7 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
             return types.SimpleNamespace(collect=lambda: rows)
         src = CdcLog("pg1", LOG, "t", "pg1.s.t", ["id"], {"id": "INT", "n": "INT"}, seq="lsn", cast="TRY_CAST")
         with self.assertRaises(RuntimeError):
-            silver.run(types.SimpleNamespace(sql=sql), {"t": silver.Table(src, "merge")}, "`c`.`s`",
+            silver_round.run(types.SimpleNamespace(sql=sql), {"t": silver.Table(src, "merge")}, "`c`.`s`",
                        Position("lsn", "9"), threads=1)
         # its drift first: its chunk failed, then its own MERGE: held back, its position not saved
         self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver") and "'t'" in q])
@@ -1503,7 +1503,7 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
         tables = {n: silver.Table(CdcLog("pg1", LOG, n, f"pg1.s.{n}", ["id"], {"id": "INT"}, seq="lsn",
                                          cast="TRY_CAST"), "merge") for n in ("t", "u")}
         with self.assertRaises(RuntimeError):
-            silver.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("lsn", "9"), threads=1)
+            silver_round.run(types.SimpleNamespace(sql=sql), tables, "`c`.`s`", Position("lsn", "9"), threads=1)
         drift = [q for q in seen if q.startswith("MERGE INTO `c`.`s`.schema_drift")]
         self.assertEqual(len(drift), 3)   # the chunk, then each table's alone
         save = [q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")]
@@ -1529,7 +1529,7 @@ class OneFailureKeepsTheOthers(unittest.TestCase):
             return types.SimpleNamespace(collect=lambda: rows)
         src = CdcLog("pg1", LOG, "h", "pg1.s.h", [], {"id": "INT"}, seq="lsn", cast="TRY_CAST")
         with self.assertRaises(RuntimeError):
-            silver.run(types.SimpleNamespace(sql=sql), {"h": silver.Table(src, "append")}, "`c`.`s`",
+            silver_round.run(types.SimpleNamespace(sql=sql), {"h": silver.Table(src, "append")}, "`c`.`s`",
                        Position("lsn", "9"), threads=1)
         self.assertFalse([q for q in seen if q.startswith("INSERT INTO `c`.`s`.`h`")])   # nothing appended
         self.assertFalse([q for q in seen if q.startswith("MERGE INTO `c`.`s`._log_silver")])   # nor saved
@@ -2160,7 +2160,7 @@ class HotOnTheBound(unittest.TestCase):
                 mock.patch.object(flowthrough, "save"), mock.patch.object(flowthrough, "record_round", lambda *a, **k: {}), \
                 mock.patch.object(flowthrough, "_move"), mock.patch.object(flowthrough, "_to_append"), \
                 mock.patch.object(flowthrough.silver, "state", lambda *a: {}), \
-                mock.patch.object(flowthrough.silver, "run", return_value={}) as run:
+                mock.patch.object(flowthrough.silver_round, "run", return_value={}) as run:
             got = flowthrough.step(session, "c.s", {"a": g}, {"t1": Position("log_version", "9")}, policy,
                                    routes={"a": route}, bound=True)
         self.assertEqual(got["held"][0]["table"], "a")

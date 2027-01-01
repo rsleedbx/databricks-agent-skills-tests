@@ -14,7 +14,7 @@ the snapshot, and its version before that change is in neither the snapshot nor 
 image (CockroachDB's changefeed without diff; Debezium's before dropped). Silver's current state is right; that key's
 history starts at its first change after the capture started. An exact read keeps it, or before images in the log:
 the key's version at the capture's start is the row before its first change after it, and a key created after it has
-none (lfc_change_source.cdc_log CdcLog.before, lfc_log_silver history.at_position).
+none (lfc_change_source.cdc_log CdcLog.before, lfc_log_silver silver.at_position).
 
 exact is an option where the engine can read as of a position T (the log's changes after T apply). It costs the
 source for as long as the read runs (versions or undo kept from T), so it's never the default; `exact` says how and

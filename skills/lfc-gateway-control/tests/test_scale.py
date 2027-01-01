@@ -40,10 +40,11 @@ class SilverRound(unittest.TestCase):
     def test_every_round_passes_snapshots(self):
         seen = []
         fake_silver = types.SimpleNamespace(run=lambda *a, **k: {})
+        fake_round = types.SimpleNamespace(run=lambda *a, **k: {})
         with mock.patch.object(scale, "silver_tables", lambda *a, **k: seen.append(k["snapshots"]) or {}), \
                 mock.patch.object(scale, "run_position", lambda *a: types.SimpleNamespace(value="1")), \
-                mock.patch.dict(__import__("sys").modules, {"lfc_log_silver": types.SimpleNamespace(silver=fake_silver),
-                                                            "lfc_log_silver.silver": fake_silver}):
+                mock.patch.dict(__import__("sys").modules, {"lfc_log_silver": types.SimpleNamespace(silver=fake_silver, silver_round=fake_round),
+                                                            "lfc_log_silver.silver": fake_silver, "lfc_log_silver.silver_round": fake_round}):
             session = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=list))
             for first in (True, False):
                 scale.silver_run(None, session, "/r", "log", "gw", "db", "s", ["t00001"], "`c`.`s`", 1, first, 1)

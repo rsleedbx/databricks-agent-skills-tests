@@ -18,7 +18,7 @@ from lfc_change_source.cdc_log import CdcLog, read_from  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.gateway_log import from_gateway  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
-from lfc_log_silver import log_slice, silver  # noqa: E402
+from lfc_log_silver import log_slice, silver, silver_round  # noqa: E402
 
 LOG = "`c`.`x`.`cdc_log`"
 SL = "`c`.`s`.`_log_slice_x`"
@@ -246,16 +246,16 @@ class Writes(unittest.TestCase):
 
     def test_a_round_clears_its_slices_even_when_it_fails(self):
         cdc_log.SLICES[LOG] = (SL, "lsn", {})
-        real = silver._round
+        real = silver_round._round
 
         def boom(*a, **k):
             raise RuntimeError("round")
-        silver._round = boom
+        silver_round._round = boom
         try:
             with self.assertRaises(RuntimeError):
-                silver.run(None, {}, "`c`.`s`", P(9))
+                silver_round.run(None, {}, "`c`.`s`", P(9))
         finally:
-            silver._round = real
+            silver_round._round = real
         self.assertEqual(cdc_log.SLICES, {})
 
 
