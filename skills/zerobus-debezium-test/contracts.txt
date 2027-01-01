@@ -41,7 +41,7 @@ zerobus_debezium.source_master.setup_code: one hash of the code that sets up wha
 zerobus_debezium.source_master.stopped: the shell that waits for a build's nodes to stop after SHUTDOWN, failing after a time | containers -> -
 zerobus_debezium.source_changes.master_files: a cloned run's read-backs from its source master into its work folder | run, source master [x] -> read-backs
 zerobus_debezium.source_changes.master_save: a build's read-backs into its source master, then master.json | run, read-backs [x] -> source master
-zerobus_debezium.vm.park: a kept run's producers and SQL Server capture jobs stopped, its containers and data left | run [x] -> what was parked
+zerobus_debezium.run_cleanup.park: a kept run's producers and SQL Server capture jobs stopped, its containers and data left | run [x] -> what was parked
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
 zerobus_debezium.snapshot_tables.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text

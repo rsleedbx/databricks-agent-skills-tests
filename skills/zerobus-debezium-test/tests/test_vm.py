@@ -21,7 +21,7 @@ from lfc_log_silver import dashboard  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
-from zerobus_debezium import change_sources, producers, round_steps, routing_policy, run_claims, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
+from zerobus_debezium import change_sources, producers, round_steps, routing_policy, run_claims, run_cleanup, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
@@ -217,7 +217,7 @@ class HostModes(unittest.TestCase):
         set_sources(v)
         with mock.patch.object(pipeline, "find", side_effect=lambda api, name: [f"id-{name}"]), \
                 mock.patch.object(destination, "find_principal", return_value=None):
-            vm.leftovers(v)   # --cleanup <epoch>: its pipelines found by name, then deleted
+            run_cleanup.leftovers(v)   # --cleanup <epoch>: its pipelines found by name, then deleted
         self.assertEqual(v.qbc, ["id-rlee-pg-dbz-1764400000-snap1"])
 
     def test_a_qbc_pipeline_that_fails_its_run_is_still_deleted(self):
@@ -1543,7 +1543,7 @@ class Cleanup(unittest.TestCase):
         old = destination.find_principal
         destination.find_principal = lambda api, name: f"id-of-{name}"
         try:
-            vm.leftovers(v)
+            run_cleanup.leftovers(v)
         finally:
             destination.find_principal = old
         self.assertIn("^rlee-debezium[0-9]*-1764400000(-s[0-9]+)?$", cmds[0])
@@ -1562,7 +1562,7 @@ class Cleanup(unittest.TestCase):
         mine = harness_run.silver_schemas(v)[0]
         with mock.patch.object(destination, "find_principal", return_value=None), \
                 mock.patch.object(dashboard, "deployed", return_value={mine: "d1", "someone_elses": "d2"}):
-            vm.leftovers(v)
+            run_cleanup.leftovers(v)
         self.assertEqual(v.dashboards, {mine: "d1"})
 
 
@@ -1578,7 +1578,7 @@ class Cleanup(unittest.TestCase):
         old = uc.delete_schema
         uc.delete_schema = lambda api, name: None
         try:
-            vm.cleanup(v)
+            run_cleanup.cleanup(v)
         finally:
             uc.delete_schema = old
         self.assertIn(f"rm -f --ignore p1 {n.source} {n.secondary} {n.client} ", cmds[0])
@@ -1600,7 +1600,7 @@ class Cleanup(unittest.TestCase):
         old = uc.delete_schema
         uc.delete_schema = lambda api, name: None
         try:
-            vm.cleanup(v)
+            run_cleanup.cleanup(v)
         finally:
             uc.delete_schema = old
         self.assertIn(("DELETE", "/api/2.0/lakeview/dashboards/d1"), gone)
@@ -1935,7 +1935,7 @@ class ObjectStore(unittest.TestCase):
             old = uc.delete_schema
             uc.delete_schema = lambda api, name: done.append(("schema", name))
             try:
-                vm.cleanup(v)
+                run_cleanup.cleanup(v)
             finally:
                 uc.delete_schema = old
             self.assertEqual([d for d in done if d[0] == "rm_tree"],
@@ -1953,7 +1953,7 @@ class ObjectStore(unittest.TestCase):
             for args, exported in ((OBJ, True), (("--engine", "cockroachdb"), False)):
                 v = SimpleNamespace(n=n, P="podman", s=parse(*args), api=None, go=lambda c, i=None: "")
                 set_sources(v)
-                vm.leftovers(v)
+                run_cleanup.leftovers(v)
                 self.assertEqual(v.exported, exported)
         finally:
             destination.find_principal = old
@@ -2118,7 +2118,7 @@ class Park(unittest.TestCase):
 
     def test_a_kept_run_stops_its_producers_and_capture_job_once_a_database(self):
         v, ran, sql = self._v()
-        said = vm.park(v)
+        said = run_cleanup.park(v)
         self.assertEqual(ran, ["podman stop --ignore dbz-1 dbz-2 >/dev/null"])
         self.assertEqual([d for _, d in sql], ["master", "tpce"])          # two schemas of one database: one stop and
         self.assertEqual(sql[0][0].count("sp_cdc_stop_job"), 1)            # wait, then one read-back
@@ -2129,14 +2129,14 @@ class Park(unittest.TestCase):
 
     def test_stopped_only_when_the_read_back_says_so(self):
         v, _, _ = self._v(back="5000\t100\t1\t0\t1")                   # still running
-        self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1")
+        self.assertEqual(run_cleanup.park(v)[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1")
         v, _, _ = self._v(back="")                                         # no job
-        self.assertEqual(vm.park(v)[1], "tpce: capture job not stopped: no capture job read back")
+        self.assertEqual(run_cleanup.park(v)[1], "tpce: capture job not stopped: no capture job read back")
 
     def test_many_databases_each_stopped_by_name_one_wait_then_each_read_back(self):
         from types import SimpleNamespace
         v, _, sql = self._v(dbs=[SimpleNamespace(database=f"db{i}", schema="dbo") for i in (1, 2, 3)])
-        said = vm.park(v)
+        said = run_cleanup.park(v)
         for d in ("db1", "db2", "db3"):                                    # each its own TRY, no USE between them
             self.assertIn(f"c.database_id = DB_ID(N'{d}') AND", sql[0][0])   # asked only when it runs
             self.assertIn(f") EXEC [{d}].sys.sp_cdc_stop_job", sql[0][0])
@@ -2148,21 +2148,21 @@ class Park(unittest.TestCase):
 
     def test_a_failed_stop_batch_still_reads_each_database_back(self):
         v, _, sql = self._v(fail_stop=True, back="5000\t100\t1\t0\t1")
-        said = vm.park(v)
+        said = run_cleanup.park(v)
         self.assertEqual([d for _, d in sql], ["master", "tpce"])          # the batch from master, then the read-back
         self.assertEqual(said[1], "tpce: capture job not stopped: it reads back 5000,100,1,0,1 (the stop batch: login failed)")
         v, _, _ = self._v(fail_stop=True)                                  # stopped after all: said as stopped
-        self.assertTrue(vm.park(v)[1].startswith("tpce: capture job stopped"))
+        self.assertTrue(run_cleanup.park(v)[1].startswith("tpce: capture job stopped"))
 
     def test_a_failed_step_is_said_and_the_rest_goes_on(self):
         def boom(cmd):
             raise RuntimeError("no such container")
         v, _, sql = self._v(go=boom)
-        said = vm.park(v)
+        said = run_cleanup.park(v)
         self.assertTrue(said[0].startswith("producers not stopped: no such container"))
         self.assertEqual(len(sql), 2)
         v, _, sql = self._v(engine="postgres", producers=())
-        self.assertEqual((vm.park(v), sql), ([], []))                     # nothing to park
+        self.assertEqual((run_cleanup.park(v), sql), ([], []))                     # nothing to park
 
 if __name__ == "__main__":
     unittest.main()
