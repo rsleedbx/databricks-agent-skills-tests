@@ -82,12 +82,12 @@ lfc_change_source.cdc_log.has_feed: whether a change log has the change data fee
 lfc_change_source.cdc_log.CdcLog.starts: the destination and position a read after a position starts from | position -> destination, position
 lfc_change_source.cdc_log.CdcLog._feed: the change data feed's inserts of a log in (after, to] by commit version (the latest when to is None) on the version bound | position after, position to -> table expression
 lfc_change_source.group_log.GroupLog.starts: each member's destination and the position its read after member positions starts from | member positions -> destination, position
-lfc_change_source.land.log_version: the change log's latest version from its history, where a landing's count starts | session, change log [history] -> version
 lfc_change_source.land.landed: the rows and bytes written into the change log after a version, every write but OPTIMIZE's | session, change log, version [history] -> rows, bytes
 lfc_change_source.intake._bytes: a snapshot table's Delta size in bytes, None for a view | session, [snapshot table] -> bytes
 lfc_change_source.cdc_log.complete_sql: the query of each group's complete position in a change log: the newest event's position, or the smallest of each producer's newest | change log, position expression, group expression, producer expression -> sql text
 lfc_change_source.cdc_log.create_props: the table property clause a change log's CREATE carries before its COMMENT: the change data feed for a gateway's log, else nothing | cdf flag -> sql text
 lfc_change_source.cdc_log.newest_by_round: a member-newest query's rows with the round's position, the position read first when the round is on the version bound | session, change log [x], rows sql, bound flag -> (position or None, rows)
+lfc_change_source.cdc_log.log_version: the change log's latest version from its history, where a landing's count starts | session, change log [history] -> version
 lfc_change_source.cdc_log.round_position: a round's position on the version bound: the change log's newest commit as a log_version position; refused when the log has no change data feed | session, change log [x] -> position
 lfc_change_source.cdc_log.ordered: a position's SQL expression in its order: a gateway cursor's text padded to ORDER_WIDTH, the rest as they are | kind, expression -> sql text
 lfc_change_source.cdc_log.ordered_value: a position's value (a Python string) in the order ordered() gives its SQL expression | kind, value -> string

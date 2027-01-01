@@ -30,6 +30,8 @@ initial_scan = 'only' export through intake.files); an initial scan here would l
 """
 from __future__ import annotations
 
+from .cdc_log import H_OPERATION, H_VERSION
+
 
 def ensure_log(session, log: str, cdf: bool = False) -> None:
     """The change log, clustered by destination so one table's read skips the others' files. cdf: a gateway's log, which
@@ -43,12 +45,6 @@ def ensure_log(session, log: str, cdf: bool = False) -> None:
 
 
 WRITES = ("WRITE", "COPY INTO", "MERGE", "STREAMING UPDATE", "CREATE TABLE AS SELECT", "REPLACE TABLE AS SELECT")
-# DESCRIBE HISTORY's columns read here: version and operation by place (the first and fifth everywhere). Where
-# operationMetrics sits differs (12 in Delta's own list, 13 on a Unity Catalog table, which adds a column before it),
-# so it is found by what it holds: the row's one JSON object of num* counts (_metrics).
-H_VERSION, H_OPERATION = 0, 4
-
-
 def _metrics(row) -> dict:
     """A DESCRIBE HISTORY row's operationMetrics, wherever it sits: the cell that is (or parses as) an object whose
     keys are num* counts; {} when there's none."""
@@ -66,12 +62,6 @@ def _metrics(row) -> dict:
         if m and all(str(k).startswith("num") for k in m):
             return m
     return {}
-
-
-def log_version(session, log: str) -> int | None:
-    """The change log's latest version (its history), None when it has none: where a landing's count starts."""
-    rows = session.sql(f"DESCRIBE HISTORY {log} LIMIT 1").collect()
-    return int(rows[0][H_VERSION]) if rows else None
 
 
 def landed(session, log: str, after: int | None) -> dict:

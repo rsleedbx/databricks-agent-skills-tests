@@ -97,6 +97,11 @@ EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark
 VERSION_KIND = "log_version"
 CDF_PROPERTY = "TBLPROPERTIES (delta.enableChangeDataFeed = true)"
 
+# DESCRIBE HISTORY's columns read here: version and operation by place (the first and fifth everywhere). Where
+# operationMetrics sits differs (12 in Delta's own list, 13 on a Unity Catalog table, which adds a column before it),
+# so it is found by what it holds: the row's one JSON object of num* counts (land._metrics).
+H_VERSION, H_OPERATION = 0, 4
+
 
 def create_props(cdf: bool = False) -> str:
     """The table property clause a change log's CREATE carries before its COMMENT: the change data feed when the log is a
@@ -110,11 +115,16 @@ def has_feed(session, fq: str) -> bool:
     return bool(rows) and str(rows[0][-1]).lower() == "true"
 
 
+def log_version(session, log: str) -> int | None:
+    """The change log's latest version (its history), None when it has none: where a landing's count starts."""
+    rows = session.sql(f"DESCRIBE HISTORY {log} LIMIT 1").collect()
+    return int(rows[0][H_VERSION]) if rows else None
+
+
 def round_position(session, fq: str) -> Position | None:
     """A round's `to` on the version bound: the log's newest commit as a Position of kind log_version (None: no commit).
     A log without the change data feed (made before the bound) is refused: its feed starts where it was enabled, so it
     is rebuilt with the feed, not migrated."""
-    from .land import log_version   # land imports this module: the lookup is made here
     if not has_feed(session, fq):
         raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild it (drop the "
                          "change log, its ledger and the silver schema, then land again): ALTER TABLE can't give the feed "
@@ -499,7 +509,6 @@ class CdcLog:
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)
         if self.by_version:   # the feed's inserts after the version up to the newest (_feed), not the log's seq cut
-            from .land import log_version
             newest = log_version(session, self.fq)
             if newest is None:
                 return Stats(0, None, None, 0)

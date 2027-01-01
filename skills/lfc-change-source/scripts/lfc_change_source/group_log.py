@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .cdc_log import EVENT, SEQUENCES, SLICED, TEXT, CdcLog, landed_positions
+from .cdc_log import EVENT, SEQUENCES, SLICED, TEXT, CdcLog, landed_positions, log_version
 from .contract import Position, Stats, quote
 
 SOURCE = "_source"   # the member a row is of: its destination's prefix (the n:1 views' _source)
@@ -296,7 +296,6 @@ class GroupLog(CdcLog):
 
     def stats(self, session, after) -> Stats:
         if self.by_version:   # the feed's rows after the lowest member's version up to the newest commit, the group's own
-            from .land import log_version
             from .contract import Position
             newest = log_version(session, self.fq)
             if newest is None:
