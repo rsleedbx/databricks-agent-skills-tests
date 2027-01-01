@@ -267,18 +267,32 @@ class BronzeLanding(unittest.TestCase):
                           "landing are refused", errors(c))
 
     def test_a_bronze_key_on_the_config_or_another_route_is_refused(self):
-        c = bronze()
+        c = mixed()   # the config's own transport is gateway: the bronze keys need lfc_bronze
         c["configuration"]["flowthrough.bronze.catalog"] = "<bronze-catalog>"
-        self.assertIn("configuration.flowthrough.bronze.catalog: a per-landing key", errors(c))
+        self.assertIn("configuration.flowthrough.bronze.catalog: needs transport lfc_bronze", errors(c))
         c = mixed()
         c["flowthrough_gateways"][0]["configuration"]["flowthrough.bronze.catalog"] = "<bronze-catalog>"
         self.assertIn("flowthrough_gateways.0.configuration: flowthrough.bronze.* needs transport lfc_bronze (got "
                       "debezium_zerobus)", errors(c))
 
-    def test_lfc_bronze_as_the_config_own_transport_is_refused(self):
-        c = mixed()
-        c["configuration"]["flowthrough.transport"] = "lfc_bronze"
-        self.assertIn("configuration.flowthrough.transport: lfc_bronze is a landing of its own", errors(c))
+    def test_lfc_bronze_as_the_config_own_transport_is_its_landing(self):
+        # the config's own landing on lfc_bronze: its bronze keys at the top level, no capture, no cdc_log of its own name
+        c = cfg(tenants=("t016", "t017"), tables=("account",), hot=(), transport="lfc_bronze",
+                bronze__catalog="<bronze-catalog>")
+        c["configuration"].pop("flowthrough.capture", None)
+        s = fc.settings(c)
+        self.assertEqual((s.route, s.capture), ("lfc_bronze", None))
+        own = s.landings[0]
+        self.assertEqual((own.route, own.spec, own.capture), ("lfc_bronze", None, None))
+        self.assertEqual(own.bronze["catalog"], "<bronze-catalog>")
+        self.assertEqual(own.tenants, ["t016", "t017"])
+
+    def test_the_config_own_bronze_landing_has_no_capture_and_its_settings_are_checked(self):
+        c = cfg(tenants=("t016",), tables=("account",), hot=(), transport="lfc_bronze")
+        c["configuration"].pop("flowthrough.capture", None)
+        self.assertIn("flowthrough.bronze.catalog: required for transport lfc_bronze", errors(c))
+        c["configuration"]["flowthrough.capture"] = "cdc"
+        self.assertIn("configuration.flowthrough.capture: lfc_bronze reads the bronze tables' change data feed", errors(c))
 
     def test_a_bronze_landing_takes_no_capture(self):
         self.assertIn("flowthrough_gateways.0.configuration.flowthrough.capture: lfc_bronze reads the bronze tables' change "
