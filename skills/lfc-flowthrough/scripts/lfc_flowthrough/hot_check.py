@@ -126,9 +126,10 @@ class HotCheck:
         digest)} (vm's source side, read once a round). [x]"""
         from lfc_medallion import checksum
         from zerobus_debezium import vm as zv
-        cols = {t["name"]: t["columns"] for t in zv.schema_tables(v)}
+        from zerobus_debezium import harness_run
+        cols = {t["name"]: t["columns"] for t in harness_run.schema_tables(v)}
         spec = {t: zv.digest_spec(v, t, cols[t]) for t in tables}
-        return spec, zv.sources_of(v).digests(v, spec, tables, checksum)
+        return spec, harness_run.sources_of(v).digests(v, spec, tables, checksum)
 
     def hot_digests(self, v, spec: dict) -> tuple:
         """(got, missing): the hot silver's {(table, source): (rows, digest)}, each table grouped by _source (the
@@ -169,9 +170,10 @@ class HotCheck:
     def checkable(self, v) -> list:
         """The hot tables compared: a DIGEST engine, no time of day column (vm's rule), not left out by hot_up."""
         from zerobus_debezium import vm as zv
-        st = zv.schema_tables(v)
+        from zerobus_debezium import harness_run
+        st = harness_run.schema_tables(v)
         known = {t["name"] for t in st}
-        times = {t["name"] for t in st if any(c.get("type") in zv.TIMES for c in t["columns"])}
+        times = {t["name"] for t in st if any(c.get("type") in harness_run.TIMES for c in t["columns"])}
         return [t for t in self.d["hot"][0]["flows"]
                 if v.s.engine in zv.DIGEST and t in known and t not in times and t not in self.skipped]
 

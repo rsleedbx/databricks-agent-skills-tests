@@ -14,7 +14,34 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
 from zerobus_debezium import harness_run, settings, vm  # noqa: E402
+from lfc_change_source import pipeline  # noqa: E402
+from lfc_change_source.cdc_log import CdcLog  # noqa: E402
+from lfc_change_source.cdc_log import position_of  # noqa: E402
+from lfc_log_silver import dashboard  # noqa: E402
+from lfc_log_silver import history as silver_history  # noqa: E402
+from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
+from lfc_rest import uc  # noqa: E402
+from zerobus_debezium import control  # noqa: E402
+from zerobus_debezium import destination  # noqa: E402
+from zerobus_debezium import engines  # noqa: E402
+from zerobus_debezium import run_in_vm  # noqa: E402
+from zerobus_debezium import synth_source  # noqa: E402
+from zerobus_debezium.model_sql import SQLD  # noqa: E402
+from zerobus_debezium.remote_schema import DTYPE  # noqa: E402
+from zerobus_debezium.remote_schema import FETCH  # noqa: E402
+from zerobus_debezium.remote_schema import FETCH_MYSQL  # noqa: E402
+from zerobus_debezium.remote_schema import HIDDEN  # noqa: E402
+from zerobus_debezium.remote_schema import ORACLE_FETCH  # noqa: E402
+from zerobus_debezium.remote_schema import PG_TYPES  # noqa: E402
 from lfc_change_source.producer import DebeziumServer, Spec  # noqa: E402
+
+
+def set_sources(v):
+    """main's v.sources (sources_of reads it): the synthetic sources when the run's settings say synth."""
+    from zerobus_debezium import vm
+    v.sources = vm.SYNTH_SOURCES if getattr(getattr(v, "s", None), "synth", False) else vm.VM_SOURCES
+    return v
+
 
 
 def parse(*args):
@@ -132,8 +159,9 @@ class HostModes(unittest.TestCase):
                                         "--sp-secret-file", sf), n=SimpleNamespace(schema="sch", principal="p"),
                                 api=SimpleNamespace(host="https://h"), wh=None, rd="/tmp/rd", sp_id=None,
                                 go=lambda c, i=None: sent.append((c, i)), link=lambda *a: None, log=lambda m: None)
-            with mock.patch.object(vm.uc, "create_schema"), mock.patch.object(vm.destination, "new_principal") as new, \
-                    mock.patch.object(vm.destination, "change_log") as log:
+            set_sources(v)
+            with mock.patch.object(uc, "create_schema"), mock.patch.object(destination, "new_principal") as new, \
+                    mock.patch.object(destination, "change_log") as log:
                 self.assertEqual(vm.make_destination(v), "app-1")
             new.assert_not_called()
             self.assertEqual(log.call_args[0][3], "app-1")
@@ -149,8 +177,8 @@ class HostModes(unittest.TestCase):
         self.assertEqual(host_reads.literal("0:::INT8"), "")   # FETCH's rule: a cast's name of letters only
         self.assertEqual(host_reads.literal("'x':::STRING"), "'x'")
         self.assertEqual(host_reads.literal("now():::TIMESTAMP"), "")
-        for k, t in vm.PG_TYPES.items():   # FETCH's CASE is made from the same map
-            self.assertIn(f"WHEN '{k}' THEN '{t}'", vm.FETCH)
+        for k, t in PG_TYPES.items():   # FETCH's CASE is made from the same map
+            self.assertIn(f"WHEN '{k}' THEN '{t}'", FETCH)
 
     def test_schema_rows_read_on_the_host(self):
         """SCHEMA_VIA=volume: each source's rows from the catalog.tsv the setup wrote on the host (every source's, in
@@ -165,6 +193,7 @@ class HostModes(unittest.TestCase):
                "shop2\tpublic\torders\t1\tid\tbigint\tNULL\tNULL\t1\t\tNULL\n")
         v = SimpleNamespace(s=parse("--engine", "cockroachdb"), rd="/tmp/dbz-x", catalog_rows=None,
                             go=lambda q: seen.append(q) or out)
+        set_sources(v)
         rows = host_reads.schema_rows(v, SimpleNamespace(database="shop1", schema="public"))
         self.assertEqual(rows, [("orders", 1, "id", "BIGINT", 1, ""), ("orders", 2, "amount", "DECIMAL(12,2)", 0, "0")])
         self.assertEqual(host_reads.schema_rows(v, SimpleNamespace(database="shop2", schema="public")),
@@ -184,8 +213,9 @@ class HostModes(unittest.TestCase):
         from zerobus_debezium import names
         v = SimpleNamespace(s=q, n=names.of("rlee", "postgres", "shop", 1764400000), api=object(), P="podman",
                             go=lambda c: "")
-        with mock.patch.object(vm.pipeline, "find", side_effect=lambda api, name: [f"id-{name}"]), \
-                mock.patch.object(vm.destination, "find_principal", return_value=None):
+        set_sources(v)
+        with mock.patch.object(pipeline, "find", side_effect=lambda api, name: [f"id-{name}"]), \
+                mock.patch.object(destination, "find_principal", return_value=None):
             vm.leftovers(v)   # --cleanup <epoch>: its pipelines found by name, then deleted
         self.assertEqual(v.qbc, ["id-rlee-pg-dbz-1764400000-snap1"])
 
@@ -198,10 +228,11 @@ class HostModes(unittest.TestCase):
                             n=names.of("rlee", "postgres", "shop", 1764400000), conn="c", qbc=[], log=lambda m: None,
                             dbs=[SimpleNamespace(i=1, database="shop1", schema="shop1")], file=lambda n: n,
                             claim=lambda *a: claims.append(a), tables=["orders"], plan_now=None, me="me", wh=None)
+        set_sources(v)
         from lfc_change_source import qbc
         with mock.patch.object(workspace, "snapshot", side_effect=RuntimeError("run failed")), \
                 mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
-                mock.patch.object(vm.pipeline, "find", return_value=["p1"]):
+                mock.patch.object(pipeline, "find", return_value=["p1"]):
             with self.assertRaises(harness_run.Stop):
                 vm.plan_snapshots(v)
         self.assertEqual((v.qbc, claims[0][:2]), (["p1"], ("snapshot-contract", False)))
@@ -230,6 +261,7 @@ class HostModes(unittest.TestCase):
                                 destp={1: "postgres1.shop1"}, use=lambda i: None, file=lambda n: os.path.join(w, n),
                                 r=SimpleNamespace(sql=lambda t, d, sc: sql.append(t)),
                                 go=lambda c: cmds.append(c) or base64.b64encode(buf.getvalue()).decode())
+            set_sources(v)
             host_reads.pg_export(v)
             self.assertEqual(open(os.path.join(w, "snap", "orders", "postgres1.shop1", "orders.csv")).read(), "id\n1\n")
         self.assertIn('COPY (SELECT * FROM shop1."orders") TO STDOUT WITH (FORMAT csv, HEADER, NULL \'\\N\', FORCE_QUOTE *);', sql[0])
@@ -244,17 +276,18 @@ class Kafka(unittest.TestCase):
         self.assertEqual((vm.refuse(yb), yb.sink, yb.snap, yb.before), ("", "kafka", "files", False))
         self.assertIn("--sink zerobus", vm.refuse(parse("--engine", "yugabytedb", "--silver", "merge", "--snap",
                                                         "remote_query")))   # its connector: no before images
-        e, seqx, replay = vm.ordering("yugabytedb", "kafka")
+        e, seqx, replay = harness_run.ordering("yugabytedb", "kafka")
         self.assertEqual((e.connector, e.seq, seqx, replay),
                          ("io.debezium.connector.postgresql.YugabyteDBConnector", "lsn", "value:source:lsn::BIGINT", 0))
-        self.assertEqual(vm.ordering("yugabytedb")[0].seq, "ts_ns")   # Debezium Server's PostgreSQL connector
+        self.assertEqual(harness_run.ordering("yugabytedb")[0].seq, "ts_ns")   # Debezium Server's PostgreSQL connector
 
     def test_yugabytes_snapshot_is_at_lsn_zero(self):
         from types import SimpleNamespace
-        v = SimpleNamespace(s=parse("--engine", "yugabytedb", "--silver", "merge"), e=vm.ordering("yugabytedb", "kafka")[0],
+        v = SimpleNamespace(s=parse("--engine", "yugabytedb", "--silver", "merge"), e=harness_run.ordering("yugabytedb", "kafka")[0],
                             dbs=[SimpleNamespace(t_ns=1796134486905281623)])
+        set_sources(v)
         self.assertEqual(vm.t_position(v, 1), "0")   # T is a hybrid time; the log is in LSN order
-        v.e = vm.ordering("cockroachdb")[0]
+        v.e = harness_run.ordering("cockroachdb")[0]
         self.assertEqual(vm.t_position(v, 1), "1796134486905281623")
 
     def test_connector_file_from_debezium_servers_settings(self):
@@ -339,9 +372,9 @@ class ExportPy(unittest.TestCase):
         from types import SimpleNamespace
         for e in ("mysql", "sqlserver", "oracle"):
             s = parse("--engine", e, "--silver", "merge", "--schema-via", "connection")
-            self.assertTrue(vm.exports_later(SimpleNamespace(s=s)), e)
+            self.assertTrue(harness_run.exports_later(SimpleNamespace(s=s)), e)
             vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
-        self.assertFalse(vm.exports_later(SimpleNamespace(s=parse("--engine", "mysql", "--snap", "remote_query"))))
+        self.assertFalse(harness_run.exports_later(SimpleNamespace(s=parse("--engine", "mysql", "--snap", "remote_query"))))
 
     def test_fills_connection_and_image(self):
         from types import SimpleNamespace
@@ -370,6 +403,7 @@ class ExportPy(unittest.TestCase):
                             wh=SimpleNamespace(sql=lambda q: None, id="w"), snap_schemas=[], plan_now={},
                             file=lambda n: f"/tmp/{n}", claim=lambda *a: None,
                             py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"))
+        set_sources(v)
         with mock.patch.object(vm, "plan_snapshots"), contextlib.suppress(harness_run.Stop):
             vm.snapshot_contract(v, True)
         self.assertEqual(got[got.index("--mode") + 1], "table")
@@ -391,6 +425,7 @@ def intake_args(engine: str) -> list:
                         wh=SimpleNamespace(sql=lambda q: None, id="w"), snap_schemas=[], file=lambda n: f"/tmp/{n}",
                         py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"),
                         claim=lambda *a: None)
+    set_sources(v)
     with contextlib.suppress(harness_run.Stop):
         vm.snapshot_contract(v, False)
     return got
@@ -398,7 +433,7 @@ def intake_args(engine: str) -> list:
 
 class Db2(unittest.TestCase):
     def test_a_char_is_typed_string(self):   # TPC-B's fillers: a bare CHAR is refused (DATATYPE_MISSING_SIZE)
-        self.assertEqual(vm.db_type({"name": "b_filler", "type": "char", "length": 88}), "STRING")
+        self.assertEqual(harness_run.db_type({"name": "b_filler", "type": "char", "length": 88}), "STRING")
 
     def test_merge_runs_with_files_the_models_schema_and_three_rounds(self):
         s = parse("--engine", "db2", "--silver", "merge")
@@ -429,6 +464,7 @@ class Db2(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--engine", "db2"), model_tables=[{"name": "orders"}], tables=["ORDERS"],
                             db=None, src_on=lambda db, q, srcq: seen.append(q) or "TBL\tN\nORDERS\t3\n")
+        set_sources(v)
         self.assertEqual(harness_run.counts(v), [("ORDERS", 3)])
         self.assertEqual(seen[0], "SELECT 'ORDERS' AS tbl, COUNT(*) AS n FROM orders;\n")
 
@@ -451,9 +487,10 @@ class Db2(unittest.TestCase):
             return base64.b64encode(buf.getvalue()).decode() if cmd.startswith("tar ") else ""
         with tempfile.TemporaryDirectory() as w:
             s = parse("--engine", "db2", "--silver", "merge")
-            self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))   # Debezium first: nothing writes before round 1
+            self.assertTrue(harness_run.exports_later(SimpleNamespace(s=s)))   # Debezium first: nothing writes before round 1
             v = SimpleNamespace(s=s, r=run_of("db2"), go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
                                 tables=["ORDERS"], destp={1: "db21.D1"}, file=lambda n: os.path.join(w, n))
+            set_sources(v)
             vm.export_csv(v)
             self.assertIn("pip install -q --disable-pip-version-check ibm-db", cmds[0])
             self.assertIn("python /dg/export.py db2 D1 --host db2 --user db2inst1 --database LFCDB --password-file "
@@ -467,12 +504,13 @@ class Db2(unittest.TestCase):
                             dbs=[SimpleNamespace(i=1, database="d1", schema="D1")],
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: None)
+        set_sources(v)
         vm.feeds(v)
         self.assertEqual(got[0][:2], ("d1", "D1"))
         self.assertIn("FROM lfc_audit ORDER BY seq", got[0][2])
-        e, seqx, replay = vm.ordering("db2")
+        e, seqx, replay = harness_run.ordering("db2")
         self.assertEqual((e.seq, replay), ("db2_lsn", 0))   # a replay keeps its change_lsn
-        self.assertEqual(vm.LOGIN["db2"], ("db2inst1", 50000))
+        self.assertEqual(harness_run.LOGIN["db2"], ("db2inst1", 50000))
 
     def test_capture_setup_checks_its_backup_and_bounds_dbsetup(self):   # a backup pending made dbsetup.sh wait forever
         from zerobus_debezium import engines
@@ -514,6 +552,7 @@ class Informix(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--engine", "informix"), model_tables=[{"name": "orders"}], tables=["orders"],
                             db=None, src_on=lambda db, q, srcq: seen.append(q) or "tbl\tn\norders\t3\n")
+        set_sources(v)
         self.assertEqual(harness_run.counts(v), [("orders", 3)])
         self.assertIn("COUNT(*) AS n FROM orders;", seen[0])
 
@@ -538,11 +577,12 @@ class Informix(unittest.TestCase):
             return base64.b64encode(buf.getvalue()).decode() if cmd.startswith("tar ") else ""
         with tempfile.TemporaryDirectory() as w:
             s = parse("--engine", "informix", "--silver", "merge")
-            self.assertTrue(vm.exports_later(SimpleNamespace(s=s)))
+            self.assertTrue(harness_run.exports_later(SimpleNamespace(s=s)))
             vm.export_snapshot(SimpleNamespace(s=s, src=lambda q: self.fail("not before the producers")))
             v = SimpleNamespace(s=s, r=run_of("informix"), go=go, rd="/h", dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
                                 tables=["customers", "orders"],
                                 destp={1: "informix1.informix"}, file=lambda n: os.path.join(w, n))
+            set_sources(v)
             vm.export_csv(v)
             self.assertIn("python /dg/export.py informix d1 --host ifx --user informix --server informix "
                           "--password-file /pw --tables customers,orders --out /out", cmds[0])
@@ -557,19 +597,20 @@ class Informix(unittest.TestCase):
                             dbs=[SimpleNamespace(i=1, database="d1", schema="informix")],
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
+        set_sources(v)
         vm.feeds(v)
         self.assertEqual(got[0][:2], ("d1", "informix"))
         self.assertIn("NVL(row_data, 'null')", got[0][2])
         self.assertIn("FROM lfc_audit ORDER BY seq", got[0][2])
 
     def test_ordered_by_change_lsn_with_no_replay_window(self):
-        e, seqx, replay = vm.ordering("informix")
+        e, seqx, replay = harness_run.ordering("informix")
         self.assertEqual((e.seq, seqx, replay), ("ifx_lsn", "value:source:change_lsn::BIGINT", 0))
         self.assertEqual(e.include("informix", ["a", "b"], "d1"), "d1.informix.a,d1.informix.b")
 
     def test_snapshot_intake_reads_export_csv(self):
         import json
-        self.assertEqual(json.loads(vm.CSV), {"nullValue": "\\N", "escape": '"', "multiLine": "true"})
+        self.assertEqual(json.loads(harness_run.CSV), {"nullValue": "\\N", "escape": '"', "multiLine": "true"})
 
 
 class GoldByValue(unittest.TestCase):
@@ -578,9 +619,9 @@ class GoldByValue(unittest.TestCase):
     def test_sqlcmd_and_sqlplus_against_databricks(self):
         src = "2\tr1\tsilver\t1\t.05\n6\trc\trc\t0\t0"            # sqlcmd's .05, SQL*Plus' 0
         gold = "2\tr1\tsilver\t1\t0.05\n6\trc\trc\t0\t0.00"     # DECIMAL(12,2)
-        self.assertEqual(vm.sorted_lines(vm.by_value(src)), vm.sorted_lines(vm.by_value(gold)))
-        self.assertEqual(vm.by_value("0002c81e\t1E5\t-.5\t10"), "0002c81e\t1E5\t-0.5\t10")   # text as it is
-        self.assertNotEqual(vm.by_value("1\t0.05"), vm.by_value("1\t0.5"))
+        self.assertEqual(harness_run.sorted_lines(harness_run.by_value(src)), harness_run.sorted_lines(harness_run.by_value(gold)))
+        self.assertEqual(harness_run.by_value("0002c81e\t1E5\t-.5\t10"), "0002c81e\t1E5\t-0.5\t10")   # text as it is
+        self.assertNotEqual(harness_run.by_value("1\t0.05"), harness_run.by_value("1\t0.5"))
 
     def test_the_query_reaches_the_client_with_a_newline(self):   # Oracle's sq.sh appends EXIT on the next line
         got = []
@@ -596,7 +637,7 @@ class TsvOf(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
             f.write("tables:\n- name: t\n  columns:\n  - {name: id, type: long, primary_key: true}\n"
                     "  - {name: amount, type: decimal, precision: 12, scale: 2}\n  - {name: note, type: varchar}\n")
-        self.assertEqual(vm.tsv_of(f.name), "t\t1\tid\tBIGINT\t1\nt\t2\tamount\tDECIMAL(12,2)\t0\nt\t3\tnote\tSTRING\t0\n")
+        self.assertEqual(harness_run.tsv_of(f.name), "t\t1\tid\tBIGINT\t1\nt\t2\tamount\tDECIMAL(12,2)\t0\nt\t3\tnote\tSTRING\t0\n")
         os.unlink(f.name)
 
 
@@ -640,14 +681,15 @@ def fake_vm(work, nsrc=1, engine="cockroachdb", args=()):
         f.write(f"customers\t{destp[1]}\ttable\t5\n")
     seen = []
     wh = SimpleNamespace(sql=lambda q, **kw: seen.append(q))
-    e, seqx, replay = vm.ordering(engine)
+    e, seqx, replay = harness_run.ordering(engine)
     v = SimpleNamespace(
         s=parse("--engine", engine, "--silver", "merge", *args), n=names.of("rlee", engine, "shop", 1764400000),
         e=e, seqx=seqx, replay=replay, destp=destp, tables=["customers", "notes"],
-        moved={}, view_cols=None, hs=vm.HIST_SUFFIX,
+        moved={}, view_cols=None, hs=HIST_SUFFIX,
         log_table="`c`.rlee_crdb_shop_dbz_1764400000.cdc_log", T="`c`.rlee_crdb_shop_dbz_1764400000", wh=wh,
         dbs=[SimpleNamespace(i=i, t_ns=1764400000123456789) for i in range(1, nsrc + 1)],
         file=lambda n: os.path.join(work, n), read=lambda n: open(os.path.join(work, n)).read())
+    set_sources(v)
     return v, seen
 
 
@@ -656,6 +698,7 @@ class Silver(unittest.TestCase):
         import yaml
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="postgres", args=("--snap", "files"))
+            set_sources(v)
             v.dbs[0].database = "shop_1"
             (src,) = yaml.safe_load(vm.sources_yaml(v))["sources"]
             self.assertEqual(src["snapshot_method"], "volume")   # the registry's name for --snap files
@@ -664,10 +707,11 @@ class Silver(unittest.TestCase):
     def test_sources_typed_by_the_union_with_defaults_drift_and_replays(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w)
+            set_sources(v)
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.destination, c.keys, c.columns), ("crdb1.public.customers", ["id"],
                              {"id": "BIGINT", "tier": "STRING", "lfc_r4": "STRING"}))
-            self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, vm.REPLAY_NS))
+            self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, harness_run.REPLAY_NS))
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             self.assertEqual(vm.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
             snap = vm.snapshots(v, 1)
@@ -701,6 +745,7 @@ class Silver(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, nsrc=2, args=("--snap", "files", "--shared-snapshot", "--reload-source", "2",
                                             "--phase", "3"))
+            set_sources(v)
             p1, p2 = v.destp[1], v.destp[2]
             seen, claims = [], []
             pos = json.dumps({p1: "100", p2: "300"})
@@ -725,7 +770,7 @@ class Silver(unittest.TestCase):
             self.assertIn(f"DELETE FROM {v.T}.`_latest_merged_0` WHERE destination LIKE '{p2}.%'", seen)
             upd = next(q for q in seen if isinstance(q, str) and q.startswith("UPDATE"))
             moved = json.loads(upd.split("THEN '")[1].split("' END")[0])
-            self.assertEqual(moved, {p1: "100", p2: vm.position_of(v.e.seq, 200)})   # only source 2's, back to T'
+            self.assertEqual(moved, {p1: "100", p2: position_of(v.e.seq, 200)})   # only source 2's, back to T'
             self.assertEqual(v.dbs[1].t_ns, 200)   # its floor: T'
             self.assertEqual(claims[-1][:2], ("reload-2", True), claims)
             self.assertIn("4 merged rows deleted", claims[-1][2])
@@ -790,11 +835,12 @@ class Silver(unittest.TestCase):
         self.assertFalse(settings.check(parse(*base, "--synth", *heavy)))
         self.assertTrue(parse(*base, "--synth", *heavy).silver_history_ends)
         import lfc_log_silver.history
-        self.assertIs(vm.silver_history, lfc_log_silver.history)   # what main sets ENDS on: the module, not vm.history
+        self.assertIs(silver_history, lfc_log_silver.history)   # what main sets ENDS on: the module, not vm.history
         for bad in (heavy[:2], ("--synth", "--synth-rounds", "1"), ("--synth", "--synth-creates", "1000")):
             self.assertIn("SYNTH_ROUNDS", settings.check(parse(*base, *bad)) or "", bad)
         from types import SimpleNamespace
         v = SimpleNamespace(s=parse(*base, "--synth", *heavy[:2]))   # what silver_rounds reads: the settings
+        set_sources(v)
         ran = []
         with mock.patch.multiple(vm, silver_round1=lambda v: ran.append(1), silver_round2=lambda v: ran.append(2),
                                  synth_round=lambda v, k: ran.append(k), settle=lambda v: None,
@@ -822,6 +868,7 @@ class Silver(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--synth-master",
                                                                                "c.masters", "--nsrc", "2"))
+            set_sources(v)
             v.model_tables = [{"name": "customers", "row_count": 5, "columns": [
                 {"name": "id", "type": "long", "primary_key": True}]}]
             v.write, v.link, v.me, v.api = (lambda *a: None), (lambda *a: None), "me", mock.Mock(host="h")
@@ -866,6 +913,7 @@ class Silver(unittest.TestCase):
             self.assertIn("SYNTH_PRODUCER", settings.check(parse(*base, *bad)) or "", bad)
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, nsrc=3, engine="sqlserver", args=("--one-database", "--snap", "files", *gw, "--nsrc", "3"))
+            set_sources(v)
             seen, put = [], []
 
             def sql(q, **kw):
@@ -940,21 +988,23 @@ class Silver(unittest.TestCase):
         from unittest import mock
         base = ("--engine", "sqlserver", "--one-database", "--silver", "merge", "--snap", "files", "--phase", "2")
         real, synth = SimpleNamespace(s=parse(*base)), SimpleNamespace(s=parse(*base, "--synth", "--synth-rounds", "4"))
-        self.assertIs(vm.sources_of(real), vm.VM_SOURCES)
-        self.assertIs(vm.sources_of(synth), vm.SYNTH_SOURCES)
+        set_sources(real)
+        set_sources(synth)
+        self.assertIs(harness_run.sources_of(real), vm.VM_SOURCES)
+        self.assertIs(harness_run.sources_of(synth), vm.SYNTH_SOURCES)
         steps = [{n for n in vars(c) if not n.startswith("_")} for c in (vm.VmSources, vm.SynthSources)]
         self.assertEqual(steps[0], steps[1])   # each its own every step: none inherited from the other
-        self.assertTrue(vm.sources_of(real).on_vm)
-        self.assertFalse(vm.sources_of(synth).on_vm)
-        self.assertEqual(vm.sources_of(real).later_rounds(real), [])
-        self.assertEqual([n for n, _ in vm.sources_of(synth).later_rounds(synth)], ["round-3", "round-4"])
+        self.assertTrue(harness_run.sources_of(real).on_vm)
+        self.assertFalse(harness_run.sources_of(synth).on_vm)
+        self.assertEqual(harness_run.sources_of(real).later_rounds(real), [])
+        self.assertEqual([n for n, _ in harness_run.sources_of(synth).later_rounds(synth)], ["round-3", "round-4"])
         ran = []
         with mock.patch.multiple(vm, vm_run=lambda v, do: ran.append("vm"), synth_run=lambda v, do: ran.append("synth"),
                                  vm_round=lambda v, n, p: ran.append(f"vm {n}"),
                                  synth_round_=lambda v, n, p: ran.append(f"synth {n}")):
             for v in (real, synth):
-                vm.sources_of(v).run(v, {})
-                vm.sources_of(v).round_(v, 2, "before")
+                harness_run.sources_of(v).run(v, {})
+                harness_run.sources_of(v).round_(v, 2, "before")
         self.assertEqual(ran, ["vm", "vm 2", "synth", "synth 2"])   # the module's functions, patched: by name
 
     def test_synthetic_settings_shape_the_spec_and_are_checked(self):
@@ -982,6 +1032,7 @@ class Silver(unittest.TestCase):
             self.assertIn(word, settings.check(parse(*base, *bad)) or "", bad)
         self.assertIn("SYNTH_TXN", settings.check(parse(*base[:-1], "--synth-txn", "a")) or "")   # needs --synth
         late = SimpleNamespace(s=parse(*base, "--synth-late", "30"))
+        set_sources(late)
         self.assertFalse(settings.check(late.s))
         self.assertEqual((synth_source.landing(late).late, synth_source.lookback(late)), (30, synth_sql.ROUND_SPAN))
         self.assertEqual(synth_source.lookback(SimpleNamespace(s=ok)), 0)
@@ -1002,10 +1053,11 @@ class Silver(unittest.TestCase):
         for args in (base, (*base, "--synth")):
             v = SimpleNamespace(s=parse(*args), T="c.s", destp={1: "a.b"}, q=lambda q: [], use=mock.Mock(),
                                 src=mock.Mock(side_effect=OSError("no VM")), synth_round=2)
-            with mock.patch.object(vm, "schema_tables", return_value=[{"name": "t", "columns": cols}]), \
+            set_sources(v)
+            with mock.patch.object(harness_run, "schema_tables", return_value=[{"name": "t", "columns": cols}]), \
                     mock.patch.object(vm, "digest_spec", return_value=[{"name": "id", "type": "int"}]), \
-                    mock.patch.object(vm.synth_source, "expected_sql", return_value="SELECT 1") as exp, \
-                    mock.patch.object(vm.synth_source, "landing",
+                    mock.patch.object(synth_source, "expected_sql", return_value="SELECT 1") as exp, \
+                    mock.patch.object(synth_source, "landing",
                                       return_value=SimpleNamespace(complete_sql=lambda n, ev: f"e.round <= {n - 1}")), \
                     mock.patch.object(checksum, "diff", side_effect=lambda spec, keys, a, b: sides.append(a) or
                                       {"counts": {}, "missing": [], "extra": [], "changed": [], "buckets": [],
@@ -1027,6 +1079,7 @@ class Silver(unittest.TestCase):
         from zerobus_debezium import synth_source
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--nsrc", "2"))
+            set_sources(v)
             v.synth = synth_sql.Spec({"customers": [{"name": "id", "type": "long", "primary_key": True}]},
                                      {"customers": 5}, [v.destp[1], v.destp[2]])
             v.tables = ["customers"]
@@ -1050,6 +1103,7 @@ class Silver(unittest.TestCase):
         from lfc_change_source import synth_sql
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2, engine="sqlserver", args=("--one-database", "--snap", "files", "--synth", "--nsrc", "2"))
+            set_sources(v)
             v.synth = synth_sql.Spec({"customers": [{"name": "id", "type": "long", "primary_key": True}]},
                                      {"customers": 5}, [v.destp[1], v.destp[2]])
             v.tables = ["customers"]
@@ -1092,6 +1146,7 @@ class Silver(unittest.TestCase):
     def test_a_shared_snapshot_table_from_the_snapshot_list(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, nsrc=2)
+            set_sources(v)
             with open(os.path.join(w, "_snapshot.tsv"), "w") as f:
                 f.write("".join(f"customers\t{v.destp[i]}\ttable\t5\t`c`.`s_snap`.`customers`\n" for i in (1, 2)))
             for i in (1, 2):
@@ -1100,6 +1155,7 @@ class Silver(unittest.TestCase):
     def test_postgres_sources_are_ordered_by_lsn_with_no_replay_window(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="postgres")
+            set_sources(v)
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns), ("lsn", 0))   # a replay keeps its event's LSN
             self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "lsn")
@@ -1107,6 +1163,7 @@ class Silver(unittest.TestCase):
     def test_mysql_sources_are_ordered_by_binlog_with_binary_as_hex(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="mysql")
+            set_sources(v)
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.binhex), ("binlog", 0, True))   # a replay keeps its position
             self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "binlog")
@@ -1134,7 +1191,8 @@ class Silver(unittest.TestCase):
                                 write=lambda f, t: open(os.path.join(w, f), "w").write(t),
                                 read=lambda f: open(os.path.join(w, f)).read(),
                                 py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
-            with mock.patch.object(vm, "tsv_of", return_value=""):
+            set_sources(v)
+            with mock.patch.object(harness_run, "tsv_of", return_value=""):
                 vm.fetch_schemas(v)
             tsv = open(os.path.join(w, "schema-1.tsv")).read().splitlines()
         self.assertEqual([x.split("\t")[-1] for x in tsv], ["", "7", "3"])   # the schema's too (the fan-in decodes by it)
@@ -1162,7 +1220,8 @@ class Silver(unittest.TestCase):
                                 write=lambda f, t: open(os.path.join(w, f), "w").write(t),
                                 read=lambda f: open(os.path.join(w, f)).read(),
                                 py=lambda *a, **k: SimpleNamespace(stdout="tables: []\n", returncode=0, stderr=""))
-            with mock.patch.object(vm, "tsv_of", return_value=""):
+            set_sources(v)
+            with mock.patch.object(harness_run, "tsv_of", return_value=""):
                 vm.fetch_schemas(v)
             two = [open(os.path.join(w, f"schema-{i}.tsv")).read().splitlines() for i in (1, 2)]
         self.assertEqual(len(seen), 1)                     # one query for every source: not 2 a source
@@ -1172,10 +1231,10 @@ class Silver(unittest.TestCase):
         self.assertEqual(v.precision, {1: {("orders", "placed"): 7}, 2: {("orders", "placed"): 3}})
 
     def test_sqlserver_by_change_lsn_its_schema_query_and_its_audit_feed(self):
-        e, seqx, replay = vm.ordering("sqlserver")
+        e, seqx, replay = harness_run.ordering("sqlserver")
         self.assertEqual((e.seq, replay), ("change_lsn", 0))   # a replay keeps its change's LSN
         self.assertIn("COALESCE(value:source:change_lsn::STRING, value:source:commit_lsn::STRING)", seqx)   # a snapshot row: commit_lsn
-        q = vm.FETCH.format(conn="c", db="d", schema="dbo", hidden=vm.HIDDEN["sqlserver"], dtype=vm.DTYPE["sqlserver"])
+        q = FETCH.format(conn="c", db="d", schema="dbo", hidden=HIDDEN["sqlserver"], dtype=DTYPE["sqlserver"])
         self.assertIn("WHEN 'int' THEN 'integer' WHEN 'decimal' THEN 'numeric'", q)   # as FETCH's CASE names them
         self.assertIn("c.table_name <> 'systranschemas'", q)
         self.assertNotIn("is_hidden", q)
@@ -1184,6 +1243,7 @@ class Silver(unittest.TestCase):
         v = SimpleNamespace(s=parse("--engine", "sqlserver"), dbs=[SimpleNamespace(i=1, database="d1", schema="dbo")],
                             r=SimpleNamespace(sql=lambda q, d, sch: got.append((q, d, sch)) or "x\n"),
                             use=lambda i: self.fail("feeds runs on a thread: no v.use"), write=wrote.__setitem__)
+        set_sources(v)
         vm.feeds(v)
         self.assertIn("FROM dbo.audit ORDER BY seq", got[0][0])
         self.assertIn("NVARCHAR(4000)", got[0][0])   # sqlcmd shows 256 characters of a MAX value
@@ -1193,6 +1253,7 @@ class Silver(unittest.TestCase):
         from lfc_change_source.contract import Position
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, engine="oracle")
+            set_sources(v)
             v.dbs[0].t_ns = 2731465
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.destination), ("scn_rs", 0, "oracle1.SHOP1.customers"))
@@ -1204,11 +1265,12 @@ class Silver(unittest.TestCase):
             self.assertEqual(vm.uptos(v)[1].value, "00000000000002731999")
             self.assertEqual(len(asked), 2)   # one statement a round, however many sources
             self.assertIn("substring_index(destination, '.', 2)", asked[0])
-            self.assertEqual(vm.lit(v, "00000000000002731465"), "'00000000000002731465'")
+            self.assertEqual(harness_run.lit(v, "00000000000002731465"), "'00000000000002731465'")
 
     def test_an_observed_round_has_views_of_what_it_made(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
+            set_sources(v)
             v.observed, v.left_out = {"customers", "notes"}, {"notes"}   # --observe: no history, no keyless notes
             vm.union_views(v)
             self.assertEqual([q.split(" COMMENT ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
@@ -1223,6 +1285,7 @@ class Silver(unittest.TestCase):
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
+            set_sources(v)
             vm.union_views(v)
             hist = next(q for q in seen if "`customers__history`" in q.split(" AS ")[0])
             self.assertIn("__START_AT, __END_AT, 'crdb2.public' AS _source FROM "
@@ -1253,33 +1316,37 @@ class Shards(unittest.TestCase):
         from canonical_sql import shard_of
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2, args=("--pipes", "2", "--split", "--nsrc", "2"))
+            set_sources(v)
             k = {t: shard_of(t, 2) for t in ("customers", "notes")}
             self.assertEqual(harness_run.silver_of(v, 2, "customers"),
                              f"`c`.`rlee_crdb_shop_dbz_1764400000_silver2_s{k['customers']}`")
             vm.union_views(v)
             notes = next(q for q in seen if "VIEW `c`.rlee_crdb_shop_dbz_1764400000.`notes`" in q)
             self.assertIn(f"FROM `c`.`rlee_crdb_shop_dbz_1764400000_silver1_s{k['notes']}`.`notes`", notes)
-            self.assertEqual(sorted(vm.silver_schemas(v)), sorted(f"rlee_crdb_shop_dbz_1764400000_silver{i}_s{x}"
+            self.assertEqual(sorted(harness_run.silver_schemas(v)), sorted(f"rlee_crdb_shop_dbz_1764400000_silver{i}_s{x}"
                                                                  for i in (1, 2) for x in set(k.values())))
-            ran = vm.shards(v, lambda shard, names: (shard, names))   # each shard its tables, in shard order
+            ran = harness_run.shards(v, lambda shard, names: (shard, names))   # each shard its tables, in shard order
             self.assertEqual(ran, sorted((x, [t for t in k if k[t] == x]) for x in set(k.values())))
         v.tables = []   # --cleanup: the tables aren't known, so every shard PIPES allows
-        self.assertEqual(len(vm.silver_schemas(v)), 4)   # 2 sources x 2
+        self.assertEqual(len(harness_run.silver_schemas(v)), 4)   # 2 sources x 2
 
     def test_one_silver_schema_a_source_without_split(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w)
+            set_sources(v)
             self.assertEqual(harness_run.silver_of(v, 1, "notes"), "`c`.`rlee_crdb_shop_dbz_1764400000_silver1`")
-            self.assertEqual(vm.silver_schemas(v), ["rlee_crdb_shop_dbz_1764400000_silver1"])
+            self.assertEqual(harness_run.silver_schemas(v), ["rlee_crdb_shop_dbz_1764400000_silver1"])
 
 
 class Pipeline(unittest.TestCase):
     def test_every_table_auto_cdc_with_history(self):
         with tempfile.TemporaryDirectory() as w:
             v, _ = fake_vm(w, args=("--silver", "pipeline"))
+            set_sources(v)
             p = vm.policy(v, {"customers": None, "notes": None})
             self.assertEqual((p.silver_chosen, p.history), ({"customers": "auto_cdc", "notes": "auto_cdc"}, "all"))
             v, _ = fake_vm(w)
+            set_sources(v)
             self.assertEqual(vm.policy(v, {"customers": None}).silver_chosen, {})   # merge: the plan's cell
 
     def test_lists_written_pipeline_made_once_and_changed_entries_refreshed(self):
@@ -1292,6 +1359,7 @@ class Pipeline(unittest.TestCase):
         v = SimpleNamespace(s=parse("--silver", "pipeline"), n=names.of("rlee", "cockroachdb", "shop", 1764400000),
                             me="me@example.com", api=SimpleNamespace(host="https://h"), pipes={}, pipe_lists={},
                             pipe_deployed=True, log_table="`c`.s.cdc_log", link=lambda *a: None)
+        set_sources(v)
         item = {"target": "customers", "history": "customers_history", "exprs": ["a"], "logs": ["`c`.s.cdc_log"]}
         try:
             got = silver_pipeline.keep(v, (1, None), "s_silver1", [[item, {"target": "notes", "exprs": ["t"]}]], [])
@@ -1314,6 +1382,7 @@ class Pipeline(unittest.TestCase):
         from zerobus_debezium import silver_pipeline
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, args=("--silver", "pipeline"))
+            set_sources(v)
             vm.union_views(v)
             hist = next(q for q in seen if "`customers__history`" in q.split(" AS ")[0])
             self.assertIn("__START_AT.v AS __START_AT, __END_AT.v AS __END_AT", hist)
@@ -1324,6 +1393,7 @@ class Pipeline(unittest.TestCase):
         triggered = SimpleNamespace(silver_continuous=False)
         v = SimpleNamespace(api=None, s=triggered, pipe_lists={(1, None): [[{"target": "a", "history": "a_history"},
                                                                             {"target": "b", "history": "b_history"}]]})
+        set_sources(v)
         try:
             self.assertEqual(silver_pipeline.run(v, {(1, None): ("P", ["a", "a_history"])}, 60), ("COMPLETED", ""))
         finally:
@@ -1332,6 +1402,7 @@ class Pipeline(unittest.TestCase):
         upper = SimpleNamespace(api=None, s=triggered, pipe_lists={(1, None): [[{"target": "TELLER",
                                                                                  "history": "TELLER_history"},
                                                                                 {"target": "BRANCH"}]]})
+        set_sources(upper)
         bodies.clear()
         silver_pipeline.pipeline.start_update = lambda api, pid, refresh=None, **b: bodies.append((refresh, b)) or "u"
         silver_pipeline.pipeline.get_update = lambda api, pid, u: {"state": "COMPLETED"}
@@ -1349,6 +1420,7 @@ class Pipeline(unittest.TestCase):
         lists = {(0, None): [[{"target": "t", "history": "t__history"}, {"target": "u"}]]}
         v = SimpleNamespace(api=None, wh=None, log_table="c.s.cdc_log", s=SimpleNamespace(silver_continuous=True),
                             pipe_lists=lists, pipe_changed={(0, None): False})
+        set_sources(v)
 
         def ev(flow, caught, failed=None):   # pipeline.flows_caught_up's rows
             return SimpleNamespace(flow=flow, caught="2026-12-22 00:00:00" if caught else None, failed=failed)
@@ -1397,6 +1469,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(settings.check(parse("--engine", "sqlserver", "--log-partition", "table")), "")
         w = SimpleNamespace(log_table="`c`.`s`.`cdc_log`", s=SimpleNamespace(catalog="c", silver_continuous=True,
                                                                             log_partition="table"))
+        set_sources(w)
         with mock.patch.object(sp, "folder", return_value="/f"):   # the pipeline is told its log's partition column
             self.assertEqual(sp.spec(w, "p", "s", "/x")["configuration"]["cdc.log_partition"], "table_name")
             w.s.log_partition = ""
@@ -1416,6 +1489,7 @@ class Pipeline(unittest.TestCase):
         from types import SimpleNamespace
         seen = []
         v = SimpleNamespace(s=parse("--silver", "pipeline"), observe=lambda n, t: seen.append(n))
+        set_sources(v)
         vm.checkpoint(v)
         self.assertEqual(seen, ["checkpoint-5"])
 
@@ -1431,11 +1505,12 @@ class Composite(unittest.TestCase):
         self.assertEqual(layout.servers(s, ["customers", "orders"]), {0: ["customers"], 1: ["orders"]})
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, args=("--placement", self.PLACE))
+            set_sources(v)
             v.s = s
             self.assertEqual(vm.policy(v, {"customers": None, "notes": None}).silver_chosen,
                              {"customers": "auto_cdc", "notes": "merge_round"})
-            vm.own_logs(v)   # customers' own bronze, made once
-            vm.own_logs(v)
+            harness_run.own_logs(v)   # customers' own bronze, made once
+            harness_run.own_logs(v)
             self.assertEqual(v.moved, {"customers": f"{v.T}.cdc_log_customers"})
             self.assertEqual(len(seen), 1)
             self.assertIn("CREATE TABLE `c`.rlee_crdb_shop_dbz_1764400000.cdc_log_customers AS SELECT", seen[0])
@@ -1450,8 +1525,9 @@ class Composite(unittest.TestCase):
     def test_mysql_servers_have_their_own_server_id(self):   # a binlog client each
         from types import SimpleNamespace
         v = SimpleNamespace(s=parse("--engine", "mysql", "--snap", "remote_query", "--placement", self.PLACE),
-                            e=vm.engines.get("mysql"), tables=["customers", "orders"],
+                            e=engines.get("mysql"), tables=["customers", "orders"],
                             r=SimpleNamespace(conn=lambda db: {"database": db.database}, box=SimpleNamespace(alias="m")))
+        set_sources(v)
         db = SimpleNamespace(i=1, database="shop1", schema="shop1")
         ids = {pk: vm.source_props(v, db, ["customers"], pk)[1]["debezium.source.database.server.id"]
                for pk in ("", "-s0", "-s1")}
@@ -1466,6 +1542,7 @@ class Cleanup(unittest.TestCase):
         cmds = []
         v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb"), api=None,
                             go=lambda c, i=None: cmds.append(c) or "rlee-debezium-1764400000\n")
+        set_sources(v)
         old = destination.find_principal
         destination.find_principal = lambda api, name: f"id-of-{name}"
         try:
@@ -1484,9 +1561,10 @@ class Cleanup(unittest.TestCase):
         n = names.of("rlee", "cockroachdb", "shop", 1764400000)
         v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "cockroachdb"), api=None, me="me",   # no --dashboard
                             go=lambda c, i=None: "", tables=None)
-        mine = vm.silver_schemas(v)[0]
-        with mock.patch.object(vm.destination, "find_principal", return_value=None), \
-                mock.patch.object(vm.dashboard, "deployed", return_value={mine: "d1", "someone_elses": "d2"}):
+        set_sources(v)
+        mine = harness_run.silver_schemas(v)[0]
+        with mock.patch.object(destination, "find_principal", return_value=None), \
+                mock.patch.object(dashboard, "deployed", return_value={mine: "d1", "someone_elses": "d2"}):
             vm.leftovers(v)
         self.assertEqual(v.dashboards, {mine: "d1"})
 
@@ -1499,12 +1577,13 @@ class Cleanup(unittest.TestCase):
         v = SimpleNamespace(n=n, P="podman", s=parse("--engine", "informix"), producers=["p1"], rd="/h", sp_id=None,
                             exported=False, conn=None, snap_schemas=[], api=None, log=lambda m: None,
                             go=lambda c, i=None: cmds.append(c) or "0")
-        old = vm.uc.delete_schema
-        vm.uc.delete_schema = lambda api, name: None
+        set_sources(v)
+        old = uc.delete_schema
+        uc.delete_schema = lambda api, name: None
         try:
             vm.cleanup(v)
         finally:
-            vm.uc.delete_schema = old
+            uc.delete_schema = old
         self.assertIn(f"rm -f --ignore p1 {n.source} {n.secondary} {n.client} ", cmds[0])
         self.assertIn(f"network rm {n.network}", cmds[0])
         self.assertIn(n.client, cmds[1])
@@ -1520,12 +1599,13 @@ class Cleanup(unittest.TestCase):
                             producers=[], rd="/h", sp_id=None, exported=False, conn=None, snap_schemas=[], api=api,
                             log=lambda m: None, go=lambda c, i=None: "0",
                             dashboards={"s1": "https://ws/dashboardsv3/d1/published?o=1"})
-        old = vm.uc.delete_schema
-        vm.uc.delete_schema = lambda api, name: None
+        set_sources(v)
+        old = uc.delete_schema
+        uc.delete_schema = lambda api, name: None
         try:
             vm.cleanup(v)
         finally:
-            vm.uc.delete_schema = old
+            uc.delete_schema = old
         self.assertIn(("DELETE", "/api/2.0/lakeview/dashboards/d1"), gone)
 
 class FeedMoved(unittest.TestCase):
@@ -1533,6 +1613,7 @@ class FeedMoved(unittest.TestCase):
         from lfc_change_source.contract import Position
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w)
+            set_sources(v)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             v.last_to = {1: Position("ts_ns", "1764400000500")}   # a checkpoint's trim at or before it stays
             vm.feed_moved(v, {1: Position("ts_ns", "1764400000999")})
@@ -1540,12 +1621,13 @@ class FeedMoved(unittest.TestCase):
             self.assertIn("l.value:ts_ns::BIGINT > 1764400000500", q)
             self.assertIn("LEFT ANTI JOIN `c`.s.cdc_log_customers o", q)
             self.assertIn("l.value:ts_ns::BIGINT <= 1764400000999", q)
-            self.assertIn(f"- {vm.REPLAY_NS}", q)
+            self.assertIn(f"- {harness_run.REPLAY_NS}", q)
 
     def test_postgres_copies_by_lsn(self):
         from lfc_change_source.contract import Position
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, engine="postgres")
+            set_sources(v)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             v.last_to = {}
             vm.feed_moved(v, {1: Position("lsn", "29736864")})
@@ -1561,6 +1643,7 @@ class FeedMovedText(unittest.TestCase):
         from lfc_change_source.contract import Position
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, engine="oracle")
+            set_sources(v)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             v.last_to = {1: Position("scn_rs", "00000000000002731465")}
             vm.feed_moved(v, {1: Position("scn_rs", "000000000000027314990x00000a.000123.0010")})
@@ -1579,6 +1662,7 @@ class Feeds(unittest.TestCase):
                             dbs=[SimpleNamespace(i=i, database=f"d{i}", schema=f"d{i}") for i in (1, 2)],
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
+        set_sources(v)
         vm.feeds(v)
         self.assertEqual([(d, s) for d, s, _ in got], [("d1", "d1"), ("d2", "d2")])
         self.assertIn("FROM d2.audit ORDER BY seq", got[1][2])
@@ -1591,6 +1675,7 @@ class Feeds(unittest.TestCase):
                             dbs=[SimpleNamespace(i=1, database="shop1", schema="SHOP1")],
                             r=SimpleNamespace(sql=lambda q, db, sch: got.append((db, sch, q)) or "h\n"),
                             write=lambda n, t: None)
+        set_sources(v)
         vm.feeds(v)
         self.assertEqual(got[0][:2], ("shop1", "SHOP1"))
         self.assertIn("""'{"after":' || NVL(row_data, 'null') || ',"updated":"' || seq || '"}' FROM lfc_audit""",
@@ -1608,6 +1693,7 @@ class MySql(unittest.TestCase):
                             r=SimpleNamespace(client=lambda db: client if db == "d1" else "?",
                                               vm=lambda c, q: got.append((c, q)) or "h\n"),
                             write=lambda n, t: wrote.update({n: t}))
+        set_sources(v)
         vm.feeds(v)
         self.assertIn("mysql -uroot -B -r --x=y d1", got[0][0])   # raw: -B alone doubles JSON's backslashes
         self.assertIn("CONCAT('{\"after\":', COALESCE(row_data, 'null')", got[0][1])
@@ -1621,6 +1707,7 @@ class MySql(unittest.TestCase):
         v = SimpleNamespace(s=parse("--engine", "mysql"), db=SimpleNamespace(schema="shop1"),
                             src=lambda q: sent.append(q) or (cols if len(sent) == 1 else ""),
                             observe=lambda n, t: obs.append(n))
+        set_sources(v)
         vm.audit_redo(v, "customers")
         self.assertIn("table_schema = 'shop1' AND table_name = 'customers'", sent[0])
         self.assertIn("DROP TRIGGER IF EXISTS `customers_ai`;", sent[1])
@@ -1632,7 +1719,7 @@ class MySql(unittest.TestCase):
 
     def test_oracle_dates_come_as_milliseconds(self):   # Debezium's Timestamp: a DATE as epoch ms, not micro
         import subprocess
-        q = vm.ORACLE_FETCH.format(conn="c", pdb="P", schema="TPCH1")
+        q = ORACLE_FETCH.format(conn="c", pdb="P", schema="TPCH1")
         self.assertIn("CASE WHEN data_type = 'DATE' THEN 3 WHEN data_type LIKE 'TIMESTAMP%' THEN CAST(data_scale AS INT)", q)
         with tempfile.TemporaryDirectory() as w:
             f = os.path.join(w, "s.tsv")
@@ -1657,7 +1744,7 @@ class MySql(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "2 2 0:"))
 
     def test_schema_query_and_names_in_mysql_quoting(self):
-        q = vm.FETCH_MYSQL.format(conn="c", db="shop1", schema="shop1")
+        q = FETCH_MYSQL.format(conn="c", db="shop1", schema="shop1")
         self.assertIn("database => 'shop1'", q)
         self.assertIn("IF(column_key = 'PRI', 1, 0)", q)
         self.assertIn("IF(data_type = 'datetime', datetime_precision, NULL)", q)   # MySQL names every primary key PRIMARY: no join on it
@@ -1666,6 +1753,7 @@ class MySql(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--engine", "mysql"), model_tables=[{"name": "orders"}], tables=["orders"],
                             db=None, src_on=lambda db, q, srcq=False: seen.append(q) or "tbl\tn\norders\t5\n")
+        set_sources(v)
         self.assertEqual(harness_run.counts(v), [("orders", 5)])
         self.assertIn("FROM `orders`;", seen[0])
 
@@ -1680,6 +1768,7 @@ class GoldInTheBackground(unittest.TestCase):
                             dbs=[SimpleNamespace(i=1)], destp={1: "crdb1.public"}, src_on=lambda db, q, srcq: "h\nb\na",
                             qtsv=lambda q: seen.append(q) or "a\nb", claim=lambda n, ok, t: claims.append((n, ok)),
                             observe=lambda n, t: claims.append((n, t)), pending={"future": f, "silver_s": 9})
+        set_sources(v)
         vm.gold(v, 2)
         self.assertEqual((claims, seen), ([], []))   # nothing read of the MV while it refreshes
         f.set_result(54.0)
@@ -1719,6 +1808,7 @@ class ObjectStore(unittest.TestCase):
         self.assertIn("no Unity Catalog connection type", settings.check(parse(*rq[4:], "--engine", "db2")))
         self.assertEqual(settings.check(parse(*rq[2:], "--engine", "sqlserver")), "")
         v = SimpleNamespace(s=parse(*rq), src=lambda q: self.fail("no export"), go=lambda c: self.fail("no copy"))
+        set_sources(v)
         vm.export_snapshot(v)   # read later through the connection
         self.assertEqual(v.snap_s, 0)
 
@@ -1779,7 +1869,8 @@ class ObjectStore(unittest.TestCase):
         self.assertEqual(engines.get("cockroachdb").props({"user": "root", "diff": True})[diff], "true")
         self.assertEqual(engines.get("cockroachdb").props({"user": "root"})[diff], "false")
         seen, old = [], vm.each
-        v = SimpleNamespace(s=rq, keyed={"customers"}, hs=vm.HIST_SUFFIX)
+        v = SimpleNamespace(s=rq, keyed={"customers"}, hs=HIST_SUFFIX)
+        set_sources(v)
         vm.each = lambda v, name, *a: seen.append(name)
         try:
             vm.history(v, "customers")
@@ -1791,9 +1882,10 @@ class ObjectStore(unittest.TestCase):
         from types import SimpleNamespace
         seen, old = [], vm.cmp_hist
         v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--snap", "remote_query",
-                                    "--no-before"), keyed={"customers"}, hs=vm.HIST_SUFFIX, dbs=[SimpleNamespace(i=1, database="shop1")],
+                                    "--no-before"), keyed={"customers"}, hs=HIST_SUFFIX, dbs=[SimpleNamespace(i=1, database="shop1")],
                             use=lambda i: None, observe=lambda n, t: seen.append(("observe", n, t)),
                             claim=lambda n, ok, t: seen.append(("claim", n, ok)))
+        set_sources(v)
         vm.cmp_hist = lambda v, t, ht: (False, "17 16 1")
         try:
             vm.history(v, "customers")
@@ -1816,6 +1908,7 @@ class ObjectStore(unittest.TestCase):
                             tables=["items"], destp={1: "crdb1.public"}, use=lambda i: None, src=src,
                             go=lambda c, i=None: went.append(c) or "", r=SimpleNamespace(client=lambda: "sql"),
                             exported=False)
+        set_sources(v)
         vm.export_snapshot(v)
         self.assertIn(f"EXPORT INTO PARQUET 'external://lfc_snap/{n.schema}/items/crdb1.public' FROM SELECT \"id\", "
                       f"\"amount\"::STRING AS \"amount\" FROM \"db1\".\"public\".\"items\" AS OF SYSTEM TIME "
@@ -1823,7 +1916,7 @@ class ObjectStore(unittest.TestCase):
         self.assertTrue(v.exported)
         self.assertEqual(len(went), 1)   # the connection made from the file on the VM; nothing copied off it
         self.assertIn("CREATE EXTERNAL CONNECTION lfc_snap AS '\"; head -n1 /home/u/snap.uri | tr -d '\\r\\n'", went[0])
-        self.assertEqual(vm.snap_location(v), f"abfss://c@acct.dfs.core.windows.net/lfc/{n.schema}")
+        self.assertEqual(harness_run.snap_location(v), f"abfss://c@acct.dfs.core.windows.net/lfc/{n.schema}")
 
     def test_cleanup_removes_the_files_through_the_volume_or_says_they_are_left(self):
         from types import SimpleNamespace
@@ -1841,6 +1934,7 @@ class ObjectStore(unittest.TestCase):
             v = SimpleNamespace(s=parse(*OBJ), n=n, P="podman", rd="/h", producers=[], sp_id=None, conn=None,
                                 snap_schemas=[], exported=True, vol=f"/Volumes/c/{n.schema}/snapshot", api=api,
                                 go=lambda *a: "0", log=logs.append)
+            set_sources(v)
             old = uc.delete_schema
             uc.delete_schema = lambda api, name: done.append(("schema", name))
             try:
@@ -1861,6 +1955,7 @@ class ObjectStore(unittest.TestCase):
         try:
             for args, exported in ((OBJ, True), (("--engine", "cockroachdb"), False)):
                 v = SimpleNamespace(n=n, P="podman", s=parse(*args), api=None, go=lambda c, i=None: "")
+                set_sources(v)
                 vm.leftovers(v)
                 self.assertEqual(v.exported, exported)
         finally:
@@ -1883,6 +1978,7 @@ class RoundHook(unittest.TestCase):
         n = names.of("rlee", "cockroachdb", "tpch", 1764400000)
         v = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge"), n=n, round_hook=fanin,
                             observe=lambda name, text: notes.append((name, text)), claim=None)
+        set_sources(v)
         ran = []
         old = (vm.round_trace, vm.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
                vm.move, vm.checkpoint)
@@ -1919,13 +2015,14 @@ class RoundHook(unittest.TestCase):
         n = names.of("rlee", "cockroachdb", "tpch", 1764400000)
         run = SimpleNamespace(s=parse("--engine", "cockroachdb", "--silver", "merge", "--phase", "2"), n=n,
                               round_hook=check, observe=lambda name, text: notes.append(name), claim=None)
+        set_sources(run)
         later = SimpleNamespace(later_rounds=lambda v: [("round-3", lambda v: None), ("round-3", lambda v: None),
                                                         ("round-4", lambda v: None)])   # round-3 twice: hooked once
         with mock.patch.object(vm, "round_trace", lambda v, name: nullcontext()), \
                 mock.patch.object(vm, "settle", lambda v: None), mock.patch.object(vm, "source_check", lambda v: None), \
                 mock.patch.object(vm, "silver_round1", lambda v: None), \
                 mock.patch.object(vm, "silver_round2", lambda v: None), \
-                mock.patch.object(vm, "sources_of", lambda v: later):
+                mock.patch.object(harness_run, "sources_of", lambda v: later):
             vm.silver_rounds(run)
         self.assertEqual(seen, [(1, True), (2, True), (3, True), (4, True)])   # the synth rounds too, given the run
         self.assertEqual(notes, ["round-hook-1", "round-hook-2", "round-hook-3", "round-hook-4"])
@@ -1979,10 +2076,10 @@ class Yugabyte(unittest.TestCase):
             "ALTER TABLE s.\"a\" REPLICA IDENTITY FULL;"))   # FULL with --no-before too: CHANGE is refused
 
     def test_names_and_order(self):
-        self.assertEqual((vm.SQLD["yugabytedb"], vm.LABEL["yugabytedb"], vm.LOGIN["yugabytedb"]),
+        self.assertEqual((SQLD["yugabytedb"], harness_run.LABEL["yugabytedb"], harness_run.LOGIN["yugabytedb"]),
                          ("pg", "YugabyteDB", ("yugabyte", 5433)))
-        e, _, replay = vm.ordering("yugabytedb")
-        self.assertEqual((e.seq, replay), ("ts_ns", vm.REPLAY_NS))   # by ts_ns, as CockroachDB: replays look back
+        e, _, replay = harness_run.ordering("yugabytedb")
+        self.assertEqual((e.seq, replay), ("ts_ns", harness_run.REPLAY_NS))   # by ts_ns, as CockroachDB: replays look back
 
 
 class Observe(unittest.TestCase):
@@ -2019,6 +2116,7 @@ class Park(unittest.TestCase):
         dbs = dbs or [SimpleNamespace(database="tpce", schema=f"tpce{i}") for i in (1, 2)]
         v = SimpleNamespace(s=parse("--engine", engine), producers=list(producers), dbs=dbs,
                             r=SimpleNamespace(sql=run_sql), P="podman", go=go or (lambda cmd: ran.append(cmd) or ""))
+        set_sources(v)
         return v, ran, sql
 
     def test_a_kept_run_stops_its_producers_and_capture_job_once_a_database(self):
@@ -2092,14 +2190,15 @@ class PlanSnapshots(unittest.TestCase):
                             tables=["Trade", "broker"], rd="/r", me="me@x", go=lambda c, i=None: "pw\n", conn="ms-conn",
                             link=lambda *a: None, log=lambda m: None, claim=lambda *a: True, qbc=[], plan_now=plan,
                             file=lambda n: n, wh=None, T="`c`.`s`")
+        set_sources(v)
 
         def snap(api, wh, engine, how, conn, cat, sch, name, tables, keys, nb, pkg, at_once=1):
             calls.append((how, conn, sch, tables, nb, pkg, at_once))
             return {"state": "COMPLETED", "seconds": 1, "tables": {t: t for t in tables}}
-        with mock.patch.object(vm.uc, "create_connection", side_effect=lambda api, body: made.append(body)), \
+        with mock.patch.object(uc, "create_connection", side_effect=lambda api, body: made.append(body)), \
                 mock.patch.object(workspace, "snapshot", side_effect=snap), \
                 mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
-                mock.patch.object(vm.control, "snapshot_runs", return_value=None):
+                mock.patch.object(control, "snapshot_runs", return_value=None):
             vm.plan_snapshots(v)
         self.assertEqual(len(made), 1)   # one TYPE JDBC connection, read-only on the secondary
         self.assertTrue(made[0]["options"]["url"].endswith(";applicationIntent=ReadOnly"))
@@ -2119,6 +2218,7 @@ class PlanSnapshots(unittest.TestCase):
         from types import SimpleNamespace
         v = SimpleNamespace(s=parse("--engine", "sqlserver", "--snap", "qbc", "--small-max-bytes", "300000"),
                             tables=["trade"], hist=None)
+        set_sources(v)
         pol = vm.plan_policy(v)
         self.assertEqual((pol["snapshot_method"], pol["snapshot_small_bytes"]), ("qbc", 300000))
         self.assertNotIn("snapshot_small", pol)   # the planner's own: small tables remote_query
@@ -2161,7 +2261,7 @@ class SilverByGroup(unittest.TestCase):
             vm.settle_silver_by(v)
         self.assertEqual((v.s.silver_by, v.r.s), ("group", v.s))
         v.s = parse("--engine", "sqlserver", "--silver", "merge", "--nsrc", "2")
-        keyless = {i: {"t": vm.CdcLog(v.destp[i], "l", "t", f"{v.destp[i]}.t", [], {"id": "INT"}, seq="lsn")}
+        keyless = {i: {"t": CdcLog(v.destp[i], "l", "t", f"{v.destp[i]}.t", [], {"id": "INT"}, seq="lsn")}
                    for i in (1, 2)}
         with mock.patch.object(vm, "sources", lambda v, i: keyless[i]):
             vm.settle_silver_by(v)
@@ -2181,6 +2281,7 @@ class SilverByGroup(unittest.TestCase):
                             T="`c`.run", n=SimpleNamespace(schema="run"), fk_mode=None,   # as Vm quotes T
                             extra={i: {"t": {"snapshot_table": f"`c`.`snap{i}`.`t`", "position": Position("lsn", str(i))}}
                                    for i in (1, 2)})
+        set_sources(v)
         srcs = {i: {"t": CdcLog(v.destp[i], "`c`.`run`.`cdc_log`", "t", f"{v.destp[i]}.t", ["id"], {"id": "INT"},
                                 seq="lsn")} for i in (1, 2)}
         return v, srcs
@@ -2205,7 +2306,7 @@ class SilverByGroup(unittest.TestCase):
 
     def test_silver_is_the_runs_own_schema(self):
         v, _ = self.fake()
-        self.assertEqual((harness_run.silver_of(v, 1, "t"), vm.silver_schemas(v)), ("`c`.`run`", []))
+        self.assertEqual((harness_run.silver_of(v, 1, "t"), harness_run.silver_schemas(v)), ("`c`.`run`", []))
 
 
 class OneDatabase(unittest.TestCase):
@@ -2221,6 +2322,7 @@ class OneDatabase(unittest.TestCase):
         dbs = [SimpleNamespace(i=i, database="tpce", schema=f"tpce{i}") for i in (1, 2, 3)]
         v = SimpleNamespace(s=s, n=n, e=engines.get("sqlserver"), r=r, dbs=dbs, tables=["trade", "broker"],
                             api=None, go=None, rd="/r", P="podman", producers=[])
+        set_sources(v)
         started = []
 
         class Server:
@@ -2229,13 +2331,13 @@ class OneDatabase(unittest.TestCase):
 
             def start(self):
                 pass
-        old = vm.run_in_vm.host_producer, vm.run_in_vm.zerobus_sink
-        vm.run_in_vm.host_producer = Server
-        vm.run_in_vm.zerobus_sink = lambda *a: {}
+        old = run_in_vm.host_producer, run_in_vm.zerobus_sink
+        run_in_vm.host_producer = Server
+        run_in_vm.zerobus_sink = lambda *a: {}
         try:
             vm.start_producers(v, "app")
         finally:
-            vm.run_in_vm.host_producer, vm.run_in_vm.zerobus_sink = old
+            run_in_vm.host_producer, run_in_vm.zerobus_sink = old
         self.assertEqual([x[1] for x in started], [n.producer(1)])
         text = started[0][0]
         self.assertIn("debezium.source.table.include.list=tpce1.trade,tpce1.broker,tpce2.trade,tpce2.broker,"
@@ -2260,6 +2362,7 @@ class OneDecider(unittest.TestCase):
                             destp={1: "mssql1.tpce.tpce1", 2: "mssql1.tpce.tpce2"}, tables=["trade", "Broker"],
                             wh=SimpleNamespace(sql=lambda q: None), decided=False, dashboards={},
                             claim=lambda *a: seen["claims"].append(a), log=lambda m: None)
+        set_sources(v)
         seen = {"introspect": [], "plan": [], "capture": [], "ingest": [], "claims": []}
 
         def introspect_all(wh, sch, sources, e, by="", connection=None):
@@ -2272,15 +2375,15 @@ class OneDecider(unittest.TestCase):
         fakes = {"ddl": lambda sch: [], "introspect_all": introspect_all, "plan_sources": plan_sources,
                  "capture_run": lambda wh, sch, label, *a: seen["capture"].append(label),
                  "ingestion_run": lambda wh, sch, label, rnd, *a: seen["ingest"].append((label, rnd))}
-        old = {k: getattr(vm.control, k) for k in fakes}
+        old = {k: getattr(control, k) for k in fakes}
         for k, f in fakes.items():
-            setattr(vm.control, k, f)
+            setattr(control, k, f)
         try:
             vm.decide(v)
             vm.decide(v)
         finally:
             for k, f in old.items():
-                setattr(vm.control, k, f)
+                setattr(control, k, f)
         self.assertEqual(seen["introspect"], [("tpce1", "tpce", "tpce1", "conn-1"), ("tpce2", "tpce", "tpce2", "conn-1")])
         self.assertEqual(seen["capture"], ["tpce1", "tpce2"])
         self.assertEqual([c[:2] for c in seen["claims"]], [("plan-1", False), ("plan-2", False)])   # nothing planned
@@ -2347,13 +2450,13 @@ class OnSources(unittest.TestCase):
             with lock:
                 now[0] -= 1
             return db.i
-        self.assertEqual(vm.on_sources(self._v("sqlserver"), fn), list(range(1, 21)))
-        self.assertEqual(most[0], vm.SOURCE_AT_ONCE)
+        self.assertEqual(harness_run.on_sources(self._v("sqlserver"), fn), list(range(1, 21)))
+        self.assertEqual(most[0], harness_run.SOURCE_AT_ONCE)
 
     def test_one_at_a_time_where_the_engine_takes_one(self):
         import threading
         seen = set()
-        vm.on_sources(self._v("oracle", 4), lambda db: seen.add(threading.get_ident()))
+        harness_run.on_sources(self._v("oracle", 4), lambda db: seen.add(threading.get_ident()))
         self.assertEqual(seen, {threading.get_ident()})   # in the caller's thread
 
     def test_every_call_ends_before_the_first_failure_is_raised(self):
@@ -2364,7 +2467,7 @@ class OnSources(unittest.TestCase):
             if db.i == 2:
                 raise RuntimeError("boom")
         with self.assertRaises(RuntimeError):
-            vm.on_sources(self._v("sqlserver", 12), fn)
+            harness_run.on_sources(self._v("sqlserver", 12), fn)
         self.assertEqual(sorted(ran), list(range(1, 13)))
 
     def test_a_round_says_each_source_whose_changes_failed(self):
@@ -2377,6 +2480,7 @@ class OnSources(unittest.TestCase):
         v = SimpleNamespace(s=parse("--engine", "sqlserver"), dbs=[SimpleNamespace(i=i, database=f"d{i}") for i in (1, 2, 3)],
                             file=lambda f: f, src_on=src_on, claim=lambda *a: claims.append(a),
                             msql=lambda *a, db=None: f"-- {db.i}")
+        set_sources(v)
         vm.round_(v, 2)
         self.assertEqual([(n, ok) for n, ok, _ in claims], [("workload-2", False)])
         self.assertIn("d3: deadlock", claims[0][2])
@@ -2405,6 +2509,7 @@ class IncrementalDigest(unittest.TestCase):
                             msql=lambda *a, db=None: "-- dml", destp={1: "p1", 2: "p2"},
                             model_tables=[{"name": t, "columns": self.COLS} for t in ("a", "b", "c")],
                             src_kept=False)
+        set_sources(v)
         sig = vm.rendering(v, vm.digest_spec(v, "a", self.COLS))
         v.src_base = {(t, p): (sig, d) for (t, p), d in base.items()}
         return v, claims, dml, sig
@@ -2558,7 +2663,8 @@ class DigestsFailing(unittest.TestCase):
         v = SimpleNamespace(s=parse("--engine", "sqlserver"), tables=["a", "b"], dbs=dbs,
                             destp={db.i: f"p{db.i}" for db in dbs}, log=lambda m: None,
                             claim=lambda n, ok, t: claims.append((n, ok, t)))
-        with mock.patch.object(vm, "schema_tables", lambda v: [{"name": "a", "columns": []}, {"name": "b", "columns": []}]), \
+        set_sources(v)
+        with mock.patch.object(harness_run, "schema_tables", lambda v: [{"name": "a", "columns": []}, {"name": "b", "columns": []}]), \
                 mock.patch.object(vm, "digests", digests), mock.patch.object(vm.time, "sleep", self.waits.append), \
                 mock.patch.object(vm, "same", lambda v, t, rnd: rowwise.append(t)):
             vm.same_all(v, 2)
@@ -2596,6 +2702,7 @@ class RoundTables(unittest.TestCase):
         v = types.SimpleNamespace(s=parse("--engine", "postgres", *flags), dbs=[types.SimpleNamespace(i=1, database="d")],
                                   file=lambda f: f, src_on=lambda db, sql: None, claim=lambda *a: None,
                                   msql=lambda *a, db=None: seen.append(a) or "")
+        set_sources(v)
         vm.round_(v, 2)
         return seen[0]
 

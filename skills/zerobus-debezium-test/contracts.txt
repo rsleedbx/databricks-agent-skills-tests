@@ -176,7 +176,7 @@ zerobus_debezium.vm.plan_policy: the routing policy's settings the run decides (
 zerobus_debezium.vm.decide: one decider for the run: its control tables, each source introspected once through the connection, then a routing round over every source, the plan each silver round carries out (none without a connection) | run, connection [x] -> plan
 zerobus_debezium.vm.planned_method: a table's snapshot method in the plan in force, else the run's | run, plan -> snapshot method
 zerobus_debezium.vm.plan_snapshots: every source table's snapshot table by the plan's snapshot method, one call a method a source (the routes' workspace.snapshot), each recorded for the Runs page | run, plan, connection [x] -> snapshot table
-zerobus_debezium.vm.source_label: a source's name in the control tables, no dot in it | run -> source
+zerobus_debezium.harness_run.source_label: a source's name in the control tables, no dot in it | run -> source
 zerobus_debezium.vm.digests: every table's checksum in its silver, one query a few dozen tables, and at each source by its sources' digests | run [x] -> checksum
 zerobus_debezium.vm.source_digests: every table's checksum at each source: its baseline checksum where it holds, else read, a few dozen tables a query, the sources at once, and kept as the baseline | run, columns [x] -> checksum
 zerobus_debezium.vm.touched_digests: the checksum of each table's touched rows on one source | run, source, columns, touched rows [x] -> checksum
@@ -187,7 +187,7 @@ zerobus_debezium.vm.rendering: a short name for a table's row text on the source
 zerobus_debezium.vm.recheck: the sources of silver tables that differ from a kept baseline checksum read again in full, a wrong baseline recorded | run, checksum [x] -> checksum
 zerobus_debezium.vm.source_check: once at the end, the baseline checksums the rounds kept against every source read in full | run [x] -> claim
 zerobus_debezium.vm.digests_at_t: each source table's baseline checksum at T, from the master's read-backs or read before round 1 | run, source master [x] -> read-backs
-zerobus_debezium.vm.on_sources: one step's call on every source, several at a time where the engine takes them, the results in the sources' order | run, call [x] -> each source's result
+zerobus_debezium.harness_run.on_sources: one step's call on every source, several at a time where the engine takes them, the results in the sources' order | run, call [x] -> each source's result
 zerobus_debezium.vm.same_all: every silver table against the source by checksum, a table that differs named with its offending rows, one the checksum can't take compared row by row | run [x] -> claim
 zerobus_debezium.vm.offending: the rows a silver table differs from its source in, by checksum bisection | run, source [x] -> key rows
 zerobus_debezium.vm.dashboard_first: the run's one dashboard on its schema as soon as its first plan is there (the config pages), deployed again after the first silver round (its silver state's views) | run [x] -> dashboard
@@ -209,7 +209,7 @@ zerobus_debezium.calibrate.timed: the T-SQL that runs a burst and waits until it
 zerobus_debezium.calibrate.job_text: a capture job's settings from its read-back row | read-back -> setting
 zerobus_debezium.calibrate.parse_settings: --setting values as (name, setting) | values -> settings
 zerobus_debezium.calibrate.main: the capture calibration from the command line | arguments -> measures
-zerobus_debezium.vm.sources_of: the run's sources as its settings say, the VM's databases or synthetic sources, each step that differs by them | run -> sources
+zerobus_debezium.harness_run.sources_of: the run's sources, v.sources (main sets it from the settings: the VM's databases or synthetic sources) | run -> sources
 zerobus_debezium.vm.synth_upto: the events a reader up to the complete position holds in a synthetic run, as the last round every producer has landed | run -> round
 zerobus_debezium.vm.vm_run: a run's steps on the VM's sources: the source, its export and producers, round 1, the snapshot, silver's rounds | run [x] -> claims
 zerobus_debezium.vm.vm_round: a round's changes on each of the VM's sources at once, by model-sql.py, each source table's baseline checksum moved by the rows it changed | run [x] -> manifests, checksum
@@ -229,7 +229,7 @@ zerobus_debezium.synth_source.captures: the tables a synthetic run's gateways re
 zerobus_debezium.synth_source.landing: how a run's synthetic rounds land in the change log, from its settings | run settings -> landing
 zerobus_debezium.synth_source.lookback: how far below a round's position a synthetic run's events can still land | run settings -> position distance
 zerobus_debezium.synth_source.shaped_spec: a synthetic spec with the run's transaction, hot key, busy table, before image and position kind settings applied | run settings, synthetic spec -> synthetic spec
-zerobus_debezium.vm.log_producer: the change log's producer column when several producers land a table's events | run settings -> sql text
+zerobus_debezium.harness_run.log_producer: the change log's producer column when several producers land a table's events | run settings -> sql text
 zerobus_debezium.remote_schema.mysql_type: a MySQL column's declared type as the Databricks type a connection's schema query gives it | declared type -> Databricks type
 zerobus_debezium.remote_schema.file_type: a source catalog file column's Databricks type, by the engine's dialect | engine, data type, precision, scale -> Databricks type
 zerobus_debezium.run_in_ws.existing_cluster: a running classic cluster's id from its name or id | name -> cluster id [x]
@@ -244,3 +244,26 @@ zerobus_debezium.classic_snap.source_names: each destination key's source (schem
 zerobus_debezium.classic_snap.schema_columns: each destination's source (schema, table) to the source's columns, one read a schema | route, destinations -> {(schema, table): columns}
 zerobus_debezium.engines.free_port: a TCP port nothing listens on now, for Debezium Server's HTTP | - -> port
 zerobus_debezium.workspace_server.workspace_url: the workspace's own URL as Zerobus's OAuth takes it, the runtime's before the SDK's host | spark session, host -> workspace URL
+zerobus_debezium.harness_run.tsv: rows as tab-separated text, NULL as empty (the checks' schema.tsv and the like) | rows -> text
+zerobus_debezium.harness_run.sorted_lines: a text's non-blank lines, sorted in byte order (LC_ALL=C sort) | text -> lines
+zerobus_debezium.harness_run.by_value: each tab-separated field that is a number written as its value (Decimal, normalized), the rest as it is | text -> text
+zerobus_debezium.harness_run.tsv_of: table, ordinal, column, Databricks type, 1 for a key: the checks' schema.tsv from a canonical schema.yaml | schema.yaml text -> tsv text
+zerobus_debezium.harness_run.db_type: a canonical column's Databricks type (as silver and the checks type it) | column -> type
+zerobus_debezium.harness_run.ordering: an engine's position order on the change log (its SQL column and the replay window a moved table's copy looks back over) | engine, sink -> engine, order SQL, replay window
+zerobus_debezium.harness_run.bounded: Oracle's copy of a model with each string given a length (VARCHAR2(4000), not CLOB) | model yaml, out path [x] -> out path
+zerobus_debezium.harness_run.object_store: --snap object_store's run folder as CockroachDB writes it (external://<STORE>/<run schema>), else none | run -> folder
+zerobus_debezium.harness_run.has_volume: whether the run's snapshot volume exists in UC (any other error raised) | run [x] -> yes or no
+zerobus_debezium.harness_run.snap_location: the run's snapshot folder as Databricks reads it (<snap-location>/<run schema>) | run -> folder
+zerobus_debezium.harness_run.have: each destination's and operation's event count in the change log so far | run [x] -> counts
+zerobus_debezium.harness_run.manifest: a round's manifest for source name i (the events it expects) | run, name, source [x] -> manifest
+zerobus_debezium.harness_run.expected: a round part's expected events, as text for the checks' messages | run, part [x] -> text
+zerobus_debezium.harness_run.schema_tables: the run's schema.yaml tables, read from the volume | run [x] -> tables
+zerobus_debezium.harness_run.key_of: a silver pipeline's key: its source and shard (none without SPLIT) | run, source, shard -> key
+zerobus_debezium.harness_run.silver_parts: silver's tables by shard (one shard with PIPES and SPLIT), by the schema's names | run -> {shard: tables}
+zerobus_debezium.harness_run.silver_schemas: every silver schema the run makes (unquoted): a source's, or each shard's | run -> schema names
+zerobus_debezium.harness_run.shards: fn(shard, its tables) for each silver shard, the shards at once unless not together, in shard order | run, fn, together -> results
+zerobus_debezium.harness_run.piped: whether a table is kept by AUTO CDC in a pipeline (SILVER=pipeline, or a placement's choice) | run, table -> yes or no
+zerobus_debezium.harness_run.own_logs: a placement's tables with their own bronze get cdc_log_<table>, made from the log at the first round | run [x] -> own change logs
+zerobus_debezium.harness_run.own_log: cdc_log_<table>: the table's events in the log so far, made as a table; its name | run, table [x] -> table name
+zerobus_debezium.harness_run.lit: a position as SQL to compare with seqx: quoted where its kind compares as text (Oracle's scn_rs) | run, position -> sql literal
+zerobus_debezium.harness_run.exports_later: whether the snapshot comes once Debezium streams (export.py's), not before the producers | run -> yes or no
