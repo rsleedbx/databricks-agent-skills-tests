@@ -30,6 +30,7 @@ lfc_change_source.group_log.member_at: a member's own position from member posit
 lfc_change_source.group_log.position_text: a position as _log_silver keeps it, member positions as one JSON object | member positions -> text
 lfc_change_source.group_log.position_from: position_text's reverse | position kind, text -> member positions
 lfc_change_source.group_log.kind_of: the one position kind of a position or of member positions | member positions -> position kind
+lfc_change_source.group_log.staged_by_gateway: whether a round's change sources are all gateway-staged (GatewayLog or GatewayGroupLog), so the round is on the version bound; a mix is refused | change sources -> flag
 lfc_change_source.synth_sql.db_type: a statschema column's Databricks type | - -> type
 lfc_change_source.synth_sql.value_sql: one column's typed value of a synthetic source's row (source, key, version) | - -> sql text
 lfc_change_source.synth_sql.row_sql: every column's typed value of a synthetic source's row | - -> sql text
@@ -84,8 +85,8 @@ lfc_change_source.land.log_version: the change log's latest version from its his
 lfc_change_source.land.landed: the rows and bytes written into the change log after a version, every write but OPTIMIZE's | session, change log, version [history] -> rows, bytes
 lfc_change_source.intake._bytes: a snapshot table's Delta size in bytes, None for a view | session, [snapshot table] -> bytes
 lfc_change_source.cdc_log.complete_sql: the query of each group's complete position in a change log: the newest event's position, or the smallest of each producer's newest | change log, position expression, group expression, producer expression -> sql text
-lfc_change_source.cdc_log.create_props: the table property clause a change log's CREATE carries before its COMMENT: the change data feed when the version bound is on, else nothing | VERSION_BOUND -> sql text
-lfc_change_source.cdc_log.newest_by_round: a member-newest query's rows with the round's position, the position read first on the version bound | session, change log [x], rows sql -> (position or None, rows)
+lfc_change_source.cdc_log.create_props: the table property clause a change log's CREATE carries before its COMMENT: the change data feed for a gateway's log, else nothing | cdf flag -> sql text
+lfc_change_source.cdc_log.newest_by_round: a member-newest query's rows with the round's position, the position read first when the round is on the version bound | session, change log [x], rows sql, bound flag -> (position or None, rows)
 lfc_change_source.cdc_log.round_position: a round's position on the version bound: the change log's newest commit as a log_version position; refused when the log has no change data feed | session, change log [x] -> position
 lfc_change_source.cdc_log.ordered: a position's SQL expression in its order: a gateway cursor's text padded to ORDER_WIDTH, the rest as they are | kind, expression -> sql text
 lfc_change_source.cdc_log.ordered_value: a position's value (a Python string) in the order ordered() gives its SQL expression | kind, value -> string

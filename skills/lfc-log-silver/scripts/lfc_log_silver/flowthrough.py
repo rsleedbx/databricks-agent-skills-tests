@@ -220,26 +220,28 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
 
 
 def _keyed(sources: dict) -> dict:
-    """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row. On the
-    version bound (cdc_log.VERSION_BOUND) each source reads by its log's commit version (by_version); a table group or
-    a keyless table isn't on it yet, and is refused rather than read by sequence."""
-    from lfc_change_source import cdc_log
+    """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row. A round of
+    gateway-staged sources is on the version bound (group_log.staged_by_gateway): each source reads by its log's commit
+    version (by_version); a keyless table isn't on it yet, and is refused rather than read by sequence. Any other round
+    keeps the sequence path."""
+    from lfc_change_source.group_log import staged_by_gateway
     out = {n: silver.keyed(s) for n, s in sources.items()}
-    if not cdc_log.VERSION_BOUND:
+    if not staged_by_gateway(sources.values()):
         return out
     logs = {getattr(s, "fq", None) for s in out.values()}
     if len(logs) > 1:   # the round's position is one log's commit version: a source on another log can't share it
         raise ValueError(f"the version bound: one change log per round, not {len(logs)} ({', '.join(sorted(map(str, logs)))})")
     for n, s in out.items():
         if not getattr(s, "keys", None):
-            raise ValueError(f"{n}: a keyless table isn't on the version bound yet (cdc_log.VERSION_BOUND is off for it)")
+            raise ValueError(f"{n}: a keyless table isn't on the version bound yet (a gateway round keeps it per member, refused there)")
         out[n] = _versioned(s)
     return out
 
 
 def _versioned(s):
     """A source read by its log's commit version: a copy with by_version, every attribute kept (a gateway's alike and
-    gateway are set after construction); a table group's member logs too (the group reads each member by version)."""
+    gateway are set after construction); a table group's member logs too (the group reads each member by version).
+    Only a gateway-staged round's sources are read so (_keyed)."""
     import copy   # not replace(): a group's name and destination raise when read, and replace reads every field
     new = copy.copy(s)
     new.by_version = True
@@ -271,6 +273,10 @@ def observe(session, schema: str, sources: dict, policy, ready: dict | None = No
     by method, the rates, and the views made this round. positions: {name: its snapshot's position} (step()'s extra),
     the log read after it. routes: step()'s, the proposal instead of a plan made here."""
     from lfc_routing import routing
+    from lfc_change_source.group_log import staged_by_gateway
+    if staged_by_gateway(sources.values()):   # a view over the snapshot reads the log by sequence: not on the version bound
+        raise ValueError("observe (a view over each snapshot, read by sequence) isn't on the version bound yet: a gateway "
+                         "round takes observe_rounds: 0")
     ready = ready or {}
     sources = _keyed(sources)
     silver.ensure_state(session, schema)   # empty until step() stores a table: the dashboard reads it from the start
@@ -338,9 +344,11 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     None: planned here from sizes and the measured rates (policy). landing: {rows, bytes, seconds} the producer wrote
     into the change log for this round (land.landed and its time), recorded with the round (_rounds' landed_*)."""
     from lfc_change_source import tracing
+    from lfc_change_source.group_log import staged_by_gateway
     from lfc_routing import routing
     started = time.time()
     one_gateway_a_member(sources, to)
+    bound = staged_by_gateway(sources.values())
     sources = _keyed(sources)
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
@@ -354,6 +362,10 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 "left_out": got["left_out"], "observing": got}
     with tracing.span("measure"):
         now, prev, got, rates = measure(session, schema, sources, now)
+    if bound and any(r[0].get("checkpoint") for r in prev.values()):   # a checkpoint's position is a sequence
+        raise ValueError(f"{schema}: a checkpoint kept before the version bound (its position is a sequence, the bound "
+                         f"reads versions): run DROP SCHEMA {schema} CASCADE, then land and run the round again (it is "
+                         "rebuilt on the bound)")
     routes = planned(routes, sources) if routes is not None else \
         routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
@@ -478,10 +490,10 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     member's up to its own position, `to` member positions). No source read.
     extra: step()'s, for a table whose snapshot only the caller knows. {"tables": n, "seconds": s, "trimmed": rows}."""
     from lfc_change_source import land
-    from lfc_change_source.group_log import kind_of
-    from lfc_change_source import cdc_log
-    if cdc_log.VERSION_BOUND:   # trim and compact cut by sequence: not on the version bound yet
-        raise ValueError("a checkpoint (trim and compact cut the log by sequence) isn't on the version bound yet")
+    from lfc_change_source.group_log import kind_of, staged_by_gateway
+    if staged_by_gateway(sources.values()):   # trim and compact cut by sequence: not on the version bound yet
+        raise ValueError("a checkpoint (trim and compact cut the log by sequence) isn't on the version bound yet: "
+                         "set checkpoint off (upkeep) for a gateway round")
     t0 = time.time()
     sources = _keyed(sources)
     prev = load(session, schema)
@@ -552,11 +564,11 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     changed keys; a compaction due on a table read across logs, routing.history_fq), "compacted": rows deleted,
     "checkpointed": checkpoint()'s}. A table group's: by since()'s numbers over its members, compacted and trimmed
     each member up to its own position (`to` member positions)."""
-    from lfc_change_source import cdc_log
-    if cdc_log.VERSION_BOUND:   # compact cuts the log by sequence: not on the version bound yet
-        raise ValueError("upkeep (compact cuts the log by sequence) isn't on the version bound yet")
     from lfc_change_source import land
-    from lfc_change_source.group_log import kind_of
+    from lfc_change_source.group_log import kind_of, staged_by_gateway
+    if staged_by_gateway(sources.values()):   # compact cuts the log by sequence: not on the version bound yet
+        raise ValueError("upkeep (compact cuts the log by sequence) isn't on the version bound yet: no upkeep for a "
+                         "gateway round")
     from lfc_routing import routing
 
     from .history import SUFFIX

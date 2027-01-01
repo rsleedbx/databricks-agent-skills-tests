@@ -15,7 +15,7 @@ policy_for(tables, own) builds one per split member (own: {table: 'foreign key a
 Returns {"plain", "grouped", "members"}: each a step result or None (members: {member: step result})."""
 from __future__ import annotations
 
-from lfc_change_source.group_log import GroupLog
+from lfc_change_source.group_log import GroupLog, staged_by_gateway
 
 from . import fk, flowthrough
 from .flowthrough_plan import base_name
@@ -37,7 +37,6 @@ def split_tables(tables: dict, edges: dict | None = None) -> set:
 
 def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict | None = None,
                 edges: dict | None = None, schema_of: dict | None = None, policy_for=None, **kw) -> dict:
-    from lfc_change_source import cdc_log
     extra, edges = extra or {}, edges or {}
     plain = {t: s for t, s in tables.items() if not isinstance(s, dict)}
     out = {"plain": None, "grouped": None, "members": {}}
@@ -63,9 +62,10 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
             raise ValueError(f"apply_round: {m} has tables in its own schema (keyless or foreign keys): schema_of names it")
         own_edges = {c: [f for f in fks if f["parent"] in mine] for c, fks in edges.get(m, {}).items() if c in mine}
         srcs, step_to = dict(mine), to[m] if isinstance(to, dict) else to
-        if cdc_log.VERSION_BOUND and not own_edges:
-            # the version bound: a keyed table kept per member is a one-member group in the member's schema (its rows'
-            # _seq and delete markers in the group's table, its view the member's table): the groups' reads and guard
+        if staged_by_gateway(list(mine.values())) and not own_edges:
+            # the version bound (a gateway's round): a keyed table kept per member is a one-member group in the member's
+            # schema (its rows' _seq and delete markers in the group's table, its view the member's table): the groups'
+            # reads and guard
             srcs = {t: _own_group(m, s) for t, s in mine.items()}
             ex = {t: {"snapshot_table": {m: e["snapshot_table"]} if e["snapshot_table"] else {},
                       "position": {m: e["position"]}} for t, e in ex.items()}

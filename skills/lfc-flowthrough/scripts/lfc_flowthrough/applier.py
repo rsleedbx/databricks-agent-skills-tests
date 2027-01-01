@@ -51,12 +51,10 @@ def group_snapshot(session, d: dict, x: str, copies: dict) -> str:
     return name
 
 
-def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, keep, hot: set, split: set) -> list:
-    """Why this round can't run on the version bound (cdc_log.VERSION_BOUND), one line per refused table or setting:
-    every reason at once, before any SQL, so a round never stops partway. [] with the bound off or nothing refused."""
-    from lfc_change_source import cdc_log
-    if not cdc_log.VERSION_BOUND:
-        return []
+def version_refusals(d: dict, members: dict, edges: dict | None, keep, hot: set, split: set) -> list:
+    """Why this gateway round can't run on the version bound, one line per refused table or setting: every reason at
+    once, before any SQL, so a round never stops partway. Called for a round whose members are gateway-staged only
+    (apply_round decides that); [] when nothing is refused. Each line names the setting to change."""
     out = []
     fk_tables = {c for m_edges in (edges or {}).values() for c, fks in m_edges.items() if fks}
     if keep:
@@ -65,9 +63,14 @@ def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, ke
     logs = {getattr(r, "fq", None) for mem in members.values() for r in mem.values()}
     if len(logs) > 1:
         out.append(f"{len(logs)} change logs in one round ({', '.join(sorted(map(str, logs)))}): one log per round")
+    for x, cell in sorted(chosen(d).items()):
+        if cell == "view" and x in members:
+            out.append(f"{x}: a view (flowthrough.method: view) isn't on the version bound yet: set flowthrough.method: "
+                       "merge_round for it")
     for x, mem in members.items():
         if x in hot:
-            out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet")
+            out.append(f"{x}: an AUTO CDC (hot) table isn't on the version bound yet: take it off auto_cdc "
+                       "(flowthrough.method)")
         if x in fk_tables:
             out.append(f"{x}: foreign key ON DELETE actions aren't on the version bound yet")
         if any(not getattr(r, "keys", None) for r in mem.values()):
@@ -91,12 +94,14 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     from lfc_log_silver import round as silver_round
     from lfc_log_silver.flowthrough_plan import SNAPSHOT_ENGINE, base_name
     from lfc_routing.routing import Policy
+    from lfc_change_source.group_log import staged_by_gateway
     hot, ex_all, members = hot_tables(d), {}, dict(members)
+    bound = staged_by_gateway([r for mem in members.values() for r in mem.values()])   # a gateway round: the bound
     split = silver_round.split_tables(members, edges)
-    refused = version_refusals(d, members, extra, edges, d.get("history") if history is None else history, hot, split)
-    if refused:   # every reason, before any SQL
-        raise ValueError("FlowThrough can't run this round on the version bound (cdc_log.VERSION_BOUND): "
-                         + "; ".join(refused))
+    if bound:
+        refused = version_refusals(d, members, edges, d.get("history") if history is None else history, hot, split)
+        if refused:   # every reason, before any SQL
+            raise ValueError("FlowThrough can't run this gateway round on the version bound: " + "; ".join(refused))
     if split & hot:   # a hot pipeline publishes into the one silver schema; a per-member table has no such pipeline
         raise ValueError(f"hot table(s) {', '.join(sorted(split & hot))} are keyless or have foreign keys: they are kept per "
                          "member, which an AUTO CDC pipeline doesn't write. Take them off auto_cdc (flowthrough.method).")
@@ -107,18 +112,18 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
             ex = {"snapshot_table": {m: one for m in ex["snapshot_table"]}, "position": ex["position"]}
         ex_all[x] = ex
     to = dict(to)
+    from lfc_change_source import cdc_log
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
-        from lfc_change_source import cdc_log
-        # on the bound, `to` is the round's position for every member with a commit at or below it (rounds.newest and
-        # dbz_landing.newest read that position first, so a member whose first commit lands after is still listed): a
-        # member absent from `to` has nothing at or below the round's position, and the newest one is its position
+        # on the bound, `to` is the round's position for every member with a commit at or below it (rounds.newest reads
+        # that position first, so a member whose first commit lands after is still listed): a member absent from `to`
+        # has nothing at or below the round's position, and the newest one is its position
         landed = [v for v in to.values() if v is not None]
-        newest = max(landed, key=lambda v: int(v.value)) if cdc_log.VERSION_BOUND and landed else None
+        newest = max(landed, key=lambda v: int(v.value)) if bound and landed else None
         for m, p in ex["position"].items():   # same kind only: a snapshot's sequence and a log version don't compare
-            if m not in to:   # a member with a snapshot and no landing: its snapshot's position (flag off, as before). On
-                # the bound a snapshot's position is a sequence: nothing has landed for the member since its snapshot, so
+            if m not in to:   # a member with a snapshot and no landing: its snapshot's position (off the bound, as before).
+                # On the bound a snapshot's position is a sequence: nothing has landed for the member since its snapshot, so
                 # it is at the round's newest version (its snapshot's floors per key still hold)
-                if not cdc_log.VERSION_BOUND:
+                if not bound:
                     to[m] = p
                 elif newest is not None:
                     to[m] = p if p is not None and p.kind == cdc_log.VERSION_KIND else newest
@@ -127,8 +132,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
     keep = d.get("history") if history is None else history
     chosen_cells = chosen(d)
-    from lfc_change_source import cdc_log
-    if cdc_log.VERSION_BOUND:   # the version bound: every table is kept by its group (shared)
+    if bound:   # the version bound: every table is kept by its group (shared)
         chosen_cells = {x: "shared" for x in d["tables"]}   # a table group's cell (its own MERGE for a split table: refused)
 
     def policy_for(tables, own):
@@ -138,7 +142,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     base = f"{_q(d['catalog'])}.{_q(d['silver'])}"
     names = {m for x in members.values() if isinstance(x, dict) for m in x}
     own = {m: f"{_q(d['catalog'])}.{_q(d['silver'] + '_' + base_name(m))}" for m in names}
-    if cdc_log.VERSION_BOUND and split:   # a member's schema built before the bound (a __seen side table): not read by version
+    if bound and split:   # a member's schema built before the bound (a __seen side table): not read by version
         for m in sorted(names):
             try:
                 shown = {str(r[1]) for r in session.sql(f"SHOW TABLES IN {own[m]}").collect()}

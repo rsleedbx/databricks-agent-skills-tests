@@ -30,6 +30,12 @@ def src(name="t"):
     return from_gateway("gw", LOG, dict(ENTRY, id=name), f"db.s.{name}")
 
 
+def lsn(name="t"):
+    """A Debezium-style source (sequence path, not gateway-staged): the off-bound machinery's tests use it."""
+    from lfc_change_source.cdc_log import CdcLog
+    return CdcLog(f"db.s.{name}", LOG, name, f"db.s.{name}", keys=["id"], columns={"id": "INT", "v": "STRING"}, seq="lsn")
+
+
 def session(seen, kept=(), newest=()):
     def sql(q):
         seen.append(q)
@@ -501,7 +507,7 @@ class FlowThrough(unittest.TestCase):
         import json
         from lfc_log_silver import flowthrough
         policy = routing.Policy(LOG, fast_events_per_s=1)
-        sources = {n: src(n) for n in "abc"}
+        sources = {n: lsn(n) for n in "abc"}
         shared = {"class": "small_slow", "snapshot": "log", "log": LOG, "shards": 1, "silver": "shared", "group": "0", "why": ""}
         prev = [(n, json.dumps(shared), 0, 1000.0) for n in "abc"]
         seen = []
@@ -515,7 +521,7 @@ class FlowThrough(unittest.TestCase):
                     [(0,)] if q.startswith("SELECT count(*)") else
                     [types.SimpleNamespace(asDict=lambda: {"num_affected_rows": 1})])
             return types.SimpleNamespace(collect=lambda: rows)
-        got = flowthrough.step(types.SimpleNamespace(sql=sql), "`c`.`s`", sources, Position("gateway_cursor", "09"),
+        got = flowthrough.step(types.SimpleNamespace(sql=sql), "`c`.`s`", sources, Position("lsn", "09"),
                                policy, now=1010.0)        # a: 5,000 events in 10 s; b, c: none
         self.assertEqual(got["routes"], {"merge_round": 1, "shared": 2})
         self.assertEqual([(m["table"], m["from"], m["to"]) for m in got["moves"]], [("a", "shared", "merge_round")])
@@ -561,7 +567,7 @@ class FlowThrough(unittest.TestCase):
 
         from lfc_log_silver import flowthrough
         policy = routing.Policy(LOG, fast_events_per_s=1)
-        sources = {n: src(n) for n in "ab"}
+        sources = {n: lsn(n) for n in "ab"}
         state, seen = {}, []
 
         def sql(q):
@@ -591,7 +597,7 @@ class FlowThrough(unittest.TestCase):
 
         from lfc_log_silver import flowthrough
         policy = routing.Policy(LOG, fast_events_per_s=1)
-        sources = {"a": src("a"), "b": src("b"), "k": replace(src("k"), keys=[])}   # k: keyless, no before images
+        sources = {"a": lsn("a"), "b": lsn("b"), "k": replace(lsn("k"), keys=[])}   # k: keyless, no before images
         extra = {"a": {"snapshot_table": SNAP, "position": None}, "b": {"snapshot_table": None}}
         state, seen = {}, []
 
@@ -668,7 +674,7 @@ class Checkpoint(unittest.TestCase):
 
     def test_upkeep_compacts_hot_tables_and_checkpoints_changed_ones(self):
         from lfc_log_silver import flowthrough
-        pos = {"kind": "gateway_cursor", "position": "05"}
+        pos = {"kind": "lsn", "position": "05"}
         state = {n: ({"silver": m, "snapshot_table": f"`c`.`snap`.`{n}`", "checkpoint": {
             **pos, "snapshot_table": f"`c`.`snap`.`{n}`"}}, 10, 1000.0) for n, m in
                  (("hot", "view"), ("churn", "merge_changed"), ("quiet", "view"), ("piped", "auto_cdc"),
@@ -696,12 +702,12 @@ class Checkpoint(unittest.TestCase):
             else:
                 rows = []
             return types.SimpleNamespace(collect=lambda: rows)
-        sources = {n: src(n) for n in state}
+        sources = {n: lsn(n) for n in state}
         sources["staged"] = types.SimpleNamespace(keys=["id"], fq=LOG, destination="db.s.staged",   # counts no keys
                                                   stats=lambda s, after: Stats(500_000, None, None))
-        sources["moved"] = replace(src("moved"), fq=f"(SELECT * FROM {LOG} UNION ALL SELECT * FROM `c`.`x`.`own`)")
+        sources["moved"] = replace(lsn("moved"), fq=f"(SELECT * FROM {LOG} UNION ALL SELECT * FROM `c`.`x`.`own`)")
         got = flowthrough.upkeep(types.SimpleNamespace(sql=sql), "`c`.`s`", sources, routing.Policy(shared_log=LOG),
-                                 Position("gateway_cursor", "09"), "`c`.`ck`", threads=1)
+                                 Position("lsn", "09"), "`c`.`ck`", threads=1)
         self.assertEqual((sorted(got["compact"]), sorted(got["checkpoint"])), (["hot"], ["churn"]))   # piped: streamed
         self.assertEqual(sorted(got["skipped"]), ["moved", "staged"])               # said, not skipped silently
         self.assertIn("several logs", got["skipped"]["moved"])
@@ -709,7 +715,7 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual(len(compact), 1)
         self.assertIn("('db.s.hot')", compact[0])
         stats = next(q for q in seen if q.startswith("SELECT count(*), count(DISTINCT") and "db.s.hot" in q)
-        self.assertIn("value:cursor.sequence::STRING > '05'", stats)               # after its snapshot only
+        self.assertIn("value:source:lsn::BIGINT > 5", stats)                       # after its snapshot only (a Debezium log)
         self.assertIn("CREATE OR REPLACE TABLE `c`.`ck`.`churn__ck` DEEP CLONE `c`.`s`.`churn`", seen)
         self.assertTrue(any(q.startswith("DELETE FROM `c`.`x`.`cdc_log` WHERE destination IN ('db.s.churn')")
                             for q in seen))                                         # trimmed after its checkpoint
@@ -1750,7 +1756,7 @@ class VersionBound(unittest.TestCase):
         cdc_log.VERSION_BOUND = True
         try:
             with self.assertRaisesRegex(ValueError, "version bound"):
-                flowthrough.upkeep(None, "`c`.`s`", {}, None, Position("log_version", "5"), "`c`.`s`.`snap`")
+                flowthrough.upkeep(None, "`c`.`s`", {"t": src()}, None, Position("log_version", "5"), "`c`.`s`.`snap`")
         finally:
             cdc_log.VERSION_BOUND = False
 
@@ -1760,9 +1766,26 @@ class VersionBound(unittest.TestCase):
         cdc_log.VERSION_BOUND = True
         try:
             with self.assertRaisesRegex(ValueError, "version bound"):
-                flowthrough.checkpoint(None, "`c`.`s`", {}, Position("log_version", "5"), "`c`.`s`.`snap`")
+                flowthrough.checkpoint(None, "`c`.`s`", {"t": src()}, Position("log_version", "5"), "`c`.`s`.`snap`")
         finally:
             cdc_log.VERSION_BOUND = False
+
+    def test_observe_and_a_checkpoint_kept_before_the_bound_are_refused_on_a_gateway_round(self):
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        with self.assertRaisesRegex(ValueError, "observe .*isn't on the version bound yet"):
+            flowthrough.observe(None, "`c`.`s`", {"t": src()}, policy)   # refused before any statement (no session)
+        sess = types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: []))
+        with self.assertRaisesRegex(ValueError, "observe_rounds: 0"):
+            flowthrough.step(sess, "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy, observe_rounds=1)
+        kept = {"t": ({"checkpoint": {"kind": "gateway_cursor", "position": "05", "snapshot_table": SNAP}}, 0, 1000.0)}
+        with mock.patch.object(flowthrough, "load", lambda *_: dict(kept)):
+            with self.assertRaisesRegex(ValueError, "DROP SCHEMA `c`.`s` CASCADE"):
+                flowthrough.step(sess, "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
+        got = flowthrough.step(sess, "`c`.`s`", {"t": lsn()}, Position("lsn", "9"), policy)   # a Debezium round: not refused
+        self.assertIn("routes", got)
 
     def test_a_version_table_is_kept_by_its_merge_or_its_group_not_by_a_view_or_history(self):
         route = types.SimpleNamespace(silver="merge_round", group="", history=False)
@@ -1777,17 +1800,14 @@ class VersionBound(unittest.TestCase):
             silver.from_route(self.src(by_version=True), hist)
 
     def test_a_table_group_is_read_by_version_member_by_member(self):
-        from lfc_change_source import cdc_log
         from lfc_change_source.group_log import GroupLog
         from lfc_log_silver import flowthrough
-        cdc_log.VERSION_BOUND = True
-        try:
-            got = flowthrough._keyed({"t": GroupLog.of({"p1": self.src()})})["t"]
-            self.assertTrue(got.by_version)
-            self.assertTrue(all(p.by_version for p in got.parts.values()))
-            self.assertEqual(silver.late_of(got), 1)   # its rows keep a _seq (the late group guard), no side table
-        finally:
-            cdc_log.VERSION_BOUND = False
+        got = flowthrough._keyed({"t": GroupLog.of({"p1": src()})})["t"]   # gateway-staged: on the bound
+        self.assertTrue(got.by_version)
+        self.assertTrue(all(p.by_version for p in got.parts.values()))
+        self.assertEqual(silver.late_of(got), 1)   # its rows keep a _seq (the late group guard), no side table
+        off = flowthrough._keyed({"t": GroupLog.of({"p1": lsn()})})["t"]   # a sequence-path round: not read so
+        self.assertFalse(getattr(off, "by_version", False))
 
 
 class PerMemberView(unittest.TestCase):
@@ -1823,19 +1843,12 @@ class VersionGroup(unittest.TestCase):
     here (the SQL's shape is asserted in test_shape); the Spark run is the late group test (test_late.py)."""
 
     def member(self, tenant: str):
-        from lfc_change_source.cdc_log import CdcLog
-        return CdcLog(tenant, "`c`.`s`.`cdc_log`", "t001", f"{tenant}.public.t001", keys=["id"],
-                      columns={"id": "BIGINT", "v": "STRING"}, seq="lsn")
+        return from_gateway(tenant, "`c`.`s`.`cdc_log`", dict(ENTRY, id="t001"), f"{tenant}.public.t001")
 
     def group(self):
-        from lfc_change_source import cdc_log
         from lfc_change_source.group_log import GroupLog
         from lfc_log_silver import flowthrough
-        cdc_log.VERSION_BOUND = True
-        try:
-            return flowthrough._keyed({"t001": GroupLog.of({"t1": self.member("t1"), "t2": self.member("t2")})})["t001"]
-        finally:
-            cdc_log.VERSION_BOUND = False
+        return flowthrough._keyed({"t001": GroupLog.of({"t1": self.member("t1"), "t2": self.member("t2")})})["t001"]
 
     def test_shape(self):
         from lfc_change_source.contract import Position
@@ -1845,7 +1858,7 @@ class VersionGroup(unittest.TestCase):
                                       {"t2.public.t001": Position("lsn", "100")})
         self.assertIn("table_changes('`c`.`s`.`cdc_log`', 2, 2)", s)
         self.assertIn("_commit_version > coalesce(try_element_at(map(", s)
-        self.assertIn("try_element_at(map('t2.public.t001', 100), destination)", s)
+        self.assertIn("try_element_at(map('t2.public.t001', '" + "100".zfill(40) + "'), destination)", s)   # a gateway cursor: text
         self.assertNotIn("_seq > ", s.split("FROM ", 1)[1].split("WHERE", 1)[0])   # no sequence cut on the feed's rows
 
     def test_b13_two_tenants_every_event_applied_and_the_guard_holds(self):
@@ -1990,18 +2003,12 @@ class OrderedCursor(unittest.TestCase):
 
 class GroupSeqType(unittest.TestCase):
     def test_a_text_sequence_group_keeps_a_string_seq_value(self):
-        from lfc_change_source import cdc_log
         from lfc_change_source.group_log import GroupLog
         from lfc_log_silver import flowthrough
         from lfc_log_silver.silver import Table, _seq_type
-        cdc_log.VERSION_BOUND = True
-        try:
-            m = VersionGroup().member("t1")
-            m.seq = "gateway_cursor"   # a text sequence (the gateway's), its own log
-            g = flowthrough._keyed({"t": GroupLog.of({"t1": m})})["t"]
-            self.assertEqual(_seq_type([Table(g, "shared", group="0")]), "STRING")
-            m2 = VersionGroup().member("t2")
-            g2 = flowthrough._keyed({"t": GroupLog.of({"t2": m2})})["t"]
-            self.assertEqual(_seq_type([Table(g2, "shared", group="0")]), "BIGINT")
-        finally:
-            cdc_log.VERSION_BOUND = False
+        m = VersionGroup().member("t1")   # a gateway's text sequence (gateway_cursor): on the bound, a string _seq
+        g = flowthrough._keyed({"t": GroupLog.of({"t1": m})})["t"]
+        self.assertEqual(_seq_type([Table(g, "shared", group="0")]), "STRING")
+        m2 = lsn("t2")   # a numeric sequence, not gateway-staged: off the bound, its integer
+        g2 = flowthrough._keyed({"t": GroupLog.of({"t2": m2})})["t"]
+        self.assertIsNone(_seq_type([Table(g2, "shared", group="0")]))   # not late: no _seq off the bound

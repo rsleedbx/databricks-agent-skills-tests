@@ -58,12 +58,10 @@ def newest(session, log: str, seq: str) -> dict:
     """{source prefix: Position}: each source's newest event in the change log (a destination less its table)."""
     from lfc_change_source import cdc_log
     from lfc_change_source.contract import Position
-    at, rows = cdc_log.newest_by_round(
+    _, rows = cdc_log.newest_by_round(   # Debezium's round is never on the version bound: its sequence path
         session, log,
         "SELECT substring(destination, 1, length(destination) - length(substring_index(destination, '.', -1)) - 1) AS m, "
         f"max({cdc_log.SEQUENCES[seq]}) FROM {log} WHERE operation <> 'resolved' GROUP BY 1")
-    if cdc_log.VERSION_BOUND:   # the round is bounded by the log's commit version (one log: one position for all prefixes)
-        return {r[0]: at for r in rows} if at else {}
     return {r[0]: Position(seq, str(r[1])) for r in rows if r[1] is not None}
 
 

@@ -119,7 +119,7 @@ def land_until(session, root: str, log: str, name: str, catalog: str, schema: st
                timeout: int) -> dict:
     """land.gateway until every table has `expect` events or more in the log; per round its rows and time."""
     from lfc_change_source import land
-    land.ensure_log(session, log)
+    land.ensure_log(session, log, cdf=True)
     from lfc_change_source import gateway_staging as gs
     keys = land.gateway_keys(gs.schemas(session, root))
     t0, rounds = time.time(), []
