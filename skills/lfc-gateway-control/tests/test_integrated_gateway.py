@@ -1,4 +1,4 @@
-"""lfc_gateway_control.integrated offline: the objects, the pipeline made or brought up to date, a validate-only
+"""lfc_gateway_control.integrated_gateway offline: the objects, the pipeline made or brought up to date, a validate-only
 update started only when none runs."""
 import os
 import sys
@@ -8,7 +8,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 for s in ("lfc-rest", "lfc-change-source", "lfc-pipeline-watch", "lfc-gateway-control"):
     sys.path.insert(0, os.path.join(HERE, "..", "..", s, "scripts"))
-from lfc_gateway_control import integrated as ic
+from lfc_gateway_control import integrated_gateway as ic
 
 P = "lfc_change_source.pipeline."
 

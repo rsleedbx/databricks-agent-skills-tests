@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-from lfc_flowthrough import _skills as skills
+from lfc_flowthrough import skill_paths as skills
 
 skills.add()
 from lfc_flowthrough import apply as fa  # noqa: E402

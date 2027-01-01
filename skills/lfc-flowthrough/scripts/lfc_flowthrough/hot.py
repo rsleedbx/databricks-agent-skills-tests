@@ -32,7 +32,7 @@ ACTIVE = ("QUEUED", "CREATED", "WAITING_FOR_RESOURCES", "INITIALIZING", "RESETTI
 
 
 def _q(name: str) -> str:
-    # imported when called: apply and rounds import this module before _skills.add() puts the siblings on the path
+    # imported when called: apply and rounds import this module before skill_paths.add() puts the siblings on the path
     from lfc_change_source.contract import quote
     return quote(name)
 

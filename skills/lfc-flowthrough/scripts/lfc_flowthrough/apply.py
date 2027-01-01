@@ -8,7 +8,7 @@ asks, then creates what is missing, in order:
   change log   <catalog>.<control>.cdc_log (lfc-change-source land.ensure_log)
   gateways     gateway: one GatewayProducer each (the gateway pipeline, our task with its tenants' tables, its update
                up; the gateway snapshots each new table on its own). integrated_cdc: one integrated CDC pipeline each
-               (lfc_gateway_control.integrated: its tenants' tables, one destination name a table, never written),
+               (lfc_gateway_control.integrated_gateway: its tenants' tables, one destination name a table, never written),
                its first validate-only update started; the land job starts the next one each round
   code         this repo's packages the jobs import (lfc_flowthrough and lfc_log_silver among them), in a code folder
                shared by every deployment of the same files (~/.flowthrough/code/<content hash>, uploaded only when
@@ -50,7 +50,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _skills as skills
+from . import skill_paths as skills
 from . import hot
 
 STATE = "_flowthrough_deploy"
@@ -704,16 +704,16 @@ def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out)
     validate-only update started; gw["id"] set."""
     from lfc_change_source import pipeline
 
-    from lfc_gateway_control import integrated
+    from lfc_gateway_control import integrated_gateway
     absent = {tuple(k) for k in d.get("absent") or []}   # a table a tenant doesn't have: not an object
-    objs = [o for o in integrated.objects(d["database"], gw["tenants"], d["tables"], n["catalog"], n["staging"])
+    objs = [o for o in integrated_gateway.objects(d["database"], gw["tenants"], d["tables"], n["catalog"], n["staging"])
             if (o["table"]["source_schema"], o["table"]["source_table"]) not in absent]
     r = have.get(("gateway", gw["name"]))
     new = r["created"] if r else not pipeline.find(api, gw["name"])
     if not r:
         _record(session, cs, "gateway", gw["name"], None, new, {"tenants": gw["tenants"], "integrated": True})
-    gw["id"], _ = integrated.ensure(api, gw["name"], gw["connection"], n["catalog"], n["staging"], objs)
-    upd = integrated.capture(api, gw["id"])
+    gw["id"], _ = integrated_gateway.ensure(api, gw["name"], gw["connection"], n["catalog"], n["staging"], objs)
+    upd = integrated_gateway.capture(api, gw["id"])
     _record(session, cs, "gateway", gw["name"], gw["id"], new,
             {"tenants": gw["tenants"], "tables": len(objs), "integrated": True})
     out(f"integrated pipeline {gw['name']} {gw['id']}: {len(objs)} tables, "

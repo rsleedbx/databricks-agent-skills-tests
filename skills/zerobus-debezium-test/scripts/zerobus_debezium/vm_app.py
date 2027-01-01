@@ -1,4 +1,4 @@
-"""app: zerobus_debezium.vm's --app and --plan.
+"""vm_app: zerobus_debezium.vm's --app and --plan.
 
 - --app mautic (MySQL): the source is a real application's database, made by the application. Mautic is installed
   into each database by the mautic-source skill's setup.py on the host (its own schema and sample data, a web
@@ -15,8 +15,8 @@
   actions checked, then applied by the next round (flowthrough rebuilds a table that leaves append; a history
   table without a position is built from the snapshot and the log), and checked again.
 
-    from zerobus_debezium import app
-    app.targets({"t": {"silver": ["scd1", "scd2"]}}, ["t"], {"t"}, HIST_SUFFIX)   # [("t", "t", "scd1"), ...]
+    from zerobus_debezium import vm_app
+    vm_app.targets({"t": {"silver": ["scd1", "scd2"]}}, ["t"], {"t"}, HIST_SUFFIX)   # [("t", "t", "scd1"), ...]
 """
 from __future__ import annotations
 

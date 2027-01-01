@@ -29,8 +29,8 @@ PROGRAM = textwrap.dedent("""
 
     sys.meta_path.insert(0, Absent())
     sys.path.insert(0, %r)
-    from lfc_flowthrough import _skills
-    _skills.add()
+    from lfc_flowthrough import skill_paths
+    skill_paths.add()
     from lfc_log_silver import flowthrough_plan as fp
     from lfc_flowthrough import hot
 
@@ -112,7 +112,7 @@ class HotWithoutMergeAndTest(unittest.TestCase):
 
 class ImportedAlone(unittest.TestCase):
     def test_apply_rounds_and_hot_import_before_the_siblings_are_on_the_path(self):
-        # a caller imports apply, then _skills.add() (apply.settings) puts lfc_change_source and the rest on the path
+        # a caller imports apply, then skill_paths.add() (apply.settings) puts lfc_change_source and the rest on the path
         r = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {SCRIPTS!r}); "
                             "from lfc_flowthrough import apply, hot, rounds"], capture_output=True, text=True,
                            timeout=60)

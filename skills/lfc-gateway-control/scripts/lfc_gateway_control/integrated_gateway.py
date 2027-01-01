@@ -1,4 +1,4 @@
-"""lfc_gateway_control.integrated: an integrated CDC pipeline used only for its gateway. Validate-only updates run the
+"""lfc_gateway_control.integrated_gateway: an integrated CDC pipeline used only for its gateway. Validate-only updates run the
 gateway and no flows, so the pipeline stages snapshots and change files on its staging volume and writes no
 destination table; an applier of our own reads the staging volume (lfc_watch.core.root_of finds it).
 

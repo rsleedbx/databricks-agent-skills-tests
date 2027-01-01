@@ -45,7 +45,7 @@ Leave out `--profile` inside a workspace. A notebook or job calls each module's 
 |---|---|
 | `task` | read, create, add a table to and resnapshot a separate gateway's task: compact JSON, its raw-MD5 `.md5`, the versioned copy, the supported-versions manifest first |
 | `producer` | a separate gateway as a change-log producer: made or reused by name, the task written, started, landed |
-| `integrated` | an integrated CDC pipeline used only for its gateway: its objects (one destination a source table), made or brought up to date by name, `capture()` starts a validate-only update unless one runs |
+| `integrated_gateway` | an integrated CDC pipeline used only for its gateway: its objects (one destination a source table), made or brought up to date by name, `capture()` starts a validate-only update unless one runs |
 | `state` | a gateway's published cursor and state backup per table, against the source's own position |
 | `contract` | what an applier of our own can make a separate gateway do, as claims with how to re-check each: [references/gateway-contract.md](references/gateway-contract.md) (`render` writes it) |
 | `staging_gc` | change files the change log holds whole and unchanged for a grace period, deleted (dry run by default) |

@@ -14,7 +14,7 @@ from typing import ClassVar
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-from lfc_flowthrough import _skills as skills
+from lfc_flowthrough import skill_paths as skills
 
 skills.add()
 from lfc_flowthrough import apply as fa
@@ -681,7 +681,7 @@ class Remove(unittest.TestCase):
         import contextlib
         import io
         import tempfile
-        from lfc_flowthrough import _skills as sk
+        from lfc_flowthrough import skill_paths as sk
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "flowthrough.yaml")
             with open(path, "w") as f:
