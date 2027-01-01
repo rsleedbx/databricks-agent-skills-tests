@@ -1798,6 +1798,62 @@ class VersionBound(unittest.TestCase):
         kept[0] = ("t", "log_version", "9", None)   # a version position: the round runs
         flowthrough.step(sess, "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
 
+    def round0_session(self, kept, feed: bool, seen: list):
+        """Fake warehouse: _log_silver's rows as kept, the log's feed property, every statement recorded."""
+        def sql(q):
+            seen.append(q)
+            rows = []
+            if q.startswith("SELECT target, kind"):
+                rows = kept
+            elif q.startswith("SHOW TBLPROPERTIES"):
+                rows = [("delta.enableChangeDataFeed", "true" if feed else "false")]
+            return types.SimpleNamespace(collect=lambda: rows)
+        return types.SimpleNamespace(sql=sql)
+
+    def test_round0s_sequence_state_on_the_bound_is_cleared_and_the_round_runs(self):   # the B33 repro: round 0 then 1
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        kept = [("t", "gateway_cursor", "05", None)]   # round 0 saved the snapshot's cursor (a sequence) for t
+        seen = []
+        got = flowthrough.step(self.round0_session(kept, True, seen), "`c`.`s`", {"t": src()},
+                               Position("log_version", "9"), policy)
+        self.assertIn("routes", got)
+        updates = [q for q in seen if q.startswith("UPDATE `c`.`s`._log_silver SET position = NULL")]
+        self.assertEqual(len(updates), 1)
+        self.assertIn("'t'", updates[0])   # the state's sequence position is cleared: the reads start from the log
+
+    def test_hybrid_rounds_state_is_cleared_for_its_merge_table_not_its_auto_cdc_one(self):
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        prev = {"h": ({"silver": "auto_cdc"}, 0, 1000.0), "t": ({"silver": "merge_round"}, 0, 1000.0)}
+        kept = [("h", "gateway_cursor", "05", None), ("t", "gateway_cursor", "05", None)]
+        seen = []
+        with mock.patch.object(flowthrough, "load", lambda *_: dict(prev)):
+            flowthrough.step(self.round0_session(kept, True, seen), "`c`.`s`", {"t": src()},
+                             Position("log_version", "9"), policy)
+        updates = [q for q in seen if q.startswith("UPDATE `c`.`s`._log_silver SET position = NULL")]
+        self.assertEqual(len(updates), 1)
+        self.assertIn("'t'", updates[0])
+        self.assertNotIn("'h'", updates[0])   # the AUTO CDC pipeline's own state is not touched
+
+    def test_a_log_without_the_feed_is_still_refused_merge_and_hybrid(self):   # the old deployments (made before #356)
+        from unittest import mock
+
+        from lfc_log_silver import flowthrough
+        policy = routing.Policy(LOG, fast_events_per_s=1)
+        kept = [("t", "gateway_cursor", "05", None)]
+        with self.assertRaisesRegex(ValueError, "t kept before the version bound.*DROP SCHEMA `c`.`s` CASCADE"):
+            flowthrough.step(self.round0_session(kept, False, []), "`c`.`s`", {"t": src()}, Position("log_version", "9"), policy)
+        prev = {"h": ({"silver": "auto_cdc"}, 0, 1000.0), "t": ({"silver": "merge_round"}, 0, 1000.0)}
+        kept2 = [("h", "gateway_cursor", "05", None), ("t", "gateway_cursor", "05", None)]
+        with mock.patch.object(flowthrough, "load", lambda *_: dict(prev)):
+            with self.assertRaises(ValueError) as got:
+                flowthrough.step(self.round0_session(kept2, False, []), "`c`.`s`", {"t": src()},
+                                 Position("log_version", "9"), policy)
+        self.assertNotIn("DROP SCHEMA", str(got.exception))   # a hybrid schema: the merge tables only, table by table
+
     def test_a_version_table_is_kept_by_its_merge_or_its_group_not_by_a_view_or_history(self):
         route = types.SimpleNamespace(silver="merge_round", group="", history=False)
         self.assertEqual(silver.from_route(self.src(by_version=True), route).method, "merge")
@@ -2119,8 +2175,9 @@ class HotOnTheBound(unittest.TestCase):
         with mock.patch.object(flowthrough, "measure", lambda *a, **k: (0.0, prev, {}, {})), \
                 mock.patch.object(flowthrough.silver, "state", lambda *a: {"m": ("gateway_cursor", "05", None)}):
             with self.assertRaises(ValueError) as cm:
-                flowthrough.step(types.SimpleNamespace(), "c.s", {"m": g}, {"m": Position("log_version", "9")}, policy,
-                                 bound=True)
+                # a log without the change data feed (made before the bound): refused with the hybrid rebuild
+                flowthrough.step(types.SimpleNamespace(sql=lambda q: types.SimpleNamespace(collect=lambda: [])),
+                                 "c.s", {"m": g}, {"m": Position("log_version", "9")}, policy, bound=True)
         msg = str(cm.exception)
         self.assertNotIn("DROP SCHEMA", msg)
         self.assertNotIn("`h`", msg)                                      # the hot table stays

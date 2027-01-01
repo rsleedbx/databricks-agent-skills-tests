@@ -104,13 +104,18 @@ def create_props(cdf: bool = False) -> str:
     return f" {CDF_PROPERTY}" if cdf else ""
 
 
+def has_feed(session, fq: str) -> bool:
+    """Whether a change log has the change data feed (a log made before the version bound doesn't)."""
+    rows = session.sql(f"SHOW TBLPROPERTIES {fq} ('delta.enableChangeDataFeed')").collect()
+    return bool(rows) and str(rows[0][-1]).lower() == "true"
+
+
 def round_position(session, fq: str) -> Position | None:
     """A round's `to` on the version bound: the log's newest commit as a Position of kind log_version (None: no commit).
     A log without the change data feed (made before the bound) is refused: its feed starts where it was enabled, so it
     is rebuilt with the feed, not migrated."""
     from .land import log_version   # land imports this module: the lookup is made here
-    rows = session.sql(f"SHOW TBLPROPERTIES {fq} ('delta.enableChangeDataFeed')").collect()
-    if not rows or str(rows[0][-1]).lower() != "true":
+    if not has_feed(session, fq):
         raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild it (drop the "
                          "change log, its ledger and the silver schema, then land again): ALTER TABLE can't give the feed "
                          "to the versions written before it")

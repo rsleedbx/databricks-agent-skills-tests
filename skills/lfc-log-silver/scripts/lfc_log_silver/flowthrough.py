@@ -417,12 +417,25 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 "left_out": got["left_out"], "observing": got}
     with tracing.span("measure"):
         now, prev, got, rates = measure(session, schema, sources, now)
-    if bound:   # a position kept by the sequence path (a checkpoint, or a table's silver state) is not a version
-        kept = sorted(n for n, r in prev.items() if r[0].get("checkpoint"))
-        kept += sorted(t for t, (kind, pos, _) in silver.state(session, schema).items()
-                       if pos is not None and kind != cdc_log.VERSION_KIND)
-        if kept:
-            raise ValueError(_kept_message(schema, kept, prev))
+    if bound:   # a position kept by the sequence path: a checkpoint (refused), or a table's silver state
+        ckpt = sorted(n for n, r in prev.items() if r[0].get("checkpoint"))
+        if ckpt:
+            raise ValueError(_kept_message(schema, ckpt, prev))
+        seq = sorted(t for t, (kind, pos, _) in silver.state(session, schema).items()
+                     if pos is not None and kind != cdc_log.VERSION_KIND)
+        if seq:   # the state round 0 saved at the snapshot's cursor (a sequence, not a version): cleared, so the bound
+            # reads the log from its start; the merge takes each key's latest event, so the rows it reaches are the same.
+            # A log without the change data feed (made before the bound) is refused with the rebuild.
+            logs = {getattr(s, "fq", None) for s in sources.values()}
+            if len(logs) != 1 or not all(cdc_log.has_feed(session, f) for f in logs if f):
+                raise ValueError(_kept_message(schema, seq, prev))
+            hot = {n for n, (r, _, _) in prev.items() if (r or {}).get("silver") == "auto_cdc"}   # its pipeline's state
+            names = ", ".join(silver._lit(t) for t in seq if t not in hot)
+            if not names:
+                seq = []
+            if names:
+                session.sql(f"UPDATE {schema}.{silver.STATE} SET position = NULL WHERE kind <> "
+                            f"{silver._lit(cdc_log.VERSION_KIND)} AND position IS NOT NULL AND target IN ({names})").collect()
     routes = planned(routes, sources) if routes is not None else \
         routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
