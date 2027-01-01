@@ -406,6 +406,9 @@ def refusals(p) -> list:
         if L.route not in ROUTES:
             out.append(f"transport {L.route}: apply makes the {' and '.join(ROUTES)} routes")
     route = p.settings.route
+    if len(lands) > 1 and p.hot:   # the applier refuses this too, at silver time: refused here, before any object is made
+        out.append("hot tables (flowthrough.method auto_cdc) with more than one landing: refused in this first cut "
+                   "(one landing, or no auto_cdc tables)")
     if route == "debezium_zerobus" and p.hot:
         out.append("hot tables (flowthrough.method auto_cdc) with debezium_zerobus: its silver (lfc-fanin fanin_dbz_zbus) runs no AUTO CDC pipeline")
     stray = sorted({x for h in p.hot for x in h.flows} - set(p.tables))

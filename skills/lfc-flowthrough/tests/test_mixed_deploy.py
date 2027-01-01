@@ -88,6 +88,14 @@ def _one_landing():
     return v1()
 
 
+class Refusals(unittest.TestCase):
+    def test_hot_tables_with_more_than_one_landing_are_refused_at_apply(self):
+        p = mixed_plan()
+        self.assertEqual(dp.refusals(p), [])
+        p.hot = [fp.Pipeline("hp", ["trade"])]
+        self.assertTrue(any("hot tables" in w and "more than one landing" in w for w in dp.refusals(p)))
+
+
 class Jobs(unittest.TestCase):
     def test_one_land_job_for_the_gateway_landing_and_one_silver_job(self):
         p = mixed_plan()
