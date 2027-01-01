@@ -66,35 +66,56 @@ those packages absent, the lists from the gateways' staging alone (`hot.hot_up`:
   standard gateway spec;
 - `apply`'s functions moved by part, so a hot deployment composes (a) and (b) alone.
 
-## The version bound (cdc_log.VERSION_BOUND, off)
+## The version bound: per round, by its sources
 
-With the flag on, a round's position is the change log's Delta commit version (kind `log_version`), not the source
-sequence. A table group (n:1, the gateway's and Debezium's shared tables) reads the change data feed's rows for its
-commits since each member's version, once per round, and keeps each key's newest change only when its sequence is
-above the row's own `_seq` (the group's late guard; a delete is a marker row, so a late older event can't bring it
-back). A member's snapshot is the floor: changes at or below its sequence are in the snapshot already, so the first
-round after a snapshot reads the feed from version 0 and keeps each change above the floor. It exists because events
-land out of sequence order: a gateway can write one round's events into several files, and a round that ran between the
-writes skipped the lower sequences for good.
+A round's position is the change log's Delta commit version (kind `log_version`), not the source sequence, when the round
+is on the bound. The round decides it by its sources (`lfc_change_source.group_log.staged_by_gateway`): a round whose
+change sources are all gateway-staged (a `GatewayLog`, or a table group of them, `GatewayGroupLog`: the gateway and
+integrated_cdc routes) is on the bound; every other round keeps the sequence path. No global flag: `VERSION_BOUND` is gone.
+A table group (n:1, the gateway's shared tables) reads the change data feed's rows for its commits since each member's
+version, once per round, and keeps each key's newest change only when its sequence is above the row's own `_seq` (the
+group's late guard; a delete is a marker row, so a late older event can't bring it back). A member's snapshot is the
+floor: changes at or below its sequence are in the snapshot already, so the first round after a snapshot reads the feed
+from version 0 and keeps each change above the floor. It exists because gateway events land out of sequence order: a
+gateway can write one round's events into several files, and a round that ran between the writes skipped the lower
+sequences for good (B13).
 
-One change log per round. A round the flag would not run is refused before any SQL, with every reason in one error;
-the key to set for history is `history: false` in the FlowThrough config. Refused on the bound (for now): history,
-AUTO CDC (hot) tables, keyless tables, foreign key ON DELETE actions, checkpoint, upkeep, and observe rounds.
+A gateway's log is made with the change data feed (`land.ensure_log(..., cdf=True)`, `cdc_log.create_props(cdf=True)`);
+a log without it is refused with the rebuild. A round reads one log (one position for every member).
 
-A keyed table kept per member (a keyless or foreign key round) is on the bound as a one-member group in its member's
-schema: its rows keep `_seq` and delete markers like a group's, and its view is the member's table with the member's
-own columns (no `_source`). Trade-off: the silver table is a view over the group's table, so a streaming or
-change-data-feed reader of the silver table itself reads the group's table instead.
+| Source | Round | Path |
+|---|---|---|
+| gateway route (`GatewayLog`, `GatewayGroupLog`), no AUTO CDC table in the round | all gateway-staged | the bound, by default (supported configuration, below) |
+| integrated_cdc (the same gateway classes), no AUTO CDC table | all gateway-staged | the bound, by default |
+| debezium_zerobus (Debezium's change log, `CdcLog` and its groups) | not gateway-staged | today's sequence path, unchanged |
+| lsn, pg, and other `CdcLog` sources | not gateway-staged | today's sequence path, unchanged |
+| a round with an AUTO CDC (hot) table, gateway or not | the hot pipelines read the log by sequence (`pipelines/auto_cdc_from_log.py`) | today's sequence path for the whole round, untouched (B13 stays open for such a round until AUTO CDC has its `sequence_by` design) |
+| a round that mixes gateway-staged and other sources | mixed | refused: one round takes one route's changes |
 
-Accepted restrictions:
-- Keyed per-member tables keep no side table (the row's `_seq`). Keyless per-member tables and foreign key rounds are
-  still refused on the bound (their `__seen` path isn't read by version).
-- A source whose sequence resets lower (a re-initialized source, a new gateway whose cursors sort lower) has its later
-  changes to a key skipped, since the guard compares sequences. Such a source needs a rebuild.
-- A backfill (land.backfill_keys) updates rows in place; the feed shows those as update postimages in a later window,
-  and the guard keeps them from applying twice.
-- A full read (a build, no position yet) reads the feed from the log's version 0, so the log's history must still be
-  there: Delta's log retention (VACUUM, deleted log files) ends that, and the table needs a rebuild.
+Refused on a gateway round (each names the setting to change; every reason in one error, before any statement):
 
-Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions, then the migration, history, hot
-and the flag's default.
+| Refused gateway case | Why | What to set |
+|---|---|---|
+| history on (SCD2, `history`) | a history table is kept by sequence, and its position kind isn't the bound's | `history: false` in the FlowThrough config |
+| a view cell (`flowthrough.method: view`, or a table's own `view`) | a view reads the log by sequence, so a view on the bound isn't read by version | `flowthrough.method: merge_round` for it |
+| observe rounds (`observe_rounds`, a view over the snapshot) | the same: views read by sequence | `observe_rounds: 0` |
+| a keyless table (also a keyless per-member table) | its rows have no key to keep the newest change of; the `__seen` path isn't read by version | keyed tables only until the keyless design (a later PR) |
+| foreign key ON DELETE actions (`fk` edges on a table) | the cascade is computed from the sequence | no ON DELETE action on the table's foreign keys (until the FK design) |
+| checkpoint, upkeep (trim or compact) | trim and compact cut the log by sequence | none for a gateway round (no upkeep) |
+| a position kept before the bound: a table's silver state (`_log_silver`) or a checkpoint with a sequence position, or a member schema built without the bound (a `__seen` table) | its position is a sequence, and the bound reads versions | `DROP SCHEMA <schema> CASCADE`, then land and run the round again (rebuilt on the bound) |
+| a gateway's change log made before the bound (no change data feed) | the versions written before the feed was on can't be read from it | rebuild it: drop the change log, its ledger and the silver schema, then land again (`ALTER TABLE` can't add the history) |
+| a per-member table with collated keys, a whole-row or a non-shareable source | its view can't be a one-member group's view | none until a later change |
+| more than one change log in a round | a round's position is one log's commit version | one log per deployment |
+
+Debezium rounds are not refused by any of these: they keep the sequence path, with history, keyless and ON DELETE edges
+as today. Trade-off: a keyed per-member table is a one-member group in its member's schema, so its silver table is a view
+over the group's table (a streaming or change-data-feed reader of the silver table itself reads the group's table
+instead). Known limits: a source whose sequence resets lower has its later changes to a key skipped (rebuild it); a
+full read (a build with no position) reads the feed from the log's version 0, so Delta's log retention must still hold
+that history (VACUUM ends that, and the table needs a rebuild).
+
+The gateway e2e configuration (60 TPC-E tables, each with a primary key and no foreign key, `flowthrough.mode: merge`, history
+off, 1 to 3 tenants, the bulk method `merge_round`) is on the bound with nothing refused (test_apply `RoundSource`).
+
+Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions, then history, hot (AUTO CDC) and its
+`sequence_by`. Each needs its own design (a position kind for history; a sequence column for hot).

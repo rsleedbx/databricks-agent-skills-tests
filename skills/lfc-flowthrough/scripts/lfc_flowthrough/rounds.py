@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import time
 
-from .applier import apply_round, group_snapshot, seq_key, _q, _lit, snap_schema, silver_schema, chosen  # noqa: F401
+from .applier import apply_round, group_snapshot, round_bound, seq_key, _q, _lit, snap_schema, silver_schema, chosen  # noqa: F401
 from .applier import SEQ_WIDTH
 from .hot import hot_sync, hot_tables, roots_of
 
@@ -254,15 +254,17 @@ def snapshots(w, session, d: dict, threads: int | None = None) -> dict:
     return _copy(w, session, d, threads)[0]
 
 
-def newest(session, d: dict) -> dict:
-    """{member: Position}: each member's newest landed cursor (resolved marks and snapshots aside)."""
+def newest(session, d: dict, bound: bool = True) -> dict:
+    """{member: Position}: each member's newest landed cursor (resolved marks and snapshots aside). bound: the round is on
+    the version bound (its members gateway-staged, silver() decides): one position for every member, the log's newest
+    commit; off it, each member's newest cursor."""
     from lfc_change_source.contract import Position
     from lfc_change_source import cdc_log
     at, rows = cdc_log.newest_by_round(session, d["log"],
                                        f"SELECT concat(split_part(destination, '.', 1), '.', split_part(destination, '.', 2)) AS m, "
                                        f"max_by(value:cursor.sequence::STRING, lpad(value:cursor.sequence::STRING, {SEQ_WIDTH}, '0')) "
-                                       f"FROM {d['log']} WHERE operation <> 'snapshot' GROUP BY 1")
-    if cdc_log.VERSION_BOUND:   # the round is bounded by the log's commit version: one log, so one position for all
+                                       f"FROM {d['log']} WHERE operation <> 'snapshot' GROUP BY 1", bound)
+    if bound:   # the round is bounded by the log's commit version: one log, so one position for all
         return {r[0]: at for r in rows} if at else {}
     return {r[0]: Position(KIND, r[1]) for r in rows if r[1] is not None}
 
@@ -289,7 +291,8 @@ def silver(w, session, d: dict) -> dict:
             mem[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
             ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
         members[x], extra[x] = mem, ex
-    ran = apply_round(session, d, members, extra, newest(session, d))
+    bound = round_bound(d, members)   # a gateway round (no AUTO CDC table): the bound, its position the log's newest
+    ran = apply_round(session, d, members, extra, newest(session, d, bound))
     out = {"snapshots": snap, "silver_s": ran["silver_s"], "routes": ran.get("routes"),
            "moves": len(ran.get("moves") or []), "missing": 0}
     if d.get("hot"):

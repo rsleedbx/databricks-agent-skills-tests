@@ -70,7 +70,7 @@ def build(session, schema: str, snapshot: list, steps: list, columns: list[str],
     cat, sch = schema.split(".", 1)
     log = f"{quote(cat)}.{quote(sch)}.{quote('lfc_change_source_landed')}"
     session.sql(f"DROP TABLE IF EXISTS {log}")
-    land.ensure_log(session, log)
+    land.ensure_log(session, log, cdf=True)
     land.gateway(session, staged.root, log, "conformance")
     src = from_gateway("conformance", log, staged.entry, "conformance.public.t")
     return src, [Position("gateway_cursor", p.value) for p in positions], staged.snapshot_sql()   # its snapshot, in staging

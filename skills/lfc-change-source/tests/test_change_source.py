@@ -624,25 +624,18 @@ class Comments(unittest.TestCase):
         self.assertLessEqual({"destination", "operation", "key", "value", "gateway", "file", "target_table",
                               "partition", "idempotency_key", "source_position", "headers"}, set(cdc_log.LOG_COMMENTS))
 
-    def test_version_bound_off_keeps_the_ddl_and_on_creates_with_the_change_feed(self):
+    def test_a_gateway_log_is_made_with_the_change_feed_and_another_keeps_its_ddl(self):
         from lfc_change_source import cdc_log, land, producer
         seen = []
         session = types.SimpleNamespace(sql=seen.append)
         off = producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app")[0]
-        land.ensure_log(session, "`c`.`x`.`cdc_log`")
-        self.assertFalse(cdc_log.VERSION_BOUND)
+        land.ensure_log(session, "`c`.`x`.`cdc_log`")   # Debezium's log: no feed
         self.assertEqual(cdc_log.create_props(), "")
         self.assertNotIn("delta.enableChangeDataFeed", off)
         self.assertNotIn("delta.enableChangeDataFeed", seen[0])
-        cdc_log.VERSION_BOUND = True
-        try:
-            on = producer.zerobus_log_sql("`c`.`x`.`cdc_log`", "app")[0]
-            land.ensure_log(session, "`c`.`x`.`cdc_log`")
-            self.assertIn("(destination) TBLPROPERTIES (delta.enableChangeDataFeed = true) COMMENT 'Append-only", seen[1])
-            self.assertIn("CLUSTER BY (destination) TBLPROPERTIES (delta.enableChangeDataFeed = true) COMMENT", on)
-            self.assertEqual(cdc_log.create_props(), " TBLPROPERTIES (delta.enableChangeDataFeed = true)")
-        finally:
-            cdc_log.VERSION_BOUND = False
+        land.ensure_log(session, "`c`.`x`.`cdc_log`", cdf=True)   # a gateway's log: the feed the bound reads
+        self.assertIn("CLUSTER BY (destination) TBLPROPERTIES (delta.enableChangeDataFeed = true) COMMENT", seen[1])
+        self.assertEqual(cdc_log.create_props(cdf=True), " TBLPROPERTIES (delta.enableChangeDataFeed = true)")
 
     def test_a_version_bound_source_reads_the_feed_between_versions_and_refuses_seq_bounds(self):
         from lfc_change_source.cdc_log import CdcLog
@@ -661,6 +654,19 @@ class Comments(unittest.TestCase):
         empty = make(by_version=True).changes_sql(v(9), v(9))   # nothing after 9 up to 9: no range read
         self.assertIn("WHERE false)", empty)   # the feed's columns, no rows: no feed read
 
+    def test_a_round_is_on_the_bound_only_when_all_its_sources_are_gateway_staged(self):
+        from lfc_change_source import group_log
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.gateway_log import from_gateway
+        gw = from_gateway("gw", "c.s.cdc_log", {"columns": [("id", "INT", "C1_1")], "keys": ["id"]}, "db.t.a")
+        dbz = CdcLog("dbz", "c.s.cdc_log", "a", "dbz.a", ["id"], {"id": "INT"}, seq="lsn")
+        self.assertFalse(group_log.staged_by_gateway([]))
+        self.assertFalse(group_log.staged_by_gateway([dbz]))
+        self.assertTrue(group_log.staged_by_gateway([gw, gw]))
+        self.assertTrue(group_log.staged_by_gateway([group_log.GroupLog.of({"db.t": gw}).parts["db.t"]]))
+        with self.assertRaisesRegex(ValueError, "mixes gateway-staged"):
+            group_log.staged_by_gateway([gw, dbz])
+
     def test_round_position_is_the_newest_commit_as_a_log_version_and_refuses_a_log_without_the_feed(self):
         from lfc_change_source import cdc_log
 
@@ -672,7 +678,7 @@ class Comments(unittest.TestCase):
         self.assertEqual(cdc_log.round_position(session("true", [(7, "WRITE")]), "`c`.`s`.`cdc_log`"),
                          Position("log_version", "7"))
         self.assertIsNone(cdc_log.round_position(session("true", []), "`c`.`s`.`cdc_log`"))
-        with self.assertRaisesRegex(ValueError, "rebuild the change log"):
+        with self.assertRaisesRegex(ValueError, "rebuild it .*ALTER TABLE"):
             cdc_log.round_position(session("false", [(7, "WRITE")]), "`c`.`s`.`cdc_log`")
 
     def test_newest_by_round_reads_the_round_position_before_the_members(self):
@@ -692,17 +698,13 @@ class Comments(unittest.TestCase):
                     rows = [("p1.d", "5")]
                 return types.SimpleNamespace(collect=lambda: rows)
             return types.SimpleNamespace(sql=sql)
-        cdc_log.VERSION_BOUND = True
-        try:
-            at, rows = cdc_log.newest_by_round(session(), "`c`.`s`.`cdc_log`", "SELECT m FROM x")
-        finally:
-            cdc_log.VERSION_BOUND = False
+        at, rows = cdc_log.newest_by_round(session(), "`c`.`s`.`cdc_log`", "SELECT m FROM x", bound=True)
         self.assertEqual(at, Position("log_version", "9"))
         self.assertEqual(rows, [("p1.d", "5")])
         self.assertLess(order.index("SHOW TBLPROPERTIES"), order.index("SELECT m"))   # position first, then the rows
         self.assertLess(order.index("DESCRIBE HISTORY"), order.index("SELECT m"))
         order.clear()
-        at, rows = cdc_log.newest_by_round(session(), "`c`.`s`.`cdc_log`", "SELECT m FROM x")
+        at, rows = cdc_log.newest_by_round(session(), "`c`.`s`.`cdc_log`", "SELECT m FROM x", bound=False)
         self.assertIsNone(at)                      # off the bound: no position read, the rows as before
         self.assertEqual(order, ["SELECT m"])
 

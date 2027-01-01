@@ -90,18 +90,18 @@ def position_of(kind: str, n) -> str:
 RESOLVED = {"hlc": "value:resolved::STRING"}
 EVENT = "operation <> 'resolved'"   # a change event, not a landed watermark
 
-# The commit-version bound (the fix for events that land out of sequence order): a round is bounded by the log's Delta
-# commit version (kind log_version), read with change data feed (table_changes, _commit_version). OFF: no log is created
-# with the feed and no round reads a version; the readers that take it come in later changes.
-VERSION_BOUND = False
+# The commit-version bound (the fix for events that land out of sequence order): a gateway-staged round is bounded by
+# the log's Delta commit version (kind log_version), read with change data feed (table_changes, _commit_version). The
+# round decides it by its sources (group_log.staged_by_gateway), not a global flag: Debezium's and the other transports'
+# rounds keep today's sequence path. A log carries the feed when a gateway creates it (create_props(cdf=True)).
 VERSION_KIND = "log_version"
 CDF_PROPERTY = "TBLPROPERTIES (delta.enableChangeDataFeed = true)"
 
 
-def create_props() -> str:
-    """The table property clause a change log's CREATE carries before its COMMENT: the change data feed when the
-    version bound is on, else nothing (a log made with the bound off keeps its current DDL)."""
-    return f" {CDF_PROPERTY}" if VERSION_BOUND else ""
+def create_props(cdf: bool = False) -> str:
+    """The table property clause a change log's CREATE carries before its COMMENT: the change data feed when the log is a
+    gateway's (cdf), else nothing (a log made for another transport keeps its DDL)."""
+    return f" {CDF_PROPERTY}" if cdf else ""
 
 
 def round_position(session, fq: str) -> Position | None:
@@ -111,19 +111,20 @@ def round_position(session, fq: str) -> Position | None:
     from .land import log_version   # land imports this module: the lookup is made here
     rows = session.sql(f"SHOW TBLPROPERTIES {fq} ('delta.enableChangeDataFeed')").collect()
     if not rows or str(rows[0][-1]).lower() != "true":
-        raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild the change log "
-                         "with delta.enableChangeDataFeed = true, not migrate it")
+        raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild it (drop the "
+                         "change log, its ledger and the silver schema, then land again): ALTER TABLE can't give the feed "
+                         "to the versions written before it")
     v = log_version(session, fq)
     return Position(VERSION_KIND, str(v)) if v is not None else None
 
 
-def newest_by_round(session, fq: str, rows_sql: str) -> tuple:
+def newest_by_round(session, fq: str, rows_sql: str, bound: bool = False) -> tuple:
     """(at, rows): the newest position of each member (rows_sql's rows) with the round's position `at` (round_position;
-    None off the bound). On the bound `at` is read FIRST: every commit at or below it is in the log before rows is
-    read, so rows sees a superset of the members with a commit at or below `at`, and a member absent from rows has
-    nothing at or below `at`. Read the other way round, a member whose first commit lands between the two reads is
-    missing from rows and would be set to `at`, skipping its commits."""
-    at = round_position(session, fq) if VERSION_BOUND else None
+    None unless the round is on the bound). On the bound `at` is read FIRST: every commit at or below it is in the log
+    before rows is read, so rows sees a superset of the members with a commit at or below `at`, and a member absent from
+    rows has nothing at or below `at`. Read the other way round, a member whose first commit lands between the two reads
+    is missing from rows and would be set to `at`, skipping its commits."""
+    at = round_position(session, fq) if bound else None
     return at, session.sql(rows_sql).collect()
 
 # a round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds

@@ -123,7 +123,7 @@ def task_tables(w, root: str, tables: list[tuple], applier: str | None = None,
 
 def _cdc_create(w, spark, p: dict, d: dict) -> None:
     from lfc_change_source import land as lnd
-    lnd.ensure_log(spark, p["log"])
+    lnd.ensure_log(spark, p["log"], cdf=True)
     before = load(spark, p["catalog"], p["schema"], p["name"])
     for suffix, conn in connections(d["connection_name"]).items():
         pid = gateway(w, f"{p['name']}-gw-{suffix}", conn, p["catalog"], p["schema"], d.get("serverless", True))

@@ -31,13 +31,14 @@ initial_scan = 'only' export through intake.files); an initial scan here would l
 from __future__ import annotations
 
 
-def ensure_log(session, log: str) -> None:
-    """The change log, clustered by destination so one table's read skips the others' files."""
+def ensure_log(session, log: str, cdf: bool = False) -> None:
+    """The change log, clustered by destination so one table's read skips the others' files. cdf: a gateway's log, which
+    carries the change data feed the version bound reads (cdc_log.create_props)."""
     from .cdc_log import LOG_COMMENT, LOG_COMMENTS, create_props
     from .comments import columns_sql, sq
     cols = columns_sql([("destination", "STRING"), ("operation", "STRING"), ("key", "VARIANT"), ("value", "VARIANT"),
                         ("gateway", "STRING"), ("file", "STRING")], LOG_COMMENTS)
-    session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination){create_props()} "
+    session.sql(f"CREATE TABLE IF NOT EXISTS {log} ({cols}) CLUSTER BY (destination){create_props(cdf)} "
                 f"COMMENT '{sq(LOG_COMMENT)}'")
 
 
@@ -148,7 +149,7 @@ def gateway_keyed(session, root: str, log: str, name: str, only: list | None = N
     """gateway() with each table's keys from the gateway's own schema files, into a log made if missing: what a
     producer lands each round. A staging laid out by name (no table ids to key by) lands without keys. The rows added."""
     from . import gateway_staging
-    ensure_log(session, log)
+    ensure_log(session, log, cdf=True)
     try:
         keys = gateway_keys(gateway_staging.schemas(session, root))
     except ValueError:   # laid out by name: no keys (only shared groups need them)

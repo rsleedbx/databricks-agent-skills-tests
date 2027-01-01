@@ -332,3 +332,14 @@ class GatewayGroupLog(GroupLog):
 
 
 SLICED.add(GatewayGroupLog)
+
+
+def staged_by_gateway(sources) -> bool:
+    """Whether a round's change sources are all gateway-staged (a gateway's table, GatewayLog, or a table group of them,
+    GatewayGroupLog): such a round is on the version bound. False for none, and for a source Debezium or another transport
+    wrote (its round keeps the sequence path). A round that mixes the two is refused: one round, one position kind."""
+    from .gateway_log import GatewayLog
+    flags = {isinstance(s, (GatewayLog, GatewayGroupLog)) for s in sources}
+    if len(flags) > 1:
+        raise ValueError("a round mixes gateway-staged and other change sources: one round takes one route's changes")
+    return flags == {True}

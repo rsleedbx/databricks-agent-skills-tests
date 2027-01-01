@@ -1379,12 +1379,13 @@ class OneApplier(unittest.TestCase):
 
         from lfc_flowthrough import applier
         calls = []
+        d = dict(self.D, history=False)   # the version bound refuses history: both landings run without it
 
         def step(session, schema, srcs, to_, pol, extra=None, **kw):
             calls.append({"schema": schema, "srcs": srcs, "to": to_, "extra": extra})
             return {"routes": {}, "moves": []}
         with mock.patch("lfc_log_silver.flowthrough.step", step):
-            applier.apply_round(mock.MagicMock(), self.D, members, extra, to)
+            applier.apply_round(mock.MagicMock(), d, members, extra, to)
         return calls
 
     def test_debezium_landing_gives_each_tenant_its_source_and_position(self):
@@ -1505,45 +1506,138 @@ class Skills(unittest.TestCase):
 
 
 
+def gateway_src(dest: str, keys=("id",), log: str = "cat.ctl.cdc_log"):
+    """A gateway-staged source: a round of these is on the version bound (group_log.staged_by_gateway)."""
+    from lfc_change_source.gateway_log import from_gateway
+    return from_gateway(dest.split(".")[0], log, {"columns": [("id", "INT", "C1_1"), ("v", "STRING", "C1_2")],
+                                                   "keys": list(keys)}, dest)
+
+
 class VersionBoundRefusals(unittest.TestCase):
-    """The version bound (cdc_log.VERSION_BOUND): every refused table and setting is named in one error, before any SQL
-    (the round never stops partway); history on is named with the key to set."""
+    """The version bound (a gateway round's sources): every refused table and setting is named in one error, before any
+    SQL (the round never stops partway); history on is named with the key to set."""
 
     def test_every_refusal_is_named_before_any_sql(self):
-        from lfc_change_source import cdc_log
-        from lfc_change_source.cdc_log import CdcLog
         from lfc_change_source.contract import Position
         from lfc_flowthrough import applier
-        grouped = CdcLog("db1.t1", "cat.ctl.cdc_log", "a", "db1.t1.a", ["id"], {"id": "BIGINT"}, seq="lsn")
-        keyless = CdcLog("db1.t1", "cat.ctl.cdc_log", "b", "db1.t1.b", [], {"v": "STRING"}, seq="lsn")
+        grouped = gateway_src("db1.t1.a")
+        keyless = gateway_src("db1.t1.b", keys=())
         session = mock.MagicMock()
         d = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "cat.ctl.cdc_log", "tables": ["a", "b"],
              "history": True}
         members = {"a": {"db1.t1": grouped, "db1.t2": grouped}, "b": {"db1.t1": keyless}}
         extra = {"a": {"snapshot_table": {"db1.t1": "cat.snap.a"}, "position": {"db1.t1": Position("lsn", "3")}},
                  "b": {"snapshot_table": {}, "position": {}}}
-        cdc_log.VERSION_BOUND = True
-        try:
-            with self.assertRaises(ValueError) as got:
-                applier.apply_round(session, d, members, extra, {"db1.t1": Position("log_version", "9")})
-        finally:
-            cdc_log.VERSION_BOUND = False
+        with self.assertRaises(ValueError) as got:
+            applier.apply_round(session, d, members, extra, {"db1.t1": Position("log_version", "9")})
         msg = str(got.exception)
         for part in ("history: false", "b: a keyless table"):
             self.assertIn(part, msg)
         self.assertNotIn("table group", msg)   # groups are on the bound now: read by version, member by member
         session.sql.assert_not_called()   # refused before the schema is made or any statement runs
 
+class RoundSource(unittest.TestCase):
+    """The version bound is decided by each round's sources (applier.apply_round): a gateway round is on it, refused
+    up front with the setting to change when its configuration isn't supported; a Debezium round keeps the sequence
+    path, whatever its tables; a round that mixes the two is refused."""
+
+    D: ClassVar[dict] = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "cat.ctl.cdc_log",
+                         "database": "db", "tables": ["a"], "source_type": "postgresql", "history": False,
+                         "gateways": [], "hot": []}
+
+    def run_round(self, members, d=None, edges=None, extra=None, to=None):
+        from unittest import mock
+
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import applier
+        from lfc_log_silver import round as silver_round
+        calls = []
+
+        def step(session, schema, srcs, to_, pol, **kw):
+            calls.append({"schema": schema, "srcs": srcs, "to": to_, "bound": kw.get("bound")})
+            return {"routes": {}, "moves": [], "auto_cdc": [], "silver": {}}
+        to = to if to is not None else {m: Position("log_version", "9") for x in members.values() for m in x}
+        with mock.patch("lfc_log_silver.flowthrough.step", step), \
+                mock.patch.object(silver_round.fk, "with_actions", lambda s, e, snaps=None, depth=4: s):
+            applier.apply_round(mock.MagicMock(), dict(self.D, **(d or {})), members, extra or {}, to, edges=edges)
+        return calls
+
+    def test_a_debezium_round_keeps_the_sequence_path(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.group_log import GroupLog
+        members = {"a": {"db.t1": CdcLog("dbz.t1", "cat.ctl.cdc_log", "a", "dbz.t1.a", ["id"], {"id": "INT"}, seq="lsn")}}
+        calls = self.run_round(members, d={"history": True}, to={"db.t1": _pos("lsn", "7")})   # history on: fine here
+        srcs = calls[-1]["srcs"]["a"]
+        self.assertIsInstance(srcs, GroupLog)
+        self.assertFalse(getattr(srcs, "by_version", False))
+        self.assertFalse(any(getattr(p, "by_version", False) for p in srcs.parts.values()))
+
+    def test_a_gateway_round_is_on_the_bound(self):
+        from lfc_change_source.group_log import GatewayGroupLog
+        members = {"a": {f"db.t{i}": gateway_src(f"db.t{i}.a", log="cat.ctl.cdc_log") for i in (1, 2)}}
+        calls = self.run_round(members, to={m: _pos("log_version", "9") for m in members["a"]})
+        self.assertIsInstance(calls[-1]["srcs"]["a"], GatewayGroupLog)
+        self.assertEqual(calls[-1]["to"], {m: _pos("log_version", "9") for m in members["a"]})
+
+    def test_a_gateway_round_in_an_unsupported_configuration_is_refused_with_its_setting(self):
+        from unittest import mock
+
+        from lfc_flowthrough import applier
+        gw = {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")}
+        cases = [
+            ({"members": {"a": gw}, "d": {"history": True}}, "history: false"),
+            ({"members": {"a": gw}, "d": {"method": "view"}}, "flowthrough.method: merge_round"),
+            ({"members": {"a": {"db.t1": gateway_src("db.t1.a", keys=())}}}, "a: a keyless table"),
+        ]
+        for case, want in cases:
+            with self.subTest(want=want), self.assertRaisesRegex(ValueError, "version bound.*" + want.replace(".", r"\.")):
+                self.run_round(case["members"], d=case.get("d"), to={m: _pos("log_version", "9") for m in gw})
+        session = mock.MagicMock()
+        with self.assertRaisesRegex(ValueError, "foreign key ON DELETE"):
+            fk_members = {"a": {"db.t1": gateway_src("db.t1.a"), "db.t2": gateway_src("db.t2.a")}}
+            edges = {"db.t2": {"a": [{"parent": "a", "on_delete": "CASCADE"}]}}
+            applier.apply_round(session, dict(self.D, history=False), fk_members, {}, {}, edges=edges)
+        session.sql.assert_not_called()   # refused before any statement
+
+    def test_a_gateway_round_with_an_auto_cdc_table_keeps_the_sequence_path(self):
+        """A hot table's pipeline reads the log by sequence: its round (gateway or not) keeps today's path, whole."""
+        from lfc_change_source.group_log import GatewayGroupLog
+        members = {"a": {"db.t1": gateway_src("db.t1.a", log="cat.ctl.cdc_log")}}
+        calls = self.run_round(members, d={"hot": [{"name": "h", "flows": ["a"]}]}, to={"db.t1": _pos("lsn", "9")})
+        self.assertIs(calls[-1]["bound"], False)
+        self.assertIsInstance(calls[-1]["srcs"]["a"], GatewayGroupLog)   # its sources are gateway-staged, read as before
+
+    def test_a_round_that_mixes_gateway_and_debezium_sources_is_refused(self):
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_flowthrough import applier
+        members = {"a": {"db.t1": gateway_src("db.t1.a"),
+                         "db.t2": CdcLog("dbz.t2", "cat.ctl.cdc_log", "a", "dbz.t2.a", ["id"], {"id": "INT"}, seq="lsn")}}
+        with self.assertRaisesRegex(ValueError, "mixes gateway-staged and other change sources"):
+            applier.apply_round(__import__("unittest.mock").mock.MagicMock(), self.D, members, {}, {})
+
+    def test_the_gateway_e2e_setup_is_not_refused(self):
+        """60 TPC-E tables with primary keys, no foreign keys, history off, merge (the bulk method's default), 1 to 3
+        tenants: every table is on the bound and nothing is refused (the gateway e2e runs' configuration)."""
+        from lfc_flowthrough import applier
+        for tenants in (1, 2, 3):
+            members = {f"t{i:03d}": {f"db.tenant{n}": gateway_src(f"db.tenant{n}.t{i:03d}")
+                                     for n in range(tenants)} for i in range(60)}
+            split = set()
+            self.assertEqual(applier.version_refusals(dict(self.D, tables=list(members)), members, None, False, split),
+                             [], tenants)
+            self.assertEqual(len(self.run_round(members, d={"tables": list(members)})), 1)
+
+
+def _pos(kind, value):
+    from lfc_change_source.contract import Position
+    return Position(kind, value)
+
+
 class PerMemberOnTheBound(unittest.TestCase):
     """The version bound keeps a keyed table per member (one-member group); keyless and FK ON DELETE stay refused."""
     def refusals(self, members, edges=None, split=()):
-        from lfc_change_source import cdc_log
         from lfc_flowthrough import applier
-        cdc_log.VERSION_BOUND = True
-        try:
-            return applier.version_refusals({"tables": {}}, members, {}, edges, False, set(), set(split))
-        finally:
-            cdc_log.VERSION_BOUND = False
+        return applier.version_refusals({"tables": {}}, members, edges, False, set(split))
 
     def src(self, keys=("id",)):
         return types.SimpleNamespace(fq="c.s.cdc_log", keys=list(keys))
@@ -1578,18 +1672,14 @@ class OldPerMemberLayout(unittest.TestCase):
             rows = [("cat", "t1__seen")] if "SHOW TABLES IN `cat`.`silver_db_t1`" in q else []
             return mock.MagicMock(collect=mock.MagicMock(return_value=rows))
         session.sql.side_effect = sql
-        members = {"t": {"db.t1": types.SimpleNamespace(fq="c.s.cdc_log", keys=["id"])}}
-        cdc_log.VERSION_BOUND = True
-        try:
-            with mock.patch.object(applier, "version_refusals", return_value=[]), \
-                    mock.patch.object(applier, "hot_tables", return_value=set()), \
-                    mock.patch.object(silver_round, "split_tables", return_value={"t"}), \
-                    mock.patch.object(silver_round, "apply_round", return_value={}), \
-                    mock.patch.object(silver_round, "merged", return_value={}):
-                with self.assertRaisesRegex(ValueError, "DROP SCHEMA .*silver_db_t1.* CASCADE"):
-                    applier.apply_round(session, d, members, {}, {})
-        finally:
-            cdc_log.VERSION_BOUND = False
+        members = {"t": {"db.t1": gateway_src("db.t1", log="c.s.cdc_log")}}
+        with mock.patch.object(applier, "version_refusals", return_value=[]), \
+                mock.patch.object(applier, "hot_tables", return_value=set()), \
+                mock.patch.object(silver_round, "split_tables", return_value={"t"}), \
+                mock.patch.object(silver_round, "apply_round", return_value={}), \
+                mock.patch.object(silver_round, "merged", return_value={}):
+            with self.assertRaisesRegex(ValueError, "DROP SCHEMA .*silver_db_t1.* CASCADE"):
+                applier.apply_round(session, d, members, {}, {})
 
 
 class ShowTablesOncePerRound(unittest.TestCase):

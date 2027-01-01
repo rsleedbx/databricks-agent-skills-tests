@@ -563,7 +563,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         for st in zerobus_log_sql(n["log"], dbz["zerobus.client_id"] if dbz else None):
             session.sql(st).collect()
     else:
-        land.ensure_log(session, n["log"])
+        land.ensure_log(session, n["log"], cdf=gateway_route(p))
     _record(session, cs, "table", n["log"], n["log"], made[n["control"]])
     if not gateway_route(p):   # debezium_zerobus: the Volume its side fills (_sources.yaml, _schema/)
         session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(_plan_mod().DBZ_VOLUME)}").collect()

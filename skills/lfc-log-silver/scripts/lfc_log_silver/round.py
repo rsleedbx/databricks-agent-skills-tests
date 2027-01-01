@@ -15,7 +15,7 @@ policy_for(tables, own) builds one per split member (own: {table: 'foreign key a
 Returns {"plain", "grouped", "members"}: each a step result or None (members: {member: step result})."""
 from __future__ import annotations
 
-from lfc_change_source.group_log import GroupLog
+from lfc_change_source.group_log import GroupLog, staged_by_gateway
 
 from . import fk, flowthrough
 from .flowthrough_plan import base_name
@@ -36,9 +36,13 @@ def split_tables(tables: dict, edges: dict | None = None) -> set:
 
 
 def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict | None = None,
-                edges: dict | None = None, schema_of: dict | None = None, policy_for=None, **kw) -> dict:
-    from lfc_change_source import cdc_log
+                edges: dict | None = None, schema_of: dict | None = None, policy_for=None, bound: bool | None = None,
+                **kw) -> dict:
+    """bound: whether the round is on the version bound (the caller's decision, applier.round_bound); None: by the
+    members (all gateway-staged). Passed to each step."""
     extra, edges = extra or {}, edges or {}
+    if bound is None:
+        bound = staged_by_gateway([r for s in tables.values() for r in (s.values() if isinstance(s, dict) else [s])])
     plain = {t: s for t, s in tables.items() if not isinstance(s, dict)}
     out = {"plain": None, "grouped": None, "members": {}}
     if plain or not any(isinstance(x, dict) for x in tables.values()):   # plain tables (none: a step still runs)
@@ -46,13 +50,13 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
         if edges.get(None):
             srcs = fk.with_actions(plain, edges[None], _snapshots({t: extra[t] for t in plain if t in extra}))
         out["plain"] = flowthrough.step(session, schema, srcs, to, policy,
-                                        extra={t: extra[t] for t in plain if t in extra}, **kw)
+                                        extra={t: extra[t] for t in plain if t in extra}, bound=bound, **kw)
     split = split_tables(tables, edges)
     grouped = {t: s for t, s in tables.items() if isinstance(s, dict) and t not in split}
     if grouped:
         out["grouped"] = flowthrough.step(
             session, schema, {t: GroupLog.of(s) for t, s in grouped.items()}, to, policy,
-            extra={t: extra[t] for t in grouped if t in extra}, **kw)
+            extra={t: extra[t] for t in grouped if t in extra}, bound=bound, **kw)
     for m in dict.fromkeys(m for t in split for m in tables[t]):
         if isinstance(to, dict) and m not in to:   # no event and no snapshot position: nothing to apply for it
             continue
@@ -63,9 +67,10 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
             raise ValueError(f"apply_round: {m} has tables in its own schema (keyless or foreign keys): schema_of names it")
         own_edges = {c: [f for f in fks if f["parent"] in mine] for c, fks in edges.get(m, {}).items() if c in mine}
         srcs, step_to = dict(mine), to[m] if isinstance(to, dict) else to
-        if cdc_log.VERSION_BOUND and not own_edges:
-            # the version bound: a keyed table kept per member is a one-member group in the member's schema (its rows'
-            # _seq and delete markers in the group's table, its view the member's table): the groups' reads and guard
+        if bound and not own_edges:
+            # the version bound (a gateway's round): a keyed table kept per member is a one-member group in the member's
+            # schema (its rows' _seq and delete markers in the group's table, its view the member's table): the groups'
+            # reads and guard
             srcs = {t: _own_group(m, s) for t, s in mine.items()}
             ex = {t: {"snapshot_table": {m: e["snapshot_table"]} if e["snapshot_table"] else {},
                       "position": {m: e["position"]}} for t, e in ex.items()}
@@ -75,7 +80,7 @@ def apply_round(session, schema: str, tables: dict, to, policy, *, extra: dict |
         own = {t: "foreign key actions" for t in mine if own_edges.get(t)}
         pol = policy_for(list(mine), own) if policy_for else policy
         session.sql(f"CREATE SCHEMA IF NOT EXISTS {schema_of[m]}")   # the member's own schema (a round makes it)
-        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, step_to, pol, extra=ex, **kw)
+        out["members"][m] = flowthrough.step(session, schema_of[m], srcs, step_to, pol, extra=ex, bound=bound, **kw)
     return out
 
 
