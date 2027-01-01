@@ -405,6 +405,8 @@ class Route:
             rows = {t["name"] if isinstance(t, dict) else t: t for t in self.plan.get("tables", [])}
             self.claim("config", True, f"introspection {[r.get('run') for r in runs]}, plan round "
                                        f"{self.plan.get('round')}: {len(rows)} plan rows")
+        except ImportError:   # this interpreter lacks a package (sqlglot): the run can't go on, and it isn't the source's
+            raise
         except Exception as x:  # noqa: BLE001 -- the run goes on without its config pages and without silver
             self.plan = None
             self.claim("config", False, f"{type(x).__name__}: {str(x)[:400]} (no plan: the silver rounds, which carry "
@@ -485,6 +487,21 @@ class Route:
                     text = f.read()
             self._catalog_doc = source_file.loads(text)
         return self._catalog_doc
+
+    def schema_doc(self) -> dict | None:
+        """The source's schema in statschema's canonical form (the producer contract's _schema/schema.yaml): the source
+        catalog file's, else the plan's own introspection through --connection (introspect, remote_query: the reader
+        configure() runs). None with neither."""
+        doc = self.catalog_file()
+        if doc is not None:
+            from lfc_source_catalog import source_file
+            return source_file.documents(doc)[0]
+        if not self.a.connection:
+            return None
+        from lfc_source_catalog import introspect
+        schema, _ = introspect.introspect(self.wh, self.a.connection, self.e.name, self.a.database or self.a.service,
+                                          self.schema, self.a.service, via="remote_query")
+        return schema
 
     def columns_read(self, tables=None, schema: str | None = None) -> dict | None:
         """{table: [{"name", "type", "pk", "default"}]} of the source's schema (default: the first): from --source-catalog's

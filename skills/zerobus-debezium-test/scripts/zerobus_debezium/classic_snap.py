@@ -35,19 +35,20 @@ def ddl(cols: list) -> str:
 
 def contract(r, dests: dict) -> str:
     """The producer contract for a log-alone snapshot in /Volumes/<catalog>/<schema>/<volume>: _schema/schema.yaml
-    from --source-catalog's file, and _sources.yaml with each destination prefix (no snapshot table, T 0, snapshot
-    method transport: Debezium's own read events), another producer's entries in it kept. Returns the Volume path."""
+    from the source's schema (route.schema_doc: --source-catalog's file, else through --connection), and _sources.yaml
+    with each destination prefix (no snapshot table, T 0, snapshot method transport: Debezium's own read events),
+    another producer's entries in it kept. Returns the Volume path."""
     from zerobus_debezium import sources_file
-    a, doc = r.a, r.catalog_file()
-    if doc is None:
-        raise ValueError("contract: --source-catalog (the source catalog file), for _schema/schema.yaml")
+    a, schema = r.a, r.schema_doc()
+    if schema is None:
+        raise ValueError("contract: --source-catalog or --connection (the source's schema), for _schema/schema.yaml")
     vol = f"/Volumes/{r.catalog}/{a.schema}/{a.volume}"
     mine = sorted({d.rsplit(".", 1)[0] for d in dests.values()})
     kept = [s for s in sources_file.read(r.api, vol) if s.get("prefix") not in mine]
     entries = kept + [{"prefix": p, "t_ns": 0, "database": a.database or a.service or "", "snapshot_shared": False,
                        "replays_ns": 0, "before": r.before, "snapshot_method": "transport"} for p in mine]
     sources_file.write(r.api, vol, sources_file.text(entries, len(entries) > 1, f"zerobus_debezium {r.names['name']}"),
-                       sources_file.schema_text(doc))
+                       sources_file.schema_text(schema))
     return vol
 
 
@@ -69,6 +70,8 @@ def log_snapshot(r):
         try:
             vol = contract(r, dests)
             r.claim("contract", True, f"_sources.yaml and _schema/schema.yaml in {vol}")
+        except ImportError:   # a missing package is this interpreter's: not a claim, the run stops
+            raise
         except Exception as x:  # noqa: BLE001 -- the rounds go on; fanin_dbz_zbus then has no contract
             r.claim("contract", False, str(x)[:300])
         return {"tables": tables, "rows": {k: 0 for k in dests}, "seconds": round(time.time() - t0, 1),

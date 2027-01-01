@@ -456,6 +456,11 @@ def main(argv: list | None = None, vm_main=None, connect=None, check_of=None) ->
                                          "database its first argument; default: SRC_SQL)")
     ap.add_argument("--source-contract", help="source connection: a source contract file whose sql_cmd writes")
     a = ap.parse_args(argv)
+    from zerobus_debezium import runs   # plan and run both: the producer's apply would fail on a missing package
+    why = runs.need_python()
+    if why:
+        print(why, file=sys.stderr)
+        return 2
     from lfc_log_silver import flowthrough_config as fc
     try:
         with open(a.config) as f:

@@ -8,6 +8,7 @@ import os
 import sys
 import types
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
@@ -52,15 +53,20 @@ def catalog_doc():
     return source_file.loads(source_file.dumps(source_file.read(Client(), "postgres", "db1", "app")))
 
 
-def fake_route(api=None, doc=None):
+def fake_route(api=None, doc=None, schema=None):
+    """doc: the source catalog file's document (its schema document is route.schema_doc's); schema: the schema
+    document read through the connection, when there is no file."""
+    from lfc_source_catalog import source_file
     claims = []
+    if schema is None and doc is not None:
+        schema = source_file.documents(doc)[0]
     return types.SimpleNamespace(wh=Wh(), catalog="c", names={"snap": "s_snap", "name": "dbz-postgres-pg"},
                                  columns_read=lambda ts, schema=None: COLS, e=types.SimpleNamespace(name="postgres"),
                                  targets=lambda: [("customers", "dbo", "customers")] + [
                                      (f"t00{i}__customers", f"t00{i}", "customers") for i in (1, 2, 3)],
                                  a=types.SimpleNamespace(schema="ctl", volume="debezium", database="lfc", service=""),
-                                 api=api or Api(), catalog_file=lambda: doc, before=False, claims=claims,
-                                 claim=lambda cid, ok, detail: claims.append((cid, ok, detail)))
+                                 api=api or Api(), catalog_file=lambda: doc, schema_doc=lambda: schema, before=False,
+                                 claims=claims, claim=lambda cid, ok, detail: claims.append((cid, ok, detail)))
 
 
 class LogSnapshot(unittest.TestCase):
@@ -275,3 +281,62 @@ class TenantsIntoFanin(unittest.TestCase):
         self.assertEqual([s["label"] for s in srcs], ["dbz_postgres_pg.t001", "dbz_postgres_pg.t002", "dbz_postgres_pg.t003"])
         t2 = next(s for s in srcs if s["label"].endswith(".t002"))
         self.assertEqual(t2["sources"]["customer"].destination, "dbz_postgres_pg.t002.customer")
+
+
+class ContractSchema(unittest.TestCase):
+    """The producer contract's schema.yaml: from the source catalog file, else through the UC connection (the plan's
+    introspection, route.Route.schema_doc), so an outside source with only a connection gets its contract."""
+
+    def test_a_file_gives_its_schema_document(self):
+        from lfc_source_catalog import source_file
+        from zerobus_debezium import route
+        doc = catalog_doc()
+        r = types.SimpleNamespace(a=types.SimpleNamespace(connection="", database="lfc", service=""), schema="app",
+                                  wh=Wh(), catalog_file=lambda: doc, e=types.SimpleNamespace(name="postgres"))
+        with unittest.mock.patch("lfc_source_catalog.introspect.introspect") as intro:
+            self.assertEqual(route.Route.schema_doc(r), source_file.documents(doc)[0])
+        intro.assert_not_called()
+
+    def test_a_connection_introspects_the_schema_the_plan_reads(self):
+        from lfc_source_catalog import introspect
+        from zerobus_debezium import route
+        want = {"tables": [{"name": "customers", "columns": [{"name": "id", "data_type": "integer"}]}]}
+        r = types.SimpleNamespace(a=types.SimpleNamespace(connection="conn", database="lfc", service=""), schema="app",
+                                  wh=Wh(), catalog_file=lambda: None, e=types.SimpleNamespace(name="postgres"))
+        with unittest.mock.patch.object(introspect, "introspect", return_value=(want, {})) as intro:
+            self.assertEqual(route.Route.schema_doc(r), want)
+        intro.assert_called_once_with(r.wh, "conn", "postgres", "lfc", "app", "", via="remote_query")
+
+    def test_no_file_and_no_connection_is_none(self):
+        from zerobus_debezium import route
+        r = types.SimpleNamespace(a=types.SimpleNamespace(connection="", database="lfc", service=""), schema="app",
+                                  wh=Wh(), catalog_file=lambda: None, e=types.SimpleNamespace(name="postgres"))
+        self.assertIsNone(route.Route.schema_doc(r))
+
+    def test_contract_from_the_connection_writes_schema_yaml(self):
+        import yaml
+
+        from lfc_source_catalog import source_file
+        schema = source_file.documents(catalog_doc())[0]
+        api = Api()
+        r = fake_route(api, None, schema=schema)
+        classic_snap.log_snapshot(r)({"customers": "dbz_postgres_pg.lfc.customers"})
+        self.assertEqual(r.claims[0][:2], ("contract", True))
+        self.assertEqual(yaml.safe_load(api.files["/Volumes/c/ctl/debezium/_schema/schema.yaml"]), schema)
+
+    def test_no_file_and_no_connection_claims_the_contract_false(self):
+        r = fake_route(Api(), None, schema=None)
+        got = classic_snap.log_snapshot(r)({"customers": "dbz_postgres_pg.lfc.customers"})
+        self.assertIn("--source-catalog or --connection", r.claims[0][2])
+        self.assertFalse(r.claims[0][1])
+        self.assertEqual(got["rows"], {"customers": 0})
+
+    def test_a_missing_package_is_not_a_claim(self):
+        r = fake_route(Api(), None, schema=None)
+
+        def boom():
+            raise ModuleNotFoundError("No module named 'sqlglot'")
+        r.schema_doc = boom
+        with self.assertRaises(ModuleNotFoundError):
+            classic_snap.log_snapshot(r)({"customers": "dbz_postgres_pg.lfc.customers"})
+
