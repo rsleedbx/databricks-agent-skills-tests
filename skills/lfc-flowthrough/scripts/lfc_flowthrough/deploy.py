@@ -114,11 +114,10 @@ def jobs_of(p) -> list:
 
 
 def gateway_route(p) -> bool:
-    """A route whose changes a gateway stages (gateway, integrated_cdc): a staging schema and a land job."""
+    """A route whose changes a gateway stages (gateway, integrated_cdc) on one of the deployment's landings: a staging
+    schema and a land job."""
     from lfc_log_silver.flowthrough_config import STAGED
-    return p.settings.route in STAGED
-
-
+    return any(L.route in STAGED for L in p.settings.landings)
 
 
 def snapshot_engine(source_type: str) -> str:
@@ -138,29 +137,36 @@ def debezium_of(config) -> dict | None:
     return fc.debezium(s)
 
 
-def producer_name(p) -> str:
-    """Debezium Server's slot name for run_in_ws: one a deployment (its secret key and offsets folder follow it)."""
-    return f"ft-{p.epoch}"
+def producer_name(p, L=None) -> str:
+    """Debezium Server's slot name for run_in_ws: one a deployment (its secret key and offsets folder follow it); a landing
+    of its own (a flowthrough_gateways entry's) has its name after the epoch."""
+    return f"ft-{p.epoch}" if L is None or L.spec is None else f"ft-{p.epoch}-{L.name}"
 
 
-def debezium_args(p, notebook: str, package: str, profile: str | None = None) -> list:
-    """run_in_ws's arguments for this deployment's Debezium Server, its log the deployment's change log and its contract
-    in the deployment's Volume, its own snapshot (the log's read events), no silver of its own (the silver job runs the
-    rounds), left running. The source: test and debug, cluster (the classic cluster's driver, Debezium there too, capture
-    on); else outside: the connection's login (host, port, user given or the connection's), its password a key in the
-    scope, Debezium on server_cluster or serverless, the customer's own capture."""
-    s, n, d = p.settings, _plan_mod().names(p), debezium_of(p.settings)
-    out = ["--catalog", n["catalog"], "--schema", n["control"], "--volume", _plan_mod().DBZ_VOLUME,
-           "--engine", snapshot_engine(s.type), "--slot-name", producer_name(p),
-           "--database", s.database, "--source-schema", ",".join(p.tenants), "--tables", ",".join(p.tables),
+def debezium_args(p, notebook: str, package: str, profile: str | None = None, L=None) -> list:
+    """run_in_ws's arguments for one Debezium landing's Debezium Server (L: default the config's own): its log the
+    landing's change log, its contract in the landing's Volume, its own snapshot (the log's read events), no silver of its
+    own (the silver job runs the rounds), left running; only that landing's tenants and connection. The source: test and
+    debug, cluster (the classic cluster's driver, Debezium there too, capture on); else outside: the connection's login
+    (host, port, user given or the connection's), its password a key in the scope, Debezium on server_cluster or serverless,
+    the customer's own capture."""
+    s, n = p.settings, _plan_mod().names(p)
+    L = L or s.landings[0]
+    d = landing_debezium(p, L)
+    out = ["--catalog", n["catalog"], "--schema", n["control"],
+           "--volume", n["landing_volumes"][L.name].rsplit("/", 1)[1],   # run_in_ws takes the Volume's name
+           "--engine", snapshot_engine(s.type), "--slot-name", producer_name(p, L),
+           "--database", L.database, "--source-schema", ",".join(L.tenants), "--tables", ",".join(p.tables),
            "--classic-snapshot", d["snapshot"], "--notebook", notebook, "--package", package,
            "--zb-client-id", d["zerobus.client_id"], "--scope", d["zerobus.secret_scope"],
            "--rounds", "0", "--keep-running", "--no-dashboard", "--under-flowthrough"]
+    if len(s.landings) > 1:   # a landing's own change log (the config's own landing's is cdc_log, as before)
+        out += ["--log-table", _plan_mod().landing_log(s, L)]
     if d["cluster"]:   # test and debug: the source on the classic cluster's driver, Debezium Server on the same cluster
         out += ["--classic-cluster", d["cluster"], "--classic-slot", d["slot"], "--debezium-cluster", d["cluster"],
                 "--capture"]
     else:   # outside: the connection's login (host, port, user given, else the connection's), no capture here
-        out += ["--connection", s.connection, "--password-key", d["password_key"]]
+        out += ["--connection", L.connection, "--password-key", d["password_key"]]
         if d["host"]:
             out += ["--host", d["host"], "--port", d["port"], "--user", d["user"]]
         if d["server_cluster"]:
@@ -189,38 +195,101 @@ def package_url(repo: str | None = None) -> str:
 
 
 def schemas_of(p) -> list:
-    """The schemas apply makes, unquoted, the silver one first: the gateway route's staging and snapshot copies too."""
+    """The schemas apply makes, unquoted, the silver one first: the gateway route's staging and snapshot copies too, and
+    with more than one landing each landing's silver schema (<silver>__<landing>)."""
     n = _plan_mod().names(p)
-    return [n["silver"], n["control"]] + ([n["staging"], n["snap"]] if gateway_route(p) else [])
+    out = [n["silver"], n["control"]] + ([n["staging"], n["snap"]] if gateway_route(p) else [])
+    if len(p.settings.landings) > 1:
+        out += [n["landing_silvers"][L.name] for L in p.settings.landings]
+    return out
 
 
-def debezium_settings(p) -> dict:
+def debezium_settings(p, L=None) -> dict:
     """debezium_zerobus: what Debezium Server (deployed by you, not by apply) writes to, for the silver job to read
-    (lfc-fanin fanin_dbz_zbus): its Zerobus target table and the Volume for _sources.yaml and _schema/."""
+    (lfc-fanin fanin_dbz_zbus): its Zerobus target table and the Volume for _sources.yaml and _schema/ (L: default the
+    config's own landing)."""
     n = _plan_mod().names(p)
-    return {"zerobus_table": n["log"].replace("`", ""), "snapshot_volume": n["volume"],
-            "destination_prefix": f"{p.settings.database}.<tenant>"}
+    L = L or p.settings.landings[0]
+    return {"zerobus_table": n["landing_logs"][L.name].replace("`", ""), "snapshot_volume": n["landing_volumes"][L.name],
+            "destination_prefix": f"{L.database}.<tenant>"}
+
+
+def landing_debezium(p, L) -> dict | None:
+    """A landing's flowthrough.debezium.* settings (debezium() checks them, ConfigError names every wrong key), None when
+    it has none (Debezium is yours to run)."""
+    if not L.debezium:
+        return None
+    skills.add()
+    from lfc_log_silver import flowthrough_config as fc
+    return fc.debezium({"configuration": {fc.DEBEZIUM_PREFIX + k: v for k, v in L.debezium.items()}})
+
+
+
+def job_plan(p) -> list:
+    """The jobs apply makes, from the plan's: (what, name, landing) for each land job (the landing it lands: the config's
+    own, or a flowthrough_gateways entry's name) and the silver job (landing None). Debezium's entry is no job apply makes."""
+    own = p.settings.landings[0].name
+    out = []
+    for what in ("land", "silver"):
+        pre = f"{p.base}_{what}_"
+        for j in p.jobs:
+            if not j["name"].startswith(pre):
+                continue
+            rest = j["name"][len(pre):]
+            lname = (own if rest == str(p.epoch) else rest[:-len(f"_{p.epoch}")]) if what == "land" else None
+            out.append((what, j["name"], lname))
+    return out
+
+
+
+def gateway_landings(d: dict) -> dict:
+    """{gateway name: its landing's name} from the record's landings (a record with one landing: {} -> rounds.landing_view
+    returns the record as it is)."""
+    return {g: x["name"] for x in d.get("landings") or [] for g in x["gateways"]}
 
 
 def record_of(p) -> dict:
     """The deployment's record (rounds' input); gateway ids are filled in as they're made. Each gateway carries its
     own connection (a flowthrough_gateways entry's, else the config's). Its read_from is recorded for status only: the
-    connection's applicationIntent is what sends snapshot reads to the secondary, and plan checks it a connection."""
+    connection's applicationIntent is what sends snapshot reads to the secondary, and plan checks it a connection.
+    The top-level route, log, database and tenants are the config's own landing's. With more than one landing (tenants
+    on different routes) "landings" lists each one: its name, route, connection, capture, tenants, database, change log,
+    silver schema, Debezium settings (or null) and gateways."""
     s, n = p.settings, _plan_mod().names(p)
-    return {"catalog": n["catalog"], "control": n["control"], "staging": n["staging"], "silver": n["silver"],
-            "log": n["log"], "database": s.database, "source_type": s.type,
-            "history": s.history, "tables": list(p.tables),
-            "round_minutes": s.round_minutes, "route": s.route,
-            "volume": n["volume"], "method": s.bulk_method,
-            "methods": {m.table: m.method for m in p.methods if m.method not in ("auto_cdc", s.bulk_method)},
-            "absent": [[t, x] for x, have in p.presence.items() for t in p.tenants if t not in have],
-            "tenants": [{"tenant": t, "label": f"{s.database}.{t}", "database": s.database,
-                         "connection": c or s.connection}
-                        for c, _, ts in _plan_mod().connection_groups(s) for t in ts],   # rounds.tenants_of
-            "hot": [{"name": h.name, "id": None, "flows": list(h.flows), "tables_json": None, "source": h.source,
-                     "gateways": list(h.gateways)} for h in p.hot],
-            "gateways": [{"name": g.name, "id": None, "connection": g.connection or s.connection,
-                          "read_from": g.read_from, "tenants": list(g.tenants)} for g in p.gateways]}
+    lands = s.landings
+    groups = [(c or s.connection, t) for c, _, ts in _plan_mod().connection_groups(s) for t in ts]   # rounds.tenants_of
+
+    def entry(t, conn, db):
+        return {"tenant": t, "label": f"{db}.{t}", "database": db, "connection": conn}
+    if len(lands) == 1:
+        tenants, database = [entry(t, c, s.database) for c, t in groups], s.database
+    else:
+        tenants, database = [entry(t, c, lands[0].database) for c, t in groups if t in lands[0].tenants], lands[0].database
+    d = {"catalog": n["catalog"], "control": n["control"], "staging": n["staging"], "silver": n["silver"],
+         "log": n["log"], "database": database, "source_type": s.type,
+         "history": s.history, "tables": list(p.tables),
+         "round_minutes": s.round_minutes, "route": s.route,
+         "volume": n["volume"], "method": s.bulk_method,
+         "methods": {m.table: m.method for m in p.methods if m.method not in ("auto_cdc", s.bulk_method)},
+         "absent": [[t, x] for x, have in p.presence.items() for t in p.tenants if t not in have],
+         "tenants": tenants,
+         "hot": [{"name": h.name, "id": None, "flows": list(h.flows), "tables_json": None, "source": h.source,
+                  "gateways": list(h.gateways)} for h in p.hot],
+         "gateways": [{"name": g.name, "id": None, "connection": g.connection or s.connection,
+                       "read_from": g.read_from, "tenants": list(g.tenants)} for g in p.gateways]}
+    if len(lands) > 1:
+        conn = {t: c for c, t in groups}
+        landings = []
+        for L in lands:
+            landings.append({
+                "name": L.name, "route": L.route, "connection": L.connection, "capture": L.capture,
+                "tenants": [entry(t, conn.get(t, L.connection), L.database) for t in L.tenants],
+                "database": L.database, "log": n["landing_logs"][L.name],
+                "silver": f"{_q(n['catalog'])}.{_q(n['landing_silvers'][L.name])}",
+                "debezium": landing_debezium(p, L) if L.route == "debezium_zerobus" else None,
+                "gateways": [g.name for g in p.gateways if g.tenants and g.tenants[0] in L.tenants]})
+        d["landings"] = landings
+    return d
 
 
 def state_table(config) -> str:
@@ -315,27 +384,28 @@ def refusals(p) -> list:
     """Why apply won't carry out this plan (empty: it will)."""
     out = [f"check failed: {what}" for s, what in p.checks if s == "FAIL"]
     out += [w for w in p.warnings if "above flowthrough.max_dbu_per_hour" in w]
-    route = p.settings.route
-    if len(p.settings.landings) > 1:   # tenants on different routes: the plan shows each landing; apply makes one so far
-        out.append(f"{len(p.settings.landings)} landings (tenants on different routes): apply makes one landing's log, "
-                   "gateways and jobs so far; the plan shows each landing")
-    if route == "debezium_zerobus":
+    lands = p.settings.landings
+    dbz_lands = [L for L in lands if L.route == "debezium_zerobus"]
+    if dbz_lands:
         out += [w for w in p.warnings if "apply refuses" in w]
+    for L in dbz_lands:
         try:
-            dbz = debezium_of(p.settings)
+            dbz = landing_debezium(p, L)
         except ValueError as e:   # flowthrough_config's ConfigError: every missing or wrong key named
             dbz = None
             out.append(str(e).replace("\n", "; "))
         # an outside source with no source_catalog: its silver contract is read through the connection (the zerobus
         # route's columns_read -> remote_schema: columns, keys, precision), so no refusal here
-        if dbz and len(p.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
+        if dbz and len(L.tenants) > 1:   # the log snapshot covers every tenant's schema, and the round reads its contract
             if dbz["snapshot"] != "debezium":
-                out.append(f"flowthrough.debezium.* with {len(p.tenants)} tenants needs the classic snapshot debezium "
+                out.append(f"flowthrough.debezium.* with {len(L.tenants)} tenants needs the classic snapshot debezium "
                            f"(the jdbc snapshot writes no per-tenant contract yet), not {dbz['snapshot']}")
             if snapshot_engine(p.settings.type) == "oracle":
-                out.append(f"{len(p.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
-    if route not in ROUTES:
-        out.append(f"transport {route}: apply makes the {' and '.join(ROUTES)} routes")
+                out.append(f"{len(L.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
+    for L in lands:
+        if L.route not in ROUTES:
+            out.append(f"transport {L.route}: apply makes the {' and '.join(ROUTES)} routes")
+    route = p.settings.route
     if route == "debezium_zerobus" and p.hot:
         out.append("hot tables (flowthrough.method auto_cdc) with debezium_zerobus: its silver (lfc-fanin fanin_dbz_zbus) runs no AUTO CDC pipeline")
     stray = sorted({x for h in p.hot for x in h.flows} - set(p.tables))
@@ -347,31 +417,37 @@ def refusals(p) -> list:
 
 
 def secret_refusals(api, p) -> list:
-    """Why the plan can't run for want of a secret: the Debezium route reads zb-client-secret from
+    """Why the plan can't run for want of a secret: each Debezium landing reads zb-client-secret from its
     zerobus.secret_scope, and an outside source's password_key from there too (a classic cluster's run puts its own
     password there). The scope's keys are listed (the secrets list API), never read: a missing key, or a scope that
-    isn't there, is named. [] for any other route, or a config that doesn't validate (its own refusal names that)."""
+    isn't there, is named (with its landing when there are more than one). [] when no landing has Debezium settings."""
     from lfc_rest import not_found
-    if p.settings.route != "debezium_zerobus":
-        return []
-    try:
-        d = debezium_of(p.settings)
-    except ValueError:
-        return []
-    if not d:
-        return []
-    scope = d["zerobus.secret_scope"]
-    keys = ["zb-client-secret"] + ([d["password_key"]] if not d["cluster"] and d["password_key"] else [])
-    try:
-        got = api.get("/api/2.0/secrets/list", scope=scope) or {}
-    except Exception as e:  # noqa: BLE001 -- a scope that isn't there is named; anything else raises
-        if not_found(e):
-            return [f"flowthrough.debezium.zerobus.secret_scope {scope}: no such secret scope (it must hold "
-                    f"{', '.join(keys)})"]
-        raise
-    have = {str(x.get("key")) for x in got.get("secrets") or []}
-    return [f"secret {scope}/{k}: missing (put it in the scope; the plan reads its key, never its value)"
-            for k in keys if k not in have]
+    multi = len(p.settings.landings) > 1
+    out = []
+    for L in p.settings.landings:
+        if L.route != "debezium_zerobus":
+            continue
+        try:
+            d = landing_debezium(p, L)
+        except ValueError:   # its own refusal names it
+            continue
+        if not d:
+            continue
+        scope = d["zerobus.secret_scope"]
+        keys = ["zb-client-secret"] + ([d["password_key"]] if not d["cluster"] and d["password_key"] else [])
+        who = f" (landing {L.name})" if multi else ""
+        try:
+            got = api.get("/api/2.0/secrets/list", scope=scope) or {}
+        except Exception as e:  # noqa: BLE001 -- a scope that isn't there is named; anything else raises
+            if not_found(e):
+                out.append(f"flowthrough.debezium.zerobus.secret_scope {scope}{who}: no such secret scope (it must hold "
+                           f"{', '.join(keys)})")
+                continue
+            raise
+        have = {str(x.get("key")) for x in got.get("secrets") or []}
+        out += [f"secret {scope}/{k}{who}: missing (put it in the scope; the plan reads its key, never its value)"
+                for k in keys if k not in have]
+    return out
 
 
 def folder(api, p) -> str:
@@ -465,16 +541,20 @@ def upload_code(api, files: dict, workers: int = UPLOAD_WORKERS, sleep=time.slee
     return base, n
 
 
-def job_settings(p, what: str, base: str, scheduled: bool) -> dict:
-    """A deployment job's settings: serverless, one spark_python_task running job.job_main."""
+def job_settings(p, what: str, base: str, scheduled: bool, landing: str | None = None) -> dict:
+    """A deployment job's settings: serverless, one spark_python_task running job.job_main. A land job of a record with
+    more than one landing gets --landing (the landing it lands); the silver job runs every landing."""
     n, m = _plan_mod().names(p), p.settings.round_minutes
-    name = next(j["name"] for j in p.jobs if j["name"].startswith(f"{p.base}_{'land' if what == 'land' else 'silver'}_"))
+    lands = p.settings.landings
+    want = landing or lands[0].name
+    name = next(nm for w_, nm, lname in job_plan(p) if w_ == what and (what == "silver" or lname == want))
+    params = ["--what", what] + (["--landing", want] if len(lands) > 1 and what == "land" else [])
     s = {"name": name, "max_concurrent_runs": 1,
          "environments": [{"environment_key": "ft", "spec": {"client": "2"}}],
          "tasks": [{"task_key": what, "environment_key": "ft", "spark_python_task": {
              "python_file": f"{base}/{JOB_FILE}",
-             "parameters": ["--what", what, "--deploy", f"{_q(n['catalog'])}.{_q(n['silver'])}.{_q(STATE)}",
-                            "--src", base]}}],
+             "parameters": params + ["--deploy", f"{_q(n['catalog'])}.{_q(n['silver'])}.{_q(STATE)}",
+                                     "--src", base]}}],
          "tags": {"flowthrough": n["control"]}}
     if scheduled:   # landing at the round's start, silver two minutes later
         first = 0 if what == "land" else 2 % m
@@ -507,7 +587,8 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     flowthrough_plan.hot_only) ends with hot.hot_wait: its hot pipelines started on the gateways' staging once every
     hot table is staged, up to hot_wait_s (what isn't staged by then: run_hot again). timings: a dict filled with the
     parts' seconds (plan_check_s, schemas_s, change_log_s, gateways_up_s, code_s, hot_s, jobs_s, ...), in the order
-    they're made; the same dict is printed as the last line."""
+    they're made; the same dict is printed as the last line. With more than one landing (tenants on different routes)
+    each landing gets its own change log, gateways or Debezium Server, secrets and land job; the silver job runs all."""
     fp = _plan_mod()
     from lfc_rest import Rest
     c = fp.load(config)   # the config as given: kept in the deploy row
@@ -520,19 +601,21 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     if why:
         raise Refused("; ".join(why))
     cs = p.settings   # read once; the deployment table's calls below take it
-    dbz = debezium_of(cs) if cs.route == "debezium_zerobus" else None
-    route = cs.route
-    if dbz and not package:
+    lands = cs.landings
+    withdbz = [L for L in lands if L.route == "debezium_zerobus" and landing_debezium(p, L)]
+    if withdbz and not package:
         package = package_url()
     other = others(rows, p.base, p.epoch)
     if other:   # one deployment a silver schema: its table's rows have no deployment column
         raise Refused(f"silver schema {p.settings.schema} holds another deployment ({', '.join(other)}): "
                       "give this config its own silver schema, or remove that one first")
     have = {(r["kind"], r["name"]): r for r in rows}
-    jobs = len(jobs_of(p))
-    out(f"\nWill make what is missing of: {len(p.schemas)} schemas, the change log, {len(p.gateways)} gateways, "
+    job_list = job_plan(p)
+    njobs = len(job_list)
+    out(f"\nWill make what is missing of: {len(p.schemas)} schemas, the change log"
+        f"{'s' if len(lands) > 1 else ''}, {len(p.gateways)} gateways, "
         f"the code folder, {f'{len(p.hot)} hot pipeline' + ('s' if len(p.hot) != 1 else '') + ', ' if p.hot else ''}"
-        f"{jobs} job{'s' if jobs != 1 else ''}{' and Debezium Server' if dbz else ''} "
+        f"{njobs} job{'s' if njobs != 1 else ''}{' and Debezium Server' + ('s' if len(withdbz) > 1 else '') if withdbz else ''} "
         f"({len(have)} rows recorded from an earlier apply)")
     if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
         raise Refused("not confirmed")
@@ -560,22 +643,27 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         session.sql(f"CREATE SCHEMA IF NOT EXISTS {key[sch]}").collect()
     timings["schemas_s"] = round(time.time() - t, 1)
 
-    t = time.time()   # 2. the change log
+    t = time.time()   # 2. the change log, one per landing (the Zerobus envelope's for a Debezium landing)
     from lfc_change_source import land
-    if route == "debezium_zerobus":   # the shape by transport: Debezium's Zerobus sink writes its envelope's columns
-        from lfc_change_source.producer import zerobus_log_sql   # (and its principal's grant, when the config names it)
-        for st in zerobus_log_sql(n["log"], dbz["zerobus.client_id"] if dbz else None):
-            session.sql(st).collect()
-    else:
-        land.ensure_log(session, n["log"], cdf=gateway_route(p))
-    _record(session, cs, "table", n["log"], n["log"], made[n["control"]])
-    if not gateway_route(p):   # debezium_zerobus: the Volume its side fills (_sources.yaml, _schema/)
-        session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(_plan_mod().DBZ_VOLUME)}").collect()
-        if not dbz:
-            out("Debezium Server (deployed by you) writes into: " + json.dumps(debezium_settings(p)))
+    from lfc_log_silver.flowthrough_config import STAGED
+    for L in lands:
+        log = n["landing_logs"][L.name]
+        if L.route == "debezium_zerobus":
+            from lfc_change_source.producer import zerobus_log_sql   # (and its principal's grant, when the config names it)
+            principal = (landing_debezium(p, L) or {}).get("zerobus.client_id")
+            for st in zerobus_log_sql(log, principal):
+                session.sql(st).collect()
+        else:
+            land.ensure_log(session, log, cdf=L.route in STAGED)
+        _record(session, cs, "table", log, log, made[n["control"]])
+        if L.route not in STAGED:   # debezium_zerobus: the Volume its side fills (_sources.yaml, _schema/)
+            vol = n["landing_volumes"][L.name].rsplit("/", 1)[1]
+            session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(vol)}").collect()
+            if not landing_debezium(p, L):
+                out("Debezium Server (deployed by you) writes into: " + json.dumps(debezium_settings(p, L)))
     timings["change_log_s"] = round(time.time() - t, 1)
 
-    t = time.time()   # 3. gateways: made or reused by name, our task, up
+    t = time.time()   # 3. gateways: made or reused by name, our task, up (each on its own landing's log and database)
     from lfc_change_source.producer import Spec
 
     from lfc_gateway_control import fanin_cdc as fanin
@@ -583,13 +671,19 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     from lfc_gateway_control.producer import GatewayProducer
 
     from . import rounds as fr
-    for gw in d["gateways"] if cs.route == "integrated_cdc" else ():
-        integrated_up(api, session, cs, d, n, gw, have, out)
+    land_of = gateway_landings(d)
+    for gw in d["gateways"]:
+        v = fr.landing_view(d, land_of.get(gw["name"]))
+        if v["route"] == "integrated_cdc":
+            integrated_up(api, session, cs, v, n, gw, have, out)
     ups = []
-    for gw in d["gateways"] if cs.route == "gateway" else ():
-        tables = tuple(f"{tn}.{x}" for tn, x in fr.pairs(d, gw["tenants"]))   # rounds' producer's list
-        pr = GatewayProducer(Spec(gw["name"], n["log"], tables), w, session, gw["connection"], n["catalog"],
-                             n["control"], d["database"], staging_schema=n["staging"], up_s=1800)
+    for gw in d["gateways"]:
+        v = fr.landing_view(d, land_of.get(gw["name"]))
+        if v["route"] != "gateway":
+            continue
+        tables = tuple(f"{tn}.{x}" for tn, x in fr.pairs(v, gw["tenants"]))   # rounds' producer's list
+        pr = GatewayProducer(Spec(gw["name"], v["log"], tables), w, session, gw["connection"], n["catalog"],
+                             n["control"], v["database"], staging_schema=n["staging"], up_s=1800)
         r = have.get(("gateway", gw["name"]))
         new = r["created"] if r else not fanin.named(api, gw["name"])   # reused by name: not ours to delete
         if not r:   # recorded before it's made, so a start that fails part way still leaves it to remove()
@@ -645,25 +739,28 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     _record(session, cs, "deploy", n["control"], n["control"], True,
             {"epoch": p.epoch, "deploy": d, "config": c, "src": code, "folder": base, "complete": True})
 
-    t = time.time()   # 5. jobs
+    t = time.time()   # 5. jobs: each land job (its landing) and the silver job
     from lfc_change_source import jobs
-    for what in jobs_of(p):
-        s = job_settings(p, what, code, scheduled)
-        jid, made = jobs.upsert_job(api, s)
-        new = have[("job", s["name"])]["created"] if ("job", s["name"]) in have else made
+    for what, _, lname in job_list:
+        s = job_settings(p, what, code, scheduled, landing=lname)
+        jid, made_job = jobs.upsert_job(api, s)
+        new = have[("job", s["name"])]["created"] if ("job", s["name"]) in have else made_job
         if new:
             grant_job_view(api, jid)
-        _record(session, cs, "job", s["name"], str(jid), new, {"what": what, "scheduled": scheduled})
+        detail = {"what": what, "scheduled": scheduled, **({"landing": lname} if len(lands) > 1 and what == "land" else {})}
+        _record(session, cs, "job", s["name"], str(jid), new, detail)
         out(f"job {s['name']} {jid}{' (scheduled)' if scheduled else ''}")
     timings["jobs_s"] = round(time.time() - t, 1)
     if hot_only(p, d):
         t = time.time()   # 5b. no job runs the hot tier's lists: they come from the gateways' staging, here
         hot_started(hot.hot_wait(w, session, d, wait_s=hot_wait_s, out=out), out)
         timings["hot_up_s"] = round(time.time() - t, 1)
-    if dbz:
-        t = time.time()   # 6. Debezium Server on the classic cluster, its initial snapshot into the log
-        timings.update(start_debezium(api, session, cs, p, base, package, profile, have, out))
-        timings["debezium_s"] = round(time.time() - t, 1)
+    for L in withdbz:
+        t = time.time()   # 6. Debezium Server on the classic cluster, its initial snapshot into the log (per landing)
+        sfx = "" if len(lands) == 1 else f"_{L.name}"
+        r = start_debezium(api, session, cs, p, base, package, profile, have, out, L)
+        timings["debezium" + sfx] = r["debezium"]
+        timings["debezium_s" + sfx] = round(time.time() - t, 1)
     out(json.dumps({"timings": timings}))
     return manifest(session, cs)
 
@@ -723,16 +820,19 @@ def integrated_up(api, session, cs, d: dict, n: dict, gw: dict, have: dict, out)
         + (f"validate-only update {upd} started" if upd else "an update already running"))
 
 
-def producer_folder(p) -> str:
-    """Debezium Server's folder in the deployment's Volume (offsets, schema history, STOP file): run_in_ws's."""
-    return f"{_plan_mod().names(p)['volume']}/dbz-{snapshot_engine(p.settings.type)}-{producer_name(p)}"
+def producer_folder(p, L=None) -> str:
+    """Debezium Server's folder in the landing's Volume (offsets, schema history, STOP file): run_in_ws's."""
+    L = L or p.settings.landings[0]
+    return f"{_plan_mod().names(p)['landing_volumes'][L.name]}/dbz-{snapshot_engine(p.settings.type)}-{producer_name(p, L)}"
 
 
-def start_debezium(api, session, c, p, base: str, package: str, profile, have: dict, out) -> dict:
-    """Debezium Server started through run_in_ws (left running), unless a run of it is active already; recorded
-    as a producer row before it starts, with the snapshot schema it makes. {"debezium": "started" or "running"}."""
+def start_debezium(api, session, c, p, base: str, package: str, profile, have: dict, out, L=None) -> dict:
+    """One Debezium landing's Debezium Server started through run_in_ws (left running), unless a run of it is active
+    already; recorded as a producer row before it starts, with the snapshot schema it makes. {"debezium": "started" or
+    "running"}. With more than one landing the row also holds the landing's secret scope (stop and remove find it there)."""
     from lfc_change_source import jobs
-    n, folder_ = _plan_mod().names(p), producer_folder(p)
+    L = L or p.settings.landings[0]
+    n, folder_ = _plan_mod().names(p), producer_folder(p, L)
     name = folder_.rsplit("/", 1)[1]
     running = jobs.active_runs(api, f"debezium-{name}-")
     if running:
@@ -741,14 +841,16 @@ def start_debezium(api, session, c, p, base: str, package: str, profile, have: d
     ws = base[len("/Workspace"):] if base.startswith("/Workspace/") else base
     with open(os.path.join(skills.tests_repo(), NOTEBOOK)) as fh:
         nb = jobs.upload_notebook(api, f"{ws}/debezium-server-zerobus", fh.read())
-    _record(session, c, "producer", name, folder_, True,
-            {"folder": folder_, "package": package, "notebook": nb, "secret": f"{producer_name(p)}-dbz-password"})
+    detail = {"folder": folder_, "package": package, "notebook": nb, "secret": f"{producer_name(p, L)}-dbz-password"}
+    if len(p.settings.landings) > 1:
+        detail["scope"] = landing_debezium(p, L)["zerobus.secret_scope"]
+    _record(session, c, "producer", name, folder_, True, detail)
     skills.add("zerobus-debezium-test")
     from zerobus_debezium import run_in_ws
-    rc = run_in_ws.main(debezium_args(p, nb, package, profile))
+    rc = run_in_ws.main(debezium_args(p, nb, package, profile, L))
     if rc:
         raise RuntimeError(f"Debezium Server {name}: run_in_ws failed (rc {rc}); its claims are above")
-    out(f"Debezium Server {name}: streaming into {n['log']}, its contract in {n['volume']}")
+    out(f"Debezium Server {name}: streaming into {n['landing_logs'][L.name]}, its contract in {n['landing_volumes'][L.name]}")
     return {"debezium": "started"}
 
 
@@ -797,18 +899,26 @@ def status(config, w, session) -> dict:
             st = (runs[0].get("state") or {}) if runs else {}
             out["jobs"][r["name"]] = {"id": r["id"], "last": st.get("result_state") or st.get("life_cycle_state"),
                                      "at": runs[0].get("start_time") if runs else None}
-    try:
-        lg = session.sql(f"SELECT concat(split_part(destination, '.', 1), '.', split_part(destination, '.', 2)), "
-                         f"count(*), max(value:cursor.sequence::STRING) FROM {d['log']} GROUP BY 1 ORDER BY 1").collect()
-        out["log"] = {x[0]: {"rows": int(x[1]), "newest": x[2]} for x in lg}
-    except Exception as e:  # noqa: BLE001  nothing landed yet
-        out["log"] = str(e)[:160]
-    try:
-        rr = session.sql(f"SELECT round, kind, started_at, seconds, events FROM {_q(d['catalog'])}.{_q(d['silver'])}."
-                         "`_rounds` ORDER BY round DESC LIMIT 5").collect()
-        out["rounds"] = [list(map(str, x)) for x in rr]
-    except Exception as e:  # noqa: BLE001  no round yet
-        out["rounds"] = str(e)[:160]
+    def log_of(log: str):
+        try:   # nothing landed yet: the error
+            lg = session.sql(f"SELECT concat(split_part(destination, '.', 1), '.', split_part(destination, '.', 2)), "
+                             f"count(*), max(value:cursor.sequence::STRING) FROM {log} GROUP BY 1 ORDER BY 1").collect()
+            return {x[0]: {"rows": int(x[1]), "newest": x[2]} for x in lg}
+        except Exception as e:  # noqa: BLE001
+            return str(e)[:160]
+
+    def rounds_of(silver):
+        try:   # no round yet: the error (silver: a callable giving the quoted schema, read inside the try)
+            rr = session.sql(f"SELECT round, kind, started_at, seconds, events FROM {silver()}.`_rounds` "
+                             "ORDER BY round DESC LIMIT 5").collect()
+            return [list(map(str, x)) for x in rr]
+        except Exception as e:  # noqa: BLE001
+            return str(e)[:160]
+    if d.get("landings") and len(d["landings"]) > 1:   # tenants on different routes: each landing's own log and rounds
+        out["landings"] = {x["name"]: {"log": log_of(x["log"]), "rounds": rounds_of(lambda x=x: x["silver"])} for x in d["landings"]}
+    else:
+        out["log"] = log_of(d["log"])
+        out["rounds"] = rounds_of(lambda: f"{_q(d['catalog'])}.{_q(d['silver'])}")
     return out
 
 
@@ -823,7 +933,7 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
     for r in ours:   # Debezium first: it writes the log and the Volume the schemas below hold
         if r["kind"] == "producer":
             steps.append(("debezium", r["name"], lambda r=r: stop_debezium(api, r, out=out)))
-            scope = (debezium_of(c) or {}).get("zerobus.secret_scope")
+            scope = r["detail"].get("scope") or (debezium_of(c) or {}).get("zerobus.secret_scope")
             if scope and r["detail"].get("secret"):
                 steps.append(("secret", f"{scope}/{r['detail']['secret']}", lambda s=scope, k=r["detail"]["secret"]:
                               api.post("/api/2.0/secrets/delete", {"scope": s, "key": k})))
@@ -855,12 +965,14 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
     p = _plan_mod().plan(config) if ours_silver and rows else None
     n = _plan_mod().names(p) if p else {}
     there = {str(r[0]) for r in session.sql(f"SHOW SCHEMAS IN {_q(n['catalog'])}").collect()} if p else set()
-    for t in p.tenants if p else []:
-        member = _plan_mod().base_name(f"{p.settings.database}.{t}")
-        name = f"{_q(n['catalog'])}.{_q(n['silver'] + '_' + member)}"
-        if n["silver"] + "_" + member in there and name not in {r["name"] for r in schemas}:
-            steps.append(("schema", f"{name} (CASCADE)",
-                          lambda name=name: session.sql(f"DROP SCHEMA IF EXISTS {name} CASCADE").collect()))
+    for L in p.settings.landings if p else []:   # each landing's tenants (a landing's database) and its silver schema
+        lsilver = n["landing_silvers"][L.name]
+        for t in L.tenants:
+            member = _plan_mod().base_name(f"{L.database}.{t}")
+            name = f"{_q(n['catalog'])}.{_q(lsilver + '_' + member)}"
+            if lsilver + "_" + member in there and name not in {r["name"] for r in schemas}:
+                steps.append(("schema", f"{name} (CASCADE)",
+                              lambda name=name: session.sql(f"DROP SCHEMA IF EXISTS {name} CASCADE").collect()))
     for r in sorted(schemas, key=lambda r: r["name"] == silver):
         steps.append(("schema", f"{r['name']} (CASCADE)",
                       lambda r=r: session.sql(f"DROP SCHEMA IF EXISTS {r['name']} CASCADE").collect()))
@@ -901,6 +1013,29 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
     return [(k, nm) for k, nm, _ in steps]
 
 
+def hold_landing(w, session, config, landing: str, hold: bool = True, profile=None, package=None, out=print) -> str:
+    """One debezium_zerobus landing's Debezium Server held between rounds (hold True: its STOP file, its run ended, its
+    offsets kept in its folder) or started again (hold False: the same producer folder, so it resumes from its offsets).
+    landing: its name as the record has it. Returns the stop's result ("not running" when none) or the start's ("started"
+    or "running"). Refused when the deployment isn't applied, or the landing has no Debezium settings (yours to run)."""
+    from lfc_rest import Rest
+    api, c = Rest.of(w), settings(config)
+    rows = mine(session, c)
+    dep = next((r["detail"] for r in rows if r["kind"] == "deploy"), None)
+    if not dep or dep.get("complete") is False:
+        raise Refused("not deployed (or an apply stopped part way): run apply first")
+    p = _plan_mod().plan(config, epoch=int(dep["epoch"]))   # the names the deployment was made with
+    L = next((x for x in p.settings.landings if x.name == landing), None)
+    if L is None or L.route != "debezium_zerobus" or landing_debezium(p, L) is None:
+        raise Refused(f"{landing}: not a debezium_zerobus landing with flowthrough.debezium.* settings")
+    if hold:
+        name = producer_folder(p, L).rsplit("/", 1)[1]
+        row = next((r for r in rows if r["kind"] == "producer" and r["name"] == name), None)
+        return "not started" if row is None else stop_debezium(api, row, out=out)
+    have = {(r["kind"], r["name"]): r for r in rows}
+    return start_debezium(api, session, c, p, dep["folder"], package or package_url(), profile, have, out, L)["debezium"]
+
+
 def stop(config, w, session, out=print) -> list:
     """Every job's schedule paused and its active runs cancelled first (a scheduled land would start an integrated
     pipeline again), then every gateway, hot pipeline and Debezium Server of the deployment stopped (kept: a gateway's
@@ -928,14 +1063,14 @@ def stop(config, w, session, out=print) -> list:
     return done + [r["id"] for r in rows]
 
 
-def run_work(config, w, session, what: str) -> dict:
-    """A job's work run here (the laptop): the deployment's record read, job.run."""
+def run_work(config, w, session, what: str, landing: str | None = None) -> dict:
+    """A job's work run here (the laptop): the deployment's record read, job.run (landing: a land job's landing)."""
     from . import job
     c = settings(config)
     dep = next((r["detail"] for r in mine(session, c) if r["kind"] == "deploy"), None)
     if not dep or dep.get("complete") is False:
         raise Refused("not deployed (or an apply stopped part way): run apply first")
-    return job.run(w, session, dep["deploy"], what)
+    return job.run(w, session, dep["deploy"], what, landing)
 
 
 def main(argv=None) -> int:
@@ -949,6 +1084,7 @@ def main(argv=None) -> int:
     ap.add_argument("--yes", action="store_true", help="apply without asking")
     ap.add_argument("--scheduled", action="store_true", help="put the jobs on the round schedule")
     ap.add_argument("--delete", action="store_true", help="remove: delete (default: a dry run that lists)")
+    ap.add_argument("--landing", help="run land: the gateway landing to land (default: every one)")
     ap.add_argument("--hot-wait", type=float, default=1800,
                     help="apply (no job), hot: seconds to wait for every hot table's staging (default 1800)")
     ap.add_argument("--package", help="apply, debezium_zerobus: the tests repo's archive Debezium's notebook installs "
@@ -976,7 +1112,7 @@ def main(argv=None) -> int:
         elif a.command == "stop":
             stop(text, w, session)
         elif a.command == "run":
-            print(json.dumps(run_work(text, w, session, what), default=str))
+            print(json.dumps(run_work(text, w, session, what, a.landing), default=str))
         else:
             remove(text, w, session, delete=a.delete)
     except Refused as e:

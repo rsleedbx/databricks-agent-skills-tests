@@ -65,15 +65,34 @@ def newest(session, log: str, seq: str) -> dict:
     return {r[0]: Position(seq, str(r[1])) for r in rows if r[1] is not None}
 
 
+def _refuse_auto_cdc(d: dict) -> None:
+    from .applier import chosen
+    if "auto_cdc" in chosen(d).values():
+        raise ValueError("debezium_zerobus: an AUTO CDC table (flowthrough.method auto_cdc) has no pipeline in this round")
+
+
+def landing(w, session, d: dict, v: dict) -> dict:
+    """One debezium_zerobus landing's inputs for applier.apply_landings (a record with more than one landing): {members,
+    extra, to, edges, history, log}, the landing's silver layout checked (fanin_state.check_group_layout) under its own
+    silver schema <silver>__<landing>. d: the record; v: the landing's view (rounds.landing_view, its "landing" name)."""
+    from lfc_change_source.fanin_state import check_group_layout
+
+    from .applier import landing_d, silver_schema
+    _refuse_auto_cdc(v)
+    members, extra, to, edges = inputs(w, session, v)
+    check_group_layout(session, silver_schema(landing_d(d, v["landing"], {"log": v["log"]})), sorted(v["tables"]))
+    return {"members": members, "extra": extra, "to": to, "edges": edges, "history": d.get("history", True),
+            "log": v["log"]}
+
+
 def silver(w, session, d: dict) -> dict:
     """One round over debezium_zerobus's landing: inputs, then the applier's round. An AUTO CDC cell isn't run here
     (no continuous pipeline), so a table on one is refused. A silver schema built in the earlier layout is refused
     (fanin_state.check_group_layout)."""
     from lfc_change_source.fanin_state import check_group_layout
 
-    from .applier import apply_round, chosen, silver_schema
-    if "auto_cdc" in chosen(d).values():
-        raise ValueError("debezium_zerobus: an AUTO CDC table (flowthrough.method auto_cdc) has no pipeline in this round")
+    from .applier import apply_round, silver_schema
+    _refuse_auto_cdc(d)
     members, extra, to, edges = inputs(w, session, d)
     check_group_layout(session, silver_schema(d), sorted(d["tables"]))
     ran = apply_round(session, d, members, extra, to, history=d.get("history", True), edges=edges)

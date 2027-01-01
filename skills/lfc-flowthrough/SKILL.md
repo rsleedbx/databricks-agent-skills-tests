@@ -55,6 +55,15 @@ differ, and what each one's gateway was seen to do: [lfc-gateway-control](../lfc
    starts the hot pipelines on the gateways' staging once every hot table is staged (`--hot-wait`, default 1800 s),
    and `flowthrough_deploy.py hot` does it again for a tenant or table staged later.
 
+Tenants on different routes (`flowthrough_gateways` entries with their own `configuration`, `flowthrough.gateway` on a
+schema object): each landing gets its own change log (`cdc_log`, `cdc_log_<entry>`), its own silver schema
+`<silver>__<landing>` (the union views in `<silver>`), its gateways (gateway or integrated_cdc landings) or its Debezium
+Server (with `flowthrough.debezium.*`, its own Volume `debezium_<entry>`, secret scope and tenants only). Apply makes
+one land job per gateway landing (`--landing`) and one silver job that runs every landing in one applier call; a
+Debezium landing has no job of its own. `status` shows each landing's log and rounds. `hold_landing` (deploy.py) stops
+one Debezium landing's server and starts it again from its offsets; the other landings keep running. Known limit: while a
+gateway landing's snapshots aren't all copied, no landing's silver round runs (the union views need every landing).
+
 Every pipeline and job gets CAN_VIEW for workspace users. Each resource is a row of `<catalog>.<silver>._flowthrough_deploy`;
 a rerun keeps the epoch and the names and makes only what's missing. `remove` deletes only rows this deployment made
 (something there before, reused by name, is left). One deployment a silver schema.
