@@ -63,16 +63,12 @@ def round_bound(members: dict) -> bool:
     return staged_by_gateway([r for mem in members.values() for r in mem.values()])
 
 
-def version_refusals(d: dict, members: dict, edges: dict | None, keep, split: set) -> list:
+def version_refusals(d: dict, members: dict, edges: dict | None, split: set) -> list:
     """Why this gateway round can't run on the version bound, one line per refused table or setting: every reason at
     once, before any SQL, so a round never stops partway. Called for a round round_bound() puts on the bound; [] when
-    nothing is refused. Each line names the setting to change."""
+    nothing is refused. Each line names the setting to change. History (SCD type 2) is kept on the bound (history.py)."""
     out = []
     fk_tables = {c for m_edges in (edges or {}).values() for c, fks in m_edges.items() if fks}
-    hot = hot_tables(d)
-    if keep and any(x not in hot for x in members):   # an AUTO CDC table keeps its own history (its pipeline)
-        out.append("history is on: set history: false in the FlowThrough config (history is a choice; the version bound "
-                   "doesn't keep it yet)")
     logs = {getattr(r, "fq", None) for mem in members.values() for r in mem.values()}
     if len(logs) > 1:
         out.append(f"{len(logs)} change logs in one round ({', '.join(sorted(map(str, logs)))}): one log per round")
@@ -135,7 +131,7 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     bound = round_bound(members)   # a gateway round: the bound (its hot tables stream the log, their cells below)
     split = silver_round.split_tables(members, edges)
     if bound:
-        refused = version_refusals(d, members, edges, d.get("history") if history is None else history, split)
+        refused = version_refusals(d, members, edges, split)
         if refused:   # every reason, before any SQL
             raise ValueError("FlowThrough can't run this gateway round on the version bound: " + "; ".join(refused))
     if split & hot:   # a hot pipeline publishes into the one silver schema; a per-member table has no such pipeline
@@ -210,9 +206,8 @@ def own_refusals(d: dict, name: str, landing: dict) -> list:
     members, edges = landing["members"], landing.get("edges")
     if not round_bound(members):
         return []
-    keep = d.get("history") if landing.get("history") is None else landing["history"]
     split = silver_round.split_tables(members, edges)
-    return [f"{name}: {line}" for line in version_refusals(landing_d(d, name, landing), members, edges, keep, split)]
+    return [f"{name}: {line}" for line in version_refusals(landing_d(d, name, landing), members, edges, split)]
 
 
 def owner_refusals(landings: dict) -> list:

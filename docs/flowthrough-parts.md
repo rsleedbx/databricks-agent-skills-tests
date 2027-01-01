@@ -97,7 +97,6 @@ Refused on a gateway round (each names the setting to change; every reason in on
 
 | Refused gateway case | Why | What to set |
 |---|---|---|
-| history on (SCD2, `history`) | a history table is kept by sequence, and its position kind isn't the bound's | `history: false` in the FlowThrough config |
 | a view cell (`flowthrough.method: view`, or a table's own `view`) | a view reads the log by sequence, so a view on the bound isn't read by version | `flowthrough.method: merge_round` for it |
 | observe rounds (`observe_rounds`, a view over the snapshot) | the same: views read by sequence | `observe_rounds: 0` |
 | a keyless table (also a keyless per-member table) | its rows have no key to keep the newest change of; the `__seen` path isn't read by version | keyed tables only until the keyless design (a later PR) |
@@ -123,8 +122,14 @@ streams, and AUTO CDC orders each row by its `sequence_by` (the cursor), so a la
 with hot tables is on the bound for its merge tables (applier.round_bound; `flowthrough._keyed` leaves the hot sources as they
 are, and `silver.Table` refuses a version read of any method but merge or shared).
 
-Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions, then history. Each needs its own design
-(a position kind for history).
+History (SCD type 2, `history: true`) is kept on the bound (lfc_log_silver.history): the round's changes come from the log's
+first version each read, above each snapshot's cursor (a member's floor), and each key's versions are ordered by the
+source's cursor (`_seq`, per key: a row's later change commits later, so its cursor is higher). A change whose cursor is
+below its key's newest kept point (a copy of an older event landed in a later commit) starts no version; an equal one is
+one change. A delete closes the key's version; a key changed twice in one round gives two versions in cursor order.
+Not on the bound yet: a history of a source with before images (a replay snapshot's before image reads by sequence).
+
+Next: keyless per-member tables (insert-only reads) and foreign key ON DELETE actions. Each needs its own design.
 
 ## Tenants on different routes
 

@@ -16,6 +16,9 @@ snapshot's position is the row before its first change after it, and a key creat
 """
 from __future__ import annotations
 
+# On the version bound (the source's by_version: a gateway round), the rows are read by commit version, from the log's
+# start floored at each snapshot's cursor (floored), and a change past its key's newest kept point only (not_replayed):
+# each key's versions are ordered by the cursor, as the sequence path orders them.
 # ENDS: a history kept in two tables, <t>__history a view joining them (the same columns, the same rows):
 # <t>__history_versions, each version's row and __START_AT, only ever appended to, and <t>__history_ends, each
 # version's key, __START_AT and __END_AT, the table a round MERGEs. A round then reads and rewrites the narrow ends
@@ -45,8 +48,10 @@ def _part(target: str, suffix: str) -> str:
 
 def _floor(t, after) -> str | None:
     """A literal every change after `after` is past (the least member position), None when a member has none (or
-    a group's member is missing from `after`)."""
+    a group's member is missing from `after`). None on the version bound (after is a version, and __START_AT a cursor)."""
     from lfc_change_source.cdc_log import TEXT
+    if _bound(t):
+        return None
     ps = list(after.values()) if isinstance(after, dict) else [after]
     if not ps or any(p is None for p in ps):
         return None
@@ -58,6 +63,65 @@ def _floor(t, after) -> str | None:
 
 def _q(n: str) -> str:
     return "`" + n.replace("`", "``") + "`"
+
+
+def _bound(t) -> bool:
+    """Whether the source is read on the version bound (by commit version): its positions are versions, and its
+    cursor (the change's _seq) orders the versions and guards them."""
+    return bool(getattr(t.src, "by_version", False))
+
+
+def _cursor_lit(t, p) -> str:
+    """A cursor position (the source's own kind, as its _seq orders it) as a SQL literal: a snapshot's floor or start."""
+    from lfc_change_source.cdc_log import TEXT
+    return "'" + str(p.value).replace("'", "") + "'" if t.src.seq in TEXT else str(int(p.value))
+
+
+def cursor_map(t, floors: dict) -> str | None:
+    """SQL over a change row giving its member's cursor literal ({destination: Position}: silver._floors), NULL for a
+    member not in floors; None when none is. A table group's rows are told apart by _source, a table's by its one
+    destination's literal."""
+    from lfc_change_source.group_log import SOURCE
+    from .silver import _lit
+    if not floors:
+        return None
+    if not hasattr(t.src, "members"):
+        p = floors.get(t.src.destination)
+        return _cursor_lit(t, p) if p is not None else None
+    by = {d: s for s, d in t.src.members.items()}
+    whens = " ".join(f"WHEN {_lit(by[d])} THEN {_cursor_lit(t, p)}" for d, p in floors.items() if d in by and p is not None)
+    return f"CASE {_q(SOURCE)} {whens} END" if whens else None
+
+
+def floored(t, sql: str) -> str:
+    """The change rows (sql: _seq and, for a group, _source) above each snapshot's cursor (silver._floors). On the bound
+    a read starts at the log's first version, so the changes the snapshot already holds are dropped here, on every round
+    (a replay of one landed later must not start a version)."""
+    from lfc_change_source.cdc_log import ordered
+    from lfc_change_source.contract import SEQ
+    from . import silver
+    fl = cursor_map(t, silver._floors(t))
+    if fl is None:
+        return sql
+    return (f"SELECT * FROM ({sql}) WHERE {fl} IS NULL OR "
+            f"{ordered(t.src.seq, f'{SEQ}.v')} > {ordered(t.src.seq, fl)}")
+
+
+def not_replayed(t, new: str, touched: str, into: str, known: str) -> str:
+    """The change rows (new) past each touched key's newest kept point (the larger of its versions' __END_AT and
+    __START_AT in `into`): on the bound a replay re-landed in a later version with an older cursor is not a version.
+    An equal cursor stays (`_points` keeps one point per key and position)."""
+    from lfc_change_source.cdc_log import ordered
+    from lfc_change_source.contract import SEQ
+    from .silver import KEY_EQ
+    keys = [_q(k) for k in t.src.keys]
+    on_h = " AND ".join(f"h.{k} {KEY_EQ} k.{k}" for k in keys)
+    latest = (f"SELECT {', '.join('h.' + k for k in keys)}, max(coalesce(h.__END_AT, h.__START_AT)) AS _latest FROM {into} h "
+              f"LEFT SEMI JOIN ({touched}) k ON {on_h}" + (f" WHERE {known}" if known else "")
+              + f" GROUP BY {', '.join('h.' + k for k in keys)}")
+    on_n = " AND ".join(f"n.{k} {KEY_EQ} l.{k}" for k in keys)
+    return (f"SELECT n.* FROM ({new}) n LEFT JOIN ({latest}) l ON {on_n} WHERE l._latest IS NULL OR "
+            f"{ordered(t.src.seq, f'n.{SEQ}.v')} >= {ordered(t.src.seq, 'l._latest')}")
 
 
 def _points(t, events: str) -> str:
@@ -114,10 +178,20 @@ def build_sql(t, target: str, to) -> str:
     from lfc_change_source.contract import OP, SEQ, UPSERT
     from .silver import COMMENT, at_position
     cols = ", ".join(_q(c) for c in t.src.columns)
-    changes = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(t.position, to)})"
+    if _bound(t):   # the version bound: every change up to `to` from the log's start, above each snapshot's cursor
+        if getattr(t.src, "before", False):
+            raise ValueError(f"{t.src.destination}: a history from before images isn't on the version bound yet")
+        changes = floored(t, f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(None, to)})")
+    else:
+        changes = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(t.position, to)})"
     events = changes
     if t.snapshot_table:
-        v = (t.src.position_sql(t.position) if t.position is not None else ("''" if t.src.seq in TEXT else "-1"))
+        if _bound(t):   # the snapshot's rows start at its cursor (a version kind can't be one: silver.Table's position)
+            from . import silver
+            fl, none = cursor_map(t, silver._floors(t)), "''" if t.src.seq in TEXT else "-1"
+            v = f"coalesce({fl}, {none})" if fl else none   # a member with no snapshot: before every change
+        else:
+            v = (t.src.position_sql(t.position) if t.position is not None else ("''" if t.src.seq in TEXT else "-1"))
         typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
         events = (f"SELECT {typed}, '{UPSERT}' AS {OP}, named_struct('v', {v}, 'o', 0) AS {SEQ} FROM "
                   f"{at_position(t, t.snapshot_from)} UNION ALL {changes}")
@@ -144,9 +218,11 @@ def build_sql(t, target: str, to) -> str:
 
 def reads_after(t, after):
     """Where a round's read of the log starts: after its kept position, or for a late source (CdcLog.late) `late`
-    below it, never below the snapshot's (silver.lookback)."""
+    below it, never below the snapshot's (silver.lookback). Not on the version bound: a replay there is dropped by its
+    key's newest cursor (not_replayed), and a version can't be read back by `late` (a cursor is not a version)."""
     from . import silver
-    return silver.lookback(t.src, after, t.position) if silver.late_of(t.src) and after is not None else after
+    late = silver.late_of(t.src) and after is not None and not _bound(t)
+    return silver.lookback(t.src, after, t.position) if late else after
 
 
 def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
@@ -167,9 +243,11 @@ def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     keys = [_q(k) for k in t.src.keys]
     cols = ", ".join(_q(c) for c in t.src.columns)
     from .silver import late_of
-    late = bool(late_of(t.src)) and after is not None   # a late source: read again from its lookback
+    late = bool(late_of(t.src)) and after is not None and not _bound(t)   # a late source: read again from its lookback
     after = reads_after(t, after)
     new = f"SELECT {cols}, {OP}, {SEQ} FROM ({t.src.changes_sql(after, to)})"
+    if _bound(t):   # the version bound: above each snapshot's cursor (floored); each key's own later changes only
+        new = floored(t, new)
     touched = f"SELECT DISTINCT {', '.join(keys)} FROM ({new})"
     w = int(getattr(t.src, "replays_ns", 0) or 0)
     # each touched key's open version, as a version at its start (o 0: a new change at that position wins). Without
@@ -178,6 +256,8 @@ def merge_sql(t, target: str, after, to, known: str = "") -> str | list:
     keyed = set(t.src.keys)
     parts = split(t)
     into = _part(target, ENDS_SUFFIX) if parts else target
+    if _bound(t):
+        new = not_replayed(t, new, touched, into, known)
     picks = [f"h.{_q(c)}" if w or c in keyed else f"CAST(NULL AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items()]
     lo = t.src.position_sql(after) if late else None   # over the row's own columns (a group's: by _source)
     versions = f"(SELECT * FROM {into} WHERE __END_AT IS NULL OR __END_AT > {lo})" if lo is not None else into

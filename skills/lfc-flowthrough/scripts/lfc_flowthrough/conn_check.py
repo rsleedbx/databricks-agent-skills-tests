@@ -250,6 +250,39 @@ def digest_rows(engine: str, items: list, run) -> tuple:
     return union_rows(items, lambda part: digest_union(part, engine), run, engine)
 
 
+def history_touched(tables: dict, base: dict, r: int, failed: set) -> dict:
+    """{(tenant, table, key): 1}: the keys round r updated (round r-1's rows, in a table with a bump column: from round 2)
+    and deleted (round r-2's first row: from round 3) in each (tenant, table) whose writes didn't fail (failed: the
+    "tenant.table" tags). Each one closes one version of its key: the same ids changes_sql writes."""
+    out = {}
+    for (t, x), info in tables.items():
+        if not info["key"] or (t, x) not in base or f"{t}.{x}" in failed:
+            continue
+        if r >= 2 and info["bump"]:
+            out.update({(t, x, k): 1 for k in round_ids(base[(t, x)], r - 1)})
+        if r >= 3:
+            out[(t, x, round_ids(base[(t, x)], r - 2)[0])] = 1
+    return out
+
+
+def history_problems(expect: dict, before: dict, counts: dict, open_got: dict, silver: dict, missing: list,
+                     two_open: list) -> list:
+    """What a round's history disagrees with, one line each (pure). expect: {(tenant, table, key): the closed versions
+    since the last check}; before, counts: {(tenant, table, key): (open, closed)} at the last check and now; open_got,
+    silver: {(tenant, table): (rows, digest)} of the history's open versions and of silver; missing: tables whose
+    history isn't made; two_open: the (tenant, table, key) with more than one open version."""
+    out = [f"{k}: more than one open version" for k in sorted(two_open)]
+    for k, n in sorted(expect.items()):
+        gained = counts.get(k, (0, 0))[1] - before.get(k, (0, 0))[1]
+        if gained != n:
+            out.append(f"{k}: {gained} closed versions since the last check, {n} expected")
+    for k in sorted(set(silver) | set(open_got), key=str):
+        if open_got.get(k) != silver.get(k):
+            out.append(f"{k}: history open versions {open_got.get(k)}, silver {silver.get(k)}")
+    out += [f"{x}: history not made" for x in sorted(missing)]
+    return out
+
+
 SOURCE_ENGINES = {"sqlserver": "sqlserver"}   # a source type's checksum engine (SQL Server only so far)
 STAGED_ROUTES = ("gateway", "integrated_cdc")   # the routes whose changes a gateway stages (a land job copies them)
 
@@ -330,6 +363,9 @@ class ConnCheck:
         self.last_runs: list = []   # wait()'s runs (the round's silver passes), read by the round for not_held_back
         self.poll_no = 0         # the polls made in a mixed run: the read order alternates (read_order)
         self.spawn = spawn or spawn_thread
+        self.hist_rows: list = []   # each history claim's round: its keys expected, its problems (history_round)
+        self.hist_counts: dict = {}   # the history's closed and open versions of the check's keys at the last claim
+        self.hist_expect: dict = {}   # the closed versions each key gained since the last claim (rounds touched it)
         self.background: list = []   # the silver rounds started in the background (start): settled before the teardown
         self.applied_to: dict = {}   # each landing's newest positions its last silver round read (job.position_key)
 
@@ -593,6 +629,102 @@ class ConnCheck:
             x, _, member = str(g).partition("|")
             got[(by_label.get(member, member.split(".", 1)[-1]), x)] = (int(n), int(dg or 0))
         return got, missing
+
+    def history_schemas(self) -> dict:
+        """{tenant: the silver schema its history is in} when the deployment keeps history (the record's history, SCD type 2);
+        {} otherwise. A mixed run's landings each have their own silver schema (<silver>__<landing>, applier.landing_d)."""
+        from .applier import LANDING_SEP
+        if not (self.d or {}).get("history"):
+            return {}
+        return {r["tenant"]: self.d["silver"] + (LANDING_SEP + fr.landing_of(self.d, r["tenant"])["name"] if self.mixed else "")
+                for r in fr.tenants_of(self.d)}
+
+    def history_digests(self, schemas: dict) -> tuple:
+        """({(tenant, table): (rows, digest)}, [tables not made yet]) of each history's open versions (__END_AT IS NULL) in
+        its tenant's silver schema: silver_digests' digest of <table>__history. [x]"""
+        from lfc_log_silver.silver import SUFFIX
+        cat = hot._q(self.d["catalog"])
+        label = {r["tenant"]: r["label"] for r in fr.tenants_of(self.d)}
+        items = []
+        for x in sorted({t for _, t in self.tables}):
+            groups: dict = {}
+            for t in sorted(t for t, xx in self.tables if xx == x):
+                cols = self.tables[(t, x)]["columns"]
+                groups.setdefault((schemas[t], json.dumps(cols, sort_keys=True)), (cols, []))[1].append(
+                    label.get(t, fr.member(self.d, t)))
+            for (schema, _), (cols, labels) in groups.items():
+                rel = f"{cat}.{hot._q(schema)}.{hot._q(x + SUFFIX)}"
+                items.append((x, cols, rel, f"__END_AT IS NULL AND {source_in(labels)}"))
+        rows, missing = digest_rows("databricks", items, lambda q: self.session.sql(q).collect())
+        by_label = {v: k for k, v in label.items()}
+        got = {}
+        for g, n, dg in rows:
+            x, _, member = str(g).partition("|")
+            got[(by_label.get(member, member.split(".", 1)[-1]), x)] = (int(n), int(dg or 0))
+        return got, missing
+
+    def history_counts(self, schemas: dict) -> tuple:
+        """({(tenant, table, key): (open, closed)} of the check's keys in its id range, [(tenant, table, key) with more than
+        one open version], [tables not made yet]): one statement a chunk per read (union_rows), each tenant's own rows
+        (_source) and its id range (base to base + rounds' rows). [x]"""
+        from lfc_log_silver.silver import SUFFIX
+        cat = hot._q(self.d["catalog"])
+        label = {r["tenant"]: r["label"] for r in fr.tenants_of(self.d)}
+        ranged, whole = [], []
+        for (t, x), info in sorted(self.tables.items()):
+            if not info["key"] or (t, x) not in self.base:
+                continue
+            k, rel = hot._q(info["key"]), f"{cat}.{hot._q(schemas[t])}.{hot._q(x + SUFFIX)}"
+            who = source_in([label.get(t, fr.member(self.d, t))])
+            lo, hi = self.base[(t, x)], self.base[(t, x)] + self.rounds * CHANGE_ROWS
+            ranged.append((x, f"SELECT concat('{x}|', _source) AS g, {k} AS k, "
+                              f"sum(CASE WHEN __END_AT IS NULL THEN 1 ELSE 0 END) AS o, "
+                              f"sum(CASE WHEN __END_AT IS NOT NULL THEN 1 ELSE 0 END) AS c FROM {rel} "
+                              f"WHERE {who} AND {k} > {lo} AND {k} <= {hi} GROUP BY _source, {k}"))
+            whole.append((x, f"SELECT concat('{x}|', _source) AS g, k FROM (SELECT _source, {k} AS k, "
+                             f"sum(CASE WHEN __END_AT IS NULL THEN 1 ELSE 0 END) AS o FROM {rel} WHERE {who} "
+                             f"GROUP BY _source, {k}) WHERE o > 1"))
+        run = lambda q: self.session.sql(q).collect()   # noqa: E731
+        by_label = {v: k for k, v in label.items()}
+
+        def key_of(g, k) -> tuple:   # a row's label (table|member) as (tenant, table, key)
+            x, _, member = str(g).partition("|")
+            return by_label.get(member, member.split(".", 1)[-1]), x, int(k)
+        rows, missing = union_rows(ranged, lambda part: " UNION ALL ".join(p[1] for p in part), run, "databricks")
+        counts = {key_of(g, k): (int(o), int(c)) for g, k, o, c in rows}
+        bad, _ = union_rows(whole, lambda part: " UNION ALL ".join(p[1] for p in part), run, "databricks")
+        return counts, [key_of(g, k) for g, k in bad], missing
+
+    def history_round(self, r: int) -> None:
+        """The history's claim after round r caught up (a deployment that keeps history; nothing else): (a) each (tenant,
+        table)'s open versions are silver's rows (count and digest), (b) each key the rounds since the last claim updated or
+        deleted gained one closed version per change (history_note), (c) no key has two open versions. A failure raises
+        (the run stops, as a round not caught up does). [x]"""
+        schemas = self.history_schemas()
+        if not schemas:
+            return
+        self.settle()   # a mixed run's background silver pass writes the history in the same statements: it ends first
+        open_got, missing_d = self.history_digests(schemas)
+        silver, missing_s = self.silver_digests()
+        counts, two, missing_c = self.history_counts(schemas)
+        problems = history_problems(self.hist_expect, self.hist_counts, counts, open_got, silver,
+                                    sorted(set(missing_d) | set(missing_c) | set(missing_s)), two)
+        self.hist_rows.append({"round": r, "keys": len(self.hist_expect), "tables": len(silver), "problems": problems[:10],
+                               "problems_count": len(problems)})
+        if problems:
+            raise RuntimeError(f"round {r}: the history: " + "; ".join(problems[:5]))
+        self.hist_counts, self.hist_expect = counts, {}
+
+    def history_summary(self) -> dict:
+        """The history claims of a run that keeps history (result()["history"]): ok when every claim ran and none failed."""
+        return {"ok": bool(self.hist_rows) and not any(r["problems_count"] for r in self.hist_rows),
+                "rounds": [r["round"] for r in self.hist_rows], "keys_expected": sum(r["keys"] for r in self.hist_rows),
+                "problems": [p for r in self.hist_rows for p in r["problems"]][:10]}
+
+    def history_note(self, r: int, failed: set) -> None:
+        """Round r's changes, for the next history claim: the closed versions each touched key gains (history_touched)."""
+        for k, n in history_touched(self.tables, self.base, r, failed).items():
+            self.hist_expect[k] = self.hist_expect.get(k, 0) + n
 
     def leaks(self) -> list:
         """[(tenant, landing, table, rows)]: a tenant's rows in a landing's table it doesn't land through (the own
@@ -1004,6 +1136,7 @@ class ConnCheck:
             if not self.rows[-1]["caught_up"]:
                 raise RuntimeError(f"snapshot not in silver after {self.snapshot_wait_s:.0f} s: "
                                    f"{', '.join(self.rows[-1]['differs'])}")
+            self.history_round(0)
             hold = self.test.get("hold") if self.mixed else None
             held_rounds = list(range(1, int(hold.get("rounds", 1)) + 1)) if hold else []
             for r in range(1, self.rounds + 1):
@@ -1012,6 +1145,7 @@ class ConnCheck:
                 if hold and r == 1:
                     self.hold_start(hold["landing"])
                 ch = self.write(r)
+                self.history_note(r, {b[0] for b in ch["failed"]})   # the closed versions this round's changes add
                 written = self.clock()
                 new = self.source_digests()
                 self.mark("churned")   # after the writes and their digest read: land_1 is the land alone
@@ -1047,6 +1181,8 @@ class ConnCheck:
                     row["not_held_back"] = self.not_held_back(self.last_runs)
                 if row["caught_up"]:
                     self.mark("check2")
+                    if not held:   # a held round's tenants are behind: their claim is the next caught-up round's
+                        self.history_round(r)
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
                 if self.mixed:
@@ -1182,13 +1318,15 @@ class ConnCheck:
                 "measured": {"latency_s": round(statistics.median(steady), 1) if steady else None,
                              "steady_rounds": len(steady)},
                 "ok": not self.error and every and all(r["caught_up"] for r in self.rows)
-                and (self.down if self.keep else self.gone) and not self.dirty,   # a failed stop, remove or cleanup is not clean
+                and (self.down if self.keep else self.gone) and not self.dirty   # a failed stop, remove or cleanup is not clean
+                and (not (self.d or {}).get("history") or self.history_summary()["ok"]),
                 "changes": self.changes,
                 "not_compared": {f"{t}.{x}": v["skipped"] for (t, x), v in sorted(self.tables.items()) if v["skipped"]},
                 "not_changed": sorted(f"{t}.{x}" for (t, x), v in self.tables.items() if not v["key"]),
                 "teardown": list(self.lines), "marks": dict(self.marks), "pumps": list(self.pumps),
                 "jobs": list(self.jobs or []),
                 **({"claims": self.claims()} if self.mixed else {}),
+                **({"history": self.history_summary()} if (self.d or {}).get("history") else {}),
                 **({"error": self.error, "failed_round": self.failed_round} if self.error else {})}
 
 
