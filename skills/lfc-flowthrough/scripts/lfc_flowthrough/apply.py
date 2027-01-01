@@ -868,9 +868,12 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
     shared = [r["name"] for r in rows if r["kind"] == "code"]
     if shared:   # another deployment's jobs may run from it; a later deploy of the same code reuses it
         out(f"kept (shared code folder): {', '.join(shared)}")
-    if delete:   # every step runs: one that fails is said at the end, the rest still go
-        failed, kept = [], []
+    if delete:   # every step runs: one that fails is said at the end, the rest still go (below: what waits)
+        failed, kept, stopping = [], [], []
         for kind, name, fn in steps:
+            if stopping:   # a stop that failed: what runs still runs, so its code, gateways and jobs stay
+                kept.append(f"{kind} {name}")
+                continue
             if failed and kind in ("schema", "table"):   # the record and the schema holding it stay: a retry finds the rest
                 kept.append(f"{kind} {name}")
                 continue
@@ -880,8 +883,10 @@ def remove(config, w, session, delete: bool = False, out=print) -> list:
                 if not_found(e):   # already gone (a producer that never started has no secret): removed
                     continue
                 failed.append(f"{kind} {name}: {type(e).__name__}: {str(e)[:200]}")
+                if kind in ("debezium", "stop pipeline"):   # still running: nothing it runs from is deleted under it
+                    stopping.append(name)
         if kept:
-            out(f"kept (a step failed, so the record stays for a retry): {', '.join(kept)}")
+            out(f"kept (a step failed, so the rest waits for a retry): {', '.join(kept)}")
         if failed:
             for x in failed:
                 out(f"failed {x}")

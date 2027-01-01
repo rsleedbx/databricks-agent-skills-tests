@@ -656,6 +656,27 @@ class Remove(unittest.TestCase):
         self.assertFalse(any(x.startswith("DROP SCHEMA IF EXISTS `cat`.`silver`") for x in s.statements))
         self.assertTrue(any(x.startswith("kept (a step failed") and "schema `cat`.`silver`" in x for x in said))
 
+    def test_a_stop_that_failed_keeps_what_runs_from_under_it(self):   # B27: a producer still running is not deleted under
+        rows = list(self.ROWS) + [("producer", "dbz-ft-1", "/Volumes/c/s/v/dbz-x", True, '{"secret": "ft-1-dbz-password"}')]
+        s = Recorder([(r"SHOW SCHEMAS", [("silver",)]), (r"SELECT kind, name", rows)])
+        api = mock.MagicMock()
+        said = []
+        with mock.patch("lfc_rest.Rest.of", return_value=api), \
+             mock.patch.object(fa, "debezium_of", return_value={"zerobus.secret_scope": "scope"}), \
+             mock.patch.object(fa, "stop_debezium", side_effect=RuntimeError("no stop in time")), \
+             mock.patch("lfc_change_source.jobs.delete_job") as dj, \
+             mock.patch("lfc_change_source.jobs.delete_folder") as df, \
+             mock.patch("lfc_change_source.pipeline.delete") as pd:
+            with self.assertRaises(fa.RemoveFailed) as cm:
+                fa.remove(CONFIG, mock.MagicMock(), s, delete=True, out=said.append)
+        self.assertIn("debezium dbz-ft-1: RuntimeError: no stop in time", str(cm.exception))
+        dj.assert_not_called()   # the job, the folder and the gateways run from it: kept
+        df.assert_not_called()
+        pd.assert_not_called()
+        api.post.assert_not_called()   # its secret too
+        self.assertFalse(any(x.startswith("DROP") for x in s.statements))
+        self.assertTrue(any(x.startswith("kept (a step failed, so the rest waits") and "job j1" in x for x in said))
+
     def test_main_exits_non_zero_when_a_step_failed(self):   # B27: the CLI's exit code
         import contextlib
         import io
