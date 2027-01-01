@@ -235,6 +235,8 @@ def key_filters(session, tables: dict, after_of: dict, to, most: int, threads: i
     `most` and none NULL (one DISTINCT read of each table's changes, `threads` at once); the others left out."""
     from concurrent.futures import ThreadPoolExecutor
 
+    from lfc_change_source import tracing   # the round's context (its log slices) for each table's read
+
     def one(item):
         n, t = item
         keys = ", ".join(_q(k) for k in t.src.keys)
@@ -243,7 +245,7 @@ def key_filters(session, tables: dict, after_of: dict, to, most: int, threads: i
         ok = got and len(got) <= most and all(v is not None for k in got for v in k)
         return n, key_filter_sql(t, got) if ok else ""
     with ThreadPoolExecutor(max(1, min(threads, len(tables)))) as pool:
-        return {n: f for n, f in pool.map(one, tables.items()) if f}
+        return {n: f for n, f in pool.map(tracing.child(one), tables.items()) if f}
 
 
 def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False, rebuild=()) -> dict:

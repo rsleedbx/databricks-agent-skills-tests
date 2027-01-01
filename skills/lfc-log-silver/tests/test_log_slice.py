@@ -295,5 +295,19 @@ class PerContextSlices(unittest.TestCase):
         self.assertEqual(contextvars.Context().run(lambda: LOG in cdc_log.SLICES), False)   # a fresh context has none
 
 
+class RoundPoolsCarryTheContext(unittest.TestCase):
+    """Every thread pool of a round's modules maps its work through tracing.child: a worker then runs in a copy of the
+    round's context, so the round's slices (cdc_log.SLICES) are the ones its reads see (a plain worker has none)."""
+
+    def test_every_pool_map_and_submit_is_wrapped(self):
+        import re
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "lfc_log_silver")
+        for name in ("silver.py", "history.py", "flowthrough.py"):
+            with open(os.path.join(here, name)) as fh:
+                for n, line in enumerate(fh, 1):
+                    if re.search(r"\bpool\.(map|submit)\(", line):
+                        self.assertIn("tracing.child(", line, f"{name}:{n} runs its work in a pool without tracing.child")
+
+
 if __name__ == "__main__":
     unittest.main()
