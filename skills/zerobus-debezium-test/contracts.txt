@@ -44,7 +44,7 @@ zerobus_debezium.vm.master_save: a build's read-backs into its source master, th
 zerobus_debezium.vm.park: a kept run's producers and SQL Server capture jobs stopped, its containers and data left | run [x] -> what was parked
 zerobus_debezium.source.main: makes the run's source and writes what the later steps read (T, tables, version) to the run's folder | argv -> run.json
 zerobus_debezium.source.vm_run: a run(command, input) on the run's host: the VM over ssh, or the laptop's Lima VM | settings -> run(command, input) -> output
-zerobus_debezium.vm.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
+zerobus_debezium.snapshot_tables.sources_yaml: what a reader of a run's log and snapshots needs, each source's prefix, T, snapshot schema, how silver reads its log and how its snapshot was taken | run -> _sources.yaml text
 zerobus_debezium.sources_file.text: _sources.yaml text from each source's prefix, T, database, snapshot schema (optional), replays, before images and snapshot method | sources -> _sources.yaml text
 zerobus_debezium.sources_file.schema_text: _schema/schema.yaml text, the source's schema document as statschema writes it | schema document -> schema.yaml text
 zerobus_debezium.sources_file.read: the sources already in a Volume's _sources.yaml, none when it has none | Volume [x] -> sources
@@ -170,12 +170,12 @@ zerobus_debezium.run_cdf.copy_text: a relay copy cost as text, files, MB, second
 zerobus_debezium.run_cdf.record_copy: the relay's copy times and sizes, the export apart from the changes, as a performance record | route, settings, copy costs [x] -> -
 zerobus_debezium.compare_routes.workload_line: what a comparison ran on, the schema and where its model came from, the workload and its load | settings, workload -> text
 zerobus_debezium.source.db_names: a source of the run as the source names it: its own database and the engine's schema in it, or (one database) the shared database and a schema of its own | settings, names -> database, schema
-zerobus_debezium.vm.jdbc_connection: the run's TYPE JDBC connection to the source (read-only on an availability group's secondary), deleted at the end | run [x] -> connection
+zerobus_debezium.snapshot_tables.jdbc_connection: the run's TYPE JDBC connection to the source (read-only on an availability group's secondary), deleted at the end | run [x] -> connection
 zerobus_debezium.control.plan_sources: the next routing round over every source of a run (each its change log and destination prefix), its plan | warehouse, schema, source, change log [x] -> plan
 zerobus_debezium.routing_policy.plan_policy: the routing policy's settings the run decides (its engine, snapshot method, history and each table's silver method), for the routing round | run -> routing policy
 zerobus_debezium.routing_policy.decide: one decider for the run: its control tables, each source introspected once through the connection, then a routing round over every source, the plan each silver round carries out (none without a connection) | run, connection [x] -> plan
-zerobus_debezium.vm.planned_method: a table's snapshot method in the plan in force, else the run's | run, plan -> snapshot method
-zerobus_debezium.vm.plan_snapshots: every source table's snapshot table by the plan's snapshot method, one call a method a source (the routes' workspace.snapshot), each recorded for the Runs page | run, plan, connection [x] -> snapshot table
+zerobus_debezium.snapshot_tables.planned_method: a table's snapshot method in the plan in force, else the run's | run, plan -> snapshot method
+zerobus_debezium.snapshot_tables.plan_snapshots: every source table's snapshot table by the plan's snapshot method, one call a method a source (the routes' workspace.snapshot), each recorded for the Runs page | run, plan, connection [x] -> snapshot table
 zerobus_debezium.harness_run.source_label: a source's name in the control tables, no dot in it | run -> source
 zerobus_debezium.run_claims.digests: every table's checksum in its silver, one query a few dozen tables, and at each source by its sources' digests | run [x] -> checksum
 zerobus_debezium.run_claims.source_digests: every table's checksum at each source: its baseline checksum where it holds, else read, a few dozen tables a query, the sources at once, and kept as the baseline | run, columns [x] -> checksum

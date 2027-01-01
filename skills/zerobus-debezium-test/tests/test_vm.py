@@ -24,7 +24,7 @@ from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
-from zerobus_debezium import producers, routing_policy, run_claims  # noqa: E402
+from zerobus_debezium import producers, routing_policy, run_claims, snapshot_tables  # noqa: E402
 from zerobus_debezium import run_in_vm  # noqa: E402
 from zerobus_debezium import synth_source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -235,7 +235,7 @@ class HostModes(unittest.TestCase):
                 mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
                 mock.patch.object(pipeline, "find", return_value=["p1"]):
             with self.assertRaises(harness_run.Stop):
-                vm.plan_snapshots(v)
+                snapshot_tables.plan_snapshots(v)
         self.assertEqual((v.qbc, claims[0][:2]), (["p1"], ("snapshot-contract", False)))
 
     def test_postgres_copy_lands_in_silvers_layout(self):
@@ -287,9 +287,9 @@ class Kafka(unittest.TestCase):
         v = SimpleNamespace(s=parse("--engine", "yugabytedb", "--silver", "merge"), e=harness_run.ordering("yugabytedb", "kafka")[0],
                             dbs=[SimpleNamespace(t_ns=1796134486905281623)])
         set_sources(v)
-        self.assertEqual(vm.t_position(v, 1), "0")   # T is a hybrid time; the log is in LSN order
+        self.assertEqual(snapshot_tables.t_position(v, 1), "0")   # T is a hybrid time; the log is in LSN order
         v.e = harness_run.ordering("cockroachdb")[0]
-        self.assertEqual(vm.t_position(v, 1), "1796134486905281623")
+        self.assertEqual(snapshot_tables.t_position(v, 1), "1796134486905281623")
 
     def test_connector_file_from_debezium_servers_settings(self):
         from zerobus_debezium import kafka_connect
@@ -405,8 +405,8 @@ class ExportPy(unittest.TestCase):
                             file=lambda n: f"/tmp/{n}", claim=lambda *a: None,
                             py=lambda *a, check=True: got.extend(a) or SimpleNamespace(returncode=1, stderr="stop"))
         set_sources(v)
-        with mock.patch.object(vm, "plan_snapshots"), contextlib.suppress(harness_run.Stop):
-            vm.snapshot_contract(v, True)
+        with mock.patch.object(snapshot_tables, "plan_snapshots"), contextlib.suppress(harness_run.Stop):
+            snapshot_tables.snapshot_contract(v, True)
         self.assertEqual(got[got.index("--mode") + 1], "table")
         self.assertEqual(got[got.index("--source") + 1].count("="), 2)   # prefix=target=schema.yaml
 
@@ -428,7 +428,7 @@ def intake_args(engine: str) -> list:
                         claim=lambda *a: None)
     set_sources(v)
     with contextlib.suppress(harness_run.Stop):
-        vm.snapshot_contract(v, False)
+        snapshot_tables.snapshot_contract(v, False)
     return got
 
 
@@ -701,7 +701,7 @@ class Silver(unittest.TestCase):
             v, _ = fake_vm(w, engine="postgres", args=("--snap", "files"))
             set_sources(v)
             v.dbs[0].database = "shop_1"
-            (src,) = yaml.safe_load(vm.sources_yaml(v))["sources"]
+            (src,) = yaml.safe_load(snapshot_tables.sources_yaml(v))["sources"]
             self.assertEqual(src["snapshot_method"], "volume")   # the registry's name for --snap files
             self.assertEqual((src["prefix"], src["replays_ns"], src["before"]), (v.destp[1], 0, False))
 
@@ -715,7 +715,7 @@ class Silver(unittest.TestCase):
             self.assertEqual((c.cast, c.defaults, c.replays_ns), ("TRY_CAST", {"lfc_r4": "'none'"}, harness_run.REPLAY_NS))
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             self.assertEqual(vm.sources(v, 1)["customers"].fq, "`c`.s.cdc_log_customers")   # its own log after a move
-            snap = vm.snapshots(v, 1)
+            snap = snapshot_tables.snapshots(v, 1)
             self.assertEqual(snap["customers"]["snapshot_table"], "`c`.`rlee_crdb_shop_dbz_1764400000_snap1`.`customers`")
             self.assertIsNone(snap["notes"]["snapshot_table"])   # no rows at T: the log alone
             self.assertEqual(snap["notes"]["position"].value, "1764400000123456789")
@@ -945,7 +945,7 @@ class Silver(unittest.TestCase):
             src = vm.sources(v, 3)["customers"]
             self.assertIsInstance(src, GatewayLog)
             self.assertEqual(src.destination, f"{v.destp[3]}.customers")
-            self.assertEqual(vm.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
+            self.assertEqual(snapshot_tables.t_position(v, 1), f"{v.dbs[0].t_ns:020d}")   # T as the cursor's text
 
     def test_a_synth_engine_is_an_engine_and_reaches_the_spec(self):
         from types import SimpleNamespace
@@ -1149,7 +1149,7 @@ class Silver(unittest.TestCase):
             with open(os.path.join(w, "_snapshot.tsv"), "w") as f:
                 f.write("".join(f"customers\t{v.destp[i]}\ttable\t5\t`c`.`s_snap`.`customers`\n" for i in (1, 2)))
             for i in (1, 2):
-                self.assertEqual(vm.snapshots(v, i)["customers"]["snapshot_table"], "`c`.`s_snap`.`customers`")
+                self.assertEqual(snapshot_tables.snapshots(v, i)["customers"]["snapshot_table"], "`c`.`s_snap`.`customers`")
 
     def test_postgres_sources_are_ordered_by_lsn_with_no_replay_window(self):
         with tempfile.TemporaryDirectory() as w:
@@ -1157,7 +1157,7 @@ class Silver(unittest.TestCase):
             set_sources(v)
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns), ("lsn", 0))   # a replay keeps its event's LSN
-            self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "lsn")
+            self.assertEqual(snapshot_tables.snapshots(v, 1)["customers"]["position"].kind, "lsn")
 
     def test_mysql_sources_are_ordered_by_binlog_with_binary_as_hex(self):
         with tempfile.TemporaryDirectory() as w:
@@ -1165,7 +1165,7 @@ class Silver(unittest.TestCase):
             set_sources(v)
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.binhex), ("binlog", 0, True))   # a replay keeps its position
-            self.assertEqual(vm.snapshots(v, 1)["customers"]["position"].kind, "binlog")
+            self.assertEqual(snapshot_tables.snapshots(v, 1)["customers"]["position"].kind, "binlog")
             self.assertFalse(vm.sources(fake_vm(w)[0], 1)["customers"].binhex)
             v.precision = {1: {("customers", "tier"): 3, ("notes", "tier"): 6}}   # a DATETIME(3): milliseconds
             self.assertEqual(vm.sources(v, 1)["customers"].precision, {"tier": 3})
@@ -1256,7 +1256,7 @@ class Silver(unittest.TestCase):
             v.dbs[0].t_ns = 2731465
             c = vm.sources(v, 1)["customers"]
             self.assertEqual((c.seq, c.replays_ns, c.destination), ("scn_rs", 0, "oracle1.SHOP1.customers"))
-            self.assertEqual(vm.snapshots(v, 1)["notes"]["position"], Position("scn_rs", "00000000000002731465"))
+            self.assertEqual(snapshot_tables.snapshots(v, 1)["notes"]["position"], Position("scn_rs", "00000000000002731465"))
             asked = []
             v.q = lambda q: asked.append(q) or []   # no event yet: T, in the kind's text form
             self.assertEqual(vm.uptos(v)[1].value, "00000000000002731465")
@@ -2198,7 +2198,7 @@ class PlanSnapshots(unittest.TestCase):
                 mock.patch.object(workspace, "snapshot", side_effect=snap), \
                 mock.patch.object(qbc, "keys_from_tsv", return_value={}), \
                 mock.patch.object(control, "snapshot_runs", return_value=None):
-            vm.plan_snapshots(v)
+            snapshot_tables.plan_snapshots(v)
         self.assertEqual(len(made), 1)   # one TYPE JDBC connection, read-only on the secondary
         self.assertTrue(made[0]["options"]["url"].endswith(";applicationIntent=ReadOnly"))
         calls.sort(key=lambda c: (c[2], c[0] != "jdbc"))   # the sources at once: in any order
