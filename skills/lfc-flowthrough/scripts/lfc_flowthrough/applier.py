@@ -72,6 +72,11 @@ def version_refusals(d: dict, members: dict, extra: dict, edges: dict | None, ke
             out.append(f"{x}: foreign key ON DELETE actions aren't on the version bound yet")
         if any(not getattr(r, "keys", None) for r in mem.values()):
             out.append(f"{x}: a keyless table isn't on the version bound yet")
+        if x in split and x not in fk_tables and any(
+                set(getattr(r, "collations", None) or {}) or getattr(r, "whole_row", False)
+                or not getattr(r, "shareable", True) for r in mem.values()):
+            out.append(f"{x}: a per-member table with collated keys, a whole-row or a non-shareable source isn't on the "
+                       "version bound yet")
     return out
 
 

@@ -1552,6 +1552,12 @@ class PerMemberOnTheBound(unittest.TestCase):
         members = {"a": {"m1": self.src()}}
         self.assertEqual(self.refusals(members, split={"a"}), [])
 
+    def test_collated_whole_row_and_non_shareable_per_member_are_refused_up_front(self):
+        for extra in ({"whole_row": True}, {"shareable": False}, {"collations": {"id": "UTF8"}}):
+            src = types.SimpleNamespace(fq="c.s.cdc_log", keys=["id"], **extra)
+            msgs = self.refusals({"a": {"m1": src}}, split={"a"})
+            self.assertTrue(any("isn't on the version bound yet" in r and "collated" in r for r in msgs), (extra, msgs))
+
     def test_keyless_and_foreign_key_stay_refused(self):
         keyless = self.refusals({"a": {"m1": self.src(keys=())}}, split={"a"})
         self.assertTrue(any("keyless table" in r for r in keyless), keyless)
