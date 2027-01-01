@@ -2101,6 +2101,37 @@ class HotOnTheBound(unittest.TestCase):
         self.assertFalse(getattr(tables["a"].src, "by_version", False))
 
 
+    def test_a_hybrid_refusal_names_only_the_merge_tables_and_leaves_the_hot_tables_alone(self):
+        """A schema with an AUTO CDC table: the refusal names the merge and shared tables, their views, group table,
+        __history and state rows; never DROP SCHEMA, never a hot table (its pipeline publishes it)."""
+        from unittest import mock
+
+        from lfc_change_source.contract import Position
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        from lfc_routing.routing import Policy
+        prev = {"h": ({"silver": "auto_cdc", "group": "", "history": False}, 0, 0),
+                "m": ({"silver": "merge", "group": "", "history": True}, 0, 0),
+                "s": ({"silver": "shared", "group": "0", "history": False}, 0, 0)}
+        g = GroupLog.of({"m": VersionGroup().member("t1")})
+        policy = Policy(shared_log="`c`.`s`.`cdc_log`", engine="sqlserver", snapshot_method="volume", snapshot_small="",
+                        history=(), silver_chosen={}, own_table={})
+        with mock.patch.object(flowthrough, "measure", lambda *a, **k: (0.0, prev, {}, {})), \
+                mock.patch.object(flowthrough.silver, "state", lambda *a: {"m": ("gateway_cursor", "05", None)}):
+            with self.assertRaises(ValueError) as cm:
+                flowthrough.step(types.SimpleNamespace(), "c.s", {"m": g}, {"m": Position("log_version", "9")}, policy,
+                                 bound=True)
+        msg = str(cm.exception)
+        self.assertNotIn("DROP SCHEMA", msg)
+        self.assertNotIn("`h`", msg)                                      # the hot table stays
+        self.assertIn("DROP TABLE IF EXISTS c.s.`m`", msg)
+        self.assertIn("DROP TABLE IF EXISTS c.s.`m__history`", msg)
+        self.assertIn("DROP VIEW IF EXISTS c.s.`s`", msg)
+        self.assertIn("DROP TABLE IF EXISTS c.s.`_latest_merged_0`", msg)
+        self.assertIn("DELETE FROM c.s._log_silver WHERE target IN", msg)
+        self.assertIn("DELETE FROM c.s._flowthrough WHERE name IN ('m', 's')", msg)
+
+
 class OrderedCursor(unittest.TestCase):
     def test_a_gateway_cursor_orders_as_its_number_on_the_bound(self):
         """'9' sorts before '10': the bound's group SQL pads the cursor's text on both sides of every compare."""

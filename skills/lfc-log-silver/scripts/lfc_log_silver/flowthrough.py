@@ -345,6 +345,42 @@ def observing(prev: dict, sources: dict, rounds: int) -> bool:
         and not any(prev[n][0].get("why") != "observing" for n in sources if n in prev)
 
 
+def _kept_message(schema: str, kept: list, prev: dict) -> str:
+    """The refusal for a position kept before the version bound. A schema with no AUTO CDC table is rebuilt whole (DROP
+    SCHEMA). One that holds AUTO CDC tables (a hybrid round's) is rebuilt table by table: the merge and shared tables,
+    their views, their groups' tables and __history, and the state rows that name them. The AUTO CDC tables the
+    pipelines publish stay. prev: the last round's routes ({name: (route, events, at)})."""
+    head = f"{schema}: {', '.join(kept)} kept before the version bound (a sequence position, the bound reads versions): "
+    if not any((r or {}).get("silver") == "auto_cdc" for r, _, _ in prev.values()):
+        return head + f"run DROP SCHEMA {schema} CASCADE, then land and run the round again (it is rebuilt on the bound)"
+    from .history import SUFFIX
+    hot = {n for n, (r, _, _) in prev.items() if (r or {}).get("silver") == "auto_cdc"}
+    routes = {n: r for n, (r, _, _) in prev.items() if r and n not in hot}
+    names = sorted((set(kept) | set(routes)) - hot)
+    views, tables, state = [], [], []
+    for n in names:
+        r = routes.get(n, {})
+        if r.get("silver") == "shared":
+            views.append(n)
+            tables.append(silver.SHARED.format(group=r.get("group") or "0"))
+        elif r.get("silver") == "view":
+            views.append(n)
+        else:
+            tables.append(n)
+        if r.get("history"):
+            tables.append(n + SUFFIX)
+        state.append(n)
+    tables = list(dict.fromkeys(tables))
+    state += [t for t in tables if t.startswith("_latest_merged_")]
+    stmts = [f"DROP VIEW IF EXISTS {schema}.{silver._q(v)}" for v in views]
+    stmts += [f"DROP TABLE IF EXISTS {schema}.{silver._q(t)}" for t in tables]
+    in_state = ", ".join(silver._lit(x) for x in dict.fromkeys(state))
+    stmts += [f"DELETE FROM {schema}.{silver.STATE} WHERE target IN ({in_state})",
+              f"DELETE FROM {schema}.{STATE} WHERE name IN ({', '.join(silver._lit(n) for n in dict.fromkeys(names))})"]
+    return head + ("rebuild these (the AUTO CDC tables stay with their pipelines): " + "; ".join(stmts) +
+                   "; then land and run the round again (it is rebuilt on the bound)")
+
+
 def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = None, reads_per_day: dict | None = None,
           extra: dict | None = None, threads: int = 16, now: float | None = None, observe_rounds: int = 0,
           source_columns: dict | None = None, routes: dict | None = None, landing: dict | None = None,
@@ -386,9 +422,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
         kept += sorted(t for t, (kind, pos, _) in silver.state(session, schema).items()
                        if pos is not None and kind != cdc_log.VERSION_KIND)
         if kept:
-            raise ValueError(f"{schema}: {', '.join(kept)} kept before the version bound (a sequence position, the bound "
-                             f"reads versions): run DROP SCHEMA {schema} CASCADE, then land and run the round again (it "
-                             "is rebuilt on the bound)")
+            raise ValueError(_kept_message(schema, kept, prev))
     routes = planned(routes, sources) if routes is not None else \
         routing.plan({n: ((sizes or {}).get(n, 0), rates[n]) for n in sources}, policy, reads_per_day)
     tables = {n: silver.from_route(s, routes[n], **snapshot_of(prev, n, extra)) for n, s in sources.items()}
