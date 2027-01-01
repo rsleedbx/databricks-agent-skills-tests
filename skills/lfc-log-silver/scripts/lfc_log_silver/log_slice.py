@@ -24,7 +24,7 @@ as silver's group reads do) and, for a destination behind it (a table no change 
 
     from lfc_log_silver import log_slice
     log_slice.MODE = "files"
-    log_slice.update(session, tables, schema, kept, to)   # silver.run does this, and clear() after the round
+    log_slice.update(session, tables, schema, kept, to)   # silver_round.run does this, and clear() after the round
 """
 from __future__ import annotations
 
@@ -50,14 +50,13 @@ def name(fq: str) -> str:
 def readers(t, n: str, kept: dict) -> list:
     """The names in _log_silver whose kept positions a round reads table `t` (named n) after: its merge's (a shared
     member: its group's, which drift reads too once the group keeps one) and its history's."""
-    from . import history
-    from .silver import SHARED
+    from .silver import SHARED, SUFFIX
     out = [n]
     if t.method == "shared":
         g = SHARED.format(group=t.group or "0")
         out = [g] + ([n] if kept.get(g, (None, None))[1] is None else [])
     if getattr(t, "history", False):
-        out.append(n + history.SUFFIX)
+        out.append(n + SUFFIX)
     return out
 
 

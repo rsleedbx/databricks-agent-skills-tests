@@ -273,7 +273,7 @@ position:
   tables and every history. It sends one grouped query a log, `SELECT destination, max(<seq>) ... GROUP BY
   destination`, under the group read's condition (`_group_where`). Each member is read from the earliest position
   any target keeps for it, up to its own `to`. Each target's newest event is then compared with its own position.
-- `silver.run` finds them once a round, before any MERGE, from the positions kept before it. `apply_shared` skips an
+- `silver_round.run` finds them once a round, before any MERGE, from the positions kept before it. `apply_shared` skips an
   idle group, with its column and key checks, unless a member is renewed or joining. `apply_statements` skips an
   idle `merge_changed` table, and `history.statements` an idle history. A build or rebuild still runs.
 - An idle target's position stays where it was; the next round reads from there. A target with no kept position, a

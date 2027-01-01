@@ -30,7 +30,7 @@ import tarfile
 import time
 
 import yaml
-from lfc_log_silver.history import SUFFIX as HIST_SUFFIX
+from lfc_log_silver.silver import SUFFIX as HIST_SUFFIX
 
 from zerobus_debezium import settings
 from zerobus_debezium.harness_run import Stop, counts, hist_tables, silver_of

@@ -20,7 +20,7 @@ takes a small table out of its group (to 1 or 2) when it needs its own table, ca
 is read often. A small table costs per statement (a MERGE has a fixed floor of seconds whatever it merges), a big one
 per byte; transport and how many sources feed a table don't change the cell.
 
-Code: [scripts/lfc_log_silver/silver.py](scripts/lfc_log_silver/silver.py), installed as the package `lfc-log-silver`
+Code: [scripts/lfc_log_silver/silver.py](scripts/lfc_log_silver/silver.py) (the tables' SQL and state) and [silver_round.py](scripts/lfc_log_silver/silver_round.py) (the round that runs them), installed as the package `lfc-log-silver`
 (`lfc_packages.install(["lfc-log-silver"])`, with the siblings it uses: [lfc-packages](../lfc-packages/SKILL.md)). The AUTO CDC
 pipeline source: [scripts/pipelines/auto_cdc_from_log.py](scripts/pipelines/auto_cdc_from_log.py).
 
@@ -30,12 +30,12 @@ FlowThrough, the four layers (transport, a table's silver, many sources into one
 
 ```python
 from lfc_routing import routing
-from lfc_log_silver import silver
+from lfc_log_silver import silver, silver_round
 
 # a Table: its change source, its method, and (snapshot read in place) its snapshot_table and position
 tables = {t: silver.from_route(src[t], routing.log_for(t, size, rate, policy)) for t, (size, rate) in stats.items()}
-silver.run(session, tables, "`main`.`silver`", to, first=True)    # views created, merged tables built
-silver.run(session, tables, "`main`.`silver`", to)                # a round
+silver_round.run(session, tables, "`main`.`silver`", to, first=True)   # views created, merged tables built
+silver_round.run(session, tables, "`main`.`silver`", to)               # a round
 lists = silver.auto_cdc_tables({t: x for t, x in tables.items() if x.method == "auto_cdc"})
 ```
 

@@ -22,7 +22,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-log-silver"):
 
 from lfc_change_source import tracing  # noqa: E402
 from lfc_change_source.cdc_log import SEQUENCES, TEXT  # noqa: E402
-from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
+from lfc_log_silver.silver import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import destination, engines, layout, modes, names, settings, source  # noqa: E402
 from zerobus_debezium.model_sql import SQLD  # noqa: E402
@@ -365,7 +365,7 @@ def expected(v: Vm, part: str) -> str:
 # the replay window: a producer's restart re-sends events within minutes, under new ts_ns
 REPLAY_NS = 10 * 60 * 10**9
 CODE = [os.path.join(SKILLS, "lfc-log-silver", "scripts", "lfc_log_silver", f) for f in
-        ("flowthrough.py", "silver.py", "history.py", "combine.py", "log_slice.py")] + \
+        ("flowthrough.py", "silver.py", "silver_round.py", "history.py", "combine.py", "log_slice.py")] + \
        [os.path.join(SKILLS, "lfc-change-source", "scripts", "lfc_change_source", "cdc_log.py")]
 
 

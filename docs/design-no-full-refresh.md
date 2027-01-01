@@ -28,7 +28,7 @@ later value. Its version before that change is in neither the snapshot nor the l
 before image (CockroachDB's changefeed sends none without `diff`, and Debezium's `before` can be dropped). So that
 key's history starts at its first change after the capture started, while silver's current state is still right. A
 table whose history must start at T takes an exact read, or a log with before images: a key's version at T is then the
-row before its first change after T, and a key created after T has none (lfc-log-silver `history.at_position`). Seen
+row before its first change after T, and a key created after T has none (lfc-log-silver `silver.at_position`). Seen
 live: `zerobus_debezium.vm --snap remote_query` (CockroachDB, 5 rounds) without before images matched the source on
 every current-state claim, but each history table lacked key 1's version at T; with them (`include.diff`, `before`
 kept, its default for a replay read), the bronze events carry the row before each update and delete. PostgreSQL

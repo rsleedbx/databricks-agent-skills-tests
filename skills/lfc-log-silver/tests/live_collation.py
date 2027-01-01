@@ -17,7 +17,7 @@ from lfc_change_source import collation, formats, synth  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_log_silver import silver  # noqa: E402
+from lfc_log_silver import silver, silver_round  # noqa: E402
 
 ENGINE = "SQLSERVER"
 COLS = [{"name": "k", "type": "string", "primary_key": True}, {"name": "v", "type": "string"}]
@@ -52,8 +52,8 @@ def run(wh, cat: str, sch: str, collated: bool) -> dict:
         tables[m] = silver.Table(src, method, snapshot_table=f"{S}.snap_{m}", position=Position(kind, str(P)),
                                  group="0" if method == "shared" else "")
     q(f"INSERT INTO {log} VALUES " + ", ".join(rows))
-    silver.run(wh, tables, S, Position(kind, str(CUT)), threads=4, first=True)
-    silver.run(wh, tables, S, Position(kind, "2000"), threads=4)
+    silver_round.run(wh, tables, S, Position(kind, str(CUT)), threads=4, first=True)
+    silver_round.run(wh, tables, S, Position(kind, "2000"), threads=4)
     out = {}
     for m, t in tables.items():   # the rows as bytes: UTF8_BINARY, so 'abc' and 'ABC' differ here
         got = {(r[0], r[1]) for r in q(f"SELECT collate(k, 'UTF8_BINARY'), v FROM {S}.`{m}`")}

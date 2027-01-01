@@ -17,7 +17,7 @@ for dep in ("lfc-change-source", "lfc-routing", "lfc-log-silver"):
 from lfc_change_source import comments, tracing  # noqa: E402
 from lfc_change_source.cdc_log import TEXT  # noqa: E402
 from lfc_log_silver import flowthrough, silver, round as silver_round  # noqa: E402
-from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
+from lfc_log_silver.silver import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_routing import routing  # noqa: E402
 from zerobus_debezium import (
     change_sources,

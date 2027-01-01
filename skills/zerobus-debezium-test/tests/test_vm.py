@@ -19,7 +19,7 @@ from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.cdc_log import position_of  # noqa: E402
 from lfc_log_silver import dashboard  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402
-from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
+from lfc_log_silver.silver import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
 from zerobus_debezium import change_sources, producers, round_steps, routing_policy, run_claims, run_cleanup, run_sources, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import control  # noqa: E402

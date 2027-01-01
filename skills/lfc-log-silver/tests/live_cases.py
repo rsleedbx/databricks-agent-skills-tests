@@ -19,7 +19,7 @@ from lfc_change_source import formats, synth  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_log_silver import history, silver  # noqa: E402
+from lfc_log_silver import history, silver, silver_round  # noqa: E402
 
 D = decimal.Decimal
 COLS = [{"name": "id", "type": "integer", "primary_key": True}, {"name": "v", "type": "string"},
@@ -136,8 +136,8 @@ def run(wh, cat: str, sch: str, engine: str) -> list:
         tables[name] = silver.Table(src, method, snapshot_table=f"{S}.snap_{name}", position=Position(kind, str(P)),
                                     group="0" if method == "shared" else "", history=name not in KEYLESS)
     q(f"INSERT INTO {log} VALUES " + ", ".join(rows))
-    silver.run(wh, tables, S, Position(kind, str(cut)), threads=8, first=True)
-    silver.run(wh, tables, S, Position(kind, str(2000)), threads=8)
+    silver_round.run(wh, tables, S, Position(kind, str(cut)), threads=8, first=True)
+    silver_round.run(wh, tables, S, Position(kind, str(2000)), threads=8)
     bad = []
     for name, (snap, events) in every.items():
         cc = KCOLS if name in KEYLESS else cols
@@ -158,7 +158,7 @@ def run(wh, cat: str, sch: str, engine: str) -> list:
                                       + f", CAST({s} AS BIGINT) AS __START_AT, CAST({e if e is not None else 'NULL'} AS BIGINT) AS __END_AT"
                                       for r, s, e in hist) or f"SELECT {names}, 0L AS __START_AT, 0L AS __END_AT WHERE false"
             checks = [(name, f"SELECT {names} FROM {S}.`{name}`", exp),
-                      (name + history.SUFFIX, f"SELECT {names}, __START_AT, __END_AT FROM {S}.`{name}{history.SUFFIX}`", hexp)]
+                      (name + silver.SUFFIX, f"SELECT {names}, __START_AT, __END_AT FROM {S}.`{name}{silver.SUFFIX}`", hexp)]
         for label, got, exp in checks:
             extra = q(f"SELECT count(*) FROM (({got}) EXCEPT ALL ({exp}))")[0][0]
             missing = q(f"SELECT count(*) FROM (({exp}) EXCEPT ALL ({got}))")[0][0]

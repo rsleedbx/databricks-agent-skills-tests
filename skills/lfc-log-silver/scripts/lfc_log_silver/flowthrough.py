@@ -9,7 +9,7 @@ route changed, and its silver kept, so the code follows the design's routing ins
   move     only the tables whose method or group changed: to a view (its table dropped), to a MERGE (built from the
            log, its view dropped), into a group (the group rebuilt), out of one (its rows deleted from the group's
            table), to AUTO CDC (its own table or view dropped, and its pipeline list marked to recreate)
-  keep     lfc-log-silver silver.run for every table; the AUTO CDC lists returned for the caller's pipelines
+  keep     lfc-log-silver silver_round.run for every table; the AUTO CDC lists returned for the caller's pipelines
 
 Before a plan is pinned, observe() keeps every table a view while the snapshot is taken (CDC first, so its rates are
 measured meanwhile), records the route the plan would give each (`proposed`, in <schema>._flowthrough, what the
@@ -27,7 +27,7 @@ import json
 import time
 from dataclasses import replace
 
-from . import silver
+from . import silver, silver_round
 
 STATE = "_flowthrough"
 
@@ -353,7 +353,7 @@ def _kept_message(schema: str, kept: list, prev: dict) -> str:
     head = f"{schema}: {', '.join(kept)} kept before the version bound (a sequence position, the bound reads versions): "
     if not any((r or {}).get("silver") == "auto_cdc" for r, _, _ in prev.values()):
         return head + f"run DROP SCHEMA {schema} CASCADE, then land and run the round again (it is rebuilt on the bound)"
-    from .history import SUFFIX
+    from .silver import SUFFIX
     hot = {n for n, (r, _, _) in prev.items() if (r or {}).get("silver") == "auto_cdc"}
     routes = {n: r for n, (r, _, _) in prev.items() if r and n not in hot}
     names = sorted((set(kept) | set(routes)) - hot)
@@ -387,7 +387,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
           bound: bool | None = None) -> dict:
     """One round (module doc). sources: {name: an lfc_change_source source}; sizes: {name: snapshot bytes};
     extra: {name: {snapshot_table, position}} for a snapshot read in place (a Delta table). Returns the routes by
-    method, the moves with what each took, silver.run's result and the AUTO CDC lists (changed: recreate them).
+    method, the moves with what each took, silver_round.run's result and the AUTO CDC lists (changed: recreate them).
     observe_rounds: the first rounds (that many) are observe()'s: every keyed table a view over its snapshot (extra's)
     and the log, its proposed route recorded, a keyless one left out ("left_out"); the same keys, with "observing"
     (observe()'s result). The round after them pins the plan (observing()). source_columns: {table: the source's
@@ -478,7 +478,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                 moves.append((n, old, new))
         _move(session, schema, tables, moves, prev, to, threads)
         _to_append(session, schema, {n: tables[n] for n in fresh}, prev, to, threads)
-    ran = silver.run(session, tables, schema, to, threads, first=first, source_columns=source_columns)
+    ran = silver_round.run(session, tables, schema, to, threads, first=first, source_columns=source_columns)
     save(session, schema, {n: {**route_dict(r), "method": tables[n].method, "snapshot_table": tables[n].snapshot_table,
                                **_destination(sources[n]),
                                **({"capture": sources[n].capture} if getattr(sources[n], "capture", "") else {}),
@@ -652,7 +652,7 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
                          "gateway round")
     from lfc_routing import routing
 
-    from .history import SUFFIX
+    from .silver import SUFFIX
     sources = _keyed(sources)
     prev = load(session, schema)
     # pinned only: a table observe() still holds may have no snapshot yet, and its view is recreated without a position
@@ -735,7 +735,7 @@ def _drop_histories(session, schema: str, names: list) -> None:
     and <name>__history_ends) dropped: a table moving to AUTO CDC gets its history from the pipeline, which makes its
     own streaming table under <name>__history and refuses the name while a table holds it."""
     from . import history
-    hist = [n + history.SUFFIX for n in names]
+    hist = [n + silver.SUFFIX for n in names]
     if not hist:
         return
     _drop(session, schema, hist, "VIEW")

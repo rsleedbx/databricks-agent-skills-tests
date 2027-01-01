@@ -1,7 +1,7 @@
 """planned: routing's step 8 (docs/design-intelligent.md, "The steps"): silver from the plan. Each routing_plan row of
 the latest round becomes a silver.Table: its change source on the log the plan names (source_of(tbl, log): a
 GatewayLog, a CdcLog), its cell as the method (silver.method_of), its snapshot table and position from snapshot_runs
-(a gateway's snapshot has no position: every change applies over it). Then silver.run keeps them, one round.
+(a gateway's snapshot has no position: every change applies over it). Then silver_round.run keeps them, one round.
 
 A table moved to a log of its own reads that log: a gateway's landing gives the new log the table's whole history (its
 filter over every change file). A Debezium split's new log starts at the split: reading the old log up to the cut and
@@ -13,7 +13,7 @@ the new one after it isn't built yet (docs/design-audit.md).
 """
 from __future__ import annotations
 
-from . import silver
+from . import silver, silver_round
 
 
 def family(cursor: str | None) -> str:
@@ -61,7 +61,7 @@ def run(session, schema: str, tables_: dict, to, first: bool | None = None) -> d
         need = {silver.STATE} | {n.lower() for n in tables_} | {
             silver.SHARED.format(group=t.group or "0").lower() for t in tables_.values() if t.method == "shared"}
         first = not need <= have
-    return silver.run(session, tables_, schema, to, first=first)
+    return silver_round.run(session, tables_, schema, to, first=first)
 
 
 def _group(log: str) -> str:

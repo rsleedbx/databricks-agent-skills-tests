@@ -260,7 +260,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
     schema, with _source (lfc-medallion stack_sql)."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT, position_of
     from lfc_change_source.contract import Position
-    from lfc_log_silver import fk, history
+    from lfc_log_silver import fk, silver
     from lfc_log_silver import round as silver_round
     from lfc_medallion.stack import stack_sql
     seq = DBZ_SEQ[p["parts"]["source_type"]]
@@ -306,7 +306,7 @@ def _dbz_land(w, spark, p: dict) -> dict:
         for t, s0 in srcs[0]["sources"].items():
             if t in waiting:   # observed, keyless: no silver to stack yet
                 continue
-            names = [t] + ([t + history.SUFFIX] if hist and s0.keys and t not in observed else [])   # every source's: pinned
+            names = [t] + ([t + silver.SUFFIX] if hist and s0.keys and t not in observed else [])   # every source's: pinned
             for n in names:
                 extra_cols = [("__START_AT", kind), ("__END_AT", kind)] if n != t else []
                 cols = {x["tag"]: list(x["sources"][t].columns.items()) + extra_cols for x in srcs if t in x["sources"]}

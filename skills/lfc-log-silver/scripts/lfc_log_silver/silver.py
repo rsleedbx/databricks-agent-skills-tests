@@ -21,11 +21,11 @@ for merge, whether to skip a round with no change); no class name appears here.
             with no event past it (one grouped query for all)
   auto_cdc  auto_cdc_tables: the lists for pipelines/auto_cdc_from_log.py (a snapshot in place: a one-time flow)
 
-    from lfc_log_silver import silver
+    from lfc_log_silver import silver, silver_round
     tables = {"orders": silver.Table(src, "merge"), "ledger": silver.Table(src2, "merge", only_changed=True,
               snapshot_table="`<catalog>`.`snap`.`ledger`", position=...)}
-    silver.run(session, tables, "`<catalog>`.`silver`", to, first=True)    # views created, merged tables built
-    silver.run(session, tables, "`<catalog>`.`silver`", to)                # a round
+    silver_round.run(session, tables, "`<catalog>`.`silver`", to, first=True)   # views created, merged tables built
+    silver_round.run(session, tables, "`<catalog>`.`silver`", to)               # a round
 """
 from __future__ import annotations
 
@@ -83,6 +83,14 @@ SHARED_COMMENTS = {
             "not kept, the next change applies.",
 }
 
+SUFFIX = "__history"   # a double underscore (as __START_AT): a source table named <t>_history keeps its own name
+# a history table's comment, what Genie reads: given in its CREATE (a REPLACE drops one), and at dashboard deploy
+COMMENT = ("lfc_log_silver: the SCD type 2 history of one source table (the silver table of this name without "
+           "__history): one row per version of each key, __START_AT the change-log position the version began at, "
+           "__END_AT the one it ended at (NULL: the current version; a delete ends it). Built from the table's snapshot "
+           "and the log, then MERGEd each round with the changed keys; routing_plan.history says which tables keep "
+           "one (a key that isn't the whole row).")
+
 
 @dataclass
 class Table:
@@ -97,7 +105,7 @@ class Table:
     position: object = None              # that snapshot's position (a Position, a group's member positions; None:
     #                                      before every change)
     group: str = ""                      # shared: its group (routing.Route.group)
-    history: bool = False                # every version kept too, in <name>__history (history.SUFFIX)
+    history: bool = False                # every version kept too, in <name>__history (SUFFIX)
     # the snapshot table's columns, lower case (aligned()): a column it lacks (added since) reads as the column's
     # default, else NULL. (): read as it is. A group's: {_source: its member's}
     snapshot_columns: tuple | dict = ()
@@ -1178,11 +1186,10 @@ def ensure_shared_comments(session, schema: str) -> list:
 
 def ensure_table_comments(session, schema: str) -> list:
     """Every silver table and view in `schema` that _flowthrough routes, and its __history, given the table comment
-    its method says (TABLE_COMMENTS; history.COMMENT), when one made before them lacks it (a DESCRIBE each): the
+    its method says (TABLE_COMMENTS; COMMENT), when one made before them lacks it (a DESCRIBE each): the
     statements run. A schema without _flowthrough: nothing."""
     from lfc_change_source import comments
 
-    from . import history
     try:
         rows = session.sql(f"SELECT name, route FROM {schema}.`_flowthrough`").collect()
     except Exception as e:  # noqa: BLE001  Spark's AnalysisException or the warehouse's RuntimeError
@@ -1196,7 +1203,7 @@ def ensure_table_comments(session, schema: str) -> list:
         if method in TABLE_COMMENTS:
             out += comments.ensure(session, _target(schema, name), {}, TABLE_COMMENTS[method])
         if r.get("history"):
-            out += comments.ensure(session, _target(schema, name + history.SUFFIX), {}, history.COMMENT)
+            out += comments.ensure(session, _target(schema, name + SUFFIX), {}, COMMENT)
     return out
 
 def kinds(session, schema: str, names: list) -> dict:
@@ -1452,7 +1459,6 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
     pipeline, sequenced by the same type (seq_type: the position's SQL type), its columns as the snapshot table gives
     them (session: its columns read, aligned(); one it lacks, added since, is its default: the entry's "exprs")."""
     from lfc_change_source.cdc_log import SEQUENCES, TEXT
-    from .history import SUFFIX
     if session is not None:
         tables = at_snapshot(session, aligned(session, tables))
     items = []
@@ -1484,15 +1490,33 @@ def auto_cdc_tables(tables: dict, per_pipeline: int = 999, session=None) -> list
 AT = "__at"   # a snapshot table's copy as of its position (at_snapshot)
 
 
+def at_position(t, snapshot: str) -> str:
+    """The snapshot (a table or a parenthesized query, its columns) as of its position, the same kind of FROM item:
+    where the source's events carry before images (src.before), a key whose first change after the position (in any
+    round: the read may come after this build's `to`) says its row then (the row before it, or none for a create)
+    takes that instead of the snapshot's; else the snapshot. One join of the snapshot, typed as the source's columns,
+    with each key's first change. The versions at T are fixed at the first build (a merge doesn't redo them): build
+    once the log holds every change up to the read (as the runs do: the read follows a round whose events arrived)."""
+    if not (getattr(t.src, "before", False) and t.position is not None and t.src.keys
+            and not getattr(t.src, "whole_row", False)):
+        return snapshot
+    keys = [_q(k) for k in t.src.keys]
+    typed = ", ".join(f"CAST({_q(c)} AS {ty}) AS {_q(c)}" for c, ty in t.src.columns.items())
+    pick = ", ".join(f"CASE WHEN b._was = 1 THEN b.{_q(c)} ELSE s.{_q(c)} END AS {_q(c)}" for c in t.src.columns)
+    on = " AND ".join(f"s.{k} <=> b.{k}" for k in keys)
+    return (f"(SELECT {pick} FROM (SELECT {typed}, 1 AS _in FROM {snapshot}) s FULL JOIN "
+            f"(SELECT * FROM ({t.src.before_sql(t.position, None)}) WHERE _was IS NOT NULL) b ON {on} "
+            "WHERE b._was = 1 OR b._was IS NULL AND s._in = 1)")
+
+
 def at_snapshot(session, tables: dict) -> dict:
     """The tables with each snapshot read after its position (a replay read: remote_query, qbc) whose log carries
-    before images moved to its copy as of that position, <snapshot table>__at (history.at_position: a key changed
+    before images moved to its copy as of that position, <snapshot table>__at (at_position: a key changed
     since takes the row before its first change, a key created since none), so AUTO CDC's snapshot flow gives each
     key's version at T, as MERGE's history does. Made once, at the first build (a table there already is kept: the
     versions at T are fixed then, and the log must hold every change up to the read by then); a table it doesn't
     change is left as it is. Given aligned() tables: the copy is made from the snapshot's projection (a column added
     since: its default), and its own columns are read (a copy made before a later column: that one its default)."""
-    from .history import at_position
     out = {}
     for n, t in tables.items():
         if t.snapshot_table and at_position(t, t.snapshot_from) != t.snapshot_from:
@@ -1638,145 +1662,3 @@ def drift_statements(session, tables: dict, schema: str, to, kept: dict | None =
 
 
 DRIFT_CHUNK = 50   # tables one drift MERGE takes
-
-
-def run(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False,
-        source_columns: dict | None = None) -> dict:
-    """_round(), its log slices (log_slice.MODE) read for it and cleared after it."""
-    from . import log_slice
-    try:
-        return _round(session, tables, schema, to, threads, first, source_columns)
-    finally:
-        log_slice.clear()
-
-
-def _round(session, tables: dict, schema: str, to, threads: int = 16, first: bool = False,
-           source_columns: dict | None = None) -> dict:
-    """One round for every table by its method: shared groups built (with their views) on the first round, one MERGE
-    a group after it; views created on the first round (and again after a schema change); merged tables built on the
-    first round, merged after it (only_changed: only those with events past their position; rebuilt from the log
-    after a schema change or a newer snapshot); auto_cdc tables left to their pipelines. {method: {"tables": n, "done": n, "seconds": s}} (shared: "done" counts groups)."""
-    from lfc_change_source import tracing
-    objs = objects(session, schema)   # one query: silver's columns and kinds, and the state tables'
-    if STATE.lower() not in objs or "snapshot_table" not in objs[STATE.lower()]["columns"]:
-        ensure_state(session, schema)
-    st = state(session, schema)       # one read a round: every kept position and snapshot table
-    kept = positions(session, schema, st)
-    if not first:   # the log once: each read below takes its slice when that holds the events it wants
-        from . import log_slice
-        with tracing.span("log_slice", mode=log_slice.MODE):
-            log_slice.update(session, tables, schema, kept, to)
-    mine = {n: t for n, t in tables.items() if t.method != "auto_cdc"}
-    # every table's drift, AUTO CDC's too (its pipeline applies it, this records it): an AUTO CDC table keeps no
-    # position here, so its drift is read from the log's start each round (the MERGE leaves what it has as it was)
-    found = drift_found(session, tables, schema, to, kept, source_columns)   # kept positions: before this round's
-    if found and DRIFT not in objs:
-        ensure_drift(session, schema)
-    # drift reads from its table's kept position (none of its own), so it runs before any position is saved: every
-    # table's here, first, DRIFT_CHUNK tables a MERGE; a chunk that fails, its tables one MERGE each, so only a table
-    # whose own drift fails is held back (its position not saved, the round raises after the others are saved)
-    held: list = []
-    if found:
-        names = list(found)
-        chunks = {("drift", k): names[k:k + DRIFT_CHUNK] for k in range(0, len(names), DRIFT_CHUNK)}
-        with tracing.span("drift", tables=len(names)):
-            bad: list = []
-            _each(session, {c: drift_merge(schema, [found[n] for n in ns]) for c, ns in chunks.items()}, threads, bad)
-            alone = [n for c, _ in bad for n in chunks[c]]
-            if alone:
-                _each(session, {("drift", n): drift_merge(schema, [found[n]]) for n in alone}, threads, held)
-    drift: dict = {}
-    by = {m: {n: t for n, t in tables.items() if t.method == m} for m in METHODS}
-    moved = [] if first else schema_changed(session, mine, schema, objs)
-    reshaped = list(moved)   # their history too is rebuilt: its MERGE would name columns the table lacks
-    bad = [n for n, t in tables.items() if t.method not in METHODS]
-    if bad:
-        raise ValueError(f"tables with no method here: {bad[:5]} (one of {', '.join(METHODS)})")
-    out = {}
-    changed = {} if first else method_changed(session, tables, schema, objs)
-    # only the merged tables' batch, after the first round, can hold a table back: a failed drift of any other table
-    # (saved before that batch) fails the round here, before anything is saved
-    if held and (first or any(n not in by["merge"] or n in changed.get("merge", []) for (_, n), _ in held)):
-        raise held[0][1]
-    if changed.get("merge") or changed.get("append"):   # were views: dropped, built as tables below
-        _drop_kind(session, schema, changed.get("merge", []) + changed.get("append", []), view=True)
-    if changed.get("view") or changed.get("shared"):     # were tables (dropped) or the other kind of view: made below
-        _drop_tables(session, schema, changed.get("view", []) + changed.get("shared", []))
-    moved = list(dict.fromkeys(moved + changed.get("view", [])))
-    t0 = time.time()
-    rejoin = changed.get("shared", [])
-    hist = {n: t for n, t in tables.items() if t.history and t.method != "auto_cdc"}   # AUTO CDC keeps its own
-    from . import history
-    # the targets with no event past their kept position (one grouped query a log, from the positions kept before
-    # this round): a shared group, a merge_changed table or a history left as it is (S7)
-    quiet = set() if first else idle(session, {
-        **(cell_targets(by["shared"]) if by["shared"] else {}),
-        **{n: [t.src] for n, t in by["merge"].items() if t.only_changed},
-        **{n + history.SUFFIX: [t.src] for n, t in hist.items()}}, to, kept)
-    done = (build_shared(session, by["shared"], schema, to, threads) if first else
-            apply_shared(session, by["shared"], schema, to, threads, rejoin, quiet)) if by["shared"] else {}
-    ran = {SHARED.format(group=g) for g in done}   # the quiet targets left as they are: positions moved after
-    remade = [n for n in moved if n in by["shared"]]   # a member's new columns: its view over the group, again
-    if remade:
-        _each(session, {n: shared_view_sql(by["shared"][n], schema, _target(schema, n)) for n in remade}, threads)
-    out["shared"] = {"tables": len(by["shared"]), "groups": len(_groups(by["shared"])) if by["shared"] else 0,
-                     "done": len(done), "seconds": round(time.time() - t0, 1)}
-    t0 = time.time()
-    if by["view"] and not first:
-        moved = list(dict.fromkeys(moved + renewed(by["view"], snapshots(session, schema, st))))
-    done = views(session, by["view"] if first else {n: by["view"][n] for n in moved if n in by["view"]}, schema,
-                 threads, to) if by["view"] else {}
-    out["view"] = {"tables": len(by["view"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
-    t0 = time.time()
-    remerge = {n: by["merge"][n] for n in changed.get("merge", [])}
-    if remerge:   # moved here from another method: built from its snapshot and the log, as a first round would
-        pre = {n: drift.pop(n) for n in list(drift) if n in remerge}   # its drift before build() saves its position
-        if pre:
-            _each(session, pre, threads)
-        build(session, remerge, schema, to, threads)
-    merged = {n: t for n, t in by["merge"].items() if n not in remerge}
-    t1 = time.time()
-    reapp = {n: by["append"][n] for n in changed.get("append", [])}
-    if reapp:   # moved here from another method: built, then appended to from the next round
-        appended(session, reapp, schema, to, threads, True)
-    rest = {n: t for n, t in by["append"].items() if n not in reapp}
-    done = appended(session, rest, schema, to, threads, first) if rest else {}
-    out["append"] = {"tables": len(by["append"]), "done": len(done), "seconds": round(time.time() - t1, 1)}
-    out["auto_cdc"] = {"tables": len(by["auto_cdc"]), "done": 0, "seconds": 0.0}
-    t1 = time.time()
-    if first:   # built: the merged tables, then their history
-        with tracing.span("merge", tables=len(merged)):
-            done = build(session, merged, schema, to, threads) if merged else {}
-        out["merge"] = {"tables": len(by["merge"]), "done": len(done), "seconds": round(time.time() - t0, 1)}
-        t1 = time.time()
-        with tracing.span("history", tables=len(hist)):
-            hd = history.run(session, hist, schema, to, threads, True, rebuild=reshaped) if hist else {}
-        out["history"] = {"tables": len(hist), "done": len(hd), "seconds": round(time.time() - t1, 1)}
-        return out
-    # after the first round: every table's MERGE, its history's and its drift's at once (each reads the log, from
-    # the positions kept before this round, and writes its own table), then one save of the kept positions
-    stmts = {("merge", n): q for n, q in (apply_statements(session, merged, schema, to, [n for n in moved if n in merged],
-                                                           st, quiet) if merged else {}).items()}
-    stmts.update({("history", n): q for n, q in (history.statements(session, hist, schema, to, False, reshaped, kept,
-                                                                    quiet)
-                                                 if hist else {}).items()})
-    stmts.update({("drift", n): q for n, q in drift.items()})
-    with tracing.span("merge+history+drift", tables=len(merged), history=len(hist), drift=len(drift)):
-        failed: list = []   # one statement's failure doesn't lose the others' positions: those are saved first
-        done = _each(session, stmts, threads, failed) if stmts else {}
-        # drift reads from its table's kept position (none of its own): a table whose drift failed stays where it was,
-        # so the next round records that range again
-        failed += held
-        redo = {n for (k, n), _ in failed if k == "drift"}
-        _save(session, schema, [(n, *_at(to), r, s, merged[n].snapshot_table)
-                                for (k, n), (r, s) in done.items() if k == "merge" and n not in redo]
-              + [(n, *_at(to), r, s) for (k, n), (r, s) in done.items() if k == "history"])
-        if failed:
-            raise failed[0][1]
-        # a round with no failure: the quiet targets it left as they were (no event in their range) now kept at `to`
-        ran |= {n for k, n in done if k != "drift"}
-        _advance(session, schema, [q for q in quiet if q not in ran and kept.get(q, (None, None))[1] is not None], to)
-    took = round(time.time() - t1, 1)
-    out["merge"] = {"tables": len(by["merge"]), "done": sum(k == "merge" for k, _ in done), "seconds": took}
-    out["history"] = {"tables": len(hist), "done": sum(k == "history" for k, _ in done), "seconds": took}
-    return out

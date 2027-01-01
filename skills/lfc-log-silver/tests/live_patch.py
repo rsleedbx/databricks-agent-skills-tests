@@ -18,7 +18,7 @@ from lfc_change_source import formats, intake, patch  # noqa: E402
 from lfc_change_source.cdc_log import CdcLog  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
-from lfc_log_silver import silver  # noqa: E402
+from lfc_log_silver import silver, silver_round  # noqa: E402
 
 TYPES = {"int": "INT", "bigint": "BIGINT", "smallint": "SMALLINT", "tinyint": "SMALLINT", "bit": "BOOLEAN",
          "float": "DOUBLE", "real": "FLOAT", "date": "DATE", "datetime": "TIMESTAMP_NTZ", "datetime2": "TIMESTAMP_NTZ"}
@@ -62,7 +62,7 @@ def main() -> int:
     src = CdcLog("s1", f"{S}.cdc_log", tbl, f"mssql1.{db}.{sch_src}.{tbl}", keys,
                  {c["name"]: c["type"] for c in cols}, seq=kind)
     t = silver.Table(src, "merge", snapshot_table=f"{S}.snap", position=Position(kind, "1000"))
-    silver.run(wh, {tbl: t}, S, Position(kind, "2000"), threads=1, first=True)
+    silver_round.run(wh, {tbl: t}, S, Position(kind, "2000"), threads=1, first=True)
     target = f"{S}.`{tbl}`"
     # wrong in silver: n keys spread over the table, a value changed in most, every 5th deleted, n // 5 phantoms
     q(f"CREATE TABLE {S}.wrong AS SELECT `{k}` FROM {S}.snap ORDER BY hash(`{k}`) LIMIT {n}")
