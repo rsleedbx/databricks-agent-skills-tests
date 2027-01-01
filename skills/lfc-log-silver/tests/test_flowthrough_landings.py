@@ -90,8 +90,8 @@ class Landings(unittest.TestCase):
         self.assertIn("`<catalog>`.`<schema>`", p.schemas)
         self.assertEqual([g.name for g in p.gateways], ["_gateway_connection__gw_7"])   # the dz landing has none
         dz = next(j for j in p.jobs if j["name"].endswith("dbz_dz_7"))
-        self.assertIn("pushing every tenant through Zerobus into `<catalog>`.`_gateway_connection__7`.cdc_log_dz",
-                      dz["does"])
+        self.assertIn("pushing t002 through Zerobus into `<catalog>`.`_gateway_connection__7`.cdc_log_dz", dz["does"])   # its tenants only
+        self.assertNotIn("every tenant", dz["does"])
 
     def test_printed_landings(self):
         text = fp.plan(mixed(), epoch=7).summary()
