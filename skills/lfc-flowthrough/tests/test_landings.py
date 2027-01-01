@@ -3,6 +3,7 @@ landing runs each landing's round in turn into its own schema, gathers every ref
 landing from undoing the others, and writes the union views. Offline: flowthrough.step is replaced by a recorder that
 keeps a small state per schema (its _log_silver position), so a landing's writes are visible to the proofs."""
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -69,6 +70,9 @@ class Session:
         self.statements.append(text)
         if "information_schema.columns" in text:
             rows = [(s, t, c, typ) for (s, t), cols in self.relations().items() for c, typ in cols]
+            return mock.Mock(collect=lambda: rows)
+        if "information_schema.tables" in text:   # the relations of the schemas the query names
+            rows = [(s, t) for (s, t) in self.relations() if f"'{s}'" in text]
             return mock.Mock(collect=lambda: rows)
         return mock.Mock(collect=lambda: [])
 
@@ -344,3 +348,75 @@ class ExplicitColumnViews(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def waiting_of(landing, labels, log):
+    """A waiting landing as apply_landings takes it: its members as far as they are staged, its tenants' labels."""
+    return {"members": landing["members"], "labels": labels, "log": log}
+
+
+class WaitingLandings(unittest.TestCase):
+    """apply_landings(waiting=): a waiting landing's round doesn't run; its refusals still run; its existing relations stay
+    in the union views, never dropped. Nothing of a one-landing round changes (no waiting name, no change)."""
+
+    def views(self, session):
+        return [x for x in session.statements if x.startswith("CREATE OR REPLACE VIEW")]
+
+    def test_a_waiting_gateway_landing_is_skipped_and_the_debezium_landing_runs(self):
+        gw = gateway_landing()
+        session, step = Session(), Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            out = applier.apply_landings(session, D, {"debezium_zerobus": dbz_landing()},
+                                         waiting={"gateway": waiting_of(gw, ["db.t1", "db.t2"], GW_LOG)})
+        self.assertEqual([c["schema"] for c in step.calls], ["`cat`.`silver__debezium_zerobus`"])   # the gateway's: none
+        self.assertEqual(out["waiting"], ["gateway"])
+        self.assertEqual(sorted(out["landings"]), ["debezium_zerobus"])
+
+    def test_the_waiting_landings_relations_stay_in_the_views(self):
+        gw = gateway_landing()
+        session, step = Session(), Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            applier.apply_landings(session, D, {"debezium_zerobus": dbz_landing()},
+                                   waiting={"gateway": waiting_of(gw, ["db.t1", "db.t2"], GW_LOG)})
+        views = {re.search(r"`(\w+)` AS", v).group(1): v for v in self.views(session)}   # table name -> its view
+        self.assertIn("silver__gateway", views["t1"])          # the gateway's existing t1 stays in its view
+        self.assertIn("silver__debezium_zerobus", views["t1"])
+        self.assertIn("silver__gateway", views["t2"])         # the debezium landing has t1 only (dbz_landing)
+        self.assertNotIn("silver__debezium_zerobus", views["t2"])
+
+    def test_the_reverse_a_waiting_debezium_landing_and_the_gateway_runs(self):
+        dz = dbz_landing()
+        session, step = Session(), Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            out = applier.apply_landings(session, D, {"gateway": gateway_landing()},
+                                         waiting={"debezium_zerobus": waiting_of(dz, ["dbz.t1", "dbz.t2"], DBZ_LOG)})
+        self.assertEqual([c["schema"] for c in step.calls], ["`cat`.`silver__gateway`"])
+        self.assertEqual(out["waiting"], ["debezium_zerobus"])
+        views = " ".join(self.views(session))
+        self.assertIn("silver__debezium_zerobus", views)       # the waiting landing's relations stay
+
+    def test_refusals_of_a_waiting_landing_still_refuse_the_round_before_any_sql(self):
+        bad = gateway_landing(keys=())   # a keyless gateway table: refused on the bound
+        session, step = Session(), Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step), self.assertRaises(ValueError):
+            applier.apply_landings(session, D, {"debezium_zerobus": dbz_landing()},
+                                   waiting={"gateway": waiting_of(bad, ["db.t1", "db.t2"], GW_LOG)})
+        self.assertEqual(step.calls, [])
+        self.assertEqual(self.views(session), [])
+
+    def test_every_landing_waiting_runs_nothing_and_changes_no_view(self):
+        session, step = Session(), Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            out = applier.apply_landings(session, D, {}, waiting={"gateway": waiting_of(gateway_landing(), ["db.t1", "db.t2"], GW_LOG)})
+        self.assertEqual((step.calls, self.views(session), out["views"], out["waiting"]), ([], [], [], ["gateway"]))
+
+    def test_no_waiting_name_is_the_same_round_as_before(self):
+        session_a, session_b = Session(), Session()
+        a_step, b_step = Steps(), Steps()
+        with mock.patch("lfc_log_silver.flowthrough.step", a_step):
+            applier.apply_landings(session_a, D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        with mock.patch("lfc_log_silver.flowthrough.step", b_step):
+            applier.apply_landings(session_b, D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()}, waiting={})
+        self.assertEqual(session_a.statements, session_b.statements)
+        self.assertEqual(a_step.calls, b_step.calls)
+

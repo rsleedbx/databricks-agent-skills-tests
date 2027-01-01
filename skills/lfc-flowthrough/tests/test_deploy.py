@@ -1233,7 +1233,8 @@ class Debezium(unittest.TestCase):
     def test_refusals(self):
         self.assertEqual(dp.refusals(fp.plan(DBZ_CONFIG, epoch=1000)), [])
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "mixed-landings.yaml")) as fh:
-            self.assertTrue(any("2 landings" in w for w in dp.refusals(fp.plan(fh.read(), epoch=1000))))
+            # tenants on different routes: apply makes every landing now, so no refusal names the landings
+            self.assertEqual(dp.refusals(fp.plan(fh.read(), epoch=1000)), [])
         two = dbz(tenants=("t1", "t2"))
         self.assertFalse(any("tenant" in w for w in dp.refusals(fp.plan(two, epoch=1000))))
         part = dbz(conf={"flowthrough.debezium.slot": "postgres"})
@@ -1291,9 +1292,9 @@ class Debezium(unittest.TestCase):
 
     def test_several_tenants_need_the_classic_snapshot(self):
         two = fp.plan(dbz(tenants=("t1", "t2")), epoch=1000)
-        with mock.patch.object(dp, "debezium_of", return_value={"snapshot": "qbc"}):
+        with mock.patch.object(dp, "landing_debezium", return_value={"snapshot": "qbc"}):
             self.assertTrue(any("classic snapshot" in w for w in dp.refusals(two)))
-        with mock.patch.object(dp, "debezium_of", return_value={"snapshot": "debezium"}):
+        with mock.patch.object(dp, "landing_debezium", return_value={"snapshot": "debezium"}):
             self.assertFalse(any("classic snapshot" in w for w in dp.refusals(two)))
 
     def test_package_url_is_a_pushed_commit(self):

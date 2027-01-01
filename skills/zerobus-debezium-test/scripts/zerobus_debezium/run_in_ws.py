@@ -124,7 +124,7 @@ def main(argv=None) -> int:
     pw_key = a.password_key or n["pw_key"]
     if not a.password_key:   # the source login's password goes to the scope (an outside source's is there already)
         destination.put_secret(r.api, a.scope, pw_key, login["password"])
-    log = r.change_log(a.zb_client_id)
+    log = r.change_log(a.zb_client_id, a.log_table)
     r.wh.sql(f"CREATE VOLUME IF NOT EXISTS {destination.q(r.catalog, a.schema, a.volume)}")   # once, before the producer
     r.configure()
     opts = {**({"diff": True} if a.engine == "cockroachdb" and r.before else {}),
@@ -134,7 +134,8 @@ def main(argv=None) -> int:
         a.zb_client_id, n["tag"], a.publication or "dbz_publication", 7200,
         db_schema=r.schema if a.engine == "oracle" else "",
         tables=r.e.include_schemas(r.schemas, r.tables, a.database),
-        conn_options=json.dumps(opts) if opts else None)
+        conn_options=json.dumps(opts) if opts else None,
+        log_table=None if a.log_table == "cdc_log" else a.log_table)   # the notebook's default is cdc_log
     cluster = (existing_cluster(r.api, a.debezium_cluster) if a.debezium_cluster
                else jobs.single_node(r.api, a.node_type) if a.node_type else None)
     p = WorkspaceDebeziumServer(Spec(n["name"], log), r.api, a.notebook, n["folder"], params,

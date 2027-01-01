@@ -51,6 +51,22 @@ def member(d: dict, tenant: str) -> str:
     return f"{d['database']}.{tenant}"
 
 
+def landing_view(d: dict, name: str | None = None) -> dict:
+    """d as one landing of a record with more than one sees it: its route, change log, source database, tenants, gateways
+    and Debezium Volume (the rest of the record as is). name None: the config's own landing (the record's first). A record
+    with one landing (no "landings" key, deploy.record_of) is d itself."""
+    lands = d.get("landings") or []
+    if len(lands) < 2:
+        return d
+    L = next(x for x in lands if x["name"] == name) if name is not None else lands[0]
+    from lfc_log_silver.flowthrough_plan import DBZ_VOLUME   # the Volume its Debezium Server writes (flowthrough_plan)
+    vol = f"/Volumes/{d['catalog']}/{d['control']}/{DBZ_VOLUME}" + ("" if L["name"] == lands[0]["name"] else f"_{L['name']}")
+    mine = set(L["gateways"])
+    return {**d, "landing": L["name"], "route": L["route"], "log": L["log"], "database": L["database"],
+            "tenants": L["tenants"], "gateways": [g for g in d["gateways"] if g["name"] in mine], "volume": vol}
+
+
+
 def tenants_of(d: dict) -> list:
     """[{"tenant", "label", "database", "connection"}]: each of the deployment's tenants (a source schema) with the
     connection it's read through, in the record's order. Every route's record has "tenants" (apply's record_of, from
@@ -269,33 +285,48 @@ def newest(session, d: dict, bound: bool = True) -> dict:
     return {r[0]: Position(KIND, r[1]) for r in rows if r[1] is not None}
 
 
-def silver(w, session, d: dict) -> dict:
-    """The gateway's landing for one round (snapshots copied first), then apply_round: {snapshots, silver_s, routes,
-    moves, missing, hot?}."""
+def inputs(w, session, d: dict, members_when_waiting: bool = False) -> tuple:
+    """A gateway landing's round inputs (d: its landing_view, or the record with one landing): (snapshots summary, got,
+    missing). got: {"ready", "members", "extra", "ent"} and "to" (the round's positions, on the version bound) when ready.
+    ready is False while a (tenant, table) of this landing's tenants has no snapshot copied yet (missing: those pairs):
+    the landing waits. members_when_waiting: a waiting landing's members are still built from the staged pairs (its
+    refusals and union views read them); else None. Copies the snapshots first."""
     from lfc_change_source import gateway_log
     from lfc_change_source.contract import Position
     snap, have, ent = _copy(w, session, d)   # what it read, not read again
     want = pairs(d, [r["tenant"] for r in tenants_of(d)])
     missing = [k for k in want if k not in have or k not in ent]
-    if missing:
-        return {"snapshots": snap, "silver": None, "missing": len(missing), "first_missing": missing[:5],
-                "why": "a (tenant, table) has no snapshot copied yet: the round waits for every one"}
+    if missing and not members_when_waiting:
+        return snap, {"ready": False, "members": None, "extra": None, "ent": ent}, missing
     absent = {tuple(k) for k in d.get("absent") or []}
     members, extra = {}, {}
     for x in d["tables"]:
         mem, ex = {}, {"snapshot_table": {}, "position": {}}
         for t in [r["tenant"] for r in tenants_of(d)]:
-            if (t, x) in absent:
+            if (t, x) in absent or (t, x) not in ent:
                 continue
             m = member(d, t)
             mem[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
-            ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
+            if (t, x) in have:
+                ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
         members[x], extra[x] = mem, ex
+    if missing:
+        return snap, {"ready": False, "members": members, "extra": extra, "ent": ent}, missing
     bound = round_bound(members)   # a gateway round: the bound, its position the log's newest (hot tables stream it)
-    ran = apply_round(session, d, members, extra, newest(session, d, bound))
+    return snap, {"ready": True, "members": members, "extra": extra, "to": newest(session, d, bound), "ent": ent}, []
+
+
+def silver(w, session, d: dict) -> dict:
+    """The gateway's landing for one round (snapshots copied first), then apply_round: {snapshots, silver_s, routes,
+    moves, missing, hot?}."""
+    snap, got, missing = inputs(w, session, d)
+    if not got["ready"]:
+        return {"snapshots": snap, "silver": None, "missing": len(missing), "first_missing": missing[:5],
+                "why": "a (tenant, table) has no snapshot copied yet: the round waits for every one"}
+    ran = apply_round(session, d, got["members"], got["extra"], got["to"])
     out = {"snapshots": snap, "silver_s": ran["silver_s"], "routes": ran.get("routes"),
            "moves": len(ran.get("moves") or []), "missing": 0}
     if d.get("hot"):
         out["hot"] = hot_sync(w, session, d, [x for part in ran.get("auto_cdc") or [] for x in part],
-                              roots=roots_of(d, ent))   # staging read once a round: the schema files read above
+                              roots=roots_of(d, got["ent"]))   # staging read once a round: the schema files read above
     return out

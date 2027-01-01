@@ -202,16 +202,18 @@ def silver_step(wh, schema: str, srcs: dict, to, engine: str, how: str, log: str
 def producer_params(engine: str, package: str, catalog: str, schema: str, volume: str, login: dict, db_name: str,
                     scope: str, pw_key: str, zb_client_id: str, slot_name: str, publication: str,
                     max_runtime_sec: int, db_schema: str | None = None, tables: str | None = None,
-                    conn_options: str | None = None) -> dict:
+                    conn_options: str | None = None, log_table: str | None = None) -> dict:
     """The widgets of notebooks/debezium-server-zerobus.py for one producer (no secret: scope/key names). login:
     {"host", "port", "user"}; db_schema, tables and conn_options (JSON: the connector's extra settings, CockroachDB's
-    {"diff": true} for before images) only when given (the notebook's defaults otherwise)."""
+    {"diff": true} for before images) and log_table (the change log's table in schema: the Zerobus sink writes it) only when
+    given (the notebook's defaults otherwise: cdc_log)."""
     out = {"engine": engine, "package": package, "catalog": catalog, "schema": schema, "volume": volume,
            "db_host": login["host"], "db_port": str(login["port"]), "db_user": login["user"], "db_name": db_name,
            "secret_scope": scope, "secret_key": pw_key, "zb_client_id": zb_client_id,
            "zb_secret_key": "zb-client-secret", "slot_name": slot_name, "publication_name": publication,
            "idle_timeout_sec": "", "max_runtime_sec": str(max_runtime_sec)}
-    out.update({k: v for k, v in (("db_schema", db_schema), ("tables", tables), ("conn_options", conn_options))
+    out.update({k: v for k, v in (("db_schema", db_schema), ("tables", tables), ("conn_options", conn_options),
+                                  ("log_table", log_table))
                 if v is not None})
     return out
 

@@ -76,6 +76,8 @@ def add_args(ap) -> None:
     ap.add_argument("--precision", default="", help="col=digits,...: a temporal column's digits of fraction where "
                                                      "they aren't 6 (Debezium's unit follows them)")
     ap.add_argument("--volume", default="debezium")
+    ap.add_argument("--log-table", default="cdc_log", help="the change log's table in --schema (FlowThrough: a landing's "
+                    "cdc_log_<landing> when the deployment has more than one landing)")
     ap.add_argument("--publication", default="", help="PostgreSQL: the publication with the tables")
     ap.add_argument("--slot-key", default="~/.ssh/lfc_slot_ed25519")
     ap.add_argument("--admin-key", help="the VM admin login, for an engine with shell setup steps (Db2)")
@@ -383,8 +385,8 @@ class Route:
         login = dict(conn, user="c##dbzuser") if a.engine == "oracle" and not a.user else conn   # LogMiner's user
         return conn, login
 
-    def change_log(self, principal: str) -> str:
-        self.log = destination.change_log(self.wh, self.catalog, self.a.schema, principal=principal)
+    def change_log(self, principal: str, table: str = "cdc_log") -> str:
+        self.log = destination.change_log(self.wh, self.catalog, self.a.schema, principal=principal, table=table)
         return self.log
 
     @property

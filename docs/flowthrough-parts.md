@@ -140,7 +140,10 @@ landing group, and its rounds are today's, unchanged.
   relation lacking a column selects `CAST(NULL AS <type>)` for it. The columns are read in one query a round. A tenant
   of any landing reads the same table name from `<silver>`.
 - **Positions per landing.** Each landing group keeps its own positions and its own round's `to`; a slower landing
-  never holds another back, and each tenant stays correct on its own.
+  never holds another back, and each tenant stays correct on its own. A landing that isn't ready (a gateway landing
+  whose (tenant, table) snapshots aren't all copied) is skipped this round: its round doesn't run, the other landings'
+  do, its refusals still run, and its relations that exist stay in the union views. The round's result names it
+  (`waiting`). A Debezium landing never waits: a member with no snapshot table is built from the log alone.
 - **Refusals per landing.** Each landing group's refusals (the version bound's, one log a landing) are gathered before
   any SQL, and any refusal refuses the round. A mixed round inside one landing stays refused as before.
 - **Types.** A column must have the same type in every landing that has it: a different type is refused before any
