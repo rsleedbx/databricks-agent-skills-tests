@@ -29,6 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from lfc_change_source import fanin_state as _pub
 from lfc_change_source.engine import Warehouse
 from lfc_rest import Rest
 from lfc_watch import core as watch
@@ -74,8 +75,8 @@ def published(root: str, wh: str, api) -> dict[str, dict[str, Any]]:
     try:
         rows = Warehouse(wh, api).sql(q, raw=True, timeout_s=300).collect()
     except RuntimeError as e:
-        if "PATH_NOT_FOUND" in str(e) or "UNABLE_TO_INFER_SCHEMA" in str(e):
-            return {}   # nothing published yet
+        if _pub.not_yet(e):   # no change file yet (the cdc folder not written): nothing published yet
+            return {}
         raise StateError("read_files on the change files: " + str(e)[:300]) from None
     out = {}
     for s, t, n, seq, lsn, ms in rows:

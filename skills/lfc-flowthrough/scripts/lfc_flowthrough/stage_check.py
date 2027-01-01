@@ -50,7 +50,8 @@ def marks_of(text: str) -> dict:
 def stage_seconds(marks: dict, stages: list) -> dict:
     """Each stage's seconds from the marks: `from` is a mark, or a list of marks: the first present one (from_rule
     first, the default) or the latest one (from_rule latest) starts the stage; `to` is a mark. None when either is missing (a route that doesn't run the stage, or a partial run). A `to`
-    before its `from` is an error (a retried step or a clock change), not a negative time."""
+    before its `from` is an error (a retried step or a clock change), not a negative time. A failed run (a `failed_at`
+    mark) keeps the stages it completed and has no total: its end-to-end time isn't one."""
     out = {}
     for st in stages:
         src = st["from"] if isinstance(st["from"], list) else [st["from"]]
@@ -59,6 +60,9 @@ def stage_seconds(marks: dict, stages: list) -> dict:
             a = max(present, key=lambda m: marks[m]) if present else None
         else:   # first: the list's order (a route whose mark comes first starts the stage, the total stays contiguous)
             a = present[0] if present else None
+        if st["name"] == "total" and "failed_at" in marks:
+            out[st["name"]] = None
+            continue
         if not (a and st["to"] in marks):
             out[st["name"]] = None
             continue

@@ -40,6 +40,13 @@ class Reading(unittest.TestCase):
         self.assertEqual(got["land_2"], 30)         # from landed_c1: update_done absent
         self.assertEqual(got["total"], 740)
 
+    def test_a_failed_run_keeps_its_completed_stages_and_has_no_total(self):   # B24
+        failed = sc.marks_of("start x 1000\nplan_ok x 1006\napplied x 1226\nfailed_at x 1300\n")
+        got = sc.stage_seconds(failed, STAGES)
+        self.assertEqual((got["plan"], got["apply"]), (6, 220))   # the stages it completed are shown
+        self.assertIsNone(got["total"])                            # a failed run's end-to-end time isn't judged
+        self.assertEqual(sc.stage_seconds(sc.marks_of(TIMES), STAGES)["total"], 740)   # a complete run's still is
+
     def test_x_time_field_and_missing_mark(self):
         marks = sc.marks_of("start x 1000\nplan_ok x 1010\n")
         self.assertEqual(sc.stage_seconds(marks, STAGES)["plan"], 10)

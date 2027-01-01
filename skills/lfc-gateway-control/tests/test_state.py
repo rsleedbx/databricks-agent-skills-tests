@@ -58,6 +58,19 @@ class GatewayStateTest(unittest.TestCase):
         self.assertEqual(rows["s.ct1"]["state"], "no-gateway")
 
 
+class PublishedNotYetTest(unittest.TestCase):
+    def test_a_cdc_folder_not_written_yet_is_nothing_published(self):   # B23: the codes the warehouse raises live
+        from unittest import mock
+        boom = mock.MagicMock()
+        boom.sql.return_value.collect.side_effect = RuntimeError(
+            "[CF_PATH_DOES_NOT_EXIST_FOR_READ_FILES] Path does not exist: /Volumes/c/s/v/g/cdc/. File or folder must exist.")
+        with mock.patch.object(gs, "Warehouse", return_value=boom):
+            self.assertEqual(gs.published("/Volumes/c/s/v/g", "wh", None), {})
+        boom.sql.return_value.collect.side_effect = RuntimeError("[PERMISSION_DENIED] no access to the volume")
+        with mock.patch.object(gs, "Warehouse", return_value=boom), self.assertRaises(gs.StateError):
+            gs.published("/Volumes/c/s/v/g", "wh", None)
+
+
 class FakeApi:
     """A staging volume in memory: ls, download and upload on {path: bytes}."""
     def __init__(self, files: dict[str, bytes]):
