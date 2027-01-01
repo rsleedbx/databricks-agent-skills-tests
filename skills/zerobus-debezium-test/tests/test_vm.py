@@ -21,7 +21,7 @@ from lfc_log_silver import dashboard  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
-from zerobus_debezium import change_sources, producers, routing_policy, run_claims, schema_document, snapshot_export, snapshot_tables, source_changes  # noqa: E402
+from zerobus_debezium import change_sources, producers, routing_policy, run_claims, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
@@ -1269,32 +1269,32 @@ class Silver(unittest.TestCase):
             v, seen = fake_vm(w, nsrc=2)
             set_sources(v)
             v.observed, v.left_out = {"customers", "notes"}, {"notes"}   # --observe: no history, no keyless notes
-            vm.union_views(v)
+            silver_build.union_views(v)
             self.assertEqual([q.split(" COMMENT ")[0].rsplit(".", 1)[1] for q in seen], ["`customers`"])
             v.observed, v.left_out = {"notes"}, {"notes"}   # customers' schema pinned, notes' still observes
-            vm.union_views(v)
+            silver_build.union_views(v)
             self.assertEqual([q.split(" COMMENT ")[0].rsplit(".", 1)[1] for q in seen[1:]],
                              ["`customers`", "`customers__history`"])
             v.observed, v.left_out = set(), set()      # pinned: every view, made again
-            vm.union_views(v)
+            silver_build.union_views(v)
             self.assertEqual(len(seen), 6)
 
     def test_views_with_source_made_once_for_the_same_columns(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, nsrc=2)
             set_sources(v)
-            vm.union_views(v)
+            silver_build.union_views(v)
             hist = next(q for q in seen if "`customers__history`" in q.split(" AS ")[0])
             self.assertIn("__START_AT, __END_AT, 'crdb2.public' AS _source FROM "
                           "`c`.`rlee_crdb_shop_dbz_1764400000_silver2`.`customers__history`", hist)
             self.assertEqual(len(seen), 3)   # customers, its history, notes (keyless: no history)
-            vm.union_views(v)
+            silver_build.union_views(v)
             self.assertEqual(len(seen), 3)
             with open(v.file("schema.yaml")) as f:   # round 5: a column retyped (wider): the views made again
                 retyped = f.read().replace("{name: tier, type: string}", "{name: tier, type: long}")
             with open(v.file("schema.yaml"), "w") as f:
                 f.write(retyped)
-            vm.union_views(v)
+            silver_build.union_views(v)
             self.assertEqual(len(seen), 6)
 
 
@@ -1317,7 +1317,7 @@ class Shards(unittest.TestCase):
             k = {t: shard_of(t, 2) for t in ("customers", "notes")}
             self.assertEqual(harness_run.silver_of(v, 2, "customers"),
                              f"`c`.`rlee_crdb_shop_dbz_1764400000_silver2_s{k['customers']}`")
-            vm.union_views(v)
+            silver_build.union_views(v)
             notes = next(q for q in seen if "VIEW `c`.rlee_crdb_shop_dbz_1764400000.`notes`" in q)
             self.assertIn(f"FROM `c`.`rlee_crdb_shop_dbz_1764400000_silver1_s{k['notes']}`.`notes`", notes)
             self.assertEqual(sorted(harness_run.silver_schemas(v)), sorted(f"rlee_crdb_shop_dbz_1764400000_silver{i}_s{x}"
@@ -1380,7 +1380,7 @@ class Pipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             v, seen = fake_vm(w, args=("--silver", "pipeline"))
             set_sources(v)
-            vm.union_views(v)
+            silver_build.union_views(v)
             hist = next(q for q in seen if "`customers__history`" in q.split(" AS ")[0])
             self.assertIn("__START_AT.v AS __START_AT, __END_AT.v AS __END_AT", hist)
         bodies = []
@@ -1613,7 +1613,7 @@ class FeedMoved(unittest.TestCase):
             set_sources(v)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             v.last_to = {1: Position("ts_ns", "1764400000500")}   # a checkpoint's trim at or before it stays
-            vm.feed_moved(v, {1: Position("ts_ns", "1764400000999")})
+            silver_build.feed_moved(v, {1: Position("ts_ns", "1764400000999")})
             q = seen[0]
             self.assertIn("l.value:ts_ns::BIGINT > 1764400000500", q)
             self.assertIn("LEFT ANTI JOIN `c`.s.cdc_log_customers o", q)
@@ -1627,7 +1627,7 @@ class FeedMoved(unittest.TestCase):
             set_sources(v)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             v.last_to = {}
-            vm.feed_moved(v, {1: Position("lsn", "29736864")})
+            silver_build.feed_moved(v, {1: Position("lsn", "29736864")})
             q = seen[0]
             self.assertIn("o.value:source:lsn::BIGINT = l.value:source:lsn::BIGINT", q)
             self.assertIn("l.value:source:lsn::BIGINT <= 29736864", q)
@@ -1643,7 +1643,7 @@ class FeedMovedText(unittest.TestCase):
             set_sources(v)
             v.moved["customers"] = "`c`.s.cdc_log_customers"
             v.last_to = {1: Position("scn_rs", "00000000000002731465")}
-            vm.feed_moved(v, {1: Position("scn_rs", "000000000000027314990x00000a.000123.0010")})
+            silver_build.feed_moved(v, {1: Position("scn_rs", "000000000000027314990x00000a.000123.0010")})
             q = seen[0]
             self.assertIn("<= '000000000000027314990x00000a.000123.0010'", q)
             self.assertIn("> '00000000000002731465'", q)
@@ -2297,7 +2297,7 @@ class SilverByGroup(unittest.TestCase):
     def test_each_members_snapshot_and_position(self):
         from lfc_change_source.contract import Position
         v, _ = self.fake()
-        self.assertEqual(vm.group_extra(v), {"t": {
+        self.assertEqual(silver_build.group_extra(v), {"t": {
             "snapshot_table": {"mssql1.d.s1": "`c`.`snap1`.`t`", "mssql1.d.s2": "`c`.`snap2`.`t`"},
             "position": {"mssql1.d.s1": Position("lsn", "1"), "mssql1.d.s2": Position("lsn", "2")}}})
 

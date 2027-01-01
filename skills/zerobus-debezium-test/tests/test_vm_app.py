@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 from test_vm import fake_vm, set_sources  # noqa: E402
 from zerobus_debezium import modes, vm, vm_app  # noqa: E402
 from lfc_log_silver import flowthrough  # noqa: E402
-from zerobus_debezium import change_sources, harness_run, routing_policy  # noqa: E402
+from zerobus_debezium import change_sources, harness_run, routing_policy, silver_build  # noqa: E402
 from zerobus_debezium import settings  # noqa: E402
 
 PLAN = {"tables": {"customers": {"role": "dimension", "silver": ["scd1"]},
@@ -54,7 +54,7 @@ class Plan(unittest.TestCase):
     def test_views_only_for_history_it_keeps(self):
         with tempfile.TemporaryDirectory() as w:
             v, seen, _ = planned(w)
-            vm.union_views(v)
+            silver_build.union_views(v)
             self.assertFalse(any("customers_history" in q for q in seen))
             self.assertEqual(sum("CREATE OR REPLACE VIEW" in q for q in seen), 2)
             self.assertNotIn("customers_history", modes.want(harness_run.schema_tables(v), "_history", v.hist))
