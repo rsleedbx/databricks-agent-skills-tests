@@ -5,6 +5,7 @@ keeps a small state per schema (its _log_silver position), so a landing's writes
 import os
 import re
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -353,6 +354,77 @@ class ExplicitColumnViews(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "t1.id: the silver tables hold INT and STRING"):
                 applier.apply_landings(session, D, self.landings)
         self.assertFalse(any(s.startswith("CREATE OR REPLACE VIEW") for s in session.statements))
+
+
+class ConcurrentLandings(unittest.TestCase):
+    """The landings' rounds run in threads of their own (apply_landings): each one's round meets the other's at a barrier (a
+    serial run would break it), neither's statements name the other's schema, and each landing's round slices are its own."""
+
+    def meeting(self, barrier):
+        class Meeting(Steps):
+            def __call__(self, session, schema, srcs, to, pol, extra=None, **kw):
+                barrier.wait()   # both landings' rounds are inside their step at once
+                return super().__call__(session, schema, srcs, to, pol, extra=extra, **kw)
+        return Meeting()
+
+    def test_the_two_landings_rounds_are_in_their_steps_at_the_same_time(self):
+        barrier = threading.Barrier(2, timeout=5)
+        step = self.meeting(barrier)
+        landings = {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()}
+        with mock.patch("lfc_log_silver.flowthrough.step", step):
+            out = applier.apply_landings(Session(), D, landings)
+        self.assertEqual(sorted(out["landings"]), ["debezium_zerobus", "gateway"])
+        self.assertEqual(sorted(c["schema"] for c in step.calls), ["`cat`.`silver__debezium_zerobus`", "`cat`.`silver__gateway`"])
+
+    def test_neither_landings_statements_name_the_others_schema(self):
+        class ByThread(Session):
+            def __init__(self):
+                super().__init__()
+                self.by_thread = []
+
+            def sql(self, text):
+                self.by_thread.append((threading.get_ident(), text))
+                return super().sql(text)
+        who = {}
+        barrier = threading.Barrier(2, timeout=5)
+
+        class Meeting(Steps):
+            def __call__(self, session, schema, srcs, to, pol, extra=None, **kw):
+                who[schema] = threading.get_ident()   # the landing's thread: its step runs in it
+                barrier.wait()
+                return super().__call__(session, schema, srcs, to, pol, extra=extra, **kw)
+        session = ByThread()
+        with mock.patch("lfc_log_silver.flowthrough.step", Meeting()):
+            applier.apply_landings(session, D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        gw, dz = who["`cat`.`silver__gateway`"], who["`cat`.`silver__debezium_zerobus`"]
+        self.assertNotEqual(gw, dz)   # two threads
+        mine = {gw: "silver__gateway", dz: "silver__debezium_zerobus"}
+        other = {gw: "silver__debezium_zerobus", dz: "silver__gateway"}
+        for ident, name in mine.items():
+            texts = [t for i, t in session.by_thread if i == ident]
+            self.assertTrue(any(f"`{name}`" in t for t in texts), name)   # its round ran in its thread
+            self.assertFalse([t for t in texts if f"`{other[ident]}`" in t], other[ident])   # never the other's
+        # the main thread's statements (the refusals, the union views) are not a landing's: not checked here
+
+    def test_each_landings_round_slices_are_its_own(self):
+        seen = {}
+        barrier = threading.Barrier(2, timeout=5)
+        schemas = ("`cat`.`silver__gateway`", "`cat`.`silver__debezium_zerobus`")
+
+        class Slicing(Steps):
+            def __call__(self, session, schema, srcs, to, pol, extra=None, **kw):
+                cdc_log.SLICES[schema] = ("slice", "lsn", {})   # this landing's round slice
+                barrier.wait()                                  # both have set theirs
+                seen[schema] = sorted(s for s in schemas if s in cdc_log.SLICES)
+                return super().__call__(session, schema, srcs, to, pol, extra=extra, **kw)
+        cdc_log.SLICES[f"caller"] = ("caller", "lsn", {})   # the caller's own: no landing's round sees it
+        try:
+            with mock.patch("lfc_log_silver.flowthrough.step", Slicing()):
+                applier.apply_landings(Session(), D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+            self.assertEqual(seen, {schemas[0]: [schemas[0]], schemas[1]: [schemas[1]]})
+            self.assertIn("caller", cdc_log.SLICES)   # the landings' rounds never cleared the caller's
+        finally:
+            cdc_log.SLICES.clear()
 
 
 if __name__ == "__main__":

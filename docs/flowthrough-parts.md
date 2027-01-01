@@ -141,7 +141,9 @@ landing group, and its rounds are today's, unchanged.
   from `<silver>`. A view is written only when its fingerprint (a hash of its SQL, kept as the view's comment) changed:
   the relations or their columns changed. A round where no landing ran reads nothing for the views and writes none.
 - **Positions per landing.** Each landing group keeps its own positions and its own round's `to`; a slower landing
-  never holds another back, and each tenant stays correct on its own. A landing that isn't ready (a gateway landing
+  never holds another back, and each tenant stays correct on its own. The landings' rounds run concurrently, each in a
+  thread of the one silver job (applier.apply_landings): a landing's latency is its own round's, not the other's. Its
+  round slices (cdc_log.SLICES) are held per thread, so one round never sees or clears another's. A landing that isn't ready (a gateway landing
   whose (tenant, table) snapshots aren't all copied) is skipped this round: its round doesn't run, the other landings'
   do, its refusals still run, and its relations that exist stay in the union views. The round's result names it
   (`waiting`). A Debezium landing never waits: a member with no snapshot table is built from the log alone.
