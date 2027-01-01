@@ -239,8 +239,11 @@ def _keyed(sources: dict, bound: bool | None = None, auto_cdc: set = frozenset()
     logs = {getattr(s, "fq", None) for s in out.values()}
     if len(logs) > 1:   # the round's position is one log's commit version: a source on another log can't share it
         raise ValueError(f"the version bound: one change log per round, not {len(logs)} ({', '.join(sorted(map(str, logs)))})")
+    # a table the policy keeps by AUTO CDC, whose method is still AUTO CDC (a collated or whole-row key resolves to MERGE:
+    # that one is read by version like any merge table)
+    exempt = {n for n in auto_cdc if n in out and silver.method_of(out[n], "auto_cdc")[0] == "auto_cdc"}
     for n, s in out.items():
-        if n in auto_cdc:
+        if n in exempt:
             continue
         if not getattr(s, "keys", None):
             raise ValueError(f"{n}: a keyless table isn't on the version bound yet (a gateway round keeps it per member, refused there)")
@@ -364,6 +367,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
     one_gateway_a_member(sources, to)
     if bound is None:
         bound = staged_by_gateway(sources.values())
+    unversioned = dict(sources)   # a held table's source (below): an AUTO CDC table never reads by version
     sources = _keyed(sources, bound, _auto_cdc(policy))
     if observe_rounds and observing(load(session, schema), sources, observe_rounds):
         ready = {n: e["snapshot_table"] for n, e in (extra or {}).items() if e.get("snapshot_table") and n in sources}
@@ -411,7 +415,7 @@ def step(session, schema: str, sources: dict, to, policy, sizes: dict | None = N
                     held.append({"table": n, "to": new["silver"], "why": "leaving AUTO CDC: remove it from its "
                                  "pipeline's list (auto_cdc lists) and let the pipeline drop it first"})
                     routes[n] = replace(routes[n], silver="auto_cdc", group="")
-                    tables[n] = silver.from_route(sources[n], routes[n], **snapshot_of(prev, n, extra))
+                    tables[n] = silver.from_route(unversioned[n], routes[n], **snapshot_of(prev, n, extra))
                     continue
                 moves.append((n, old, new))
         _move(session, schema, tables, moves, prev, to, threads)

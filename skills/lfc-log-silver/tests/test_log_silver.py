@@ -2060,6 +2060,47 @@ class HybridRoundModel(unittest.TestCase):
         self.assertEqual(self.fold([stream]), self.ideal())
 
 
+class HotOnTheBound(unittest.TestCase):
+    """A hybrid round's hot table: exempt from the version read only while its method is AUTO CDC (a collated key is a
+    MERGE, read by version); a table leaving the hot list is held on its unversioned source."""
+
+    def test_a_collated_hot_table_is_read_by_version_as_a_merge(self):
+        from lfc_log_silver import flowthrough
+        plain = dict(fq="c.s.cdc_log", keys=["id"], columns={"id": "INT"}, destination="d.t1", seq="lsn")
+        collated = dict(plain, collations={"id": "UTF8_LCASE"}, columns={"id": "STRING"})
+        srcs = flowthrough._keyed({"h": types.SimpleNamespace(**plain), "c": types.SimpleNamespace(**collated)}, True,
+                                  {"h", "c"})
+        self.assertFalse(getattr(srcs["h"], "by_version", False))    # auto_cdc: the pipeline's
+        self.assertTrue(getattr(srcs["c"], "by_version", False))    # collated: a merge, by version
+
+    def test_a_table_leaving_its_hot_list_is_held_on_its_unversioned_source(self):
+        """Its cell is shared now (not in the hot list), so it is read by version; its route says AUTO CDC (held until
+        its pipeline drops it): the held Table takes the unversioned source, no version read on an AUTO CDC table."""
+        from lfc_change_source.contract import Position
+        from lfc_change_source.group_log import GroupLog
+        from lfc_log_silver import flowthrough
+        from lfc_routing.routing import Policy, Route
+        g = GroupLog.of({"t1": VersionGroup().member("t1")})
+        prev = {"a": ({"silver": "auto_cdc", "group": "", "class": "small_fast", "log": "`c`.`s`.`cdc_log`", "shards": 1,
+                       "why": "", "snapshot_by": "qbc", "history": False, "method": "auto_cdc"}, 0, 0)}
+        route = Route(table="c.s.a", cls="small_fast", log="`c`.`s`.`cdc_log`", silver="shared", group="0")
+        policy = Policy(shared_log="`c`.`s`.`cdc_log`", engine="sqlserver", snapshot_method="volume", snapshot_small="",
+                        history=(), silver_chosen={"a": "shared"}, own_table={})
+        session = types.SimpleNamespace()
+        from unittest import mock
+        with mock.patch.object(flowthrough, "measure", lambda *a, **k: (0.0, prev, {}, {})), \
+                mock.patch.object(flowthrough, "save"), mock.patch.object(flowthrough, "record_round", lambda *a, **k: {}), \
+                mock.patch.object(flowthrough, "_move"), mock.patch.object(flowthrough, "_to_append"), \
+                mock.patch.object(flowthrough.silver, "state", lambda *a: {}), \
+                mock.patch.object(flowthrough.silver, "run", return_value={}) as run:
+            got = flowthrough.step(session, "c.s", {"a": g}, {"t1": Position("log_version", "9")}, policy,
+                                   routes={"a": route}, bound=True)
+        self.assertEqual(got["held"][0]["table"], "a")
+        tables = run.call_args.args[1]
+        self.assertEqual(tables["a"].method, "auto_cdc")
+        self.assertFalse(getattr(tables["a"].src, "by_version", False))
+
+
 class OrderedCursor(unittest.TestCase):
     def test_a_gateway_cursor_orders_as_its_number_on_the_bound(self):
         """'9' sorts before '10': the bound's group SQL pads the cursor's text on both sides of every compare."""

@@ -66,7 +66,8 @@ def version_refusals(d: dict, members: dict, edges: dict | None, keep, split: se
     nothing is refused. Each line names the setting to change."""
     out = []
     fk_tables = {c for m_edges in (edges or {}).values() for c, fks in m_edges.items() if fks}
-    if keep:
+    hot = hot_tables(d)
+    if keep and any(x not in hot for x in members):   # an AUTO CDC table keeps its own history (its pipeline)
         out.append("history is on: set history: false in the FlowThrough config (history is a choice; the version bound "
                    "doesn't keep it yet)")
     logs = {getattr(r, "fq", None) for mem in members.values() for r in mem.values()}
