@@ -189,33 +189,94 @@ LANDING_SEP = "__"   # a landing's silver schema: <silver>__<landing>
 LANDING_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
+def check_landing_names(names: list) -> None:
+    """Raises when a landing's name can't name its silver schema (lower-case letters, digits and _)."""
+    bad = [n for n in names if not LANDING_NAME.fullmatch(n)]
+    if bad:
+        raise ValueError(f"landing names {bad}: lower-case letters, digits and _ (the landing's silver schema is "
+                         f"<silver>{LANDING_SEP}<landing>)")
+
+
 def landing_d(d: dict, name: str, landing: dict) -> dict:
     """The deployment's settings for one landing of a round with more than one: its own silver schema
     <silver>__<landing> and its own change log (landing["log"], else the deployment's)."""
     return {**d, "silver": f"{d['silver']}{LANDING_SEP}{name}", "log": landing.get("log", d["log"])}
 
 
-def landing_refusals(d: dict, landings: dict) -> list:
-    """Every landing's refusals, gathered before any SQL: one line each, naming its landing. Hot (AUTO CDC) tables with
-    more than one landing are refused here; a change log two landings share is refused; each landing's version-bound
-    refusals (version_refusals, on its own members) are listed with it. [] when none."""
+def own_refusals(d: dict, name: str, landing: dict) -> list:
+    """One landing's version-bound refusals (version_refusals on its own members), pure, each line named for the landing.
+    [] when its round is not on the bound."""
     from lfc_log_silver import round as silver_round
+    members, edges = landing["members"], landing.get("edges")
+    if not round_bound(members):
+        return []
+    keep = d.get("history") if landing.get("history") is None else landing["history"]
+    split = silver_round.split_tables(members, edges)
+    return [f"{name}: {line}" for line in version_refusals(landing_d(d, name, landing), members, edges, keep, split)]
+
+
+def owner_refusals(landings: dict) -> list:
+    """A change log two landings share: one line each (pure)."""
+    out, owner = [], {}
+    for name, landing in landings.items():
+        for fq in sorted({str(r.fq) for mem in landing["members"].values() for r in mem.values() if getattr(r, "fq", None)}):
+            if owner.setdefault(fq, name) != name:
+                out.append(f"{name}: change log {fq} is also {owner[fq]}'s: each landing has its own change log")
+    return out
+
+
+def gathered_refusals(d: dict, landings: dict, own: dict) -> list:
+    """Every refusal of a round that needs no warehouse read, one line each: the hot tables (more than one landing), the
+    shared change logs, each landing's own lines (own: {landing: its lines}, own_refusals, or with the warehouse reads
+    landing_built), and a column's type that differs between landings. [] when none."""
     out = []
     if hot_tables(d):
         out.append("hot (AUTO CDC) tables with more than one landing: refused in this first cut (one landing, or no "
                    "auto_cdc tables)")
-    owner: dict = {}
-    for name, landing in landings.items():
-        members, edges = landing["members"], landing.get("edges")
-        for fq in sorted({str(r.fq) for mem in members.values() for r in mem.values() if getattr(r, "fq", None)}):
-            if owner.setdefault(fq, name) != name:
-                out.append(f"{name}: change log {fq} is also {owner[fq]}'s: each landing has its own change log")
-        if round_bound(members):
-            keep = d.get("history") if landing.get("history") is None else landing["history"]
-            split = silver_round.split_tables(members, edges)
-            out += [f"{name}: {line}" for line in version_refusals(landing_d(d, name, landing), members, edges, keep, split)]
+    out += owner_refusals(landings)
+    for name in landings:
+        out += own.get(name, [])
     return out + type_refusals(landings)
 
+
+def landing_refusals(d: dict, landings: dict) -> list:
+    """Every landing's refusals, gathered before any SQL: one line each, naming its landing. Hot (AUTO CDC) tables with
+    more than one landing are refused here; a change log two landings share is refused; each landing's version-bound
+    refusals (own_refusals) are listed with it; a column's type that differs between landings. [] when none."""
+    return gathered_refusals(d, landings, {n: own_refusals(d, n, L) for n, L in landings.items()})
+
+
+def landing_built(session, d: dict, name: str, landing: dict) -> str | None:
+    """One landing's silver layout refusal (built_refusals on its own members, warehouse reads): its line, or None."""
+    from lfc_log_silver import round as silver_round
+    try:
+        built_refusals(session, landing_d(d, name, landing), landing["members"],
+                       silver_round.split_tables(landing["members"], landing.get("edges")), round_bound(landing["members"]))
+    except ValueError as e:
+        return f"{name}: {e}"
+    return None
+
+
+def built_problems(session, d: dict, landings: dict, tables: set) -> list:
+    """The warehouse's refusals of a round, read before its first write (apply_landings' own path): the base schema's
+    (base_clash) and each landing's silver layout (landing_built). [] when none."""
+    out = [p for p in [base_clash(base_names(session, d), d, tables)] if p]
+    return out + [p for n, L in landings.items() for p in [landing_built(session, d, n, L)] if p]
+
+
+def round_tables(d: dict, landings: dict, any_waiting: bool) -> set:
+    """The tables a round names in the base schema: every landing's members' tables (and the deployment's own when a
+    landing waits: its relations stay in the views)."""
+    return {t for landing in landings.values() for t in landing["members"]} | (set(d["tables"]) if any_waiting else set())
+
+
+def round_refusals(d: dict, landings: dict, own: dict, base: tuple, any_waiting: bool) -> list:
+    """Every refusal of one round, gathered after the landings' setup (job.silver_landings) and before any write: the
+    pure and per-landing ones (gathered_refusals, own: each landing's own_refusals and landing_built lines) and the base schema's
+    (base_clash on the base names read in the setup). [] when none."""
+    out = gathered_refusals(d, landings, own)
+    line = base_clash(base, d, round_tables(d, landings, any_waiting))
+    return out + ([line] if line else [])
 
 
 def landing_relation_keys(ld: dict, landing: dict, table: str) -> list:
@@ -301,32 +362,38 @@ def idle_landings(session, d: dict, landings: dict) -> set:
         if landing.get("copied") != 0 or not to:
             continue
         schema = silver_schema(landing_d(d, name, landing))
-        try:
+        try:   # the kept positions first: a landing with changes to apply is not idle, and its tables aren't listed
             kept = silver.state(session, schema)
-            built = {t for _, t, _ in _tables_in(session, d, [landing_d(d, name, landing)["silver"]])}
         except Exception:  # noqa: BLE001  no schema or state yet: the round runs (and makes them)
             continue
-        if not kept or not set(landing["members"]) <= built:
+        if not kept or not _caught_up(kept, to):
             continue
-        seen, ok = set(), True
-        for kind, text, _ in kept.values():
-            kp = position_from(kind, text)
-            if not isinstance(kp, dict):
-                ok = False
-                break
-            for m, p in kp.items():
-                if m not in to or to[m] is None:
-                    continue
-                seen.add(m)
-                if p is None or p.kind != to[m].kind or not cdc_log._at_or_past(
-                        kind, p.value, to[m].value):
-                    ok = False
-                    break
-            if not ok:
-                break
-        if ok and set(to) <= seen:
+        try:
+            built = {t for _, t, _ in _tables_in(session, d, [landing_d(d, name, landing)["silver"]])}
+        except Exception:  # noqa: BLE001  no schema yet: the round runs (and makes it)
+            continue
+        if set(landing["members"]) <= built:
             out.add(name)
     return out
+
+
+def _caught_up(kept: dict, to: dict) -> bool:
+    """Whether every kept position (silver.state's rows) is at or past the landing's newest landed position for each
+    member, every member of `to` has one kept, and each kept position is of the landed position's kind (pure)."""
+    from lfc_change_source import cdc_log
+    from lfc_change_source.group_log import position_from
+    seen = set()
+    for kind, text, _ in kept.values():
+        kp = position_from(kind, text)
+        if not isinstance(kp, dict):
+            return False
+        for m, p in kp.items():
+            if m not in to or to[m] is None:
+                continue
+            seen.add(m)
+            if p is None or p.kind != to[m].kind or not cdc_log._at_or_past(kind, p.value, to[m].value):
+                return False
+    return set(to) <= seen
 
 
 def view_fingerprint(body: str) -> str:
@@ -335,7 +402,7 @@ def view_fingerprint(body: str) -> str:
     return hashlib.sha1(body.encode()).hexdigest()[:16]
 
 
-def union_views(session, d: dict, landings: dict, waiting: dict | None = None) -> list:
+def union_views(session, d: dict, landings: dict, waiting: dict | None = None, timing: dict | None = None) -> list:
     """The silver schema's union views: one view a table, named as the table, over every landing's relations of it. landings:
     the landings that ran this round. waiting: {landing name: its labels} for the landings that did not run (waiting, or
     idle): their relations that exist stay in the views. Each view is an explicit column list: the union of the columns in
@@ -344,9 +411,11 @@ def union_views(session, d: dict, landings: dict, waiting: dict | None = None) -
     and each view's fingerprint, its comment); one more reads the columns of the relations. Every view's SQL is built
     before the first is written (a column whose type differs is refused then). A view is written only when its
     fingerprint (view_fingerprint of its body) differs from its comment: a view whose relations and columns didn't change
-    keeps its definition. Returns the tables whose view was written. The caller skips this when no landing ran."""
+    keeps its definition. Returns the tables whose view was written. The caller skips this when no landing ran.
+    timing: a dict the call fills with relations_s (the information_schema reads) and views_s (the writes)."""
     from lfc_log_silver.flowthrough_plan import base_name
     session.sql(f"CREATE SCHEMA IF NOT EXISTS {silver_schema(d)}").collect()
+    t0 = time.time()
     waiting = waiting or {}
     names_of = {}   # schema -> landing name (the kept landings' schemas, member schemas)
     for name, labels in waiting.items():
@@ -370,6 +439,7 @@ def union_views(session, d: dict, landings: dict, waiting: dict | None = None) -
         plan.append((table, rels))
         keys += rels
     have = relation_columns(session, d, keys)
+    t1 = time.time()
     bodies = []
     for table, rels in plan:
         made = [(k, have[k]) for k in rels if have.get(k)]
@@ -397,24 +467,45 @@ def union_views(session, d: dict, landings: dict, waiting: dict | None = None) -
             continue
         session.sql(f"CREATE OR REPLACE VIEW {silver_schema(d)}.{_q(table)} COMMENT {_lit(fp)} AS {body}").collect()
         written.append(table)
+    if timing is not None:
+        timing.update(relations_s=round(t1 - t0, 1), views_s=round(time.time() - t1, 1))
     return written
 
 
-def base_refusals(session, d: dict, tables: set) -> None:
-    """Refuses a round with more than one landing over a silver schema a one-landing round built: its tables named as
-    a union view are tables there, and CREATE OR REPLACE VIEW can't replace them. Warehouse reads (SHOW TABLES and SHOW
-    VIEWS of the silver schema), a missing schema is nothing built. Raises ValueError naming the tables to drop."""
+def base_names(session, d: dict) -> tuple:
+    """({table}, {view}) of the silver schema (SHOW TABLES and SHOW VIEWS): the warehouse reads base_clash needs. A missing
+    schema is nothing built (empty). job.silver_landings reads them in its own thread, before the round's barrier."""
     def names(statement):
         try:
             return {str(r[1]) for r in session.sql(statement).collect()}
         except Exception:  # noqa: BLE001  the silver schema isn't made yet: nothing built there
             return set()
-    tabs = names(f"SHOW TABLES IN {silver_schema(d)}")
-    views = names(f"SHOW VIEWS IN {silver_schema(d)}")
+    return names(f"SHOW TABLES IN {silver_schema(d)}"), names(f"SHOW VIEWS IN {silver_schema(d)}")
+
+
+def base_clash(base: tuple, d: dict, tables: set) -> str | None:
+    """The line refusing a round with more than one landing over a silver schema a one-landing round built: its tables
+    named as a union view are tables there, and CREATE OR REPLACE VIEW can't replace them. None when none clash."""
+    tabs, views = base
     clash = sorted(t for t in tables if t in tabs and t not in views)
     if clash:
-        raise ValueError(f"{silver_schema(d)}: {', '.join(clash)} are tables, built by a one-landing round: DROP them (and "
-                         "their __history) and run the round again, or keep one landing")
+        return (f"{silver_schema(d)}: {', '.join(clash)} are tables, built by a one-landing round: DROP them (and their "
+                "__history) and run the round again, or keep one landing")
+    return None
+
+
+def base_refusals(session, d: dict, tables: set) -> None:
+    """Refuses a round with more than one landing over a silver schema a one-landing round built (base_names, base_clash).
+    Raises ValueError naming the tables to drop."""
+    line = base_clash(base_names(session, d), d, tables)
+    if line:
+        raise ValueError(line)
+
+
+def raise_refusals(lines: list) -> None:
+    """Raises the one refusal of a round (every reason joined) when there are any."""
+    if lines:
+        raise ValueError("FlowThrough can't run this round: " + "; ".join(lines))
 
 
 def _landing_round(session, d: dict, landing: dict, name: str) -> dict:
@@ -430,51 +521,36 @@ def _landing_round(session, d: dict, landing: dict, name: str) -> dict:
     return {**out, "started": t0, "ended": t1, "seconds": round(t1 - t0, 1)}   # full precision: the claims compare them
 
 
-def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None, idle: set | None = None) -> dict:
+def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None, idle: set | None = None,
+                   checked: bool = False) -> dict:
     """The one FlowThrough silver round over one or more landing groups (module doc). landings: {landing name: {"members",
     "extra", "to", and optional "edges", "history", "log", "copied"}}, each as apply_round takes them. One landing: apply_round,
     unchanged (the same statements, the deployment's silver schema). More than one: every landing's refusals gathered
-    first (landing_refusals, then built_refusals for each landing, warehouse reads, before the first write), then each
-    landing's round in its own thread (concurrently: a landing's latency is its own, not the others' rounds'), into its
-    own schema <silver>__<landing> with its own position, history and cells; a landing that raises doesn't undo the
-    others' commits, the rest still run, and the run fails naming it. Then union_views
-    (skipped when no landing ran). Returns apply_round's result for one landing, else {"landings": {name: result},
-    "views": [tables written], "waiting": [names], "idle": [names]}.
+    first (landing_refusals, then built_problems, warehouse reads, before the first write), then each landing's round in
+    its own thread (concurrently: a landing's latency is its own, not the others' rounds'), into its own schema
+    <silver>__<landing> with its own position, history and cells; a landing that raises doesn't undo the others' commits,
+    the rest still run, and the run fails naming it. Then union_views (skipped when no landing ran). Returns apply_round's
+    result for one landing, else {"landings": {name: result}, "views": [tables written], "waiting": [names], "idle": [names],
+    "steps": {"relations_s", "views_s"}}.
     waiting: {landing name: {"members" (as far as they are staged), "labels" (the landing's tenants' member names),
     "log"}}: landings whose round doesn't run this time (a snapshot not copied yet). idle: the names (of landings) with
     nothing to apply (idle_landings): their round doesn't run either. A waiting or idle landing's refusals still run, and
-    its relations that exist stay in the union views. One landing and nothing waiting or idle is apply_round, as before."""
+    its relations that exist stay in the union views. One landing and nothing waiting or idle is apply_round, as before.
+    checked: the caller gathered every refusal already (job.silver_landings: own_refusals and landing_built per landing, round_refusals
+    after its barrier), so none is read or raised here again."""
     from lfc_log_silver import round as silver_round
     waiting, idle = dict(waiting or {}), set(idle or ())
     if not landings and not waiting:
         raise ValueError("apply_landings: no landing")
-    bad = [n for n in [*landings, *waiting] if not LANDING_NAME.fullmatch(n)]
-    if bad:
-        raise ValueError(f"landing names {bad}: lower-case letters, digits and _ (the landing's silver schema is "
-                         f"<silver>{LANDING_SEP}<landing>)")
+    check_landing_names([*landings, *waiting])
     if len(landings) == 1 and not waiting and not idle:
         (landing,) = landings.values()
         return apply_round(session, d, landing["members"], landing["extra"], landing["to"], history=landing.get("history"),
-                           edges=landing.get("edges"))
+                           edges=landing.get("edges"))   # the base schema: its own checks, not the landing's (checked)
     both = {**landings, **waiting}
-    refused = landing_refusals(d, both)
-    if refused:   # every landing's reasons, before any SQL (a waiting or idle landing's too: a config error is found every round)
-        raise ValueError("FlowThrough can't run this round: " + "; ".join(refused))
-    built = []   # the warehouse's checks, every landing before the first write
-    tables = {t for landing in both.values() for t in landing["members"]} | (set(d["tables"]) if waiting else set())
-    try:
-        base_refusals(session, d, tables)
-    except ValueError as e:
-        built.append(str(e))
-    for name, landing in both.items():
-        members = landing["members"]
-        try:
-            built_refusals(session, landing_d(d, name, landing), members,
-                           silver_round.split_tables(members, landing.get("edges")), round_bound(members))
-        except ValueError as e:
-            built.append(f"{name}: {e}")
-    if built:
-        raise ValueError("FlowThrough can't run this round: " + "; ".join(built))
+    if not checked:
+        raise_refusals(landing_refusals(d, both))   # every landing's reasons, before any SQL (a waiting or idle landing's too)
+        raise_refusals(built_problems(session, d, both, round_tables(d, both, bool(waiting))))   # the warehouse's, before the first write
     labels = {**{n: w["labels"] for n, w in waiting.items()},
               **{n: landing_labels(landings[n]) for n in idle if n in landings}}   # the names of the landings that didn't run
     ran_names = [n for n in landings if n not in idle]
@@ -495,5 +571,6 @@ def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None
     if failed:
         raise RuntimeError("FlowThrough landing(s) failed; the other landings' rounds committed: "
                            + "; ".join(f"{n}: {e}" for n, e in failed.items())) from next(iter(failed.values()))
-    views = union_views(session, d, {n: landings[n] for n in ran_names}, labels)
-    return {"landings": ran, "views": views, "waiting": sorted(waiting), "idle": out_idle}
+    steps: dict = {}
+    views = union_views(session, d, {n: landings[n] for n in ran_names}, labels, timing=steps)
+    return {"landings": ran, "views": views, "waiting": sorted(waiting), "idle": out_idle, "steps": steps}

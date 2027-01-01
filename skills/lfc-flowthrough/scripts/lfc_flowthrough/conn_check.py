@@ -270,6 +270,22 @@ def _test_section(config) -> dict:
     return (c or {}).get("flowthrough_test") or {}
 
 
+def breakdown(n: int, row: dict) -> str:
+    """A mixed round's seconds, one line: each landing's setup steps (inputs, idle, refusals) and its round, then the
+    once-only steps of the pass (barrier, relations, views). A landing that didn't run says idle or waiting."""
+    parts = []
+    for L in row.get("landings") or []:
+        flag = "idle" if L.get("idle") else "waiting" if L.get("waiting") else ""
+        keys = job.LANDING_STEPS if flag else (*job.LANDING_STEPS, "round_s")   # an idle or waiting landing's last round is old
+        steps = [f"{k[:-2]} {L[k]:g}" for k in keys if L.get(k) is not None]
+        if steps or flag:
+            parts.append(" ".join([L["name"], *steps, *([flag] if flag else [])]))
+    once = row.get("setup") or {}
+    tail = ", ".join(f"{label} {once[k]:g}" for label, k in (("barrier", "barrier_s"), ("relations", "relations_s"),
+                                                           ("views", "views_s")) if once.get(k) is not None)
+    return f"round {n} steps: {'; '.join(parts) or 'none'}" + (f"; once: {tail}" if tail else "")
+
+
 class ConnCheck:
     def __init__(self, config, w, session, runner, rounds: int = 4, keep: bool = False, wait_s: float = 900,
                  snapshot_wait_s: float = 1800, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep,
@@ -483,13 +499,16 @@ class ConnCheck:
             self.mark(mark)
         if self.mixed:
             self.applied_to.update(got.get("to") or {})
-        timing = {k: {"started": v["started"], "ended": v["ended"], "seconds": v["seconds"]}
+        timing = {k: {"started": v["started"], "ended": v["ended"], "seconds": v["seconds"], "round_s": v["seconds"],
+                      **{s: v[s] for s in job.LANDING_STEPS if s in v}}
                   for k, v in (res.get("landings") or {}).items() if "started" in v} if self.mixed else {}
         if timing:
             self.runs.append(timing)
         rec = {"round": n, "mark": mark, "silver_s": res.get("silver_s"), "moves": res.get("moves"), "landings": timing}
         if self.mixed:
             rec.update(idle=sorted(got.get("idle") or []), waiting=sorted(self.waiting))
+            if res.get("steps"):   # the pass's setup: its once-only steps and every landing's setup steps (ran or not)
+                rec["setup"] = {**res["steps"], "landings": res.get("setup_steps") or {}}
         self.pumps.append(rec)
         return rec
 
@@ -758,6 +777,9 @@ class ConnCheck:
         done_at = max((first[t] for t in tenants if t in first), default=now) if caught else now
         row = {"round": n, "caught_up": caught, "latency_s": round(done_at - written, 1), "wait_s": round(now - t0, 1),
                "pairs": len(want), "differs": diff[:10], "passes": len(recs), "landings": self.round_landings(recs)}
+        setup = next((r["setup"] for r in reversed(recs) if r.get("setup")), None)   # the same last pass as the landings' steps
+        if setup:
+            row["setup"] = setup
         if self.waiting:
             row["waiting"] = sorted(self.waiting)
         self.leaked += [{"round": n, "tenant": t, "landing": name, "table": x, "rows": c} for t, name, x, c in leaks]
@@ -790,13 +812,18 @@ class ConnCheck:
         for r in recs:   # a mention that ran sets the timing; idle or waiting sets the flag and keeps the last run's timing
             for name, x in (r.get("landings") or {}).items():
                 if name in out:
-                    out[name].update(started=x["started"], ended=x["ended"], seconds=x["seconds"], idle=False, waiting=False)
+                    out[name].update(started=x["started"], ended=x["ended"], seconds=x["seconds"], idle=False, waiting=False,
+                                     **{k: x[k] for k in ("round_s", *job.LANDING_STEPS) if k in x})
             for name in r.get("idle") or []:
                 if name in out:
                     out[name].update(idle=True, waiting=False)
             for name in r.get("waiting") or []:
                 if name in out:
                     out[name].update(idle=False, waiting=True)
+        last = next((r["setup"] for r in reversed(recs) if r.get("setup")), None)   # the steps of the round's last pass
+        for name, st in ((last or {}).get("landings") or {}).items():   # every landing's, ran, idle or waiting
+            if name in out:
+                out[name].update({k: st[k] for k in job.LANDING_STEPS if k in st})
         return list(out.values())
 
     def wait_held(self, n: int, written: float, want: dict, name: str, catch_up: bool, moved: set, pending=None) -> dict:
@@ -1022,6 +1049,8 @@ class ConnCheck:
                     self.mark("check2")
                 self.out(f"round {r}: {moved} (tenant, table) pair(s) changed; silver "
                          f"{'caught up' if row['caught_up'] else 'NOT caught up'} {row['latency_s']}s after the writes")
+                if self.mixed:
+                    self.out(breakdown(r, row))
                 if held:
                     self.out(f"round {r}: held {hold['landing']}: its tenants "
                              f"{'did not catch up' if not row['hold']['held_caught_up'] else 'CAUGHT UP while stopped'}"

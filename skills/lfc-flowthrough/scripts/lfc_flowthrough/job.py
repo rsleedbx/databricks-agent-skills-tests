@@ -4,6 +4,7 @@ module imports this one."""
 from __future__ import annotations
 
 import json
+import time
 
 
 def run(w, session, d: dict, what: str, landing: str | None = None, applied: dict | None = None) -> dict:
@@ -48,22 +49,121 @@ def run_landings(w, session, d: dict, what: str, landing: str | None = None, app
     return {what: {n: step(w, session, rounds.landing_view(d, n)) for n in names}}
 
 
+LANDING_STEPS = ("inputs_s", "idle_s", "refusals_s")   # a landing's setup steps (seconds): silver_landings puts them on its rounds
+
+
 def silver_landings(w, session, d: dict) -> dict:
-    """One silver round over every landing. A gateway landing whose (tenant, table) snapshots aren't all copied is
-    waiting: its round doesn't run, the others' do (applier.apply_landings, waiting=: its refusals still run, and its
-    relations that exist stay in the union views). A landing with nothing past its kept positions is idle (the same
-    rule: applier.idle_landings): its round doesn't run either. A Debezium landing never waits: the applier builds a
-    member with no snapshot table from the log alone. {"waiting": [landing names], "idle": [landing names], "silver":
-    apply_landings' result or None, "snapshots": {waiting landing: its snapshot summary}}."""
+    """One silver round over every landing. Each landing's setup runs in its own thread (landing_setup: its inputs, its idle
+    check, its refusals' reads), with the base schema's warehouse reads (applier.base_names); one barrier after them all,
+    then every refusal is known (applier.round_refusals) and raised before any write. A gateway landing whose (tenant, table)
+    snapshots aren't all copied is waiting: its round doesn't run, the others' do (applier.apply_landings, waiting=: its
+    refusals still run, and its relations that exist stay in the union views). A landing with nothing past its kept
+    positions is idle (applier.idle_landings): its round doesn't run either. A Debezium landing never waits: the applier
+    builds a member with no snapshot table from the log alone. {"waiting": [landing names], "idle": [landing names],
+    "silver": apply_landings' result or None (its landings carry each setup step and the round's seconds, its "steps" the
+    once-only ones: barrier_s, relations_s, views_s), "snapshots": {waiting landing: its snapshot summary}, "to": {...}}."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    from lfc_change_source import tracing
     from lfc_flowthrough import applier
-    landings, waiting, snaps = inputs_landings(w, session, d)
+    applier.check_landing_names([x["name"] for x in d["landings"]])   # before any read: a bad name is refused first
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=len(d["landings"]) + 1) as pool:
+        base = pool.submit(tracing.child(applier.base_names), session, d)
+        setup = {x["name"]: pool.submit(tracing.child(landing_setup), w, session, d, x) for x in d["landings"]}
+        wait([base, *setup.values()])   # the barrier: every landing's reads are done before any write
+    barrier_s = round(time.time() - t0, 1)
+    failed = {n: f.exception() for n, f in setup.items() if f.exception() is not None}
+    if base.exception() is not None:
+        failed["base schema"] = base.exception()
+    if failed:   # every landing's setup error, not the first: the run fails naming each one (no silver round ran)
+        text = "FlowThrough setup failed (no silver round ran; a snapshot copy may have been made): " \
+            + "; ".join(f"{n}: {type(e).__name__}: {e}" for n, e in failed.items())
+        raise _setup_error(text, list(failed.values()))
+    got = {n: f.result() for n, f in setup.items()}
+    setup_steps = {n: g["steps"] for n, g in got.items()}   # every landing's, ran or not (the breakdown shows an idle one's)
+    ready = {n: g for n, g in got.items() if g["ready"]}
+    landings = {n: g["inputs"] for n, g in ready.items()}
+    waiting = {n: g["inputs"] for n, g in got.items() if not g["ready"]}
     dbz_names = {x["name"] for x in d["landings"] if x["route"] == "debezium_zerobus"}   # pending reads these only
-    idle = idle_of(session, d, landings)
-    out = {"waiting": sorted(waiting), "idle": sorted(idle), "snapshots": snaps, "silver": None,
+    out = {"waiting": sorted(waiting), "idle": sorted(n for n, g in ready.items() if g["idle"]),
+           "snapshots": {n: g["snap"] for n, g in got.items() if not g["ready"]}, "silver": None,
            "to": {n: position_key(x.get("to")) for n, x in landings.items() if n in dbz_names}}   # each Debezium landing's read
     if landings or waiting:
-        out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting, idle=idle)
+        # apply_landings' one-landing path (one ready landing, nothing waiting or idle) is apply_round, which checks its own
+        # silver schema as it always has: the gathered refusals (multi-landing ones) and their reads don't apply to it
+        one = len(landings) == 1 and not waiting and not out["idle"]
+        if not one:   # every refusal, the reads' failures with them (a refusal that needs no read is never hidden)
+            lines = applier.round_refusals(d, {**landings, **waiting}, {n: g["refused"] for n, g in got.items()},
+                                           base.result(), bool(waiting))
+            errs = [g["check_error"] for g in got.values() if g["check_error"] is not None]
+            if lines:
+                applier.raise_refusals(lines + [f"{n}: its refusal reads failed ({type(g['check_error']).__name__}: "
+                                                f"{g['check_error']})" for n, g in got.items() if g["check_error"] is not None])
+            if errs:   # only reads failed: the first error as it was (its type kept)
+                raise errs[0]
+        silver = applier.apply_landings(session, d, landings, waiting=waiting, idle=set(out["idle"]), checked=not one)
+        for n, r in (silver.get("landings") or {}).items():
+            r.update(got[n]["steps"])
+        if "landings" in silver:
+            silver["steps"] = {**silver.get("steps", {}), "barrier_s": barrier_s}
+            silver["setup_steps"] = setup_steps
+        out["silver"] = silver
     return out
+
+
+def landing_setup(w, session, d: dict, x: dict) -> dict:
+    """One landing's setup, run in its own thread (silver_landings): its inputs (a gateway landing copies its staged
+    snapshots first, rounds.inputs; a Debezium landing reads its log and Volume, dbz_inputs_of), its idle check (a ready
+    landing: idle_of), and its refusals (applier.own_refusals, then applier.landing_built's reads). {name, ready (False: a gateway waiting for a
+    snapshot), inputs (apply_landings' shape: the waiting one's members, labels and log), snap (a waiting gateway's
+    snapshot summary), idle, refused (its lines), steps: {inputs_s, idle_s, refusals_s}}."""
+    from lfc_flowthrough import applier, rounds
+    name, steps = x["name"], {}
+    v = rounds.landing_view(d, name)
+    labels = [rounds.member(v, t["tenant"]) for t in v["tenants"]]
+    snap = None
+    if x["route"] == "debezium_zerobus":
+        inp, ready = {**_timed(steps, "inputs_s", dbz_inputs_of, w, session, d, v), "copied": 0, "labels": labels}, True
+    else:
+        snap_all, got, missing = _timed(steps, "inputs_s", rounds.inputs, w, session, v, members_when_waiting=True)
+        ready = bool(got["ready"])
+        if ready:
+            inp = {"members": got["members"], "extra": got["extra"], "to": got["to"], "log": v["log"],
+                   "copied": snap_all["copied"], "labels": labels}
+        else:
+            snap = {"copied": snap_all["copied"], "waiting": len(missing), "first_missing": missing[:5]}
+            inp = {"members": got["members"], "labels": labels, "log": v["log"]}
+    idle = ready and name in _timed(steps, "idle_s", idle_of, session, d, {name: inp})
+    t0, refused, check_error = time.time(), applier.own_refusals(d, name, inp), None   # pure: its errors are the round's
+    if not refused:   # the silver layout's reads, only when nothing else refuses the landing already
+        try:
+            refused = [p for p in [applier.landing_built(session, d, name, inp)] if p]
+        except Exception as e:  # noqa: BLE001  kept: silver_landings raises it unless the one-landing path ignores its reads
+            check_error = e
+    steps["refusals_s"] = round(time.time() - t0, 1)
+    return {"name": name, "ready": ready, "inputs": inp, "snap": snap, "idle": idle, "refused": refused,
+            "check_error": check_error, "steps": steps}
+
+
+def _setup_error(text: str, errors: list) -> Exception:
+    """The error a failed setup raises: a ValueError (a config refusal's type) when every error is one, else a RuntimeError,
+    chained from the first."""
+    cls = ValueError if all(isinstance(e, ValueError) for e in errors) else RuntimeError
+    err = cls(text)
+    err.__cause__ = errors[0]
+    return err
+
+
+def _timed(steps: dict, key: str, fn, *a, **kw):
+    """fn(*a, **kw), its seconds kept as steps[key] (and a trace span of that name, when tracing is on)."""
+    from lfc_change_source import tracing
+    t0 = time.time()
+    try:
+        with tracing.span(key):
+            return fn(*a, **kw)
+    finally:
+        steps[key] = round(time.time() - t0, 1)
 
 
 def position_key(to) -> dict:
@@ -71,35 +171,20 @@ def position_key(to) -> dict:
     return {m: [p.kind, p.value] for m, p in (to or {}).items() if p is not None}
 
 
-def inputs_landings(w, session, d: dict) -> tuple:
-    """Each landing's silver inputs (rounds.inputs, dbz_landing.landing), without applying them: ({landing: inputs} for
-    the ready landings, {waiting landing: its labels and log}, {waiting landing: its snapshot summary})."""
-    from lfc_flowthrough import rounds
-    landings, waiting, snaps = {}, {}, {}
-    for x in d["landings"]:   # each gateway landing's inputs; a waiting one is named, its round not run
-        if x["route"] == "debezium_zerobus":
-            continue
-        v = rounds.landing_view(d, x["name"])
-        snap, got, missing = rounds.inputs(w, session, v, members_when_waiting=True)
-        labels = [rounds.member(v, t["tenant"]) for t in v["tenants"]]
-        if not got["ready"]:
-            snaps[x["name"]] = {"copied": snap["copied"], "waiting": len(missing), "first_missing": missing[:5]}
-            waiting[x["name"]] = {"members": got["members"], "labels": labels, "log": v["log"]}
-            continue
-        landings[x["name"]] = {"members": got["members"], "extra": got["extra"], "to": got["to"], "log": v["log"],
-                               "copied": snap["copied"], "labels": labels}
-    landings.update(dbz_inputs(w, session, d))
-    return landings, waiting, snaps
+def dbz_inputs_of(w, session, d: dict, v: dict) -> dict:
+    """One debezium_zerobus landing's inputs (dbz_landing.landing: reads only, no snapshot copy), v its view."""
+    from lfc_flowthrough import dbz_landing
+    return dbz_landing.landing(w, session, d, v)
 
 
 def dbz_inputs(w, session, d: dict) -> dict:
-    """{landing name: its inputs} of each debezium_zerobus landing (dbz_landing.landing: reads only, no snapshot copy)."""
-    from lfc_flowthrough import dbz_landing, rounds
+    """{landing name: its inputs} of each debezium_zerobus landing (pending_landings: its log's positions)."""
+    from lfc_flowthrough import rounds
     out = {}
     for x in d["landings"]:
         if x["route"] == "debezium_zerobus":
             v = rounds.landing_view(d, x["name"])
-            out[x["name"]] = {**dbz_landing.landing(w, session, d, v), "copied": 0,
+            out[x["name"]] = {**dbz_inputs_of(w, session, d, v), "copied": 0,
                               "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]]}
     return out
 

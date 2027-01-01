@@ -629,7 +629,7 @@ class Background(unittest.TestCase):
         c, got = run_mixed(Fake(), text=config(hold="dz"))
         row = got["rounds"][1]   # the hold round: dz's producer is stopped, so its landing has nothing to apply
         by = {x["name"]: x for x in row["landings"]}
-        self.assertEqual(set(by["gateway"]), {"name", "started", "ended", "seconds", "idle", "waiting"})
+        self.assertEqual(set(by["gateway"]), {"name", "started", "ended", "seconds", "round_s", "idle", "waiting"})
         self.assertTrue(by["dz"]["idle"])
         self.assertIsNone(by["dz"]["ended"])
         self.assertFalse(by["gateway"]["idle"])

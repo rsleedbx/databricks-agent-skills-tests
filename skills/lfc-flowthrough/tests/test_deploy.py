@@ -726,7 +726,7 @@ class Round(unittest.TestCase):
                       (r"UNION ALL", [("t1_a", "s1"), ("t1_b", "s1"), ("t2_a", "s1"), ("t2_b", "s2")]),
                       (r"FROM `cat`.`ctl_\d+`.`_snapshots`", [("t2", "b", "x", "s2")])])
         with mock.patch.object(fr, "_entries", return_value=ent):
-            got = fr.snapshots(None, s, d, threads=4)
+            got = fr.snapshots(None, s, d)
         self.assertEqual((got["copied"], got["failed"], got["waiting_count"]), (3, 0, 0))   # t2.b: copied before
         ctas = [q for q in s.statements if q.startswith("CREATE OR REPLACE TABLE")]
         self.assertEqual(len(ctas), 3)                                                        # one statement a copy
@@ -736,7 +736,7 @@ class Round(unittest.TestCase):
         self.assertEqual(sum(q.startswith("INSERT INTO") for q in s.statements), 1)
         n = len(s.statements)
         with mock.patch.object(fr, "_entries", return_value=ent):
-            fr.snapshots(None, s, d, threads=4)
+            fr.snapshots(None, s, d)
         self.assertFalse(any(q.startswith("CREATE SCHEMA") for q in s.statements[n:]))      # state made once a process
 
     def test_a_snapshot_not_staged_yet_waits_not_fails(self):
@@ -769,17 +769,20 @@ class Round(unittest.TestCase):
             return base(q, args)
         s.sql = flaky
         with mock.patch.object(fr, "_entries", return_value=ent), mock.patch.object(fr.time, "sleep"):
-            got = fr.snapshots(None, s, d, threads=1)
+            got = fr.snapshots(None, s, d)
         self.assertEqual((got["copied"], got["failed"]), (1, 1))
         self.assertEqual(len([c for c in calls if "t1__b" in c]), 1)                           # not retried
         self.assertIn("PERMISSION_DENIED", got["first_failures"][0][1])
 
     def test_copy_threads_follow_the_warehouse(self):
         self.assertEqual(fr.copy_threads(Recorder()), fr.COPY_THREADS)                         # Spark: no warehouse
-        wh = types.SimpleNamespace(id="w", api=mock.MagicMock(get=mock.MagicMock(return_value={"max_num_clusters": 2})))
+        wh = types.SimpleNamespace(id="w1", api=mock.MagicMock(get=mock.MagicMock(return_value={"max_num_clusters": 2})))
         self.assertEqual(fr.copy_threads(wh), 2 * fr.WAREHOUSE_SLOTS)
         wh.api.get.return_value = {"max_num_clusters": 9}
-        self.assertEqual(fr.copy_threads(wh), fr.MAX_THREADS)
+        self.assertEqual(fr.copy_threads(wh), 2 * fr.WAREHOUSE_SLOTS)                          # read once per warehouse
+        big = types.SimpleNamespace(id="w2", api=mock.MagicMock(get=mock.MagicMock(return_value={"max_num_clusters": 9})))
+        self.assertEqual(fr.copy_threads(big), fr.MAX_THREADS)
+        self.assertEqual(big.api.get.call_count, 1)
 
     def test_gateway_without_id_refused(self):
         with self.assertRaises(RuntimeError):
