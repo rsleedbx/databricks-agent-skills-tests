@@ -193,10 +193,42 @@ class GroupLog(CdcLog):
             raise TypeError(f"{self.table}: member positions take position_sql(), not one literal")
         return self._lit(p)
 
+    def _version_of(self, p) -> int | None:
+        """A member's position as a commit version; None when it has none: no position, or a sequence (a snapshot's,
+        which has no version), so a read of the member starts from the log's first commit."""
+        if p is None or p.kind != "log_version":
+            return None
+        return int(p.value)
+
+    def _version_bounds(self, after, to):
+        """On the version bound: the feed's (lo, hi) for the members: the lowest member's version after (None: any
+        member has none), the newest member's version to. A member with no round position (nothing landed since its
+        snapshot) is bounded by the others'; with none at all, the feed has no upper bound (None)."""
+        lows = [self._version_of(member_at(after, s)) for s in self.members]
+        highs = [v for v in (self._version_of(member_at(to, s)) for s in self.members) if v is not None]
+        lo = None if any(v is None for v in lows) else Position("log_version", str(min(lows)))
+        hi = Position("log_version", str(max(highs))) if highs else None
+        return lo, hi
+
+    def _from(self, after, to) -> str:
+        if self.by_version:   # the feed from the lowest member's version (_where keeps each member past its own)
+            lo, hi = self._version_bounds(after, to)
+            if hi is None:
+                raise ValueError(f"{self.table}: no member has a round position on the version bound; give the round's")
+            return self._feed(lo, hi)
+        return super()._from(after, to)
+
     def _where(self, after, to) -> str:
         """Each member's events after its own `after` up to its own `to` (member positions, or one Position for
         every member; None: from the start, to the latest): the members' destinations (an IN list: the log's files
-        skipped by destination), each event's bounds looked up by its destination (_by_member)."""
+        skipped by destination), each event's bounds looked up by its destination (_by_member). On the version bound
+        the bounds are the feed's commit versions, each destination's after (its own version) looked up likewise."""
+        if self.by_version:
+            dests = ", ".join(f"'{d}'" for d in self.members.values())
+            lows = {d: self._version_of(member_at(after, s)) for s, d in self.members.items()}
+            lookup = ", ".join(f"'{d}', {v if v is not None else -1}" for d, v in lows.items())
+            return (f"destination IN ({dests}) AND _commit_version > "
+                    f"coalesce(try_element_at(map({lookup}), destination), -1) AND {EVENT}")
         seq = SEQUENCES[self.seq]
         dests = ", ".join(f"'{d}'" for d in self.members.values())
         out = [f"destination IN ({dests})"]
@@ -259,6 +291,20 @@ class GroupLog(CdcLog):
         return {s: Position(self.seq, str(got[d])) if d in got else None for s, d in self.members.items()}
 
     def stats(self, session, after) -> Stats:
+        if self.by_version:   # the feed's rows after the lowest member's version up to the newest commit, the group's own
+            from .land import log_version
+            from .contract import Position
+            newest = log_version(session, self.fq)
+            if newest is None:
+                return Stats(0, None, None, 0)
+            lows = [self._version_of(member_at(after, s)) for s in self.members]
+            low = None if any(v is None for v in lows) else min(lows)
+            src = self._feed(Position("log_version", str(low)) if low is not None else None,
+                             Position("log_version", str(newest)))
+            dests = ", ".join(f"'{d}'" for d in self.members.values())
+            rows = session.sql(f"SELECT count(*), count(DISTINCT destination, to_json(key)) FROM {src} "
+                               f"WHERE destination IN ({dests}) AND {EVENT}").collect()
+            return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0))
         rows = session.sql(f"SELECT count(*), count(DISTINCT destination, to_json(key)) FROM {self.fq} "
                            f"WHERE {self._where(after, None)}").collect()
         return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)

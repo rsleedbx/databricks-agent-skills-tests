@@ -69,25 +69,28 @@ those packages absent, the lists from the gateways' staging alone (`hot.hot_up`:
 ## The version bound (cdc_log.VERSION_BOUND, off)
 
 With the flag on, a round's position is the change log's Delta commit version (kind `log_version`), not the source
-sequence: a round reads the change data feed's inserts and update postimages in (after, to] and applies each key's
-newest change only when its sequence is above the key's seen sequence (`<table>__seen`). It exists because events land
-out of sequence order: a gateway can write one round's events into several files, and a round that ran between the
+sequence. A table group (n:1, the gateway's and Debezium's shared tables) reads the change data feed's rows for its
+commits since each member's version, once per round, and keeps each key's newest change only when its sequence is
+above the row's own `_seq` (the group's late guard; a delete is a marker row, so a late older event can't bring it
+back). A member's snapshot is the floor: changes at or below its sequence are in the snapshot already, so the first
+round after a snapshot reads the feed from version 0 and keeps each change above the floor. It exists because events
+land out of sequence order: a gateway can write one round's events into several files, and a round that ran between the
 writes skipped the lower sequences for good.
 
-It runs only for a table kept by its own MERGE, one change log per round, with no history. A round the flag would not
-run is refused before any SQL, with every reason in one error; the key to set for history is `history: false` in the
-FlowThrough config. Refused on the bound (for now): table groups (n:1), keyless tables, foreign key ON DELETE actions,
-AUTO CDC (hot) tables, snapshots (their sequence positions), checkpoint, upkeep, and observe rounds.
+One change log per round. A round the flag would not run is refused before any SQL, with every reason in one error;
+the key to set for history is `history: false` in the FlowThrough config. Refused on the bound (for now): history,
+AUTO CDC (hot) tables, keyless tables, tables kept per member (keyless or foreign key rounds: their own merge with
+__seen, not read by version yet), foreign key ON DELETE actions, checkpoint, upkeep, and observe rounds.
 
 Accepted restrictions:
-- `<table>__seen` keeps every key's newest sequence, deleted keys included: it grows with the keys a table has ever
-  changed, and each round joins and merges against all of it.
+- A per-member table (not in a group) keeps its `__seen` side table, which keeps every key's newest sequence, deleted
+  keys included: it grows with the keys a table has ever changed. Groups keep no side table (the row's `_seq`).
 - A source whose sequence resets lower (a re-initialized source, a new gateway whose cursors sort lower) has its later
-  changes to a key skipped, since the seen guard compares sequences. Such a source needs a rebuild.
+  changes to a key skipped, since the guard compares sequences. Such a source needs a rebuild.
+- A backfill (land.backfill_keys) updates rows in place; the feed shows those as update postimages in a later window,
+  and the guard keeps them from applying twice.
 - A full read (a build, no position yet) reads the feed from the log's version 0, so the log's history must still be
   there: Delta's log retention (VACUUM, deleted log files) ends that, and the table needs a rebuild.
-- A backfill (land.backfill_keys) updates rows in place; the feed shows those as update postimages in a later window,
-  and the seen guard keeps them from applying twice.
 
-Next (the third change): per-row `_seq` in silver instead of `__seen`, which bounds the side table and removes the
-reset caveat's cost in joins.
+Next: per-row `_seq` for per-member tables in place of `__seen` (deletes as markers), and the migration, history, hot
+and the flag's default.

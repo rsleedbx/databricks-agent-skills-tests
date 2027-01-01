@@ -44,6 +44,17 @@ SEQUENCES = {
     "hlc": "value:updated::STRING",
 }
 TEXT = {"gateway_cursor", "hlc", "scn_rs"}   # positions compared as text
+ORDER_WIDTH = 40   # a gateway cursor's text, zero-padded to this width, orders as its number ('9' before '10')
+
+
+def ordered(kind: str, expr: str) -> str:
+    """A position's SQL expression in its order: a gateway cursor's text padded to ORDER_WIDTH, the rest as they are."""
+    return f"lpad({expr}, {ORDER_WIDTH}, '0')" if kind == "gateway_cursor" else expr
+
+
+def ordered_value(kind: str, v: str) -> str:
+    """A position's value (a Python string) in the order ordered() gives its SQL expression."""
+    return str(v).zfill(ORDER_WIDTH) if kind == "gateway_cursor" else str(v)
 
 
 def complete_sql(fq: str, seq_sql: str, group_sql: str, producer_sql: str = "", where: str = "true") -> str:
@@ -104,6 +115,16 @@ def round_position(session, fq: str) -> Position | None:
                          "with delta.enableChangeDataFeed = true, not migrate it")
     v = log_version(session, fq)
     return Position(VERSION_KIND, str(v)) if v is not None else None
+
+
+def newest_by_round(session, fq: str, rows_sql: str) -> tuple:
+    """(at, rows): the newest position of each member (rows_sql's rows) with the round's position `at` (round_position;
+    None off the bound). On the bound `at` is read FIRST: every commit at or below it is in the log before rows is
+    read, so rows sees a superset of the members with a commit at or below `at`, and a member absent from rows has
+    nothing at or below `at`. Read the other way round, a member whose first commit lands between the two reads is
+    missing from rows and would be set to `at`, skipping its commits."""
+    at = round_position(session, fq) if VERSION_BOUND else None
+    return at, session.sql(rows_sql).collect()
 
 # a round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds
 # every event of its destinations past their floors, up to the round's `to` at least (lfc_log_silver log_slice writes
@@ -356,8 +377,9 @@ class CdcLog:
         lo, hi = self._kind(after), self._kind(to)
         if hi is None:   # an open end: the latest commit isn't known here (round_position gives the round's)
             raise ValueError(f"{self.destination}: an open end on the version bound: give the round's position")
-        if lo is not None and int(hi) <= int(lo):   # nothing after `after` up to `to`: the log's own rows, none
-            return f"(SELECT * FROM {self.fq} WHERE false)"
+        if lo is not None and int(hi) <= int(lo):   # nothing after `after` up to `to`: the feed's columns, no rows
+            return (f"(SELECT *, CAST(NULL AS BIGINT) AS _commit_version, CAST(NULL AS STRING) AS _change_type "
+                    f"FROM {self.fq} WHERE false)")
         raw = self.fq.replace("'", "''")
         start = 0 if lo is None else int(lo) + 1
         end = f", {int(hi)}"

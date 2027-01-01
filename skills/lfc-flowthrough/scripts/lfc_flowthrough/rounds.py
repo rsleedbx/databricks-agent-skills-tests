@@ -258,12 +258,11 @@ def newest(session, d: dict) -> dict:
     """{member: Position}: each member's newest landed cursor (resolved marks and snapshots aside)."""
     from lfc_change_source.contract import Position
     from lfc_change_source import cdc_log
-    rows = session.sql(f"SELECT concat(split_part(destination, '.', 1), '.', split_part(destination, '.', 2)) AS m, "
-                       f"max_by(value:cursor.sequence::STRING, lpad(value:cursor.sequence::STRING, {SEQ_WIDTH}, '0')) "
-                       f"FROM {d['log']} WHERE operation <> 'snapshot' "
-                       "GROUP BY 1").collect()
+    at, rows = cdc_log.newest_by_round(session, d["log"],
+                                       f"SELECT concat(split_part(destination, '.', 1), '.', split_part(destination, '.', 2)) AS m, "
+                                       f"max_by(value:cursor.sequence::STRING, lpad(value:cursor.sequence::STRING, {SEQ_WIDTH}, '0')) "
+                                       f"FROM {d['log']} WHERE operation <> 'snapshot' GROUP BY 1")
     if cdc_log.VERSION_BOUND:   # the round is bounded by the log's commit version: one log, so one position for all
-        at = cdc_log.round_position(session, d["log"])
         return {r[0]: at for r in rows} if at else {}
     return {r[0]: Position(KIND, r[1]) for r in rows if r[1] is not None}
 
