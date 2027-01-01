@@ -144,7 +144,7 @@ for dep in ("lfc-rest", "lfc-change-source", "lfc-source-contract", "lfc-source-
     sys.path.insert(0, os.path.join(SKILLS, dep, "scripts"))   # a checkout: the sibling skills' packages
 
 from lfc_change_source import comments, debezium, land, pipeline, tracing  # noqa: E402
-from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, complete_sql, position_of  # noqa: E402
+from lfc_change_source.cdc_log import SEQUENCES, TEXT, CdcLog, complete_sql, log_version, position_of  # noqa: E402
 from lfc_change_source.contract import Position  # noqa: E402
 from lfc_change_source.engine import Warehouse  # noqa: E402
 from lfc_change_source.group_log import GroupLog  # noqa: E402
@@ -971,7 +971,7 @@ def synth_round_(v: Vm, n: int, part: str) -> None:
     landed in the change log (the log's history: rows, bytes) and how long it took kept in v.landing[n], for _rounds'
     landed_* (a gateway's: its change files written and copied in)."""
     try:   # what the round lands in the change log (the log's history), for _rounds' landed_*
-        before = land.log_version(v.wh, v.log_table)
+        before = log_version(v.wh, v.log_table)
     except Exception as x:  # noqa: BLE001 -- a record only; the round goes on
         v.log(f"landing count skipped: {str(x)[:200]}")
         before = False

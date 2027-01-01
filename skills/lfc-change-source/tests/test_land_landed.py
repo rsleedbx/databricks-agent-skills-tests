@@ -1,4 +1,4 @@
-"""lfc_change_source.land.log_version and landed offline: what a round wrote into the change log, from its history
+"""lfc_change_source.cdc_log.log_version and land.landed offline: what a round wrote into the change log, from its history
 (every write after a version, not OPTIMIZE's rewrites).
 
     python3 -m unittest skills/lfc-change-source/tests/test_land_landed.py
@@ -10,7 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
-from lfc_change_source import land  # noqa: E402
+from lfc_change_source import cdc_log, land  # noqa: E402
 
 
 def row(version, op, metrics, at=13):   # version 0, operation 4, operationParameters 5; operationMetrics at 12
@@ -37,7 +37,7 @@ class Landed(unittest.TestCase):
                row(4, "OPTIMIZE", {"numOutputRows": "999", "numOutputBytes": "99999"}),
                row(3, "WRITE", {"numOutputRows": "10", "numOutputBytes": "300"}),
                row(2, "COPY INTO", {"numOutputRows": "7", "numOutputBytes": "70"})])
-        self.assertEqual(land.log_version(s, "`c`.`s`.`cdc_log`"), 5)
+        self.assertEqual(cdc_log.log_version(s, "`c`.`s`.`cdc_log`"), 5)
         self.assertEqual(land.landed(s, "`c`.`s`.`cdc_log`", 2), {"rows": 40, "bytes": 1200, "commits": 2})
         self.assertEqual(land.landed(s, "`c`.`s`.`cdc_log`", None)["rows"], 47)   # no version yet: every write
 
@@ -47,7 +47,7 @@ class Landed(unittest.TestCase):
             self.assertEqual(land.landed(s, "`c`.`s`.`cdc_log`", None), {"rows": 10, "bytes": 300, "commits": 1}, at)
 
     def test_a_log_with_no_history_has_no_version(self):
-        self.assertIsNone(land.log_version(S([]), "`c`.`s`.`cdc_log`"))
+        self.assertIsNone(cdc_log.log_version(S([]), "`c`.`s`.`cdc_log`"))
 
 
 if __name__ == "__main__":
