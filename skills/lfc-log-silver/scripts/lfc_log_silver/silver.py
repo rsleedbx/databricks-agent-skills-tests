@@ -971,6 +971,9 @@ def _version_group_sql(members: list, after, to, floors: dict) -> str:
     ver = {d: (int(p.value) if p is not None else -1) for d, p in lows.items()}
     clauses.append("_commit_version > coalesce(try_element_at(map(" + ", ".join(f"{_lit(d)}, {v}" for d, v in ver.items())
                    + "), destination), -1)")
+    for d, p in floors.items():   # a snapshot's position is a sequence; a version among them isn't comparable with one
+        if p is not None and p.kind == VERSION_KIND:
+            raise ValueError(f"{d}: a snapshot position of the version kind on the version bound; rebuild the table group")
     fl = {d: p.value for d, p in floors.items() if p is not None and d in dict(dests)}
     if fl:
         lit = (lambda v: _lit(ordered_value(one.seq, v))) if one.seq in TEXT else (lambda v: str(int(v)))
@@ -1285,9 +1288,14 @@ def _ensure_deleted(session, target: str, late: str | None = None) -> set:
     keys' next changes apply). Its columns, lowercase (empty: not built yet, the build makes them)."""
     from lfc_change_source.contract import SEQ
     try:
-        cols = {r[0].lower() for r in session.sql(f"DESCRIBE {target}").collect()}
+        rows = session.sql(f"DESCRIBE {target}").collect()
     except Exception:  # noqa: BLE001  not built yet: the build makes the columns
         return set()
+    cols = {r[0].lower() for r in rows}
+    have = {r[0].lower(): str(r[1]).lower() for r in rows if len(r) > 1}   # a describe's type, where it gives one
+    seq = SEQ.strip("`").lower()
+    if cols and late and seq in have and f"v:{late.lower()}" not in have[seq]:
+        raise ValueError(f"{target}: its _seq is {have[seq]}, not {late} for this sequence: rebuild the table group")
     if cols and "deleted" not in cols:
         session.sql(f"ALTER TABLE {target} ADD COLUMNS (deleted BOOLEAN)").collect()
     if cols and late and SEQ.strip("`").lower() not in cols:

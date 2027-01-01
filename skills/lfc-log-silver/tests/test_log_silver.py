@@ -1332,6 +1332,21 @@ class FewStatements(unittest.TestCase):
         self.assertEqual(got["t"].snapshot_columns, {"p1.d.s1": ("id", "v"), "p2.d.s2": ("id",)})   # snap3: no member
 
 
+class ExistingSeqType(unittest.TestCase):
+    def test_a_late_group_whose_seq_type_differs_is_refused_to_rebuild(self):
+        """A table built with a BIGINT _seq cannot take a text sequence's round: refused with the rebuild, not a MERGE error."""
+        from lfc_log_silver import silver
+        from lfc_change_source.contract import SEQ
+        from unittest import mock
+        session = mock.MagicMock()
+        rows = [("k", "int", None), (SEQ.strip("`"), "struct<v:bigint,o:int>", None)]
+        session.sql.return_value.collect.return_value = rows
+        with self.assertRaisesRegex(ValueError, "rebuild the table group"):
+            silver._ensure_deleted(session, "`c`.`s`.`g`", "STRING")
+        rows[1] = (SEQ.strip("`"), "struct<v:string,o:int>", None)
+        self.assertIn(SEQ.strip("`").lower(), silver._ensure_deleted(session, "`c`.`s`.`g`", "STRING"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
