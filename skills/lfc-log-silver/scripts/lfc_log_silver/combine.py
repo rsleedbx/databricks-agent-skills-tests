@@ -22,8 +22,8 @@ def current_sql(src, snapshot_sql: str | None = None, position=None, to=None) ->
         quote,
     )
     src = keyed(src)   # as silver keys it (silver.keyed): a keyless table with before images by its whole row
-    if not snapshot_sql:
-        return src.snapshot_sql()
+    if not snapshot_sql:   # the version bound: up to `to`, as the side table's seed is (a build's rows and seen keys agree)
+        return src.snapshot_sql(to) if getattr(src, "by_version", False) else src.snapshot_sql()
     cols = ", ".join(quote(c) for c in src.columns)
     typed = ", ".join(f"CAST({quote(c)} AS {t}) AS {quote(c)}" for c, t in src.columns.items())   # as the source types it
     if not src.keys:   # keyless, no before images: silver appends its inserts (silver.append_build_sql)

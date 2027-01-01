@@ -94,8 +94,14 @@ def create_props() -> str:
 
 
 def round_position(session, fq: str) -> Position | None:
-    """A round's `to` on the version bound: the log's newest commit as a Position of kind log_version (None: no commit)."""
+    """A round's `to` on the version bound: the log's newest commit as a Position of kind log_version (None: no commit).
+    A log without the change data feed (made before the bound) is refused: its feed starts where it was enabled, so it
+    is rebuilt with the feed, not migrated."""
     from .land import log_version   # land imports this module: the lookup is made here
+    rows = session.sql(f"SHOW TBLPROPERTIES {fq} ('delta.enableChangeDataFeed')").collect()
+    if not rows or str(rows[0][-1]).lower() != "true":
+        raise ValueError(f"{fq}: no change data feed (the log was made before the version bound): rebuild the change log "
+                         "with delta.enableChangeDataFeed = true, not migrate it")
     v = log_version(session, fq)
     return Position(VERSION_KIND, str(v)) if v is not None else None
 
@@ -236,6 +242,9 @@ class CdcLog:
     # typed STRING COLLATE <it> in columns, so every comparison silver makes on it (MERGE, joins, PARTITION BY) is the
     # source's; a key of another type, or not a key: refused
     collations: dict = field(default_factory=dict)
+    # the round's bound is the log's commit version (VERSION_KIND), not the source sequence: reads take the change data
+    # feed's rows (table_changes) in (after, to] and each key's newest change by seq is guarded in silver (late path)
+    by_version: bool = False
 
     def __post_init__(self):
         if self.seq not in SEQUENCES:
@@ -254,6 +263,12 @@ class CdcLog:
         """A position as a SQL literal of its kind (a number, or text for TEXT kinds)."""
         if p is None:
             return None
+        if self.by_version:
+            if p.kind != VERSION_KIND:
+                raise ValueError(f"{self.destination}: on the version bound a position is a {VERSION_KIND}, not {p.kind} "
+                                 "(a snapshot's sequence can't bound a version read: the snapshot handoff isn't on it yet; "
+                                 "a position kept before the bound: rebuild the flowthrough state)")
+            return str(int(p.value))
         if p.kind != self.seq:
             raise ValueError(f"{self.destination}: a position is a {self.seq}, not {p.kind}")
         return "'" + p.value.replace("'", "") + "'" if self.seq in TEXT else str(int(p.value))
@@ -331,7 +346,25 @@ class CdcLog:
         """The table a read after `after` up to `to` takes: the log, or its round slice when that holds the read's
         events (read_from); a keyless table's always the log (the slice keeps one copy of an event the log holds twice,
         which a keyless table's rows would count), and so is any other kind of log's (its own events and positions)."""
+        if self.by_version:
+            return self._feed(after, to)
         return read_table([self], after, to)
+
+    def _feed(self, after, to) -> str:
+        """The change data feed's inserts of this log in (after, to] (commit versions; no after: from version 0, the
+        feed's start; no to: the latest): the log is append-only, so its inserts are its events."""
+        lo, hi = self._kind(after), self._kind(to)
+        if hi is None:   # an open end: the latest commit isn't known here (round_position gives the round's)
+            raise ValueError(f"{self.destination}: an open end on the version bound: give the round's position")
+        if lo is not None and int(hi) <= int(lo):   # nothing after `after` up to `to`: the log's own rows, none
+            return f"(SELECT * FROM {self.fq} WHERE false)"
+        raw = self.fq.replace("'", "''")
+        start = 0 if lo is None else int(lo) + 1
+        end = f", {int(hi)}"
+        # an update_postimage: a row updated in place (a key backfilled by land.backfill_keys) is an event too, as its
+        # seq-based read reads it; the seen side table keeps it from applying twice
+        return (f"(SELECT * FROM table_changes('{raw}', {start}{end}) "
+                "WHERE _change_type IN ('insert', 'update_postimage'))")
 
     def _cols(self) -> str:
         return ", ".join(self.column_exprs())
@@ -343,6 +376,8 @@ class CdcLog:
         return log_snapshot_sql(self, at)
 
     def _where(self, after: Position | None, to: Position | None) -> str:
+        if self.by_version:   # the bounds are the feed's (_feed); the destination and the event rows are this table's
+            return " AND ".join([f"destination = '{self.destination}'", EVENT])
         seq = SEQUENCES[self.seq]
         lo, hi = self._kind(after), self._kind(to)
         return " AND ".join([f"destination = '{self.destination}'", EVENT] + ([f"{seq} > {lo}"] if lo is not None else [])
@@ -357,6 +392,8 @@ class CdcLog:
         positions within that many: an insert whose event came earlier within that window (in these events or the
         log's just before `after`) is a replay and is left out, as lfc_log_silver history.unreplayed does for a keyed
         table; a real insert of the same row within the window is taken for a replay too."""
+        if self.by_version:
+            raise ValueError(f"{self.destination}: a keyless table isn't on the version bound yet")
         seq = SEQUENCES[self.seq]
         event = ("xxhash64(to_json(value:after), to_json(value:source), to_json(value:cursor), to_json(value:data)) "
                  "AS _event")
@@ -433,11 +470,18 @@ class CdcLog:
 
     def stats(self, session, after: Position | None) -> Stats:
         lo = self._kind(after)
-        cut = f" AND {SEQUENCES[self.seq]} > {lo}" if lo is not None else ""
+        if self.by_version:   # the feed's inserts after the version up to the newest (_feed), not the log's seq cut
+            from .land import log_version
+            newest = log_version(session, self.fq)
+            if newest is None:
+                return Stats(0, None, None, 0)
+            src, cut = self._feed(after, Position(VERSION_KIND, str(newest))), ""
+        else:
+            src, cut = self.fq, (f" AND {SEQUENCES[self.seq]} > {lo}" if lo is not None else "")
         # keyless: each distinct row an event leaves (a delete's: the row before it); an update's row before isn't counted
         what = ("to_json(key)" if self.keys else
                 f"to_json(CASE WHEN operation = 'delete' THEN value:before ELSE {self.ROW} END)")
-        rows = session.sql(f"SELECT count(*), count(DISTINCT {what}) FROM {self.fq} "
+        rows = session.sql(f"SELECT count(*), count(DISTINCT {what}) FROM {src} "
                            f"WHERE destination = '{self.destination}' AND {EVENT}{cut}").collect()
         return Stats(int(rows[0][0]), None, None, int(rows[0][1] or 0) if len(rows[0]) > 1 else None)
 

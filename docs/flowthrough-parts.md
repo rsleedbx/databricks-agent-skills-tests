@@ -65,3 +65,29 @@ those packages absent, the lists from the gateways' staging alone (`hot.hot_up`:
 - gateways made through `lfc_gateway_control` (our task files): Lakeflow Connect makes its own gateways from the
   standard gateway spec;
 - `apply`'s functions moved by part, so a hot deployment composes (a) and (b) alone.
+
+## The version bound (cdc_log.VERSION_BOUND, off)
+
+With the flag on, a round's position is the change log's Delta commit version (kind `log_version`), not the source
+sequence: a round reads the change data feed's inserts and update postimages in (after, to] and applies each key's
+newest change only when its sequence is above the key's seen sequence (`<table>__seen`). It exists because events land
+out of sequence order: a gateway can write one round's events into several files, and a round that ran between the
+writes skipped the lower sequences for good.
+
+It runs only for a table kept by its own MERGE, one change log per round, with no history. A round the flag would not
+run is refused before any SQL, with every reason in one error; the key to set for history is `history: false` in the
+FlowThrough config. Refused on the bound (for now): table groups (n:1), keyless tables, foreign key ON DELETE actions,
+AUTO CDC (hot) tables, snapshots (their sequence positions), checkpoint, upkeep, and observe rounds.
+
+Accepted restrictions:
+- `<table>__seen` keeps every key's newest sequence, deleted keys included: it grows with the keys a table has ever
+  changed, and each round joins and merges against all of it.
+- A source whose sequence resets lower (a re-initialized source, a new gateway whose cursors sort lower) has its later
+  changes to a key skipped, since the seen guard compares sequences. Such a source needs a rebuild.
+- A full read (a build, no position yet) reads the feed from the log's version 0, so the log's history must still be
+  there: Delta's log retention (VACUUM, deleted log files) ends that, and the table needs a rebuild.
+- A backfill (land.backfill_keys) updates rows in place; the feed shows those as update postimages in a later window,
+  and the seen guard keeps them from applying twice.
+
+Next (the third change): per-row `_seq` in silver instead of `__seen`, which bounds the side table and removes the
+reset caveat's cost in joins.

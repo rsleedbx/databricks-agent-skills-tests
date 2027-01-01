@@ -1365,5 +1365,34 @@ class Skills(unittest.TestCase):
                              os.path.join(skills.tests_repo(), "skills", "lfc-change-source", "scripts"))
 
 
+
+class VersionBoundRefusals(unittest.TestCase):
+    """The version bound (cdc_log.VERSION_BOUND): every refused table and setting is named in one error, before any SQL
+    (the round never stops partway); history on is named with the key to set."""
+
+    def test_every_refusal_is_named_before_any_sql(self):
+        from lfc_change_source import cdc_log
+        from lfc_change_source.cdc_log import CdcLog
+        from lfc_change_source.contract import Position
+        from lfc_flowthrough import applier
+        grouped = CdcLog("db1.t1", "cat.ctl.cdc_log", "a", "db1.t1.a", ["id"], {"id": "BIGINT"}, seq="lsn")
+        keyless = CdcLog("db1.t1", "cat.ctl.cdc_log", "b", "db1.t1.b", [], {"v": "STRING"}, seq="lsn")
+        session = mock.MagicMock()
+        d = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "cat.ctl.cdc_log", "tables": ["a", "b"],
+             "history": True}
+        members = {"a": {"db1.t1": grouped, "db1.t2": grouped}, "b": {"db1.t1": keyless}}
+        extra = {"a": {"snapshot_table": {"db1.t1": "cat.snap.a"}, "position": {"db1.t1": Position("lsn", "3")}},
+                 "b": {"snapshot_table": {}, "position": {}}}
+        cdc_log.VERSION_BOUND = True
+        try:
+            with self.assertRaises(ValueError) as got:
+                applier.apply_round(session, d, members, extra, {"db1.t1": Position("log_version", "9")})
+        finally:
+            cdc_log.VERSION_BOUND = False
+        msg = str(got.exception)
+        for part in ("history: false", "a: a table group (n:1)", "a: a snapshot", "b: a keyless table"):
+            self.assertIn(part, msg)
+        session.sql.assert_not_called()   # refused before the schema is made or any statement runs
+
 if __name__ == "__main__":
     unittest.main()

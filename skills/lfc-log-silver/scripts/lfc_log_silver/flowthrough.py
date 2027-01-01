@@ -220,8 +220,25 @@ def _drop(session, schema: str, names: list, kind: str) -> None:
 
 
 def _keyed(sources: dict) -> dict:
-    """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row."""
-    return {n: silver.keyed(s) for n, s in sources.items()}
+    """{name: silver.keyed(source)}: a keyless table whose log carries before images keyed by its whole row. On the
+    version bound (cdc_log.VERSION_BOUND) each source reads by its log's commit version (by_version); a table group or
+    a keyless table isn't on it yet, and is refused rather than read by sequence."""
+    from lfc_change_source import cdc_log
+    out = {n: silver.keyed(s) for n, s in sources.items()}
+    if not cdc_log.VERSION_BOUND:
+        return out
+    logs = {getattr(s, "fq", None) for s in out.values()}
+    if len(logs) > 1:   # the round's position is one log's commit version: a source on another log can't share it
+        raise ValueError(f"the version bound: one change log per round, not {len(logs)} ({', '.join(sorted(map(str, logs)))})")
+    for n, s in out.items():
+        if hasattr(s, "members"):   # a table group (of one member too: round.apply_round groups every keyed table)
+            raise ValueError(f"{n}: a table group (n:1) isn't on the version bound yet (cdc_log.VERSION_BOUND is off for it)")
+        if not getattr(s, "keys", None):
+            raise ValueError(f"{n}: a keyless table isn't on the version bound yet (cdc_log.VERSION_BOUND is off for it)")
+        new = replace(s, by_version=True)   # a gateway's attributes set after construction (alike, gateway) come along
+        new.__dict__.update({k: v for k, v in s.__dict__.items() if k not in new.__dict__})
+        out[n] = new
+    return out
 
 
 def measure(session, schema: str, sources: dict, now: float | None = None) -> tuple:
@@ -455,6 +472,9 @@ def checkpoint(session, schema: str, sources: dict, to, into: str, names: list |
     extra: step()'s, for a table whose snapshot only the caller knows. {"tables": n, "seconds": s, "trimmed": rows}."""
     from lfc_change_source import land
     from lfc_change_source.group_log import kind_of
+    from lfc_change_source import cdc_log
+    if cdc_log.VERSION_BOUND:   # trim and compact cut by sequence: not on the version bound yet
+        raise ValueError("a checkpoint (trim and compact cut the log by sequence) isn't on the version bound yet")
     t0 = time.time()
     sources = _keyed(sources)
     prev = load(session, schema)
@@ -525,6 +545,9 @@ def upkeep(session, schema: str, sources: dict, policy, to, into: str, threads: 
     changed keys; a compaction due on a table read across logs, routing.history_fq), "compacted": rows deleted,
     "checkpointed": checkpoint()'s}. A table group's: by since()'s numbers over its members, compacted and trimmed
     each member up to its own position (`to` member positions)."""
+    from lfc_change_source import cdc_log
+    if cdc_log.VERSION_BOUND:   # compact cuts the log by sequence: not on the version bound yet
+        raise ValueError("upkeep (compact cuts the log by sequence) isn't on the version bound yet")
     from lfc_change_source import land
     from lfc_change_source.group_log import kind_of
     from lfc_routing import routing
