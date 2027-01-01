@@ -56,7 +56,8 @@ MARKS = ("start", "plan_ok", "schema_done", "gateways_up", "code_up", "applied",
 APPLY_MARKS = (("plan_ok", ("plan_check_s",)), ("schema_done", ("schemas_s", "change_log_s")),
                ("gateways_up", ("gateways_up_s",)), ("code_up", ("code_s",)))
 CHUNK = 40   # (tenant, table) pairs a remote_query UNION ALL
-EXTRA_PASSES = 3   # a mixed round's silver passes after its change pass, at most (a landing that lagged: Debezium's delivery)
+EXTRA_PASSES = 10   # a mixed round's silver rounds after its change round, at most, when a landing has something new (Debezium's
+                    # delivery lagging, a snapshot streaming in); a CDC gateway's round has no cap (its land every poll, bounded by wait_s)
 NOT_MADE = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 FAILED = "lfc-change-failed "   # a table's changes that failed print this (its TRY/CATCH), then the error
 
@@ -313,6 +314,7 @@ class ConnCheck:
         self.last_runs: list = []   # wait()'s runs (the round's silver passes), read by the round for not_held_back
         self.poll_no = 0         # the polls made in a mixed run: the read order alternates (read_order)
         self.spawn = spawn or spawn_thread
+        self.background: list = []   # the silver rounds started in the background (start): settled before the teardown
 
     def mark(self, name: str, at: float | None = None) -> None:
         """A stage mark: its epoch the first time it's set (a later round's doesn't move it)."""
@@ -469,6 +471,8 @@ class ConnCheck:
         first time only; None: no mark). n: the change round it belongs to (None: a catch-up pass in wait()). Returns
         the pass's record: its round, mark, seconds, moves and, for a mixed run, each landing's started, ended and
         seconds (landings), the idle and waiting landings."""
+        # a mixed run runs this in a background thread (start): it touches only its own keys (marks, appends, the waiting
+        # set's assignment), and the polls read them only between passes' reads (waiting_tenants) or after the join
         got = job.run(self.w, self.session, self.d, "silver")
         if got.get("missing"):
             raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
@@ -499,6 +503,17 @@ class ConnCheck:
         if self.cdc_gateways():
             return True
         return bool(job.run(self.w, self.session, self.d, "pending").get("new"))
+
+    def start(self, fn, *args):
+        """spawn(fn, *args), kept in background until settle(): its future is returned for its result."""
+        fut = self.spawn(fn, *args)
+        self.background.append(fut)
+        return fut
+
+    def settle(self) -> None:
+        """Waits for every background silver round started so far (the run's end: the teardown must not race one)."""
+        futures.wait(self.background)
+        self.background = []
 
     def extra_pass(self, n: int) -> dict:
         """An extra silver pass of round n (a mixed run's catch-up, run in the background): a CDC gateway's land first
@@ -694,14 +709,18 @@ class ConnCheck:
                 got, missing, at = self.poll(only_t, skip)
                 polls += 1
                 keys, bad, diff = self.differs(want, got, missing, skip, only)
-                for t in {k[0] for k in keys} - bad:
-                    if t in at:
+                for t in {k[0] for k in keys}:
+                    if t in bad:   # a tenant that differs now is not matched: its stamp starts again at its next match
+                        first.pop(t, None)
+                        pass_of.pop(t, None)
+                    elif t in at:
                         first.setdefault(t, at[t])
                         pass_of.setdefault(t, at_pass)
                 if not diff or self.clock() - t0 > wait_s:
                     break
-                if inflight is None and extra < EXTRA_PASSES and self.pending_passes():
-                    inflight = self.spawn(self.extra_pass, n)
+                limit = None if self.cdc_gateways() else EXTRA_PASSES   # a CDC gateway: no cheap read, so no cap (wait_s binds)
+                if inflight is None and (limit is None or extra < limit) and self.pending_passes():
+                    inflight = self.start(self.extra_pass, n)
                     extra += 1
                 self.sleep(self.every_s)
         except BaseException:   # the round's own failure: the pass running is let end before the error goes on
@@ -749,16 +768,16 @@ class ConnCheck:
         ended, seconds; idle or waiting: their flags, no times), one entry per landing in the record's order."""
         out = {L["name"]: {"name": L["name"], "started": None, "ended": None, "seconds": None, "idle": False,
                            "waiting": False} for L in fr.landings_of(self.d)}
-        for r in recs:
+        for r in recs:   # a mention that ran sets the timing; idle or waiting sets the flag and keeps the last run's timing
             for name, x in (r.get("landings") or {}).items():
                 if name in out:
                     out[name].update(started=x["started"], ended=x["ended"], seconds=x["seconds"], idle=False, waiting=False)
             for name in r.get("idle") or []:
                 if name in out:
-                    out[name].update(started=None, ended=None, seconds=None, idle=True, waiting=False)
+                    out[name].update(idle=True, waiting=False)
             for name in r.get("waiting") or []:
                 if name in out:
-                    out[name].update(started=None, ended=None, seconds=None, idle=False, waiting=True)
+                    out[name].update(idle=False, waiting=True)
         return list(out.values())
 
     def wait_held(self, n: int, written: float, want: dict, name: str, catch_up: bool, moved: set, pending=None) -> dict:
@@ -962,7 +981,7 @@ class ConnCheck:
                         self.wait_staged(r)
                     landed = self.land("landed_c1") if self.jobs else 0
                     if self.jobs and self.mixed:
-                        pending = self.spawn(self.silver, "silver2", r)
+                        pending = self.start(self.silver, "silver2", r)
                     elif self.jobs and landed:
                         self.silver("silver2", r)
                 # Debezium's changes reach silver on their own (silver each poll); a capture with no change version
@@ -995,10 +1014,12 @@ class ConnCheck:
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"   # the whole reason: the results line and the run log keep it
             self.failed_round = self.current_round
+            self.settle()        # a background silver round still running ends first: silver as the failure left it
             self.final_check()   # silver as the failure left it, before the teardown removes it
             raise
         finally:
             self.mark("rounds_end")   # the rounds' end, a failed one's too: the remove stage starts here
+            self.settle()             # a background silver round still running ends before the teardown removes its tables
             for line in self.teardown():
                 self.out(f"teardown: {line}")
         return self.result()

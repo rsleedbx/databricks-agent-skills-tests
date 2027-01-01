@@ -67,7 +67,7 @@ def silver_landings(w, session, d: dict) -> dict:
 def inputs_landings(w, session, d: dict) -> tuple:
     """Each landing's silver inputs (rounds.inputs, dbz_landing.landing), without applying them: ({landing: inputs} for
     the ready landings, {waiting landing: its labels and log}, {waiting landing: its snapshot summary})."""
-    from lfc_flowthrough import dbz_landing, rounds
+    from lfc_flowthrough import rounds
     landings, waiting, snaps = {}, {}, {}
     for x in d["landings"]:   # each gateway landing's inputs; a waiting one is named, its round not run
         if x["route"] == "debezium_zerobus":
@@ -81,12 +81,20 @@ def inputs_landings(w, session, d: dict) -> tuple:
             continue
         landings[x["name"]] = {"members": got["members"], "extra": got["extra"], "to": got["to"], "log": v["log"],
                                "copied": snap["copied"], "labels": labels}
+    landings.update(dbz_inputs(w, session, d))
+    return landings, waiting, snaps
+
+
+def dbz_inputs(w, session, d: dict) -> dict:
+    """{landing name: its inputs} of each debezium_zerobus landing (dbz_landing.landing: reads only, no snapshot copy)."""
+    from lfc_flowthrough import dbz_landing, rounds
+    out = {}
     for x in d["landings"]:
         if x["route"] == "debezium_zerobus":
             v = rounds.landing_view(d, x["name"])
-            landings[x["name"]] = {**dbz_landing.landing(w, session, d, v), "copied": 0,
-                                   "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]]}
-    return landings, waiting, snaps
+            out[x["name"]] = {**dbz_landing.landing(w, session, d, v), "copied": 0,
+                              "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]]}
+    return out
 
 
 def idle_of(session, d: dict, landings: dict) -> set:
@@ -97,12 +105,14 @@ def idle_of(session, d: dict, landings: dict) -> set:
 
 
 def pending_landings(w, session, d: dict) -> dict:
-    """What a silver round would still apply, without applying it: {"new": [landing names with something past their kept
-    positions], "idle": [...], "waiting": [...]}. A mixed run's check reads it after a silver pass: with "new" empty the
-    pass applied everything the landings hold (a Debezium landing whose delivery lagged is new until it's applied)."""
-    landings, waiting, _ = inputs_landings(w, session, d)
+    """What a silver round would still apply, read and not applied: {"new": [Debezium landing names with something past
+    their kept positions], "idle": [...]}. Only Debezium landings are read: a gateway's staged changes reach its log by
+    its land, which runs before its round's silver pass (the round's wait covers its writes), so nothing is new for a
+    gateway between them; and a gateway's inputs copy snapshots (rounds.inputs), which a read must not do. A mixed run's
+    check reads it after a silver round that didn't match a tenant. {} of reads when the record has no Debezium landing."""
+    landings = dbz_inputs(w, session, d) if any(x["route"] == "debezium_zerobus" for x in d["landings"]) else {}
     idle = idle_of(session, d, landings)
-    return {"new": sorted(set(landings) - idle), "idle": sorted(idle), "waiting": sorted(waiting)}
+    return {"new": sorted(set(landings) - idle), "idle": sorted(idle)}
 
 
 def job_main(argv=None) -> int:

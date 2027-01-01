@@ -652,6 +652,35 @@ class Background(unittest.TestCase):
         self.assertIn("check2", marks)   # the fixed marks are still there
 
 
+class BackgroundRules(unittest.TestCase):
+    """The rules around the background rounds: a landing's timing survives an idle or waiting round after it, the
+    pending read never copies a gateway's snapshots (a gateway's read is no read at all), and the run waits for a
+    background round before its failure's check and the teardown."""
+
+    def test_an_idle_round_after_a_run_keeps_that_runs_timing(self):
+        recs = [{"landings": {"gateway": {"started": 1.0, "ended": 5.0, "seconds": 4.0}}},
+                {"idle": ["gateway"], "landings": {}}]
+        c = cc.ConnCheck(config(), "W", Fake(), lambda *a: "", rounds=3, out=lambda *_: None)
+        c.d = MIXED
+        c.mixed = True
+        by = {x["name"]: x for x in c.round_landings(recs)}
+        self.assertEqual((by["gateway"]["ended"], by["gateway"]["idle"]), (5.0, True))
+        self.assertEqual(by["dz"], {"name": "dz", "started": None, "ended": None, "seconds": None, "idle": False,
+                                    "waiting": False})
+
+    def test_a_gateway_only_record_is_no_read_for_pending(self):
+        gw_only = {**MIXED, "landings": MIXED["landings"][:1]}
+        with mock.patch.object(fr, "inputs", side_effect=AssertionError("a gateway's inputs copy snapshots")), \
+                mock.patch.object(fr, "landing_view", side_effect=AssertionError("no read")):
+            self.assertEqual(job.pending_landings("W", Fake(), gw_only), {"new": [], "idle": []})
+
+    def test_a_round_that_ends_in_the_failure_waits_for_its_background_pass(self):
+        fake = Fake(delay={"dz": 99})
+        c, err = run_mixed(fake, spawn=direct)
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(c.background, [])   # settled before the check and the teardown ran
+
+
 class GoldenOneLanding(unittest.TestCase):
     """A one-landing run's result is main's, field for field: the whole run on test_conn_check's fakes (a record
     without landings, a tick clock, no sleep), as main's code produced it. No claims, no per-tenant rows."""
