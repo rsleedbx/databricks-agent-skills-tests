@@ -62,7 +62,7 @@ class Fake:
     Debezium's own count (no land). A landing's silver moves after `delay[landing]` silver passes; a held landing is not
     read. leak: (tenant, landing) pairs whose rows also sit in that landing's silver table."""
 
-    def __init__(self, delay=None, leak=(), cols2=None, ignore_hold=False, db2=None, waiting=()):
+    def __init__(self, delay=None, leak=(), cols2=None, ignore_hold=False, db2=None, waiting=(), dur=None, serial=None):
         self.src = {"t1": 0, "t2": 0}
         self.silver = {"t1": 0, "t2": 0}
         self.landed = {"t1": 0}
@@ -74,6 +74,8 @@ class Fake:
         self.ignore_hold = ignore_hold
         self.waiting = set(waiting)   # landings whose snapshot isn't in yet: their silver doesn't move, the round says so
         self.db2 = db2
+        self.dur = {"gateway": 50.0, "dz": 90.0, **(dur or {})}   # each landing's silver round, seconds (its timings)
+        self.serial = serial   # None: the landings' rounds overlap; else their order, one after another (serial=("dz", "gateway"))
         self.writes, self.statements, self.remote_calls, self.holds = [], [], [], []
         self.now = None   # the run's clock (run_mixed): each read takes TICK seconds, so reads of one poll differ in time
 
@@ -139,6 +141,15 @@ class Fake:
                 self.landed["t1"] = self.src["t1"]
             return {"land": {"g1": {"rows": 3}}}
         if what == "silver":
+            ran = sorted(set(LAND.values()) - self.waiting - self.held)   # the landings whose rounds run this pass
+            timing, T = {}, (self.now[0] if self.now is not None else 0.0)
+            cursor = T
+            for n in (self.serial or ran):
+                if n not in ran:
+                    continue
+                start = cursor if self.serial else T   # serial: one after another; else all at the pass's start
+                timing[n] = {"started": start, "ended": start + self.dur[n], "seconds": self.dur[n]}
+                cursor = timing[n]["ended"]
             for t, landing in LAND.items():
                 if landing in self.held or landing in self.waiting:
                     continue
@@ -149,8 +160,7 @@ class Fake:
                 if self.passes[t] >= self.delay[landing]:
                     self.silver[t], self.passes[t] = target, 0
             # job.silver_landings' shape: the waiting landings, their snapshots, apply_landings' result
-            return {"waiting": sorted(self.waiting), "snapshots": {}, "silver": {"silver_s": 1.0, "landings": sorted(
-                set(LAND.values()) - self.waiting)}}
+            return {"waiting": sorted(self.waiting), "snapshots": {}, "silver": {"silver_s": 1.0, "landings": timing}}
         return {}
 
 
@@ -205,7 +215,6 @@ class Claims(unittest.TestCase):
         row = got["rounds"][1]
         self.assertEqual(set(row["tenants"]), {"t1", "t2"})
         self.assertTrue(row["tenants"]["t1"]["caught_up"] and row["tenants"]["t2"]["caught_up"])
-        self.assertLess(row["tenants"]["t1"]["caught_at"], row["tenants"]["t2"]["caught_at"])   # the gateway first
         self.assertLess(row["tenants"]["t1"]["latency_s"], row["tenants"]["t2"]["latency_s"])   # from the writes
         self.assertEqual(row["not_held_back"][0]["faster"], "gateway")
         self.assertEqual(row["not_held_back"][0]["slower"], "dz")
@@ -230,30 +239,41 @@ class Claims(unittest.TestCase):
         self.assertEqual(got["claims"]["own_landing_only"]["leaks"][0]["tenant"], "t1")
 
 
-class DistinctStamps(unittest.TestCase):
-    """not_held_back needs each landing's catch-up stamped at its own read: the faster landing's stamp strictly earlier
-    passes; the same stamp (both read at one moment) is a tie and fails; the slower one first fails."""
+class Overlap(unittest.TestCase):
+    """not_held_back is the overlap of each silver pass's landing rounds (their started and ended times, job side): the
+    faster landing started before the slower one ended and ended before it ended. Overlapping rounds pass; a tie fails; a
+    serial pass with the faster second fails (it started after the slower finished); the read order alternates."""
 
-    def test_the_faster_landing_stamped_earlier_passes(self):
+    def test_overlapping_rounds_pass(self):
         c, got = run_mixed(Fake(delay={"dz": 3}))
-        nhb = got["rounds"][1]["not_held_back"][0]
-        self.assertTrue(nhb["ok"])
-        self.assertFalse(nhb["tie"])
-        self.assertLess(nhb["faster_caught_at_s"], nhb["slower_caught_at_s"])
+        nhb = got["rounds"][1]["not_held_back"]
+        self.assertTrue(nhb and all(x["ok"] for x in nhb), nhb)
+        self.assertFalse(any(x["tie"] for x in nhb))
+        self.assertLess(nhb[0]["faster_started_s"], nhb[0]["slower_ended_s"])   # the faster started before the slower ended
+        self.assertLess(nhb[0]["faster_ended_s"], nhb[0]["slower_ended_s"])
 
-    def test_the_same_stamp_is_a_tie_and_fails(self):
-        c, got = run_mixed(Fake(), tick=False)
-        self.assertTrue(got["ok"], "the rounds catch up; only the claim's order is not shown")
+    def test_a_tie_fails(self):
+        c, got = run_mixed(Fake(dur={"dz": 50.0}), tick=False)   # both rounds end at one moment
+        self.assertTrue(got["ok"], "the rounds catch up; only the claim's order isn't shown")
         nhb = got["rounds"][1]["not_held_back"][0]
         self.assertIs(nhb["ok"], False)
         self.assertTrue(nhb["tie"])
         self.assertFalse(got["claims"]["not_held_back"]["ok"])
 
-    def test_the_slower_landing_stamped_first_fails(self):
-        c, got = run_mixed(Fake(delay={"dz": 3}), text=config(faster="dz"))
-        nhb = got["rounds"][1]["not_held_back"][0]
-        self.assertIs(nhb["ok"], False)
-        self.assertFalse(nhb["tie"])
+    def test_a_serial_pass_with_the_faster_second_fails(self):
+        c, got = run_mixed(Fake(serial=("dz", "gateway")))   # dz first, then the gateway (the faster) started after it ended
+        self.assertTrue(got["ok"], "the rounds catch up; only the claim fails")
+        self.assertIs(got["rounds"][1]["not_held_back"][0]["ok"], False)
+        self.assertFalse(got["claims"]["not_held_back"]["ok"])
+
+    def test_a_serial_pass_with_the_faster_first_passes_the_faster_never_waited(self):
+        c, got = run_mixed(Fake(serial=("gateway", "dz")))
+        self.assertTrue(got["claims"]["not_held_back"]["ok"])
+
+    def test_the_read_order_alternates_each_poll(self):
+        c, got = run_mixed(Fake())
+        first, second = c.read_order(), c.read_order()
+        self.assertEqual([L["name"] for L in first], [L["name"] for L in second][::-1])
 
     def test_the_leaks_are_read_once_a_round_not_at_every_poll(self):
         c, got = run_mixed(Fake(delay={"dz": 3}))
@@ -452,7 +472,7 @@ class Harness(unittest.TestCase):
         self.assertIn("2 tenants on 2 landings (tenants on different routes): gateway (gateway): 1 tenant(s) (t001)", text)
         self.assertIn("dz (debezium_zerobus): 1 tenant(s) (t002), Debezium Server, no gateway", text)
         self.assertIn("hold: landing dz (debezium_zerobus): its producer stopped for round 1", text)
-        self.assertIn("claims (results, each round): not_held_back (the faster landing gateway's tenants", text)
+        self.assertIn("claims (results, each round): not_held_back (the faster landing gateway's round overlaps", text)
         self.assertIn("stage marks: mixed-n2.times", text)
 
     def test_the_one_landing_plan_text_has_no_landing_lines(self):

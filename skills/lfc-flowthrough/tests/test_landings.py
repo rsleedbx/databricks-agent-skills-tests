@@ -375,6 +375,31 @@ class ConcurrentLandings(unittest.TestCase):
             out = applier.apply_landings(Session(), D, landings)
         self.assertEqual(sorted(out["landings"]), ["debezium_zerobus", "gateway"])
         self.assertEqual(sorted(c["schema"] for c in step.calls), ["`cat`.`silver__debezium_zerobus`", "`cat`.`silver__gateway`"])
+        g, z = out["landings"]["gateway"], out["landings"]["debezium_zerobus"]
+        self.assertTrue(g["started"] < z["ended"] and z["started"] < g["ended"], (g, z))   # the rounds overlapped
+        self.assertEqual(g["seconds"], round(g["ended"] - g["started"], 1))
+
+    def test_a_serial_run_has_rounds_that_do_not_overlap(self):
+        class Serial:   # a pool that runs each landing's call in the caller's thread, one after another
+            def __init__(self, max_workers=None):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def submit(self, fn, *a, **k):
+                from concurrent.futures import Future
+                f = Future()
+                f.set_result(fn(*a, **k))
+                return f
+        with mock.patch.object(applier, "ThreadPoolExecutor", Serial), \
+                mock.patch("lfc_log_silver.flowthrough.step", Steps()):
+            out = applier.apply_landings(Session(), D, {"gateway": gateway_landing(), "debezium_zerobus": dbz_landing()})
+        g, z = out["landings"]["gateway"], out["landings"]["debezium_zerobus"]
+        self.assertTrue(g["ended"] <= z["started"] or z["ended"] <= g["started"], (g, z))   # one after the other
 
     def test_neither_landings_statements_name_the_others_schema(self):
         class ByThread(Session):

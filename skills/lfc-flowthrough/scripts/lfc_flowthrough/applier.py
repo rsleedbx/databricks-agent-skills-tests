@@ -419,11 +419,15 @@ def base_refusals(session, d: dict, tables: set) -> None:
 
 def _landing_round(session, d: dict, landing: dict, name: str) -> dict:
     """One landing's round (apply_round, checked), run in its own thread: its round slices (cdc_log.SLICES) are its own,
-    set up here, and its statements are its landing's alone."""
+    set up here, and its statements are its landing's alone. Its result names when it started and ended (job side
+    time.time) and its seconds, so a check can see whether the landings overlapped."""
     from lfc_change_source import cdc_log
     cdc_log.SLICES.reset()
-    return apply_round(session, landing_d(d, name, landing), landing["members"], landing["extra"], landing["to"],
-                       history=landing.get("history"), edges=landing.get("edges"), checked=True)
+    t0 = time.time()
+    out = apply_round(session, landing_d(d, name, landing), landing["members"], landing["extra"], landing["to"],
+                      history=landing.get("history"), edges=landing.get("edges"), checked=True)
+    t1 = time.time()
+    return {**out, "started": t0, "ended": t1, "seconds": round(t1 - t0, 1)}   # full precision: the claims compare them
 
 
 def apply_landings(session, d: dict, landings: dict, waiting: dict | None = None, idle: set | None = None) -> dict:
