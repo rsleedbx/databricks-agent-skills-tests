@@ -498,6 +498,17 @@ class GatewayStaging(unittest.TestCase):
             self.assertTrue(not_yet(cm.exception), waits)
 
 
+    def test_one_missing_token_waits_alone(self):
+        from lfc_change_source import gateway_staging as gs
+
+        def sql(q):
+            if "table_tokens/T2.json" in q:
+                raise RuntimeError("[PATH_NOT_FOUND] Path does not exist: /V/g/metadata/snapshot/table_tokens/T2.json")
+            return types.SimpleNamespace(collect=lambda: [("T1", "FINISHED", "100", "c1")])
+        got = gs.empty_positions(types.SimpleNamespace(sql=sql), "/V/g", {"T1": "100", "T2": "100"})
+        self.assertEqual({k: v.value for k, v in got.items()}, {"T1": "c1"})
+
+
 class Land(unittest.TestCase):
     def test_copy_into_the_shared_log_and_read_by_cursor(self):   # a gateway's files in the Debezium log's shape
         from lfc_change_source import land

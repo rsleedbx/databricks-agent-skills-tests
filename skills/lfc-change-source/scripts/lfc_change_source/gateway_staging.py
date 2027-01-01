@@ -162,15 +162,25 @@ def empty_positions(session, root: str, folders: dict) -> dict:
     """{table id: Position} for tables whose newest snapshot folder (folders: {table id: folder}) has no rows, from
     their tokens in one statement: the token's start cursor when it is FINISHED for that folder (finished_snapshot),
     FIRST when it has none. No rows is not proof the snapshot is done (it may still be written), so a table whose token
-    isn't FINISHED for that folder, or that has no token yet, is left out: it waits."""
+    isn't FINISHED for that folder, or that has no token yet, is left out: it waits. One missing token fails the
+    statement, so then each table's token is read on its own: only that table waits."""
     if not folders:
         return {}
+
+    def read(ids):
+        return session.sql(" UNION ALL ".join(_token_sql(root, t) for t in ids)).collect()
     try:
-        rows = session.sql(" UNION ALL ".join(_token_sql(root, t) for t in sorted(folders))).collect()
-    except Exception as e:  # noqa: BLE001  a token not written yet: these tables wait
-        if not_yet(e):
-            return {}
-        raise
+        rows = read(sorted(folders))
+    except Exception as e:  # noqa: BLE001  a token not written yet: one statement a table, those without one wait
+        if not not_yet(e):
+            raise
+        rows = []
+        for t in sorted(folders):
+            try:
+                rows += read([t])
+            except Exception as e1:  # noqa: BLE001
+                if not not_yet(e1):
+                    raise
     out = {}
     for tid, state, at, seq in rows:
         done = finished_snapshot({"state": state, "jobRequestTimestamp": at, "startCursor": {"sequence": seq}},
