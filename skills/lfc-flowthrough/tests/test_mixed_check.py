@@ -36,10 +36,12 @@ MIXED = {"catalog": "cat", "control": "ctl", "silver": "silver", "log": "cat.ctl
          "tenants": [{"tenant": "t1", "label": "db.t1", "database": "db", "connection": "conn-p"}],
          "gateways": [{"name": "g1", "id": "gid1", "connection": "conn-p", "tenants": ["t1"]}],
          "landings": [
-             {"name": "gateway", "route": "gateway", "connection": "conn-p", "capture": "ct", "tenants": ["t1"],
+             {"name": "gateway", "route": "gateway", "connection": "conn-p", "capture": "ct",
+              "tenants": [{"tenant": "t1", "label": "db.t1", "database": "db", "connection": "conn-p"}],
               "database": "db", "log": "cat.ctl.cdc_log", "silver": "cat.silver__gateway", "debezium": None,
               "gateways": ["g1"]},
-             {"name": "dz", "route": "debezium_zerobus", "connection": "conn-q", "capture": "cdc", "tenants": ["t2"],
+             {"name": "dz", "route": "debezium_zerobus", "connection": "conn-q", "capture": "cdc",
+              "tenants": [{"tenant": "t2", "label": "db.t2", "database": "db", "connection": "conn-q"}],
               "database": "db", "log": "cat.ctl.cdc_log_dz", "silver": "cat.silver__dz",
               "debezium": {"zerobus.client_id": "cid"}, "gateways": []}]}
 LAND = {"t1": "gateway", "t2": "dz"}
@@ -60,7 +62,7 @@ class Fake:
     Debezium's own count (no land). A landing's silver moves after `delay[landing]` silver passes; a held landing is not
     read. leak: (tenant, landing) pairs whose rows also sit in that landing's silver table."""
 
-    def __init__(self, delay=None, leak=(), cols2=None, ignore_hold=False, db2=None):
+    def __init__(self, delay=None, leak=(), cols2=None, ignore_hold=False, db2=None, waiting=()):
         self.src = {"t1": 0, "t2": 0}
         self.silver = {"t1": 0, "t2": 0}
         self.landed = {"t1": 0}
@@ -70,6 +72,7 @@ class Fake:
         self.leak = set(leak)
         self.cols2 = cols2
         self.ignore_hold = ignore_hold
+        self.waiting = set(waiting)   # landings whose snapshot isn't in yet: their silver doesn't move, the round says so
         self.db2 = db2
         self.writes, self.statements, self.remote_calls, self.holds = [], [], [], []
 
@@ -84,12 +87,13 @@ class Fake:
     def staged_version(self, g):   # the gateway stages its writes at once (a held gateway's is not asked)
         return self.src["t1"]
 
-    def hold(self, w, session, d, name, on):
-        self.holds.append((name, on))
-        if on and not self.ignore_hold:
-            self.held.add(name)
-        else:
-            self.held.discard(name)
+    def hold(self, w, session, config, landing, hold=True, profile=None, package=None, out=print):
+        self.holds.append((landing, hold))
+        if hold and not self.ignore_hold:
+            self.held.add(landing)
+            return "not running"
+        self.held.discard(landing)
+        return "started"
 
     def _cols(self, t):
         return [(t,) + r[1:] for r in (self.cols2 if (t == "t2" and self.cols2) else T.COLS)]
@@ -133,7 +137,7 @@ class Fake:
             return {"land": {"g1": {"rows": 3}}}
         if what == "silver":
             for t, landing in LAND.items():
-                if landing in self.held:
+                if landing in self.held or landing in self.waiting:
                     continue
                 target = self.landed[t] if landing == "gateway" else self.src[t]
                 if target == self.silver[t]:
@@ -141,7 +145,7 @@ class Fake:
                 self.passes[t] += 1
                 if self.passes[t] >= self.delay[landing]:
                     self.silver[t], self.passes[t] = target, 0
-            return {"missing": 0, "silver_s": 1.0}
+            return {"missing": 0, "silver_s": 1.0, "waiting": sorted(self.waiting)}
         return {}
 
 
@@ -216,6 +220,22 @@ class Claims(unittest.TestCase):
         self.assertEqual(got["claims"]["own_landing_only"]["leaks"][0]["tenant"], "t1")
 
 
+class Waiting(unittest.TestCase):
+    def test_a_waiting_landing_is_not_expected_and_the_others_still_pass(self):
+        c, got = run_mixed(Fake(waiting=("dz",)))
+        self.assertTrue(got["ok"], got)
+        row = got["rounds"][1]
+        self.assertEqual(row["waiting"], ["dz"])
+        self.assertEqual(set(row["tenants"]), {"t1"})                      # dz's tenant has no row to be late in
+        self.assertTrue(row["caught_up"])
+        self.assertIsNone(row["not_held_back"][0]["ok"])                   # the timing claim needs both landings
+        self.assertTrue(got["claims"]["each_tenant_correct"]["ok"])
+
+    def test_a_round_with_no_waiting_landing_has_no_waiting_key(self):
+        c, got = run_mixed(Fake())
+        self.assertNotIn("waiting", got["rounds"][1])
+
+
 class Hold(unittest.TestCase):
     def test_hold_the_debezium_landing_for_a_round(self):
         fake = Fake()
@@ -233,13 +253,12 @@ class Hold(unittest.TestCase):
         self.assertEqual(got["claims"]["hold"]["rounds"], [1])
         self.assertTrue(got["claims"]["each_tenant_correct"]["ok"])
 
-    def test_hold_the_gateway_landing_for_a_round(self):
-        fake = Fake()
-        c, got = run_mixed(fake, text=config(hold="gateway"))
-        self.assertTrue(got["ok"], got)
-        self.assertEqual(fake.holds, [("gateway", True), ("gateway", False)])
-        self.assertEqual(got["rounds"][1]["hold"]["held_tenants"], ["t1"])
-        self.assertTrue(got["rounds"][2]["tenants"]["t1"]["caught_up"])
+    def test_a_gateway_landing_cannot_be_held(self):   # deploy.hold_landing refuses a gateway's producer
+        gw = SimpleNamespace(settings=SimpleNamespace(
+            landings=[SimpleNamespace(name="gateway", route="gateway"),
+                      SimpleNamespace(name="dz", route="debezium_zerobus")],
+            test={"hold": {"landing": "gateway"}, "rounds": 3}))
+        self.assertIn("apply refuses it", " ".join(cc.hold_refusals(gw)))
 
     def test_a_held_landing_that_catches_up_while_stopped_fails_the_run(self):
         c, err = run_mixed(Fake(ignore_hold=True), text=config(hold="dz"))
@@ -248,23 +267,23 @@ class Hold(unittest.TestCase):
         self.assertFalse(c.result()["ok"])
 
     def test_hold_refusals(self):
-        one = SimpleNamespace(settings=SimpleNamespace(landings=[SimpleNamespace(name="gateway")],
+        one = SimpleNamespace(settings=SimpleNamespace(landings=[SimpleNamespace(name="gateway", route="gateway")],
                                                        test={"hold": {"landing": "gateway"}, "rounds": 4}))
         self.assertIn("nothing to hold back", " ".join(cc.hold_refusals(one)))
         two = SimpleNamespace(settings=SimpleNamespace(
-            landings=[SimpleNamespace(name="gateway"), SimpleNamespace(name="dz")],
+            landings=[SimpleNamespace(name="gateway", route="gateway"), SimpleNamespace(name="dz", route="debezium_zerobus")],
             test={"hold": {"landing": "nope"}, "rounds": 3}))
         self.assertIn("not a landing of this config (gateway, dz)", " ".join(cc.hold_refusals(two)))
         last = SimpleNamespace(settings=SimpleNamespace(
-            landings=[SimpleNamespace(name="gateway"), SimpleNamespace(name="dz")],
+            landings=[SimpleNamespace(name="gateway", route="gateway"), SimpleNamespace(name="dz", route="debezium_zerobus")],
             test={"hold": {"landing": "dz", "rounds": 3}, "rounds": 3}))
         self.assertIn("with a round after the restart", " ".join(cc.hold_refusals(last)))
         ok = SimpleNamespace(settings=SimpleNamespace(
-            landings=[SimpleNamespace(name="gateway"), SimpleNamespace(name="dz")],
+            landings=[SimpleNamespace(name="gateway", route="gateway"), SimpleNamespace(name="dz", route="debezium_zerobus")],
             test={"hold": {"landing": "dz"}, "rounds": 3, "faster": "gateway"}))
         self.assertEqual(cc.hold_refusals(ok), [])
         bad = SimpleNamespace(settings=SimpleNamespace(
-            landings=[SimpleNamespace(name="gateway"), SimpleNamespace(name="dz")], test={"faster": "x"}))
+            landings=[SimpleNamespace(name="gateway", route="gateway"), SimpleNamespace(name="dz", route="debezium_zerobus")], test={"faster": "x"}))
         self.assertIn("not a landing", " ".join(cc.hold_refusals(bad)))
 
 
@@ -280,7 +299,9 @@ class PerTenant(unittest.TestCase):
 
     def test_digests_go_through_each_tenants_connection_and_database(self):
         fake = Fake()
-        rec = {**MIXED, "landings": [MIXED["landings"][0], {**MIXED["landings"][1], "database": "db2"}]}
+        dz = MIXED["landings"][1]
+        t2 = {**dz["tenants"][0], "database": "db2", "label": "db2.t2"}   # the tenant's own database, as the record has it
+        rec = {**MIXED, "landings": [MIXED["landings"][0], {**dz, "database": "db2", "tenants": [t2]}]}
         c = self.check(fake, rec)
         c.read_layout()
         self.assertEqual(c.by_source(), {("conn-p", "db"): ["t1"], ("conn-q", "db2"): ["t2"]})
@@ -330,6 +351,11 @@ class PerTenant(unittest.TestCase):
         text = [s for s in fake.statements if "COUNT(*) AS n FROM" in s][0]
         self.assertIn("FROM `cat`.`silver__dz`.`a` WHERE _source IN ('db.t1')", text)   # t1's rows in dz's table
         self.assertIn("FROM `cat`.`silver__gateway`.`a` WHERE _source IN ('db.t2')", text)   # t2's rows in the gateway's
+
+    def test_a_landing_tenant_may_be_a_bare_name_too(self):
+        L = {"tenants": ["t9"], "database": "db", "connection": "conn-x"}
+        self.assertEqual(fr.tenant_names(L), ["t9"])
+        self.assertEqual(fr.landing_tenants(L), [{"tenant": "t9", "label": "db.t9", "database": "db", "connection": "conn-x"}])
 
     def test_a_record_with_landings_lists_every_landings_tenants(self):
         self.assertEqual([(r["tenant"], r["connection"]) for r in fr.tenants_of(MIXED)], [("t1", "conn-p"), ("t2", "conn-q")])
@@ -384,7 +410,7 @@ class Harness(unittest.TestCase):
         text = h.connection_plan_text(SimpleNamespace(catalog="cat"), test, p, "")
         self.assertIn("2 tenants on 2 landings (tenants on different routes): gateway (gateway): 1 tenant(s) (t001)", text)
         self.assertIn("dz (debezium_zerobus): 1 tenant(s) (t002), Debezium Server, no gateway", text)
-        self.assertIn("hold: landing dz stopped before round 1's writes for round 1", text)
+        self.assertIn("hold: landing dz (debezium_zerobus): its producer stopped for round 1", text)
         self.assertIn("claims (results, each round): not_held_back (the faster landing gateway's tenants", text)
         self.assertIn("stage marks: mixed-n2.times", text)
 

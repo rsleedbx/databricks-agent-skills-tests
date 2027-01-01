@@ -389,9 +389,9 @@ def mixed_lines(test: dict, p) -> list:
     h = test.get("hold")
     if h:
         k = int(h.get("rounds", 1))
-        out.append(f"hold: landing {h['landing']} stopped before round 1's writes for round{'s' if k > 1 else ''} 1"
-                   f"{f'..{k}' if k > 1 else ''} (its producer, not its tenants): the other landings' tenants catch up "
-                   f"those rounds, its tenants must not; it is started again before round {k + 1}, which must catch it up")
+        rounds = f"round {'1' if k == 1 else f'1..{k}'}"
+        out.append(f"hold: landing {h['landing']} (debezium_zerobus): its producer stopped for {rounds} (the other landings' "
+                   f"tenants must catch up, its own must not); started again before round {k + 1}, which must catch them up")
     return out
 
 

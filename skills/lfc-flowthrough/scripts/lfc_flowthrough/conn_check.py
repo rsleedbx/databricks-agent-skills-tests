@@ -293,6 +293,7 @@ class ConnCheck:
         self.mixed = False       # tenants on more than one landing (the record's landings): per-tenant rows and claims
         self.test = _test_section(config)   # flowthrough_test as given: hold and faster (a mixed run's)
         self.held_landing: str | None = None   # the landing whose producer is stopped now (flowthrough_test.hold)
+        self.waiting: set = set()   # the landings the last silver round skipped (its "waiting": snapshot not yet)
         self.leaked: list = []   # (tenant, landing, table, rows): a tenant's rows in a landing it doesn't land through
         self.leak_checks = 0     # the leak reads made (one at the end of each wait of a mixed run)
 
@@ -336,11 +337,20 @@ class ConnCheck:
             self.jobs = list(self.d["jobs"])
         self.mixed = fr.is_mixed(self.d)
 
-    def hold_producer(self, name: str, on: bool) -> None:
-        """Stops (on) or starts (off) one landing's producer: deploy.hold_landing(w, session, d, name, on), which the
-        deploy module provides (the held landing's Debezium Server, or its gateway). [x]"""
+    def hold_producer(self, name: str, on: bool) -> str:
+        """Stops (on) or starts (off) one debezium_zerobus landing's Debezium Server: deploy.hold_landing(w, session,
+        config, name, hold=on, profile=profile), which returns what it found ("not running" / "not started" on a stop,
+        "started" / "running" on a start). [x]"""
         from . import deploy
-        deploy.hold_landing(self.w, self.session, self.d, name, on)
+        if not hasattr(deploy, "hold_landing"):   # the seam comes with the deploy change that starts a landing's producer
+            raise RuntimeError("flowthrough_test.hold: deploy.hold_landing is not in this checkout (the deploy change that "
+                               "adds it is not merged): run the test without hold")
+        return deploy.hold_landing(self.w, self.session, self.config, name, hold=on, profile=self.profile)
+
+    def waiting_tenants(self, want: dict) -> set:
+        """The tenants of the landings the last silver round skipped (its "waiting": a landing waiting for its
+        snapshot). Not expected to match that round: the round's pass criteria are the other landings' tenants."""
+        return {t for t in {k[0] for k in want} if fr.landing_of(self.d, t)["name"] in self.waiting}
 
     def connection_of(self, tenant: str) -> str:
         return next(r["connection"] for r in fr.tenants_of(self.d) if r["tenant"] == tenant)
@@ -402,7 +412,7 @@ class ConnCheck:
         """The tenants whose writes a gateway stages: every tenant, one landing; else the staged landings' tenants."""
         if not self.mixed:
             return [r["tenant"] for r in fr.tenants_of(self.d)]
-        return [t for L in fr.landings_of(self.d) if L["route"] in STAGED_ROUTES for t in L["tenants"]]
+        return [t for L in fr.landings_of(self.d) if L["route"] in STAGED_ROUTES for t in fr.tenant_names(L)]
 
     def land_views(self) -> list:
         """The deployment as each staged landing's round sees it (rounds.landing_view), the held landing left out. One
@@ -446,6 +456,7 @@ class ConnCheck:
         got = job.run(self.w, self.session, self.d, "silver")
         if got.get("missing"):
             raise RuntimeError(f"silver round: {got.get('why')} (first: {got.get('first_missing')})")
+        self.waiting = set(got.get("waiting") or [])
         self.mark(mark)
         self.pumps.append({"round": n, "mark": mark, "silver_s": got.get("silver_s"), "moves": got.get("moves")})
 
@@ -497,7 +508,7 @@ class ConnCheck:
         by_label = {v: k for k, v in label.items()}
         items = []
         for L in fr.landings_of(self.d):
-            others = sorted(label[t] for t in label if t not in L["tenants"])
+            others = sorted(label[t] for t in label if t not in fr.tenant_names(L))
             if not others:
                 continue
             schema = ".".join(hot._q(part) for part in L["silver"].split("."))
@@ -536,10 +547,12 @@ class ConnCheck:
         while True:
             got, missing = self.silver_digests()
             polls += 1
+            skip = self.waiting_tenants(want)
             keys = set(want) | set(got)
             if only is not None:
                 keys = {k for k in keys if k[0] in only}
-            bad = {k[0] for k in keys if got.get(k) != want.get(k)} | {t for t, x in want if x in missing}
+            keys = {k for k in keys if k[0] not in skip}
+            bad = {k[0] for k in keys if got.get(k) != want.get(k)} | {t for t, x in want if x in missing and t not in skip}
             diff = sorted([f"{t}.{x}" for k in keys if got.get(k) != want.get(k) for t, x in [k]]
                           + [f"{x} (not made)" for x in missing])
             leaks = self.leaks()   # a mixed run: the tenants' rows in other landings' tables (none for one landing)
@@ -564,6 +577,8 @@ class ConnCheck:
                 ok = t not in bad
                 row["tenants"][t] = {"caught_up": ok, "caught_at": first.get(t) if ok else None,
                                      "latency_s": round(first[t] - written, 1) if ok and t in first else None}
+        if self.waiting:
+            row["waiting"] = sorted(self.waiting)
         return {**row, "bound": "upper"} if not diff and polls == 1 else row
 
     def wait_held(self, n: int, written: float, want: dict, name: str, catch_up: bool, moved: set) -> dict:
@@ -697,14 +712,15 @@ class ConnCheck:
     def hold_start(self, name: str) -> None:
         """flowthrough_test.hold: the landing's producer stopped before a held round's writes (hold_producer)."""
         self.held_landing = name
-        self.hold_producer(name, True)
-        self.out(f"hold: {name}'s producer stopped for the held round(s); its tenants must catch up after the restart")
+        found = self.hold_producer(name, True)
+        self.out(f"hold: {name} (debezium_zerobus): its producer {found} before the held round(s); its tenants must "
+                 "catch up after the restart")
 
     def hold_end(self, name: str) -> None:
         """flowthrough_test.hold: the landing's producer started again, before the round after the held ones."""
-        self.hold_producer(name, False)
+        found = self.hold_producer(name, False)
         self.held_landing = None
-        self.out(f"hold: {name}'s producer restarted")
+        self.out(f"hold: {name} (debezium_zerobus): its producer {found} after the held round(s)")
 
     def run(self) -> dict:
         """apply, round 0 (the snapshot in silver), rounds 1..rounds (changes, then silver caught up), teardown (also
@@ -936,10 +952,14 @@ def hold_refusals(p) -> list:
     h = test.get("hold")
     if not h:
         return out
+    route_of = {L.name: L.route for L in p.settings.landings}
     if len(names) < 2:
         out.append("flowthrough_test.hold: tenants on one landing have nothing to hold back (a hold needs two or more landings)")
     elif h.get("landing") not in names:
         out.append(f"flowthrough_test.hold.landing {h.get('landing')!r}: not a landing of this config ({', '.join(names)})")
+    elif route_of[h["landing"]] != "debezium_zerobus":
+        out.append(f"flowthrough_test.hold.landing {h['landing']!r}: a {route_of[h['landing']]} landing's producer can't be "
+                   "stopped (apply refuses it): hold a debezium_zerobus landing")
     k, rounds = int(h.get("rounds", 1)), int(test.get("rounds", 4))
     if k < 1 or k + 1 > rounds:
         out.append(f"flowthrough_test.hold.rounds {k}: 1 or more, with a round after the restart (rounds {rounds})")

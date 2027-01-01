@@ -123,15 +123,19 @@ writes. `hot.claims` says what was checked, each with its result:
 - `each_tenant_correct`: every tenant matched the source's digests in every round (the held rounds' held tenants aside).
 - `hold`: when `hold` is given (below).
 
-`hold` stops one landing's producer (its Debezium Server, or its gateway) before the writes of its first `rounds` rounds,
-through `deploy.hold_landing(w, session, d, name, on)` (provided by the deploy module). In those rounds the other
-landings' tenants must catch up and the held tenants must not; the producer is started again, and the round after the
-restart must catch the held tenants up.
+`hold` stops one debezium_zerobus landing's Debezium Server before the writes of its first `rounds` rounds, through
+`deploy.hold_landing(w, session, config, name, hold=True, profile=...)` (provided by the deploy module; it returns what
+it found). A gateway landing's producer can't be held (apply refuses it), so a hold on a gateway is refused before the
+run. In the held rounds the other landings' tenants must catch up and the held tenants must not; the Debezium Server is
+started again, and the round after the restart must catch the held tenants up.
+
+A landing whose snapshot isn't in yet is `waiting` in its silver round: its tenants aren't expected to match that round
+(the round's row lists the landing under `waiting`), and the other landings' tenants still must.
 
 ```yaml
 flowthrough_test:
   source: connection
-  hold: {landing: dz, rounds: 1}   # a landing's name: the flowthrough_gateways entry's, or the config's own route
+  hold: {landing: dz, rounds: 1}   # a debezium_zerobus landing's name: the flowthrough_gateways entry's, or the config's own route
   faster: gateway                  # optional: the landing the not_held_back claim holds to be no slower
 ```
 

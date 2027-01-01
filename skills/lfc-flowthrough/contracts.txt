@@ -21,6 +21,8 @@ lfc_flowthrough.deploy.gateway_landings: each gateway's landing name from the re
 lfc_flowthrough.deploy.hold_landing: one Debezium landing's Debezium Server stopped (STOP file, run ended, offsets kept) or started again from its offsets [x] | workspace, session, config, landing, hold, profile, package -> stop result or "started"/"running"
 lfc_flowthrough.rounds.landings_of: the record's landings, the config's own first; a one-landing record (no landings key) as its own route, log, silver, gateways and tenants in one landing | record -> [landing]
 lfc_flowthrough.rounds.landing_of: the landing a tenant lands through (the only one, for a one-landing record) | record, tenant -> landing
+lfc_flowthrough.rounds.landing_tenants: a landing's tenants as {tenant, label, database, connection} (the record's dicts, or a bare name given the landing's database and connection) | landing -> [dict]
+lfc_flowthrough.rounds.tenant_names: a landing's tenant names | landing -> [str]
 lfc_flowthrough.conn_check.union_rows: one chunked read of the items (build a statement a chunk, run it; silver tables not made yet listed by label) | items, build, run, engine -> (rows, missing)
 lfc_flowthrough.conn_check.source_digests: each tenant's (rows, digest) through its connection and database, rendered by its source type's engine [x] | ConnCheck -> {(tenant, table): (rows, digest)}
 lfc_flowthrough.conn_check.silver_digests: the silver schema's tables read by _source (the union view a reader sees), each tenant's own rows; tenants whose columns differ are read per group [x] | ConnCheck -> ({(tenant, table): (rows, digest)}, [tables not made])
@@ -29,7 +31,8 @@ lfc_flowthrough.conn_check.wait: silver polled until it equals the source's dige
 lfc_flowthrough.conn_check.wait_held: a held round: the other landings' tenants waited for, the held landing's tenants that moved must not match (one read after the wait) | ConnCheck, round, written, want, landing, moved -> round row with hold
 lfc_flowthrough.conn_check.not_held_back: one round's timing claim: the faster landing's tenants caught up no later than each other landing's (ok None while one hasn't) | ConnCheck, round row, written -> [{faster, slower, ok}]
 lfc_flowthrough.conn_check.claims: a mixed run's claims, each with what it checked: not_held_back, own_landing_only, each_tenant_correct, hold | ConnCheck -> {claim: {ok, ...}}
-lfc_flowthrough.conn_check.hold_producer: stops (on) or starts (off) one landing's producer through deploy.hold_landing [x] | ConnCheck, landing, on -> none
+lfc_flowthrough.conn_check.hold_producer: stops (on) or starts (off) one debezium_zerobus landing's producer through deploy.hold_landing(w, session, config, landing, hold=on, profile=) [x] | ConnCheck, landing, on -> str (what deploy found)
+lfc_flowthrough.conn_check.waiting_tenants: the tenants of the landings the last silver round skipped (not expected to match that round) | ConnCheck, want -> {tenant}
 lfc_flowthrough.conn_check.landing_refusals: each landing beyond the config's own: its route, and its Debezium settings when debezium_zerobus | plan -> [str]
 lfc_flowthrough.conn_check.hold_refusals: a hold or faster that can't run: one landing, an unknown landing, no round after the restart | plan -> [str]
 lfc_flowthrough.rounds.is_mixed: a record whose tenants land through more than one landing (its landings, more than one) | record -> bool
