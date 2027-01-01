@@ -19,6 +19,7 @@
 # COMMAND ----------
 
 # ruff: noqa: F821  (a notebook: dbutils and spark are its built-ins)
+"""jdbc_snapshot: each source table read once through a Unity Catalog JDBC connection into a snapshot table of the target schema, at_once tables at a time, with the source position read first when one is asked for."""
 for k, v in {"package": "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip", "archive": "https://github.com/rsleedbx/databricks-agent-skills-tests/archive/refs/heads/main.zip",
              "jdbc_connection": "", "tables": "", "target_schema": "", "position_kind": "", "at_once": "1"}.items():
     dbutils.widgets.text(k, v)
