@@ -21,7 +21,7 @@ from lfc_log_silver import dashboard  # noqa: E402
 from lfc_log_silver import history as silver_history  # noqa: E402
 from lfc_log_silver.history import SUFFIX as HIST_SUFFIX  # noqa: E402
 from lfc_rest import uc  # noqa: E402
-from zerobus_debezium import change_sources, producers, routing_policy, run_claims, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
+from zerobus_debezium import change_sources, producers, round_steps, routing_policy, run_claims, schema_document, silver_build, snapshot_export, snapshot_tables, source_changes  # noqa: E402
 from zerobus_debezium import control  # noqa: E402
 from zerobus_debezium import destination  # noqa: E402
 from zerobus_debezium import engines  # noqa: E402
@@ -764,7 +764,7 @@ class Silver(unittest.TestCase):
                                       "others": 9, "others_before": 9}) + "\n" for t in v.tables)
             v.py = lambda *a, **k: (seen.append(a), subprocess.CompletedProcess(a, 0, out, ""))[1]
             v.claim = lambda name, ok, text: claims.append((name, ok, text))
-            vm.reload(v)
+            round_steps.reload(v)
             intake = next(x for x in seen if isinstance(x, tuple))
             self.assertIn("--replace", intake)
             self.assertIn(f"{v.vol}/reload", intake)
@@ -843,8 +843,8 @@ class Silver(unittest.TestCase):
         v = SimpleNamespace(s=parse(*base, "--synth", *heavy[:2]))   # what silver_rounds reads: the settings
         set_sources(v)
         ran = []
-        with mock.patch.multiple(vm, silver_round1=lambda v: ran.append(1), silver_round2=lambda v: ran.append(2), synth_round=lambda v, k: ran.append(k), round_trace=lambda v, name: contextlib.nullcontext()), mock.patch.multiple(run_claims, settle=lambda v: None):
-            vm.silver_rounds(v)
+        with mock.patch.multiple(round_steps, silver_round1=lambda v: ran.append(1), silver_round2=lambda v: ran.append(2), synth_round=lambda v, k: ran.append(k), round_trace=lambda v, name: contextlib.nullcontext()), mock.patch.multiple(run_claims, settle=lambda v: None):
+            round_steps.silver_rounds(v)
         self.assertEqual(ran, [1, 2, 3, 4, 5])
 
     def test_a_synthetic_source_master_writes_only_the_sources_it_lacks(self):
@@ -1487,7 +1487,7 @@ class Pipeline(unittest.TestCase):
         seen = []
         v = SimpleNamespace(s=parse("--silver", "pipeline"), observe=lambda n, t: seen.append(n))
         set_sources(v)
-        vm.checkpoint(v)
+        round_steps.checkpoint(v)
         self.assertEqual(seen, ["checkpoint-5"])
 
 
@@ -1977,24 +1977,24 @@ class RoundHook(unittest.TestCase):
                             observe=lambda name, text: notes.append((name, text)), claim=None)
         set_sources(v)
         ran = []
-        old = (vm.round_trace, run_claims.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
-               vm.move, vm.checkpoint)
-        vm.round_trace = lambda v, name: nullcontext()
+        old = (round_steps.round_trace, run_claims.settle, round_steps.silver_round1, round_steps.silver_round2, round_steps.silver_round3, round_steps.round4, round_steps.round5,
+               round_steps.move, round_steps.checkpoint)
+        round_steps.round_trace = lambda v, name: nullcontext()
         run_claims.settle = lambda v: ran.append("end")
         for f in ("silver_round1", "silver_round2", "silver_round3", "round4", "round5", "move", "checkpoint"):
-            setattr(vm, f, lambda v, f=f: ran.append(f))
+            setattr(round_steps, f, lambda v, f=f: ran.append(f))
         try:
-            vm.silver_rounds(v)
+            round_steps.silver_rounds(v)
         finally:
-            (vm.round_trace, run_claims.settle, vm.silver_round1, vm.silver_round2, vm.silver_round3, vm.round4, vm.round5,
-             vm.move, vm.checkpoint) = old
+            (round_steps.round_trace, run_claims.settle, round_steps.silver_round1, round_steps.silver_round2, round_steps.silver_round3, round_steps.round4, round_steps.round5,
+             round_steps.move, round_steps.checkpoint) = old
         self.assertEqual(seen, [(r, "c", n.schema) for r in (1, 2, 3)])
         self.assertEqual(ran[:4], ["silver_round1", "silver_round2", "silver_round3", "move"])   # after its round's checks
         self.assertEqual([x[0] for x in notes], ["round-hook-1", "round-hook-2", "round-hook-3"])
         self.assertIn("returned True", notes[0][1])
         self.assertIn("raised RuntimeError: bundle run failed", notes[1][1])   # the run goes on
         v.round_hook, notes[:] = None, []
-        vm.hook(v, 1)
+        round_steps.hook(v, 1)
         self.assertEqual(notes, [])
 
     def test_a_hook_that_wants_the_run_follows_every_round(self):
@@ -2015,12 +2015,12 @@ class RoundHook(unittest.TestCase):
         set_sources(run)
         later = SimpleNamespace(later_rounds=lambda v: [("round-3", lambda v: None), ("round-3", lambda v: None),
                                                         ("round-4", lambda v: None)])   # round-3 twice: hooked once
-        with mock.patch.object(vm, "round_trace", lambda v, name: nullcontext()), \
+        with mock.patch.object(round_steps, "round_trace", lambda v, name: nullcontext()), \
                 mock.patch.object(run_claims, "settle", lambda v: None), mock.patch.object(run_claims, "source_check", lambda v: None), \
-                mock.patch.object(vm, "silver_round1", lambda v: None), \
-                mock.patch.object(vm, "silver_round2", lambda v: None), \
+                mock.patch.object(round_steps, "silver_round1", lambda v: None), \
+                mock.patch.object(round_steps, "silver_round2", lambda v: None), \
                 mock.patch.object(harness_run, "sources_of", lambda v: later):
-            vm.silver_rounds(run)
+            round_steps.silver_rounds(run)
         self.assertEqual(seen, [(1, True), (2, True), (3, True), (4, True)])   # the synth rounds too, given the run
         self.assertEqual(notes, ["round-hook-1", "round-hook-2", "round-hook-3", "round-hook-4"])
 
@@ -2037,10 +2037,10 @@ class RoundHook(unittest.TestCase):
             def close(self, v):
                 raise RuntimeError("pipeline busy")
         v = SimpleNamespace(round_hook=Hook(), log=logged.append)
-        vm.close_hook(v)   # raises nothing: the cleanup still runs
+        round_steps.close_hook(v)   # raises nothing: the cleanup still runs
         self.assertEqual(logged, ["round hook closed: raised RuntimeError: pipeline busy"])
         v.round_hook = lambda *a: None   # a plain function: nothing to close
-        vm.close_hook(v)
+        round_steps.close_hook(v)
         self.assertEqual(len(logged), 1)
 
 
