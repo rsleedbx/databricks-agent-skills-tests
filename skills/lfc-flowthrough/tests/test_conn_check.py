@@ -20,6 +20,7 @@ from lfc_flowthrough import _skills as skills
 skills.add()
 from lfc_flowthrough import apply as fa  # noqa: E402
 from lfc_flowthrough import conn_check as cc  # noqa: E402
+from lfc_flowthrough import rounds as fr  # noqa: E402
 from lfc_flowthrough import job  # noqa: E402
 from lfc_flowthrough import harness as h  # noqa: E402
 from lfc_flowthrough import stage_check as sc  # noqa: E402
@@ -164,6 +165,55 @@ class Source:
 RECORD = {"catalog": "cat", "silver": "silver", "database": "db", "absent": [], "tables": ["a", "b"],
           "hot": [{"name": "hp", "flows": ["a", "b"], "source": "staging"}],
           "gateways": [{"name": "g1", "connection": "conn-p", "tenants": ["t1", "t2"]}]}
+
+
+# the debezium_zerobus route's record: no gateways, its tenants carry their own connections (rounds.tenants_of)
+DBZ_RECORD = {"catalog": "cat", "silver": "silver", "database": "db", "absent": [], "tables": ["a", "b"],
+              "route": "debezium_zerobus", "gateways": [],
+              "tenants": [{"tenant": "t1", "label": "db.t1", "database": "db", "connection": "conn-p"},
+                          {"tenant": "t2", "label": "db.t2", "database": "db", "connection": "conn-q"}]}
+
+
+class TenantsOfRecord(unittest.TestCase):
+    """rounds.tenants_of: the record's own tenants on every route; a record from before the field, its gateways'."""
+
+    def test_record_with_tenants_is_its_tenants(self):
+        self.assertEqual(fr.tenants_of(DBZ_RECORD), DBZ_RECORD["tenants"])
+        gw = {**RECORD, "tenants": DBZ_RECORD["tenants"]}
+        self.assertEqual(fr.tenants_of(gw), DBZ_RECORD["tenants"])
+
+    def test_old_record_derives_tenants_from_gateways(self):
+        self.assertNotIn("tenants", RECORD)
+        self.assertEqual(fr.tenants_of(RECORD), [
+            {"tenant": "t1", "label": "db.t1", "database": "db", "connection": "conn-p"},
+            {"tenant": "t2", "label": "db.t2", "database": "db", "connection": "conn-p"}])
+
+    def test_no_tenants_anywhere_is_none(self):
+        self.assertEqual(fr.tenants_of({"database": "db", "gateways": []}), [])
+
+
+class DebeziumRecord(unittest.TestCase):
+    """conn_check reads a debezium_zerobus record's layout and connections from its tenants (it has no gateways)."""
+
+    def check(self, record):
+        src = Source()
+        c = cc.ConnCheck(config(route="debezium_zerobus"), "W", src, src.runner, rounds=3)
+        c.d = record
+        return c
+
+    def test_layout_and_connections_come_from_the_tenants(self):
+        c = self.check(DBZ_RECORD)
+        c.read_layout()
+        self.assertEqual(sorted(c.tables), [("t1", "a"), ("t1", "b"), ("t2", "a"), ("t2", "b")])
+        self.assertEqual(c.by_connection(), {"conn-p": ["t1"], "conn-q": ["t2"]})
+        self.assertEqual(c.connection_of("t2"), "conn-q")
+
+    def test_gateway_record_without_the_field_reads_the_same(self):
+        c = self.check(RECORD)
+        c.read_layout()
+        self.assertEqual(sorted(c.tables), [("t1", "a"), ("t1", "b"), ("t2", "a"), ("t2", "b")])
+        self.assertEqual(c.by_connection(), {"conn-p": ["t1", "t2"]})
+        self.assertEqual(c.connection_of("t2"), "conn-p")
 
 
 class Run(unittest.TestCase):

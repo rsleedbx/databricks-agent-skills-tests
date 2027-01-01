@@ -25,6 +25,7 @@ member.
 
 d: {"catalog", "control", "silver", "log", "database", "source_type", "history", "tables": [...], "method",
     "methods": {table: method}, "absent": [[tenant, table], ...],
+    "tenants": [{"tenant", "label", "database", "connection"}],
     "gateways": [{"name", "id", "connection", "tenants": [...]}],
     "hot": [{"name", "id", "flows": [...], "tables_json"}]}.
 """
@@ -48,6 +49,16 @@ def state_table(d: dict) -> str:
 
 def member(d: dict, tenant: str) -> str:
     return f"{d['database']}.{tenant}"
+
+
+def tenants_of(d: dict) -> list:
+    """[{"tenant", "label", "database", "connection"}]: each of the deployment's tenants (a source schema) with the
+    connection it's read through, in the record's order. Every route's record has "tenants" (apply's record_of, from
+    the plan's connection groups); a record from before that has only its gateways, so its tenants come from them."""
+    if d.get("tenants") is not None:
+        return d["tenants"]
+    return [{"tenant": t, "label": member(d, t), "database": d["database"], "connection": g["connection"]}
+            for g in d.get("gateways") or [] for t in g["tenants"]]
 
 
 def pairs(d: dict, tenants: list) -> list:
@@ -201,7 +212,7 @@ def _copy(w, session, d: dict, threads: int | None = None) -> tuple:
     from lfc_gateway_control import fanin_cdc as fanin
     t0 = time.time()
     have, ent = done(session, d), _entries(w, session, d)
-    want = [k for gw in d["gateways"] for k in pairs(d, gw["tenants"])]
+    want = pairs(d, [r["tenant"] for r in tenants_of(d)])
     folders, pos = _staged(session, d, ent)
     todo = [k for k in want if k in pos and have.get(k, (None, None))[1] != pos[k]]
 
@@ -263,7 +274,7 @@ def silver(w, session, d: dict) -> dict:
     from lfc_change_source import gateway_log
     from lfc_change_source.contract import Position
     snap, have, ent = _copy(w, session, d)   # what it read, not read again
-    want = [k for gw in d["gateways"] for k in pairs(d, gw["tenants"])]
+    want = pairs(d, [r["tenant"] for r in tenants_of(d)])
     missing = [k for k in want if k not in have or k not in ent]
     if missing:
         return {"snapshots": snap, "silver": None, "missing": len(missing), "first_missing": missing[:5],
@@ -272,13 +283,12 @@ def silver(w, session, d: dict) -> dict:
     members, extra = {}, {}
     for x in d["tables"]:
         mem, ex = {}, {"snapshot_table": {}, "position": {}}
-        for gw in d["gateways"]:
-            for t in gw["tenants"]:
-                if (t, x) in absent:
-                    continue
-                m = member(d, t)
-                mem[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
-                ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
+        for t in [r["tenant"] for r in tenants_of(d)]:
+            if (t, x) in absent:
+                continue
+            m = member(d, t)
+            mem[m] = gateway_log.from_gateway(m, d["log"], ent[(t, x)][2], f"{d['database']}.{t}.{x}")
+            ex["snapshot_table"][m], ex["position"][m] = have[(t, x)][0], Position(KIND, have[(t, x)][1])
         members[x], extra[x] = mem, ex
     ran = apply_round(session, d, members, extra, newest(session, d))
     out = {"snapshots": snap, "silver_s": ran["silver_s"], "routes": ran.get("routes"),
