@@ -106,6 +106,9 @@ def apply_round(session, d: dict, members: dict, extra: dict, to: dict, history:
     to = dict(to)
     for ex in ex_all.values():   # a member with nothing landed since its snapshot: up to the snapshot's position
         from lfc_change_source import cdc_log
+        # on the bound, `to` is the round's position for every member with a commit at or below it (rounds.newest and
+        # dbz_landing.newest read that position first, so a member whose first commit lands after is still listed): a
+        # member absent from `to` has nothing at or below the round's position, and the newest one is its position
         landed = [v for v in to.values() if v is not None]
         newest = max(landed, key=lambda v: int(v.value)) if cdc_log.VERSION_BOUND and landed else None
         for m, p in ex["position"].items():   # same kind only: a snapshot's sequence and a log version don't compare

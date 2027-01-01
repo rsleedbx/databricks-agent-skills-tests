@@ -116,6 +116,16 @@ def round_position(session, fq: str) -> Position | None:
     v = log_version(session, fq)
     return Position(VERSION_KIND, str(v)) if v is not None else None
 
+
+def newest_by_round(session, fq: str, rows_sql: str) -> tuple:
+    """(at, rows): the newest position of each member (rows_sql's rows) with the round's position `at` (round_position;
+    None off the bound). On the bound `at` is read FIRST: every commit at or below it is in the log before rows is
+    read, so rows sees a superset of the members with a commit at or below `at`, and a member absent from rows has
+    nothing at or below `at`. Read the other way round, a member whose first commit lands between the two reads is
+    missing from rows and would be set to `at`, skipping its commits."""
+    at = round_position(session, fq) if VERSION_BOUND else None
+    return at, session.sql(rows_sql).collect()
+
 # a round's slices of change logs, {log: (slice table, position kind, {destination: floor value})}: each slice holds
 # every event of its destinations past their floors, up to the round's `to` at least (lfc_log_silver log_slice writes
 # them and clears this after the round). A read takes its log's slice only when the slice holds all it wants (read_from)

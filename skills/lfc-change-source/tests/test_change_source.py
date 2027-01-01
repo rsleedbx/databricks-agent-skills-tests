@@ -675,6 +675,37 @@ class Comments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rebuild the change log"):
             cdc_log.round_position(session("false", [(7, "WRITE")]), "`c`.`s`.`cdc_log`")
 
+    def test_newest_by_round_reads_the_round_position_before_the_members(self):
+        """On the bound the round position is read first: a member whose first commit lands between the reads is in
+        the rows, so none is absent from them with a commit at or below the position. Off the bound nothing changes."""
+        from lfc_change_source import cdc_log
+        order = []
+
+        def session():
+            def sql(q):
+                order.append(q.split()[0] + " " + q.split()[1])
+                if "SHOW TBLPROPERTIES" in q:
+                    rows = [("delta.enableChangeDataFeed", "true")]
+                elif "DESCRIBE HISTORY" in q:
+                    rows = [(9, "WRITE")]
+                else:
+                    rows = [("p1.d", "5")]
+                return types.SimpleNamespace(collect=lambda: rows)
+            return types.SimpleNamespace(sql=sql)
+        cdc_log.VERSION_BOUND = True
+        try:
+            at, rows = cdc_log.newest_by_round(session(), "`c`.`s`.`cdc_log`", "SELECT m FROM x")
+        finally:
+            cdc_log.VERSION_BOUND = False
+        self.assertEqual(at, Position("log_version", "9"))
+        self.assertEqual(rows, [("p1.d", "5")])
+        self.assertLess(order.index("SHOW TBLPROPERTIES"), order.index("SELECT m"))   # position first, then the rows
+        self.assertLess(order.index("DESCRIBE HISTORY"), order.index("SELECT m"))
+        order.clear()
+        at, rows = cdc_log.newest_by_round(session(), "`c`.`s`.`cdc_log`", "SELECT m FROM x")
+        self.assertIsNone(at)                      # off the bound: no position read, the rows as before
+        self.assertEqual(order, ["SELECT m"])
+
     def test_scenario_truth(self):
         from lfc_change_source import conformance
         self.assertEqual(conformance.expected(), {1: "a2", 2: None, 3: "c2", 4: "d", 5: None})
