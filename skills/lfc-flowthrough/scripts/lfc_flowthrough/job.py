@@ -36,6 +36,8 @@ def run_landings(w, session, d: dict, what: str, landing: str | None = None) -> 
     from lfc_flowthrough import rounds
     if what == "silver":
         return silver_landings(w, session, d)
+    if what == "pending":
+        return pending_landings(w, session, d)
     if what not in ("land", "snapshots"):
         raise ValueError(f"what: land, snapshots or silver, not {what!r}")
     from lfc_log_silver.flowthrough_config import STAGED
@@ -53,7 +55,19 @@ def silver_landings(w, session, d: dict) -> dict:
     rule: applier.idle_landings): its round doesn't run either. A Debezium landing never waits: the applier builds a
     member with no snapshot table from the log alone. {"waiting": [landing names], "idle": [landing names], "silver":
     apply_landings' result or None, "snapshots": {waiting landing: its snapshot summary}}."""
-    from lfc_flowthrough import applier, dbz_landing, rounds
+    from lfc_flowthrough import applier
+    landings, waiting, snaps = inputs_landings(w, session, d)
+    idle = idle_of(session, d, landings)
+    out = {"waiting": sorted(waiting), "idle": sorted(idle), "snapshots": snaps, "silver": None}
+    if landings or waiting:
+        out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting, idle=idle)
+    return out
+
+
+def inputs_landings(w, session, d: dict) -> tuple:
+    """Each landing's silver inputs (rounds.inputs, dbz_landing.landing), without applying them: ({landing: inputs} for
+    the ready landings, {waiting landing: its labels and log}, {waiting landing: its snapshot summary})."""
+    from lfc_flowthrough import dbz_landing, rounds
     landings, waiting, snaps = {}, {}, {}
     for x in d["landings"]:   # each gateway landing's inputs; a waiting one is named, its round not run
         if x["route"] == "debezium_zerobus":
@@ -72,12 +86,23 @@ def silver_landings(w, session, d: dict) -> dict:
             v = rounds.landing_view(d, x["name"])
             landings[x["name"]] = {**dbz_landing.landing(w, session, d, v), "copied": 0,
                                    "labels": [rounds.member(v, t["tenant"]) for t in v["tenants"]]}
-    multi = len(d["landings"]) > 1   # a one-landing record is never idle: its round always runs (as before)
-    idle = applier.idle_landings(session, d, landings) if landings and multi else set()   # nothing past each landing's position
-    out = {"waiting": sorted(waiting), "idle": sorted(idle), "snapshots": snaps, "silver": None}
-    if landings or waiting:
-        out["silver"] = applier.apply_landings(session, d, landings, waiting=waiting, idle=idle)
-    return out
+    return landings, waiting, snaps
+
+
+def idle_of(session, d: dict, landings: dict) -> set:
+    """The idle landings of a round (applier.idle_landings). A one-landing record is never idle: its round always runs."""
+    from lfc_flowthrough import applier
+    multi = len(d["landings"]) > 1
+    return applier.idle_landings(session, d, landings) if landings and multi else set()
+
+
+def pending_landings(w, session, d: dict) -> dict:
+    """What a silver round would still apply, without applying it: {"new": [landing names with something past their kept
+    positions], "idle": [...], "waiting": [...]}. A mixed run's check reads it after a silver pass: with "new" empty the
+    pass applied everything the landings hold (a Debezium landing whose delivery lagged is new until it's applied)."""
+    landings, waiting, _ = inputs_landings(w, session, d)
+    idle = idle_of(session, d, landings)
+    return {"new": sorted(set(landings) - idle), "idle": sorted(idle), "waiting": sorted(waiting)}
 
 
 def job_main(argv=None) -> int:

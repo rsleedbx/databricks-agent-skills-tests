@@ -87,6 +87,10 @@ $PY $T plan flowthrough.yaml --profile <PROFILE>        # each run's warehouse a
 $PY $T run flowthrough.yaml --profile <PROFILE> --yes   # --yes: make the {size} warehouses plan said were missing
 ```
 
+A mixed run's round rows also say each landing's `started`, `ended`, `seconds`, `idle` and `waiting`
+(`landings`), how many silver rounds ran (`passes`), and each tenant's `latency_s` (its read) and `landing_latency_s`
+(its landing's end).
+
 With `flowthrough.mode: auto_cdc` (or hot table objects) the run checks the hot tier too: a hot AUTO CDC pipeline
 reading the synthetic gateways' staging (no land job), each round's seconds until its silver matches the run's
 expected state in `results.jsonl` (`hot`), then the pipeline stopped, checked idle and deleted. A `{size}` warehouse is found by name (`<user>-ft-test-<size>`) or made
