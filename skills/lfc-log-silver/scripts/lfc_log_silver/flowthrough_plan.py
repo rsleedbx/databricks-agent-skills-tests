@@ -143,7 +143,9 @@ class Plan:
             who = "the config's own" if L.spec is None else "flowthrough_gateways entry"
             if L.route == BRONZE_ROUTE:   # the tenants' bronze tables, read for their change data feed (no capture)
                 b = L.bronze
-                how = (f"bronze {b['catalog']}.{b['schema']}, pipelines {b['pipelines']}, "
+                made = (" (apply makes a gateway and an ingestion pipeline, each tenant's tables into its bronze schema)"
+                        if b["pipelines"] == "make" else "")
+                how = (f"bronze {b['catalog']}.{b['schema']}, pipelines {b['pipelines']}{made}, "
                        f"{'continuous' if b['continuous'] else 'triggered'}; reads each tenant's bronze change data feed"
                        + ("; SCD type 2 history keeps one version per key per LFC commit (changes in between within one "
                           "commit aren't kept; the gateway and Debezium routes keep every change)" if s.history else ""))
@@ -247,6 +249,12 @@ def base_name(connection: str) -> str:
 
 def _named(base: str, epoch: int, role: str, i: int, n: int) -> str:
     return f"{base}_{role}_{epoch}" if n == 1 else f"{base}_{role}{i + 1}_{epoch}"
+
+
+def bronze_makes(L) -> bool:
+    """A bronze landing whose pipelines apply makes (flowthrough.bronze.pipelines make): its gateway and ingestion pipeline
+    read the source, and its staging schema is the deployment's."""
+    return L.route == BRONZE_ROUTE and L.bronze.get("pipelines") == "make"
 
 
 def split_gateways(tenants: list, tables_per_tenant: int, per_gateway: int) -> list:
@@ -692,8 +700,9 @@ def plan(config, session=None, check: bool = False, coefficients=None, epoch: in
                           "every tenant (on AUTO CDC)")
 
     only = hot_only(s, p.methods, hot_names)
-    if any(L.route in STAGED for L in s.landings):
+    if any(L.route in STAGED or bronze_makes(L) for L in s.landings):
         p.schemas.insert(1, f"{catalog}.{_ident(f'{b}_{e}_staging')}")
+    if any(L.route in STAGED for L in s.landings):
         p.gateways = gateways_of(s, p.tenants, p.tables, per_gw, b, e)
         if not p.tables:
             p.warnings.append('tables "*": gateways are split once --check has read the tables')
@@ -854,7 +863,7 @@ def _grants(p: Plan) -> None:
     who = "<Debezium's source login>" if on_classic else "<the connection's user>"
     if s.type == "sqlserver":
         for L in s.landings:   # a landing's capture sets its grants (one landing: every tenant, as before)
-            if L.route == BRONZE_ROUTE:   # its source grants are the tenants' ingestion pipelines' (not FlowThrough's)
+            if L.route == BRONZE_ROUTE and not bronze_makes(L):   # its source grants are the tenants' ingestion pipelines'
                 continue
             verbs = "SELECT, VIEW CHANGE TRACKING" if L.capture in ("ct", "auto") else "SELECT"
             for t in L.tenants[:3]:

@@ -156,7 +156,8 @@ lfc_log_silver.flowthrough_config.test_rules: a flowthrough config's flowthrough
 lfc_log_silver.flowthrough_config.setting: one pipeline-wide setting from the config's configuration map, or a default | flowthrough config, key -> value
 lfc_log_silver.flowthrough_config.transport: the config's transport, configuration flowthrough.transport (default gateway), checked | flowthrough config -> transport
 lfc_log_silver.flowthrough_config.debezium: the Debezium transport's pipeline-wide settings (cluster, slot, snapshot, source catalog file, Zerobus client id and secret scope), every missing or wrong key named | flowthrough config -> settings
-lfc_log_silver.flowthrough_config.bronze: the lfc_bronze landing's settings (catalog, bronze schema pattern with {tenant}, pipelines existing, continuous), defaults filled and every missing or wrong key named | flowthrough config -> settings
+lfc_log_silver.flowthrough_config.bronze: the lfc_bronze landing's settings (catalog, bronze schema pattern with {tenant}, pipelines existing or make, continuous), defaults filled and every missing or wrong key named | flowthrough config -> settings
+lfc_log_silver.flowthrough_plan.bronze_makes: a bronze landing whose pipelines apply makes (its staging schema is the deployment's) | landing -> bool -
 lfc_log_silver.flowthrough_config.classic: the Debezium settings when the source is on a classic cluster's driver (every required key given), else none | flowthrough config -> settings
 lfc_log_silver.flowthrough_plan.base_name: the default names' base from a connection | connection -> name
 lfc_log_silver.flowthrough_plan.split_gateways: tenants in order, whole tenants a gateway up to tables a gateway | tenant, tables a tenant, tables a gateway -> tenant groups

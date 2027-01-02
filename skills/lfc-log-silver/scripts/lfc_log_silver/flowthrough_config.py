@@ -82,7 +82,7 @@ DEBEZIUM_SNAPSHOTS = ("debezium", "jdbc")
 # configuration flowthrough.bronze.* (a landing of its own on transport lfc_bronze): the tenants' bronze tables are Lakeflow
 # Connect's (its standard ingestion pipelines write them, one schema a tenant); FlowThrough reads their change data feed.
 # catalog: the bronze catalog (required); schema: a pattern with {tenant} (default {tenant}_bronze); pipelines: existing
-# (adopt the tenants' ingestion pipelines; make is not yet); continuous: the ingestion pipelines run continuously (default true).
+# (adopt the tenants' ingestion pipelines) or make (the gateway and ingestion pipeline are made by apply); continuous: the ingestion pipelines run continuously (default true).
 BRONZE_ROUTE = "lfc_bronze"
 BRONZE_PREFIX = "flowthrough.bronze."
 # the routes whose round is on the version bound: the shared change log's commit version is the round's position, and
@@ -287,7 +287,7 @@ def _capture(cmap: dict, stype: str | None) -> str | None:
 
 def bronze(config) -> dict:
     """The lfc_bronze landing's settings from configuration flowthrough.bronze.* (defaults filled in): catalog (required),
-    schema (a pattern with {tenant}), pipelines (existing; make is not yet), continuous (true or false). ConfigError names
+    schema (a pattern with {tenant}), pipelines (existing or make), continuous (true or false). ConfigError names
     every missing or wrong key, as debezium() does."""
     got = {k[len(BRONZE_PREFIX):]: v for k, v in _configuration(config).items() if k.startswith(BRONZE_PREFIX)}
     errs = [f"configuration.{BRONZE_PREFIX}{k}: unknown key" for k in sorted(set(got) - set(BRONZE_KEYS))]
@@ -297,10 +297,8 @@ def bronze(config) -> dict:
     if "{tenant}" not in pattern:
         errs.append(f"configuration.{BRONZE_PREFIX}schema: a pattern with {{tenant}} (one bronze schema a tenant)")
     pipelines = got.get("pipelines", "existing")
-    if pipelines == "make":
-        errs.append(f"configuration.{BRONZE_PREFIX}pipelines: make is not yet (existing: adopt the tenants' ingestion pipelines)")
-    elif pipelines not in BRONZE_PIPELINES:
-        errs.append(f"configuration.{BRONZE_PREFIX}pipelines: existing (make is not yet)")
+    if pipelines not in BRONZE_PIPELINES:
+        errs.append(f"configuration.{BRONZE_PREFIX}pipelines: existing or make")
     continuous = got.get("continuous", "true")
     if continuous not in ("true", "false"):
         errs.append(f"configuration.{BRONZE_PREFIX}continuous: true or false")
