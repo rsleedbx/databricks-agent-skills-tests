@@ -651,7 +651,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     n, d = _plan_mod().names(p), record_of(p)
     if cs.route == "lfc_bronze":   # the tenants' bronze schemas' keys and columns, read before anything is made
         from . import bronze_schema
-        d["bronze"]["tables"] = bronze_schema.read_tables(session, p, lands[0])
+        d["bronze"]["tables"] = bronze_schema.read_tables(session, p, lands[0], d["tenants"])
     d["jobs"] = jobs_of(p)   # the jobs this deployment's record says it has (a check reads them, not a plan again)
     timings = {} if timings is None else timings
     timings["plan_check_s"] = round(time.time() - t0, 1)
@@ -701,8 +701,8 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         from . import bronze_pipelines
         t = time.time()
         bronze_schemas(session, cs, d, have)   # the tenants' bronze schemas: the ingestion pipeline writes into them
-        known = {nm: (r["id"], r["created"]) for (kind, nm), r in have.items() if kind == "pipeline"}
-        pipes = bronze_pipelines.make(api, d, p, known, lambda nm, role, id_, created, conn: _record(
+        pipe_rows = [r for (kind, _), r in have.items() if kind == "pipeline"]
+        pipes = bronze_pipelines.make(api, d, p, pipe_rows, lambda nm, role, id_, created, conn: _record(
             session, cs, "pipeline", nm, id_, created, {"role": role, "connection": conn}))
         for ids in pipes:
             out(f"bronze pipelines for {ids['connection']}: gateway {ids['gateway']}, ingestion {ids['ingestion']}")

@@ -6,6 +6,7 @@ no id was kept, as for the gateway route); wait_up() starts each gateway and its
 them (the check, path 3: the snapshot land waits for all of them). A library module: apply and the check call it."""
 from __future__ import annotations
 
+import re
 import time
 
 
@@ -17,13 +18,18 @@ def groups(d: dict) -> list:
     return list(out.items())
 
 
-def names(p, n: int) -> list:
-    """The pipelines' names per connection: [{"gateway", "ingestion"}, ...] from the plan's base and epoch. One connection
-    keeps the names a single gateway has always had (<base>_bgw_<epoch>, <base>_bap_<epoch>); more are numbered."""
-    if n == 1:
-        return [{"gateway": f"{p.base}_bgw_{p.epoch}", "ingestion": f"{p.base}_bap_{p.epoch}"}]
-    return [{"gateway": f"{p.base}_bgw{i}_{p.epoch}", "ingestion": f"{p.base}_bap{i}_{p.epoch}"}
-            for i in range(1, n + 1)]
+ROLES = ("gateway", "ingestion")
+
+
+def new_name(p, role: str, connection: str, taken: set) -> str:
+    """A connection's pipeline name when none is recorded for it: <base>_bgw_<epoch> (<base>_bap_<epoch> for the
+    ingestion) when that name is free, else with the connection's slug, so two connections never share a name."""
+    stem = f"{p.base}_{'bgw' if role == 'gateway' else 'bap'}"
+    name = f"{stem}_{p.epoch}"
+    if name in taken:
+        slug = re.sub(r"[^a-z0-9]+", "_", connection.lower()).strip("_")[:40]
+        name = f"{stem}_{slug}_{p.epoch}"
+    return name
 
 
 def gateway_spec(d: dict, name: str, connection: str) -> dict:
@@ -45,21 +51,29 @@ def ingestion_spec(d: dict, name: str, gateway_id: str, tenants: list) -> dict:
                                   gateway_id=gateway_id, continuous=bool(b.get("continuous", True)))
 
 
-def make(api, d: dict, p, known: dict, record) -> list:
-    """Per connection, the gateway then the ingestion pipeline reading it: [{"connection", "gateway", "ingestion"}] (the
-    ids). Every pipeline's spec is (re)put from the config (edit) when it's kept (known: {name: (id, created)} from an
-    earlier apply) or found by name (one an earlier apply stopped before recording its id, or someone else's: not ours to
-    remove); a new one is recorded before it's created (id None) and again with its id.
+def make(api, d: dict, p, rows: list, record) -> list:
+    """Per source connection, the gateway then the ingestion pipeline reading it: [{"connection", "gateway", "ingestion"}]
+    (the ids). A connection's pipelines are matched by the connection their records carry (detail), so their names and
+    ids follow the connection, not the order of the tenants; a connection with none recorded gets new names (new_name).
+    Every pipeline's spec is (re)put from the config (edit) when it's kept (recorded with its id) or found by name (one an
+    earlier apply stopped before recording its id, or someone else's: not ours to remove); a new one is recorded before
+    it's created (id None) and again with its id. rows: the deployment's pipeline rows ({name, id, created, detail}).
     record(name, role, id, created, connection)."""
     from lfc_change_source import pipeline
+    recorded = {(r["detail"]["connection"], r["detail"]["role"]): r for r in rows
+                if (r.get("detail") or {}).get("role") in ROLES and "connection" in (r.get("detail") or {})}
+    taken = {r["name"] for r in rows}
     out = []
-    for nm, (conn, tenants) in zip(names(p, len(groups(d))), groups(d)):
+    for conn, tenants in groups(d):
         ids = {"connection": conn}
-        for role, name in (("gateway", nm["gateway"]), ("ingestion", nm["ingestion"])):
+        for role in ROLES:
+            rec = recorded.get((conn, role))
+            name = rec["name"] if rec else new_name(p, role, conn, taken)
+            taken.add(name)
             spec = (gateway_spec(d, name, conn) if role == "gateway"
                     else ingestion_spec(d, name, ids["gateway"], tenants))
-            if name in known and known[name][0]:
-                ids[role] = known[name][0]
+            if rec and rec["id"]:
+                ids[role] = rec["id"]
                 pipeline.edit(api, ids[role], spec)
                 continue
             found = pipeline.find(api, name)

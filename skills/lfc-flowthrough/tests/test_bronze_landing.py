@@ -37,11 +37,21 @@ def plan(tables=("security_2",), kind="sqlserver"):
 
 
 class ReadTables(unittest.TestCase):
-    def fake(self, per_tenant):
+    def fake(self, per_tenant, conns=None):
         def columns(session, engine, conn, database, schema, tables=None, pdb=""):
-            self.assertEqual((engine, conn, database), ("sqlserver", "robertlee-agsplit-p", "fis"))
+            self.assertEqual((engine, database), ("sqlserver", "fis"))
+            self.assertEqual(conn, (conns or {}).get(schema, "robertlee-agsplit-p"))
             return per_tenant[schema]
         return mock.patch("zerobus_debezium.remote_schema.columns", side_effect=columns)
+
+    def test_each_tenant_is_read_through_its_own_connection(self):
+        cols = [col("id", "BIGINT", pk=True), col("name", "STRING")]
+        tenants = [{"tenant": "t016", "connection": "conn-a", "database": "fis"},
+                   {"tenant": "t017", "connection": "conn-b", "database": "fis"}]
+        with self.fake({"t016": {"security_2": cols}, "t017": {"security_2": cols}},
+                       conns={"t016": "conn-a", "t017": "conn-b"}):
+            got = bronze_schema.read_tables(object(), plan(), landing(), tenants)
+        self.assertEqual(got, {"security_2": {"keys": ["id"], "columns": {"id": "BIGINT", "name": "STRING"}}})
 
     def test_keys_and_columns_of_each_table_come_from_the_connection(self):
         cols = [col("id", "BIGINT", pk=True), col("name", "STRING")]

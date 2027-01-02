@@ -33,13 +33,13 @@ def deployment(history: bool = False, continuous: bool = True, two_connections: 
                        "continuous": continuous}}
 
 
-class Names(unittest.TestCase):
-    def test_one_connection_keeps_the_single_gateway_names(self):
-        self.assertEqual(bp.names(P, 1), [{"gateway": "ftbase_bgw_7", "ingestion": "ftbase_bap_7"}])
+class NewNames(unittest.TestCase):
+    def test_a_free_base_name_is_taken_as_it_is(self):
+        self.assertEqual(bp.new_name(P, "gateway", "conn_a", set()), "ftbase_bgw_7")
+        self.assertEqual(bp.new_name(P, "ingestion", "conn_a", set()), "ftbase_bap_7")
 
-    def test_each_connection_gets_its_own_numbered_pair(self):
-        self.assertEqual(bp.names(P, 2), [{"gateway": "ftbase_bgw1_7", "ingestion": "ftbase_bap1_7"},
-                                          {"gateway": "ftbase_bgw2_7", "ingestion": "ftbase_bap2_7"}])
+    def test_a_name_already_used_gets_the_connection_in_it(self):
+        self.assertEqual(bp.new_name(P, "gateway", "Conn B/prod", {"ftbase_bgw_7"}), "ftbase_bgw_conn_b_prod_7")
 
 
 class Groups(unittest.TestCase):
@@ -88,28 +88,32 @@ class Specs(unittest.TestCase):
         self.assertFalse(bp.ingestion_spec(deployment(continuous=False), "n", "g", t).get("continuous", False))
 
 
+def prow(name, role, conn, id_=None, created=True):
+    return {"name": name, "id": id_, "created": created, "detail": {"role": role, "connection": conn}}
+
+
 class Make(unittest.TestCase):
-    def run_make(self, d=None, found=None, known=None, creates=("GW", "ING")):
-        rows = []
+    def run_make(self, d=None, found=None, rows=None, creates=("GW", "ING")):
+        recs = []
         with mock.patch("lfc_change_source.pipeline.find", side_effect=lambda a, name: (found or {}).get(name, [])), \
              mock.patch("lfc_change_source.pipeline.edit") as edit, \
              mock.patch("lfc_change_source.pipeline.create", side_effect=list(creates)) as create:
-            got = bp.make(object(), d or deployment(), P, known or {}, lambda *a: rows.append(a))
-        return got, rows, create, edit
+            got = bp.make(object(), d or deployment(), P, rows or [], lambda *a: recs.append(a))
+        return got, recs, create, edit
 
     def test_one_connection_makes_its_gateway_then_the_ingestion_that_reads_it(self):
-        got, rows, create, _ = self.run_make()
+        got, recs, create, _ = self.run_make()
         self.assertEqual(got, [{"connection": "conn_a", "gateway": "GW", "ingestion": "ING"}])
         self.assertEqual(create.call_count, 2)
         self.assertEqual(create.call_args_list[0].kwargs, {"view_group": "users"})
-        self.assertEqual(rows, [("ftbase_bgw_7", "gateway", None, True, "conn_a"),
+        self.assertEqual(recs, [("ftbase_bgw_7", "gateway", None, True, "conn_a"),
                                 ("ftbase_bgw_7", "gateway", "GW", True, "conn_a"),
                                 ("ftbase_bap_7", "ingestion", None, True, "conn_a"),
                                 ("ftbase_bap_7", "ingestion", "ING", True, "conn_a")])
         self.assertIn("GW", str(create.call_args_list[1].args[1]))   # the ingestion's spec names the gateway
 
     def test_two_connections_make_a_gateway_and_ingestion_each_on_its_own_connection_and_tenants(self):
-        got, rows, create, _ = self.run_make(d=deployment(two_connections=True),
+        got, recs, create, _ = self.run_make(d=deployment(two_connections=True),
                                              creates=("GW1", "ING1", "GW2", "ING2"))
         self.assertEqual(got, [{"connection": "conn_a", "gateway": "GW1", "ingestion": "ING1"},
                                {"connection": "conn_b", "gateway": "GW2", "ingestion": "ING2"}])
@@ -120,23 +124,40 @@ class Make(unittest.TestCase):
         self.assertIn("GW2", str(specs[3]))
         self.assertNotIn("t002", str(specs[1]))             # connection a's ingestion has only t001's tables
         self.assertNotIn("t001", str(specs[3]))
-        self.assertEqual({r[4] for r in rows}, {"conn_a", "conn_b"})
+        self.assertEqual({r[4] for r in recs}, {"conn_a", "conn_b"})
+        self.assertEqual(len({r[0] for r in recs}), 4)       # four distinct names
 
-    def test_a_pipeline_already_recorded_with_its_id_is_kept_and_its_spec_put_from_the_config(self):
-        got, rows, create, edit = self.run_make(known={"ftbase_bgw_7": ("GW0", True), "ftbase_bap_7": ("ING0", True)})
+    def test_a_recorded_connection_keeps_its_pipelines_when_the_tenants_are_reordered(self):
+        d = deployment(two_connections=True)
+        d["tenants"] = list(reversed(d["tenants"]))          # conn_b first now
+        rows = [prow("ftbase_bgw_7", "gateway", "conn_a", "GWA"), prow("ftbase_bap_7", "ingestion", "conn_a", "INGA"),
+                prow("ftbase_bgw2_7", "gateway", "conn_b", "GWB"), prow("ftbase_bap2_7", "ingestion", "conn_b", "INGB")]
+        with mock.patch("lfc_change_source.pipeline.edit") as edit, \
+             mock.patch("lfc_change_source.pipeline.find", return_value=[]), \
+             mock.patch("lfc_change_source.pipeline.create", side_effect=["N1", "N2"]):
+            got = bp.make(object(), d, P, rows, lambda *a: None)
+        self.assertEqual(got[0], {"connection": "conn_b", "gateway": "GWB", "ingestion": "INGB"})
+        puts = {c.args[1]: c.args[2] for c in edit.call_args_list}
+        self.assertIn("conn_b", str(puts["GWB"]))           # the pipeline recorded for conn_b gets conn_b's spec
+        self.assertIn("t002", str(puts["INGB"]))
+        self.assertEqual(sorted(puts), ["GWA", "GWB", "INGA", "INGB"])
+
+    def test_a_recorded_pipeline_with_its_id_is_kept_and_its_spec_put_from_the_config(self):
+        rows = [prow("ftbase_bgw_7", "gateway", "conn_a", "GW0"), prow("ftbase_bap_7", "ingestion", "conn_a", "ING0")]
+        got, recs, create, edit = self.run_make(rows=rows)
         self.assertEqual(got, [{"connection": "conn_a", "gateway": "GW0", "ingestion": "ING0"}])
         create.assert_not_called()
-        self.assertEqual(rows, [])
+        self.assertEqual(recs, [])
         self.assertEqual([c.args[1] for c in edit.call_args_list], ["GW0", "ING0"])
         self.assertNotIn("ING0", str(edit.call_args_list[0].args[2]))
         self.assertIn("GW0", str(edit.call_args_list[1].args[2]))
 
     def test_a_pipeline_named_so_already_is_reused_not_made_and_not_ours_to_remove(self):
-        got, rows, create, edit = self.run_make(found={"ftbase_bgw_7": ["GWX"], "ftbase_bap_7": ["INGX"]})
+        got, recs, create, edit = self.run_make(found={"ftbase_bgw_7": ["GWX"], "ftbase_bap_7": ["INGX"]})
         self.assertEqual(got, [{"connection": "conn_a", "gateway": "GWX", "ingestion": "INGX"}])
         create.assert_not_called()
         self.assertEqual(len(edit.call_args_list), 2)
-        self.assertTrue(all(r[3] is False for r in rows))
+        self.assertTrue(all(r[3] is False for r in recs))
 
 
 class WaitUp(unittest.TestCase):
