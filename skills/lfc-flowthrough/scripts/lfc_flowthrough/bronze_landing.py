@@ -5,10 +5,15 @@ silver: the round's inputs and apply_round.
 
 The round's position is the log's commit version, as the gateway route's (cdc_log.round_position): one number for the
 whole log. A bronze version (the progress table's, the hydrate's) only says what the land copies next; it is not a silver
-position. A member's position before its snapshot is the log's first version: the log holds no rows before the hydrate,
-so the snapshot covers everything the log doesn't.
+position. A member's snapshot floor is a sequence, as the gateway route's (silver's version-bound SQL refuses a version
+floor): the bronze_version floor 0 (cdc_log.position_of). The log holds no row at or below a table's hydrate version (land
+copies only past it, and bronze_start refuses a log that holds rows), so a floor at 0 keeps every row the log has, and the
+snapshot covers the rest.
 """
 from __future__ import annotations
+
+
+BRONZE_KIND = "bronze_version"   # the sequence kind of a bronze row's cursor.sequence (cdc_log.SEQUENCES)
 
 
 def member(d: dict, tenant: str) -> str:
@@ -109,7 +114,7 @@ def inputs(session, d: dict) -> dict:
             m = member(d, s.name)
             mem[m] = from_bronze(m, d["log"], f"{s.name}.{table}", info["keys"], info["columns"])
             ex["snapshot_table"][m] = member_view(d, table, s.name)
-            ex["position"][m] = Position(cdc_log.VERSION_KIND, "0")
+            ex["position"][m] = Position(BRONZE_KIND, cdc_log.position_of(BRONZE_KIND, 0))   # the floor: a sequence
             if at is not None:
                 to[m] = at
         members[table], extra[table] = mem, ex
