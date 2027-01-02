@@ -163,6 +163,29 @@ class Plan:
                    "the columns; a column a landing lacks is NULL there)")
         return out
 
+    def _bronze_lines(self) -> list:
+        """A single lfc_bronze landing: its bronze schema pattern and pipelines mode; for make, the gateway and ingestion
+        pipeline each source connection gets (the names apply makes for a new deployment, in tenant order)."""
+        s = self.settings
+        b = s.landings[0].bronze
+        out = [f"  bronze {b['catalog']}.{b['schema']} (each tenant's own bronze schema), pipelines {b['pipelines']}, "
+               f"{'continuous' if b['continuous'] else 'triggered'}; reads each tenant's bronze change data feed"]
+        if b["pipelines"] != "make":
+            return out
+        out.append("  apply makes, per source connection: a gateway and an ingestion pipeline (that connection's tenants' "
+                   "tables into their bronze schemas)")
+        taken: set = set()
+        for c, _, ts in connection_groups(s):
+            if not ts:
+                continue
+            conn = c or s.connection
+            span = ts[0] if len(ts) == 1 else f"{ts[0]}..{ts[-1]}"
+            gw = bronze_pipeline_name(self.base, "gateway", self.epoch, conn, taken)
+            ing = bronze_pipeline_name(self.base, "ingestion", self.epoch, conn, taken | {gw})
+            taken |= {gw, ing}
+            out.append(f"    {conn} ({len(ts)} tenant(s), {span}): gateway {gw}, ingestion {ing}")
+        return out
+
     def summary(self) -> str:
         """The plan as text: what apply would create, what it needs first, and what to look at."""
         s, out = self.settings, []
@@ -187,6 +210,8 @@ class Plan:
             out += self._landing_lines()
         else:
             out.append(f"Change log: {self.change_log}")
+            if s.landings[0].route == BRONZE_ROUTE:
+                out += self._bronze_lines()
         out.append("Schemas: " + ", ".join(self.schemas))
         for j in self.jobs:
             out.append(f"  job {j['name']}: {j['does']}" + (f" ({j['schedule']})" if j.get("schedule") else ""))
@@ -437,6 +462,18 @@ def tables_query(source_type: str, schemas: list):
                 "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 f"WHERE c.relkind IN ('r','p') AND n.nspname IN ({inlist})")
     return None
+
+
+def bronze_pipeline_name(base: str, role: str, epoch: int, connection: str, taken) -> str:
+    """A source connection's bronze pipeline name when none is recorded for it: <base>_bgw_<epoch> (<base>_bap_<epoch>
+    for the ingestion) when that name is free among taken, else with the connection's slug, so two connections never
+    share a name. The one rule: apply names the pipelines with it, and the plan text shows it."""
+    stem = f"{base}_{'bgw' if role == 'gateway' else 'bap'}"
+    name = f"{stem}_{epoch}"
+    if name in taken:
+        slug = re.sub(r"[^a-z0-9]+", "_", connection.lower()).strip("_")[:40]
+        name = f"{stem}_{slug}_{epoch}"
+    return name
 
 
 def connection_groups(s: Settings) -> list:

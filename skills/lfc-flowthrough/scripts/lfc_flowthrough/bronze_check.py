@@ -75,9 +75,10 @@ class BronzeCheck(cc.ConnCheck):
             det = r["detail"] or {}
             if r["kind"] == "pipeline" and "role" in det:
                 by_conn.setdefault(det["connection"], {})[det["role"]] = r["id"]
-        bronze_pipelines.wait_up(Rest.of(self.w), list(by_conn.values()),
+        seen = bronze_pipelines.wait_up(Rest.of(self.w), list(by_conn.values()),
                                  ingestion_done="RUNNING" if self.d["bronze"]["continuous"] else "COMPLETED",
                                  wait_s=self.snapshot_wait_s, every_s=self.every_s, clock=self.clock, sleep=self.sleep)
+        self.out("bronze pipelines up: update ids seen " + "; ".join(f"{k}: {', '.join(v)}" for k, v in seen.items()))
         keys = [(t["tenant"], x) for t in self.d["tenants"] for x in self.d["tables"]]
         t0 = self.clock()
         while any(v is None for v in self.bronze_versions(keys).values()):

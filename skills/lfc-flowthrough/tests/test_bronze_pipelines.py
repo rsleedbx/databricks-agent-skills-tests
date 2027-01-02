@@ -112,6 +112,11 @@ class Make(unittest.TestCase):
                                 ("ftbase_bap_7", "ingestion", "ING", True, "conn_a")])
         self.assertIn("GW", str(create.call_args_list[1].args[1]))   # the ingestion's spec names the gateway
 
+    def test_a_new_pipeline_is_created_from_its_spec_and_never_put_again(self):
+        got, recs, create, edit = self.run_make()
+        edit.assert_not_called()
+        self.assertEqual(create.call_count, 2)
+
     def test_two_connections_make_a_gateway_and_ingestion_each_on_its_own_connection_and_tenants(self):
         got, recs, create, _ = self.run_make(d=deployment(two_connections=True),
                                              creates=("GW1", "ING1", "GW2", "ING2"))
@@ -160,55 +165,183 @@ class Make(unittest.TestCase):
         self.assertTrue(all(r[3] is False for r in recs))
 
 
+class World:
+    """Fake pipelines: each pipeline's own state and its updates (id, state), newest last. A new update starts QUEUED; each
+    sleep first moves the QUEUED updates to RUNNING (unless promote is off), then runs the next scripted step, and advances
+    the clock. Steps move the world on: an update canceled, a newer one started, the pipeline failed."""
+
+    def __init__(self, pipelines, steps=()):
+        self.pipe_state = {pid: "RUNNING" for pid in pipelines}
+        self.updates = {pid: [] for pid in pipelines}
+        self.now = 0.0
+        self.steps = list(steps)
+        self.started = []
+        self.promote = True
+
+    def start(self, api, pid):
+        uid = f"u{len(self.started) + 1}-{pid}"
+        self.started.append(uid)
+        self.updates[pid].append((uid, "QUEUED"))
+        return uid
+
+    def newest(self, api, pid):
+        return self.updates[pid][-1][0] if self.updates[pid] else ""
+
+    def get_update(self, api, pid, upd):
+        return {"state": dict(self.updates[pid]).get(upd)}
+
+    def pipeline(self, api, pid):
+        return {"state": self.pipe_state[pid]}
+
+    def sleep(self, s):
+        self.now += s
+        if self.promote:
+            for pid, ups in self.updates.items():
+                self.updates[pid] = [(u, "RUNNING" if st == "QUEUED" else st) for u, st in ups]
+        if self.steps:
+            self.steps.pop(0)(self)
+
+    def patches(self):
+        return [mock.patch("lfc_change_source.pipeline.start_update", side_effect=lambda a, pid: self.start(a, pid)),
+                mock.patch("lfc_change_source.pipeline.newest_update", side_effect=lambda a, pid: self.newest(a, pid)),
+                mock.patch("lfc_change_source.pipeline.get_update", side_effect=lambda a, pid, u: self.get_update(a, pid, u)),
+                mock.patch("lfc_change_source.pipeline.get", side_effect=lambda a, pid: self.pipeline(a, pid))]
+
+
+def noop(w):
+    return None
+
+
+def cancel(pid, uid, then=None):
+    """The update canceled; with then, a newer one started (RUNNING) in its place."""
+    def step(w):
+        w.updates[pid] = [(u, "CANCELED" if u == uid else st) for u, st in w.updates[pid]]
+        if then:
+            w.updates[pid].append((then, "RUNNING"))
+    return step
+
+
+def add(pid, uid, state):
+    def step(w):
+        w.updates[pid].append((uid, state))
+    return step
+
+
+def setstate(pid, uid, state):
+    def step(w):
+        w.updates[pid] = [(u, state if u == uid else st) for u, st in w.updates[pid]]
+    return step
+
+
+def wait_world(world, groups, ingestion_done="RUNNING", wait_s=1000, grace_s=120):
+    patches = world.patches()
+    for p_ in patches:
+        p_.start()
+    try:
+        return bp.wait_up(object(), groups, ingestion_done=ingestion_done, wait_s=wait_s, every_s=15,
+                          clock=lambda: world.now, sleep=world.sleep, grace_s=grace_s)
+    finally:
+        for p_ in patches:
+            p_.stop()
+
+
 class WaitUp(unittest.TestCase):
-    def states(self, seq):
-        """pipeline.get_update answers each pipeline's states in turn (the last repeats)."""
-        def get(api, pid, upd):
-            s = seq[pid]
-            return {"state": s.pop(0) if len(s) > 1 else s[0]}
-        return get
+    one = [{"gateway": "GW", "ingestion": "ING"}]
 
-    def wait(self, seq, groups=None, ingestion_done="COMPLETED", wait_s=100):
-        t = [0.0]
+    def test_a_canceled_update_followed_by_a_newer_one_is_not_a_failure_and_all_ids_are_reported(self):
+        # the gateway's first update is canceled; the pipeline starts another on its own, which runs
+        w = World(["GW", "ING"], steps=[cancel("GW", "u1-GW", then="u3-GW")])
+        got = wait_world(w, self.one)
+        self.assertEqual(got["GW"], ["u1-GW", "u3-GW"])
+        self.assertEqual(got["ING"], ["u2-ING"])
 
-        def clock():
-            return t[0]
+    def test_a_canceled_update_with_no_newer_one_within_the_grace_period_fails_and_names_the_updates(self):
+        w = World(["GW", "ING"], steps=[cancel("GW", "u1-GW")] + [noop] * 30)
+        with self.assertRaisesRegex(RuntimeError, r"update u1-GW CANCELED and no newer update in 120 s "
+                                                  r"\(updates seen: u1-GW\)"):
+            wait_world(w, self.one)
 
-        def sleep(s):
-            t[0] += s
-        groups = groups or [{"gateway": "GW", "ingestion": "ING"}]
-        with mock.patch("lfc_change_source.pipeline.start_update", side_effect=lambda a, pid: f"u-{pid}") as start, \
-             mock.patch("lfc_change_source.pipeline.newest_update", return_value=""), \
-             mock.patch("lfc_change_source.pipeline.get_update", side_effect=self.states(seq)) as get:
-            bp.wait_up(object(), groups, ingestion_done=ingestion_done, wait_s=wait_s, every_s=5, clock=clock,
-                       sleep=sleep)
-        return get, start
+    def test_a_newer_update_resets_the_grace_period(self):
+        # u1 canceled at 15 s; nothing newer for 135 s (past the grace, so it would fail without a reset); then u3 starts
+        # canceled, and u4 runs
+        steps = [cancel("GW", "u1-GW")] + [noop] * 8 + [add("GW", "u3-GW", "CANCELED"), cancel("GW", "u3-GW", then="u4-GW")]
+        got = wait_world(World(["GW", "ING"], steps=steps), self.one)
+        self.assertEqual(got["GW"], ["u1-GW", "u3-GW", "u4-GW"])
 
-    def test_the_gateway_runs_then_the_ingestion_completes(self):
-        get, _ = self.wait({"GW": ["QUEUED", "RUNNING"], "ING": ["WAITING_FOR_RESOURCES", "RUNNING", "COMPLETED"]})
-        self.assertGreaterEqual(get.call_count, 4)
+    def test_a_failed_pipeline_is_refused_at_once(self):
+        w = World(["GW", "ING"], steps=[lambda w: w.pipe_state.__setitem__("GW", "FAILED")])
+        with self.assertRaisesRegex(RuntimeError, "the pipeline is FAILED"):
+            wait_world(w, self.one)
+
+    def test_a_triggered_ingestion_waits_for_completed(self):
+        w = World(["GW", "ING"], steps=[noop, noop, setstate("ING", "u2-ING", "COMPLETED")])
+        got = wait_world(w, self.one, ingestion_done="COMPLETED")
+        self.assertEqual(got["ING"], ["u2-ING"])
 
     def test_every_connections_gateway_and_ingestion_are_waited_for(self):
-        groups = [{"gateway": "GW1", "ingestion": "ING1"}, {"gateway": "GW2", "ingestion": "ING2"}]
-        _, start = self.wait({"GW1": ["RUNNING"], "ING1": ["RUNNING"], "GW2": ["RUNNING"], "ING2": ["RUNNING"]},
-                             groups=groups, ingestion_done="RUNNING")
-        self.assertEqual(sorted(c.args[1] for c in start.call_args_list), ["GW1", "GW2", "ING1", "ING2"])
+        w = World(["GW1", "ING1", "GW2", "ING2"])
+        got = wait_world(w, [{"gateway": "GW1", "ingestion": "ING1"}, {"gateway": "GW2", "ingestion": "ING2"}])
+        self.assertEqual(sorted(got), ["GW1", "GW2", "ING1", "ING2"])
+        self.assertEqual(len(w.started), 4)
 
     def test_a_pipeline_whose_update_is_already_running_is_not_started_again(self):
-        with mock.patch("lfc_change_source.pipeline.start_update") as start, \
-             mock.patch("lfc_change_source.pipeline.newest_update", side_effect=["G1", "I1"]), \
-             mock.patch("lfc_change_source.pipeline.get_update", return_value={"state": "RUNNING"}):
-            bp.wait_up(object(), [{"gateway": "GW", "ingestion": "ING"}], ingestion_done="RUNNING", every_s=1,
-                       clock=lambda: 0.0, sleep=lambda s: None)
-        start.assert_not_called()
-
-    def test_a_failed_update_is_refused_at_once(self):
-        with self.assertRaisesRegex(RuntimeError, "gateway pipeline GW: update u-GW FAILED"):
-            self.wait({"GW": ["FAILED"], "ING": ["RUNNING"]})
+        w = World(["GW", "ING"])
+        w.updates = {"GW": [("G1", "RUNNING")], "ING": [("I1", "RUNNING")]}
+        got = wait_world(w, self.one)
+        self.assertEqual(w.started, [])
+        self.assertEqual(got, {"GW": ["G1"], "ING": ["I1"]})
 
     def test_an_update_that_never_reaches_its_state_is_refused_after_wait_s(self):
-        with self.assertRaisesRegex(RuntimeError, "still QUEUED after 100 s"):
-            self.wait({"GW": ["QUEUED"], "ING": ["RUNNING"]}, wait_s=100)
+        w = World(["GW", "ING"])
+        w.promote = False
+        with self.assertRaisesRegex(RuntimeError, "still QUEUED after 1000 s"):
+            wait_world(w, self.one, wait_s=1000)
+
+
+class PlanText(unittest.TestCase):
+    """The plan text (and so the harness's "apply makes" block) shows a bronze landing's pipelines: per source connection."""
+
+    def plan(self, second_connection: bool):
+        from lfc_log_silver import flowthrough_plan as fp
+        b = {"catalog": "bronze_cat", "schema": "{tenant}_bronze", "pipelines": "make", "continuous": True}
+        land = SimpleNamespace(name="bronze", route="lfc_bronze", connection="conn_a", read_from="primary", spec=None,
+                               capture=None, tenants=["t001"] if second_connection else ["t001", "t002"],
+                               database="SalesDB", bronze=b)
+        gateways = [SimpleNamespace(connection="conn_b", read_from="primary", tenants=["t002"])] if second_connection else []
+        settings = SimpleNamespace(landings=[land], gateways=gateways, tenants=["t001", "t002"], connection="conn_a",
+                                   read_from="primary", history=False)
+        return fp.Plan._bronze_lines(SimpleNamespace(settings=settings, base="ftbase", epoch=7))
+
+    def test_one_connection_shows_the_bronze_schema_mode_and_its_gateway_and_ingestion(self):
+        text = "\n".join(self.plan(second_connection=False))
+        self.assertIn("bronze bronze_cat.{tenant}_bronze", text)
+        self.assertIn("pipelines make", text)
+        self.assertIn("apply makes, per source connection", text)
+        self.assertIn("conn_a (2 tenant(s), t001..t002): gateway ftbase_bgw_7, ingestion ftbase_bap_7", text)
+
+    def test_two_connections_show_a_gateway_and_ingestion_each(self):
+        lines = self.plan(second_connection=True)
+        self.assertIn("    conn_a (1 tenant(s), t001): gateway ftbase_bgw_7, ingestion ftbase_bap_7", lines)
+        self.assertIn("    conn_b (1 tenant(s), t002): gateway ftbase_bgw_conn_b_7, ingestion ftbase_bap_conn_b_7", lines)
+
+    def test_existing_shows_the_mode_and_no_pipelines_to_make(self):
+        from lfc_log_silver import flowthrough_plan as fp
+        land = SimpleNamespace(bronze={"catalog": "c", "schema": "{tenant}_bronze", "pipelines": "existing",
+                                        "continuous": False})
+        lines = fp.Plan._bronze_lines(SimpleNamespace(settings=SimpleNamespace(landings=[land], gateways=[], tenants=[],
+                                                                               connection="x", read_from="p"),
+                                                       base="b", epoch=1))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("pipelines existing, triggered", lines[0])
+
+
+class Naming(unittest.TestCase):
+    def test_the_plan_text_and_apply_share_the_name_rule(self):
+        from lfc_log_silver import flowthrough_plan as fp
+        self.assertEqual(fp.bronze_pipeline_name("ftbase", "gateway", 7, "conn_a", set()), "ftbase_bgw_7")
+        self.assertEqual(fp.bronze_pipeline_name("ftbase", "ingestion", 7, "conn_a", {"ftbase_bap_7"}),
+                         "ftbase_bap_conn_a_7")
+        self.assertEqual(bp.new_name(P, "gateway", "conn_a", set()), "ftbase_bgw_7")
 
 
 class BronzeSchemas(unittest.TestCase):
@@ -268,7 +401,7 @@ class SnapshotWaits(unittest.TestCase):
         order = []
         a, b, d = self.patched()
         with a, b, d, mock.patch.object(bp, "wait_up",
-                                        side_effect=lambda api, groups, **k: order.append(("up", groups, k))) as up:
+                                        side_effect=lambda api, groups, **k: (order.append(("up", groups, k)), {"GW1": ["u1-GW1"]})[1]) as up:
             c.land.side_effect = lambda *a, **k: order.append(("land",)) or 0
             c.snapshot_all()
         self.assertEqual(order[0][0], "up")

@@ -141,6 +141,24 @@ class BronzeMake(unittest.TestCase):
         self.assertIn(staging[0].split(".")[-1].strip("`"), dp.schemas_of(p))   # schemas_of is unquoted: apply makes it
         self.assertEqual(dp.refusals(p), [])
 
+    def test_the_harness_plan_text_shows_the_bronze_landing_and_its_pipelines(self):
+        from lfc_flowthrough import harness
+        with open(EXAMPLE) as fh:
+            c = yaml.safe_load(fh)
+        c.pop("flowthrough_gateways", None)
+        for o in c["ingestion_definition"]["objects"]:
+            (o.get("schema") or {}).get("table_configuration", {}).pop("flowthrough.gateway", None)
+        c["configuration"] = {**c["configuration"], "flowthrough.transport": "lfc_bronze",
+                              "flowthrough.bronze.catalog": "<bronze-catalog>",
+                              "flowthrough.bronze.pipelines": "make"}
+        c["configuration"].pop("flowthrough.capture", None)
+        p = fp.plan(c, epoch=EPOCH)
+        text = harness.connection_plan_text(p.settings, {"rounds": 3}, p, "")
+        self.assertIn("apply makes (run --yes):", text)
+        self.assertIn("bronze <bronze-catalog>.{tenant}_bronze", text)
+        self.assertIn("pipelines make", text)
+        self.assertIn("apply makes, per source connection", text)
+
     def test_pipelines_make_with_continuous_false_is_refused_at_apply(self):
         with open(EXAMPLE) as fh:
             c = yaml.safe_load(fh)
