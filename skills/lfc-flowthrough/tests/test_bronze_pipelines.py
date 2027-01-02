@@ -76,11 +76,13 @@ class Specs(unittest.TestCase):
         srcs = {o["table"]["source_schema"] for o in ing["ingestion_definition"]["objects"]}
         self.assertEqual(srcs, {"t002"})
 
-    def test_scd_type_1_unless_the_deployment_keeps_history(self):
-        self.assertIn("SCD_TYPE_1", str(bp.ingestion_spec(deployment(), "n", "g", deployment()["tenants"])))
-        h = bp.ingestion_spec(deployment(history=True), "n", "g", deployment()["tenants"])
-        self.assertIn("SCD_TYPE_2", str(h))
-        self.assertNotIn("SCD_TYPE_1", str(h))
+    def test_bronze_is_scd_type_1_even_when_the_deployment_keeps_history(self):
+        # the route reads bronze as one row a key: an SCD type 2 bronze would feed the land each changed key's old and new
+        # versions (seen live: path 3 with SCD_TYPE_2 never caught up after its first round of updates)
+        for history in (False, True):
+            spec = str(bp.ingestion_spec(deployment(history=history), "n", "g", deployment()["tenants"]))
+            self.assertIn("SCD_TYPE_1", spec)
+            self.assertNotIn("SCD_TYPE_2", spec)
 
     def test_the_ingestion_is_continuous_as_configured(self):
         t = deployment()["tenants"]
