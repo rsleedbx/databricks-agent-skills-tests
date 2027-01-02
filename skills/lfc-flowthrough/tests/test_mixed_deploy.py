@@ -141,6 +141,20 @@ class BronzeMake(unittest.TestCase):
         self.assertIn(staging[0].split(".")[-1].strip("`"), dp.schemas_of(p))   # schemas_of is unquoted: apply makes it
         self.assertEqual(dp.refusals(p), [])
 
+    def test_pipelines_make_with_continuous_false_is_refused_at_apply(self):
+        with open(EXAMPLE) as fh:
+            c = yaml.safe_load(fh)
+        c.pop("flowthrough_gateways", None)
+        for o in c["ingestion_definition"]["objects"]:
+            (o.get("schema") or {}).get("table_configuration", {}).pop("flowthrough.gateway", None)
+        c["configuration"] = {**c["configuration"], "flowthrough.transport": "lfc_bronze",
+                              "flowthrough.bronze.catalog": "<bronze-catalog>",
+                              "flowthrough.bronze.pipelines": "make", "flowthrough.bronze.continuous": "false"}
+        c["configuration"].pop("flowthrough.capture", None)
+        p = fp.plan(c, epoch=EPOCH)
+        self.assertEqual(dp.refusals(p), ["lfc_bronze pipelines make with continuous false: not in this cut (a triggered "
+                                          "ingestion is never scheduled here; use continuous true, or pipelines existing)"])
+
 
 class Jobs(unittest.TestCase):
     def test_one_land_job_for_the_gateway_landing_and_one_silver_job(self):

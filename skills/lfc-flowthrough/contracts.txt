@@ -97,5 +97,5 @@ lfc_flowthrough.deploy.bronze_schemas: each tenant's bronze schema of an lfc_bro
 lfc_flowthrough.bronze_pipelines.names: the lfc_bronze landing's gateway and ingestion pipeline names (<base>_bgw_<epoch>, <base>_bap_<epoch>) | plan -> {role: name} -
 lfc_flowthrough.bronze_pipelines.gateway_spec: the gateway's body: a continuous gateway on the tenants' connection, staging in the deployment's staging schema | record, name -> spec -
 lfc_flowthrough.bronze_pipelines.ingestion_spec: the ingestion pipeline's body: every tenant's table into its bronze schema, SCD type 2 when history is kept | record, name, gateway id -> spec -
-lfc_flowthrough.bronze_pipelines.make: the gateway, then the ingestion pipeline reading it, each recorded before it's created; a pipeline already named is reused | api, record, plan, known, record fn -> {role: pipeline id} [x]
-lfc_flowthrough.bronze_pipelines.wait_up: starts the gateway and waits for its update to run, then the ingestion's first update to reach ingestion_done; a failed or canceled update refused at once | api, ids -> none [x]
+lfc_flowthrough.bronze_pipelines.make: the gateway, then the ingestion pipeline reading it; a kept, found or new pipeline's spec is put from the config (new ones recorded before created) | api, plan, known, record fn -> {role: pipeline id} [x]
+lfc_flowthrough.bronze_pipelines.wait_up: the gateway's update runs, then the ingestion's reaches ingestion_done (an active or wanted update is reused, else started); a failed or canceled update refused at once | api, ids -> none [x]

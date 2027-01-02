@@ -35,26 +35,43 @@ def ingestion_spec(d: dict, name: str, gateway_id: str) -> dict:
 
 
 def make(api, d: dict, p, known: dict, record) -> dict:
-    """The gateway, then the ingestion pipeline reading it: {role: pipeline id}. known: {name: (id, created)} from an
-    earlier apply (kept, not made again). A pipeline already named so (an earlier apply that stopped before it recorded
-    the id, or someone else's) is reused, not made: it's not ours to remove. record(name, role, id, created): each
-    pipeline's row, written before it is created (id None) and again with its id."""
+    """The gateway, then the ingestion pipeline reading it: {role: pipeline id}. Every pipeline's spec is (re)put from the
+    config (edit) when it's kept (known: {name: (id, created)} from an earlier apply) or found by name (one an earlier apply
+    stopped before recording its id, or someone else's: not ours to remove); a new one is recorded before it's created
+    (id None) and again with its id (record(name, role, id, created))."""
     from lfc_change_source import pipeline
     n, ids = names(p), {}
     for role, name in (("gateway", n["gateway"]), ("ingestion", n["ingestion"])):
+        spec = gateway_spec(d, name) if role == "gateway" else ingestion_spec(d, name, ids["gateway"])
         if name in known and known[name][0]:
             ids[role] = known[name][0]
+            pipeline.edit(api, ids[role], spec)
             continue
         found = pipeline.find(api, name)
         if found:
             ids[role] = found[0]
             record(name, role, found[0], False)
+            pipeline.edit(api, ids[role], spec)
             continue
         record(name, role, None, True)
-        spec = gateway_spec(d, name) if role == "gateway" else ingestion_spec(d, name, ids["gateway"])
         ids[role] = pipeline.create(api, spec, view_group="users")   # CAN_VIEW for the users group
         record(name, role, ids[role], True)
     return ids
+
+
+ACTIVE = ("QUEUED", "CREATED", "WAITING_FOR_RESOURCES", "INITIALIZING", "SETTING_UP_TABLES", "RUNNING", "STOPPING")
+
+
+def _update_for(api, pid: str, want: str) -> str:
+    """The pipeline's latest update when it is still active or already in the wanted state (a pipeline running since its
+    create, or a check's earlier run: not started again); else a new update."""
+    from lfc_change_source import pipeline
+    upd = pipeline.newest_update(api, pid)
+    if upd:
+        state = str(pipeline.get_update(api, pid, upd).get("state") or "")
+        if state in ACTIVE or state == want:
+            return upd
+    return pipeline.start_update(api, pid)
 
 
 def wait_up(api, ids: dict, ingestion_done: str = "COMPLETED", wait_s: float = 1800, every_s: float = 15,
@@ -65,7 +82,7 @@ def wait_up(api, ids: dict, ingestion_done: str = "COMPLETED", wait_s: float = 1
     canceled update is refused at once; each wait is wait_s at most."""
     from lfc_change_source import pipeline
     for role, want in (("gateway", "RUNNING"), ("ingestion", ingestion_done)):
-        upd = pipeline.start_update(api, ids[role])
+        upd = _update_for(api, ids[role], want)
         t0 = clock()
         while True:
             state = str(pipeline.get_update(api, ids[role], upd).get("state") or "")

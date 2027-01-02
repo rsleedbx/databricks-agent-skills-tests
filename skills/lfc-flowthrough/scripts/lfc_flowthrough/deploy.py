@@ -429,6 +429,9 @@ def refusals(p) -> list:
         elif L.route not in ROUTES:
             out.append(f"transport {L.route}: apply makes the {' and '.join(ROUTES)} routes")
     route = p.settings.route
+    out += [f"lfc_bronze pipelines make with continuous false: not in this cut (a triggered ingestion is never scheduled "
+            "here; use continuous true, or pipelines existing)" for L in lands
+            if _plan_mod().bronze_makes(L) and not L.bronze["continuous"]]
     if len(lands) > 1 and p.hot:   # the applier refuses this too, at silver time: refused here, before any object is made
         out.append("hot tables (flowthrough.method auto_cdc) with more than one landing: refused in this first cut "
                    "(one landing, or no auto_cdc tables)")

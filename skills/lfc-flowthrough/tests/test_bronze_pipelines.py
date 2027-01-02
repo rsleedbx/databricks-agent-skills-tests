@@ -83,16 +83,22 @@ class Make(unittest.TestCase):
                                 ("ftbase_bap_7", "ingestion", None, True), ("ftbase_bap_7", "ingestion", "ING", True)])
         self.assertIn("GW", str(create.call_args_list[1].args[1]))   # the ingestion's spec names the gateway
 
-    def test_a_pipeline_already_recorded_with_its_id_is_kept_not_made_again(self):
-        ids, rows, create = self.run_make(known={"ftbase_bgw_7": ("GW0", True), "ftbase_bap_7": ("ING0", True)})
+    def test_a_pipeline_already_recorded_with_its_id_is_kept_and_its_spec_put_from_the_config(self):
+        with mock.patch("lfc_change_source.pipeline.edit") as edit:
+            ids, rows, create = self.run_make(known={"ftbase_bgw_7": ("GW0", True), "ftbase_bap_7": ("ING0", True)})
         self.assertEqual(ids, {"gateway": "GW0", "ingestion": "ING0"})
         create.assert_not_called()
         self.assertEqual(rows, [])
+        self.assertEqual([c.args[1] for c in edit.call_args_list], ["GW0", "ING0"])
+        self.assertNotIn("ING0", str(edit.call_args_list[0].args[2]))   # the gateway's spec names no ingestion
+        self.assertIn("GW0", str(edit.call_args_list[1].args[2]))        # the ingestion's names its gateway
 
     def test_a_pipeline_named_so_already_is_reused_not_made_and_not_ours_to_remove(self):
-        ids, rows, create = self.run_make(found={"ftbase_bgw_7": ["GWX"], "ftbase_bap_7": ["INGX"]})
+        with mock.patch("lfc_change_source.pipeline.edit") as edit:
+            ids, rows, create = self.run_make(found={"ftbase_bgw_7": ["GWX"], "ftbase_bap_7": ["INGX"]})
         self.assertEqual(ids, {"gateway": "GWX", "ingestion": "INGX"})
         create.assert_not_called()
+        self.assertEqual(len(edit.call_args_list), 2)
         self.assertTrue(all(r[3] is False for r in rows))
 
 
@@ -114,7 +120,8 @@ class WaitUp(unittest.TestCase):
 
         def sleep(s):
             t[0] += s
-        with mock.patch("lfc_change_source.pipeline.start_update", side_effect=lambda a, pid: f"u-{pid}"), \
+        with mock.patch("lfc_change_source.pipeline.start_update", side_effect=lambda a, pid: f"u-{pid}") as start, \
+             mock.patch("lfc_change_source.pipeline.newest_update", return_value=""), \
              mock.patch("lfc_change_source.pipeline.get_update", side_effect=self.states(gateway, ingestion)) as get:
             bp.wait_up(object(), {"gateway": "GW", "ingestion": "ING"}, ingestion_done=ingestion_done, wait_s=wait_s,
                        every_s=5, clock=clock, sleep=sleep)
@@ -123,6 +130,14 @@ class WaitUp(unittest.TestCase):
     def test_the_gateway_runs_then_the_ingestion_completes(self):
         get = self.wait(["QUEUED", "RUNNING"], ["WAITING_FOR_RESOURCES", "RUNNING", "COMPLETED"])
         self.assertGreaterEqual(get.call_count, 4)
+
+    def test_a_pipeline_whose_update_is_already_running_is_not_started_again(self):
+        with mock.patch("lfc_change_source.pipeline.start_update") as start, \
+             mock.patch("lfc_change_source.pipeline.newest_update", side_effect=["G1", "I1"]), \
+             mock.patch("lfc_change_source.pipeline.get_update", return_value={"state": "RUNNING"}):
+            bp.wait_up(object(), {"gateway": "GW", "ingestion": "ING"}, ingestion_done="RUNNING", every_s=1,
+                       clock=lambda: 0.0, sleep=lambda s: None)
+        start.assert_not_called()
 
     def test_a_continuous_ingestion_is_up_when_its_update_runs(self):
         self.wait(["RUNNING"], ["INITIALIZING", "RUNNING"], ingestion_done="RUNNING")
