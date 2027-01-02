@@ -471,7 +471,11 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
     session = Warehouse(w["id"], api) if w else Warehouse.pick(api)
     out_dir = a.out_dir or tempfile.mkdtemp(prefix="ft-test-")
     os.makedirs(out_dir, exist_ok=True)
-    chk = (check or cc.ConnCheck)(text, ws, session, runner, rounds=int(test.get("rounds", 4)),
+    klass = cc.ConnCheck
+    if p.settings.landings[0].route == "lfc_bronze":   # its own landing reads the bronze tables (bronze_check)
+        from . import bronze_check
+        klass = bronze_check.BronzeCheck
+    chk = (check or klass)(text, ws, session, runner, rounds=int(test.get("rounds", 4)),
                                   keep=bool(test.get("keep")), profile=a.profile)
     t, rc, failure = time.time(), 0, None
     try:

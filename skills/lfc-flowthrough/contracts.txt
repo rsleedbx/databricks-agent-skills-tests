@@ -87,3 +87,8 @@ lfc_flowthrough.bronze_landing.snapshot_fq: a table's hydrated snapshot (every t
 lfc_flowthrough.bronze_landing.member_view: one tenant's rows of a table's snapshot as a view without _source (the silver member's snapshot table) | record, table, tenant -> view name -
 lfc_flowthrough.bronze_landing.sources: a table's lfc_bronze.Bronze sources, one per tenant, keys and columns from the record | record, table -> [Bronze] -
 lfc_flowthrough.bronze_landing.dests: a table's change log destinations, <tenant>.<table> | record, table -> [destination] -
+lfc_flowthrough.bronze_check.BronzeCheck.bronze_versions: each (tenant, table)'s bronze table's latest version (None: no commit) | check, keys -> {key: version} [x]
+lfc_flowthrough.bronze_check.BronzeCheck.write: the round's source writes (conn_check.write) after the bronze versions of the tables it changes are read | check, round -> write row [x]
+lfc_flowthrough.bronze_check.BronzeCheck.wait_bronze: until every table the round changed has a bronze version past its version before the writes; refused after wait_s | check -> none [x]
+lfc_flowthrough.bronze_check.BronzeCheck.land: conn_check.land after the round's changes are in bronze (wait_bronze once per round) | check, mark -> rows added [x]
+lfc_flowthrough.bronze_check.BronzeCheck.snapshot_all: the snapshot is one land pass (it hydrates each table) and its mark | check -> none [x]

@@ -230,5 +230,19 @@ class RealSilverPath(unittest.TestCase):
         self.assertIn("t016.security_2", q)
 
 
+class Removal(unittest.TestCase):
+    def test_the_bronze_artifacts_live_in_the_control_schema_that_remove_drops(self):
+        """apply makes the change log and the control schema; land makes the hydrated snapshots, the members' views and
+        the progress table (<log>__bronze), none recorded. remove --delete drops the control schema with CASCADE when
+        apply made it, so all of them go with it: they must stay in that schema."""
+        from lfc_change_source import land
+        from lfc_flowthrough import bronze_landing as bl
+        d = record()
+        control = f"`{d['catalog']}`.`{d['control']}`"
+        for name in (bl.snapshot_fq(d, "security_2"), bl.member_view(d, "security_2", "t016"),
+                     land.bronze_progress(d["log"])):
+            self.assertTrue(name.startswith(control + "."), name)
+
+
 if __name__ == "__main__":
     unittest.main()

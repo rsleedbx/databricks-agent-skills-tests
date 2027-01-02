@@ -315,7 +315,7 @@ class Run(unittest.TestCase):
         # merge (jobs) and hybrid run with one tenant or more; a route other than gateway is refused
         self.assertEqual(cc.refusals(fp.plan(config(mode="merge"))), [])
         self.assertEqual(cc.refusals(fp.plan(config(tenants=("t1",), mode="merge"))), [])
-        self.assertIn("transport integrated_cdc: the check runs the gateway and debezium_zerobus routes",
+        self.assertIn("transport integrated_cdc: the check runs the gateway, debezium_zerobus and lfc_bronze routes",
                       cc.refusals(fp.plan(config(route="integrated_cdc"))))
         # debezium_zerobus: allowed with its flowthrough.debezium.* settings (apply starts Debezium with them); without
         # them the missing key is named (B14: an outside source's shape is not in apply yet)
