@@ -394,6 +394,8 @@ def connection_plan_text(s, test: dict, p, source_cmd: str, why: list = ()) -> s
         lines += [f"flowthrough test: source connection, {len(p.tenants)} tenants on {len(p.gateways)} real gateway(s), "
                   f"{'hot-only' if not p.jobs else 'with its jobs (land, silver run here per round)'}, "
                   f"{rounds} rounds of changes after the snapshot, {tail}"]
+    lines += [f"waits: a change round reaches silver within {int(test.get('wait_s', cc.WAIT_S))} s (flowthrough_test.wait_s), "
+              f"the snapshot within {int(test.get('snapshot_wait_s', cc.SNAPSHOT_WAIT_S))} s (flowthrough_test.snapshot_wait_s)"]
     lines += ["epoch <epoch>: assigned when the run applies (a rerun keeps its deploy row's), so the "
               "names below carry <epoch>", "", "apply makes (run --yes):",
               *("  " + x for x in p.summary().splitlines()), "",
@@ -476,7 +478,9 @@ def connection_main(a, text: str, s, test: dict, check=None) -> int:
         from . import bronze_check
         klass = bronze_check.BronzeCheck
     chk = (check or klass)(text, ws, session, runner, rounds=int(test.get("rounds", 4)),
-                                  keep=bool(test.get("keep")), profile=a.profile)
+                           keep=bool(test.get("keep")), profile=a.profile,
+                           wait_s=float(test.get("wait_s", cc.WAIT_S)),
+                           snapshot_wait_s=float(test.get("snapshot_wait_s", cc.SNAPSHOT_WAIT_S)))
     t, rc, failure = time.time(), 0, None
     try:
         chk.run()

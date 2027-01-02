@@ -175,6 +175,8 @@ export const testSpec = z
     warehouse: z.union([warehouseChoice, z.array(warehouseChoice).min(1)]).optional().describe('One warehouse, or a list: a sweep, one after another on the same data.'),
     ladder: testLadder.optional().describe('Tenants grown step by step on one warehouse, a growth table after each step.'),
     rounds: z.number().int().min(2).optional().describe('Rounds a warehouse: the first warms, the rest are measured (default 4).'),
+    wait_s: whole.optional().describe('A connection run: seconds a change round may take to reach silver (default 900). On a customer source the round is the customer\'s LFC cycle, not FlowThrough\'s: set it to that cycle.'),
+    snapshot_wait_s: whole.optional().describe('A connection run: seconds the snapshot may take to reach silver (default 1800).'),
     keep: z.boolean().optional().describe('Keep what the test made (default false: removed after the run, results kept).'),
     results: z.string().regex(/^\/Volumes\//, 'a /Volumes/ path').optional().describe('A /Volumes/ folder the per-round results are uploaded to (results-<time>.jsonl); they are always written locally too.'),
   })
