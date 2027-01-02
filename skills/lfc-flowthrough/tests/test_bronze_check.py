@@ -36,6 +36,20 @@ def check(clock=None, sleep=None):
     return c
 
 
+class Versions(unittest.TestCase):
+    def test_a_bronze_table_not_created_yet_reads_as_no_commit(self):
+        c = check()
+        with mock.patch("lfc_change_source.lfc_bronze.latest_commit",
+                        side_effect=Exception("[TABLE_OR_VIEW_NOT_FOUND] bcat.t016_bronze.security_2")):
+            self.assertEqual(c.bronze_versions([("t016", "security_2")]), {("t016", "security_2"): None})
+
+    def test_another_read_error_is_raised(self):
+        c = check()
+        with mock.patch("lfc_change_source.lfc_bronze.latest_commit", side_effect=Exception("PERMISSION_DENIED")):
+            with self.assertRaisesRegex(Exception, "PERMISSION_DENIED"):
+                c.bronze_versions([("t016", "security_2")])
+
+
 class Write(unittest.TestCase):
     def test_the_bronze_versions_before_the_writes_are_read_for_the_tables_the_round_changes(self):
         c = check()

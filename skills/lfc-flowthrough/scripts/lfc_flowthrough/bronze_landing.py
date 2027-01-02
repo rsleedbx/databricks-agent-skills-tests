@@ -114,7 +114,9 @@ def inputs(session, d: dict) -> dict:
             m = member(d, s.name)
             mem[m] = from_bronze(m, d["log"], f"{s.name}.{table}", info["keys"], info["columns"])
             ex["snapshot_table"][m] = member_view(d, table, s.name)
-            ex["position"][m] = Position(BRONZE_KIND, cdc_log.position_of(BRONZE_KIND, 0))   # the floor: a sequence
+            # the floor is a sequence at 0, not the hydrate's version: the log holds no row at or below any table's hydrate
+            # version (land copies only past it), so 0 keeps every row the log has
+            ex["position"][m] = Position(BRONZE_KIND, cdc_log.position_of(BRONZE_KIND, 0))
             if at is not None:
                 to[m] = at
         members[table], extra[table] = mem, ex

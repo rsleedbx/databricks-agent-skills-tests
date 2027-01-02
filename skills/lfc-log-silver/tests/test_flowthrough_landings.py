@@ -251,8 +251,9 @@ class BronzeLanding(unittest.TestCase):
         self.assertIn("flowthrough.bronze.schema: a pattern with {tenant}",
                       errors(bronze(**{"flowthrough.bronze.schema": "bronze_schema"})))
 
-    def test_make_is_not_yet_and_existing_is_the_only_pipelines_mode(self):
-        self.assertIn("flowthrough.bronze.pipelines: make is not yet", errors(bronze(**{"flowthrough.bronze.pipelines": "make"})))
+    def test_make_and_existing_are_the_pipelines_modes(self):
+        self.assertEqual(bronze(**{"flowthrough.bronze.catalog": "c", "flowthrough.bronze.pipelines": "make"})["pipelines"], "make")
+        self.assertIn("flowthrough.bronze.pipelines: existing or make", errors(bronze(**{"flowthrough.bronze.pipelines": "pull"})))
 
     def test_an_scd2_bronze_tenant_is_accepted_on_the_version_bound_like_a_gateway_landing(self):
         # history on the version bound (#379) takes a bronze landing's log as it takes a gateway's: no refusal here

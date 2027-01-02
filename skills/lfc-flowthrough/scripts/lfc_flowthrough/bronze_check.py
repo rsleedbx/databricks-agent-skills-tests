@@ -16,10 +16,17 @@ class BronzeCheck(cc.ConnCheck):
         self.bronze_pending = False     # this round's writes are not yet in the land's reads (wait_bronze runs first)
 
     def bronze_versions(self, keys) -> dict:
-        """{(tenant, table): the bronze table's latest version, or None while it has no commit}."""
+        """{(tenant, table): the bronze table's latest version, or None while it has no commit (or no table yet)}."""
         from lfc_change_source import lfc_bronze
-        return {k: lfc_bronze.version(lfc_bronze.latest_commit(self.session, bronze_landing.tenant_fq(self.d, k[0], k[1])))
-                for k in keys}
+        out = {}
+        for k in keys:
+            try:
+                out[k] = lfc_bronze.version(lfc_bronze.latest_commit(self.session, bronze_landing.tenant_fq(self.d, k[0], k[1])))
+            except Exception as e:   # the ingestion pipeline hasn't created the table yet: no commit
+                if "TABLE_OR_VIEW_NOT_FOUND" not in str(e) and "not found" not in str(e).lower():
+                    raise
+                out[k] = None
+        return out
 
     def write(self, r: int) -> dict:
         """The round's writes (conn_check.write), after the bronze versions of the tables it changes are read: the land
@@ -53,7 +60,35 @@ class BronzeCheck(cc.ConnCheck):
             self.bronze_pending = False
         return super().land(mark)
 
+    def pipelines_up(self) -> None:
+        """With flowthrough.bronze.pipelines make: apply made a gateway and an ingestion pipeline per source connection.
+        Each gateway is up and each ingestion pipeline's first update running (COMPLETED when it isn't continuous), then
+        every bronze table has its first commit, before the snapshot land reads them. existing: the tenants' pipelines
+        are not this check's."""
+        from . import bronze_pipelines, deploy
+        if self.d["bronze"].get("pipelines") != "make":
+            return
+        from lfc_rest import Rest
+        rows = deploy.mine(self.session, deploy.settings(self.config))
+        by_conn: dict = {}
+        for r in rows:
+            det = r["detail"] or {}
+            if r["kind"] == "pipeline" and "role" in det:
+                by_conn.setdefault(det["connection"], {})[det["role"]] = r["id"]
+        bronze_pipelines.wait_up(Rest.of(self.w), list(by_conn.values()),
+                                 ingestion_done="RUNNING" if self.d["bronze"]["continuous"] else "COMPLETED",
+                                 wait_s=self.snapshot_wait_s, every_s=self.every_s, clock=self.clock, sleep=self.sleep)
+        keys = [(t["tenant"], x) for t in self.d["tenants"] for x in self.d["tables"]]
+        t0 = self.clock()
+        while any(v is None for v in self.bronze_versions(keys).values()):
+            if self.clock() - t0 > self.snapshot_wait_s:
+                raise RuntimeError(f"bronze tables have no first commit after {self.snapshot_wait_s:.0f} s "
+                                   "(the ingestion pipeline's first update didn't write them)")
+            self.sleep(self.every_s)
+
     def snapshot_all(self) -> None:
-        """No gateway snapshots: one land pass hydrates every table (land.bronze_hydrate) and lands what bronze holds."""
+        """No gateway snapshots: the pipelines make (pipelines_up) first, then one land pass hydrates every table
+        (land.bronze_hydrate) and lands what bronze holds."""
+        self.pipelines_up()
         self.land()
         self.mark("snapshot_landed")

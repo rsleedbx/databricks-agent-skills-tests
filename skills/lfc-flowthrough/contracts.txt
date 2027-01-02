@@ -75,7 +75,7 @@ lfc_flowthrough.job.dbz_inputs_of: one Debezium landing's inputs from its log an
 lfc_flowthrough.conn_check.breakdown: one line of a mixed round's seconds: each landing's setup steps and round, then the once-only steps of its pass | round number, round row -> str
 lfc_flowthrough.rounds.record_copies: one INSERT of the copies' positions into the shared state table, one statement at a time across landings [x] | session, deployment settings, [(key, (snapshot table, position))] -> none
 lfc_flowthrough.applier.check_landing_names: raises when a landing's name cannot name its silver schema (lower-case letters, digits, _) | [str] -> none (raises)
-lfc_flowthrough.bronze_schema.read_tables: an lfc_bronze landing's tables' primary key and columns, read through its connection (sqlserver; one read per tenant schema; tenants must match, a keyless table refused) | session, plan, landing -> {table: {keys, columns}} [x]
+lfc_flowthrough.bronze_schema.read_tables: an lfc_bronze landing's tables' primary key and columns, each tenant read through its own connection (sqlserver; one read per tenant schema; tenants must match, a keyless table refused) | session, plan, landing, tenant rows -> {table: {keys, columns}} [x]
 lfc_flowthrough.bronze_landing.hydrated: each table's start recorded for every tenant (refused when some tenants have one and others don't) | session, record -> {table: bool} [x]
 lfc_flowthrough.bronze_landing.land: hydrates each table no tenant has started, then lands every tenant's bronze changes into the log | session, record -> {table: {rows, held}} [x]
 lfc_flowthrough.bronze_landing.inputs: the silver round's members, snapshot views and positions (the log's round position for every member, from its commits) | session, record -> {ready, members, extra, to} [x]
@@ -87,8 +87,16 @@ lfc_flowthrough.bronze_landing.snapshot_fq: a table's hydrated snapshot (every t
 lfc_flowthrough.bronze_landing.member_view: one tenant's rows of a table's snapshot as a view without _source (the silver member's snapshot table) | record, table, tenant -> view name -
 lfc_flowthrough.bronze_landing.sources: a table's lfc_bronze.Bronze sources, one per tenant, keys and columns from the record | record, table -> [Bronze] -
 lfc_flowthrough.bronze_landing.dests: a table's change log destinations, <tenant>.<table> | record, table -> [destination] -
-lfc_flowthrough.bronze_check.BronzeCheck.bronze_versions: each (tenant, table)'s bronze table's latest version (None: no commit) | check, keys -> {key: version} [x]
+lfc_flowthrough.bronze_check.BronzeCheck.bronze_versions: each (tenant, table)'s bronze table's latest version (None: no commit, or no table yet) | check, keys -> {key: version} [x]
 lfc_flowthrough.bronze_check.BronzeCheck.write: the round's source writes (conn_check.write) after the bronze versions of the tables it changes are read | check, round -> write row [x]
 lfc_flowthrough.bronze_check.BronzeCheck.wait_bronze: until every table the round changed has a bronze version past its version before the writes; refused after wait_s | check -> none [x]
 lfc_flowthrough.bronze_check.BronzeCheck.land: conn_check.land after the round's changes are in bronze (wait_bronze once per round) | check, mark -> rows added [x]
-lfc_flowthrough.bronze_check.BronzeCheck.snapshot_all: the snapshot is one land pass (it hydrates each table) and its mark | check -> none [x]
+lfc_flowthrough.bronze_check.BronzeCheck.pipelines_up: with pipelines make, every connection's gateway up and ingestion first update running (completed when not continuous), then every bronze table has a commit; none for existing | check -> none [x]
+lfc_flowthrough.bronze_check.BronzeCheck.snapshot_all: the pipelines (pipelines_up) first, then the snapshot is one land pass (it hydrates each table) and its mark | check -> none [x]
+lfc_flowthrough.deploy.bronze_schemas: each tenant's bronze schema of an lfc_bronze landing made if missing and recorded as a schema row (the ones apply made are dropped by remove) | session, config, record, manifest rows -> [quoted schema] [x]
+lfc_flowthrough.bronze_pipelines.new_name: a connection's pipeline name when none is recorded for it (<base>_bgw_<epoch>, <base>_bap_<epoch>; the connection's slug when that name is taken) | plan, role, connection, taken names -> name -
+lfc_flowthrough.bronze_pipelines.groups: the landing's tenants by source connection, in config order | record -> [(connection, [tenant])] -
+lfc_flowthrough.bronze_pipelines.gateway_spec: a connection's gateway body: a continuous gateway on that connection, staging in the deployment's staging schema | record, name, connection -> spec -
+lfc_flowthrough.bronze_pipelines.ingestion_spec: a connection's ingestion pipeline body: the given tenants' tables into their bronze schemas, SCD type 2 when history is kept | record, name, gateway id, tenants -> spec -
+lfc_flowthrough.bronze_pipelines.make: per source connection, the gateway then the ingestion pipeline reading it; a connection's recorded pipelines are matched by connection, each spec put from the config (new ones recorded before created) | api, record, plan, pipeline rows, record fn -> [{connection, gateway, ingestion}] [x]
+lfc_flowthrough.bronze_pipelines.wait_up: for each connection's pipelines, the gateway's update runs, then the ingestion's reaches ingestion_done (an active or wanted update reused, else started); a failed or canceled update refused at once | api, [{gateway, ingestion}] -> none [x]

@@ -199,6 +199,8 @@ def schemas_of(p) -> list:
     with more than one landing each landing's silver schema (<silver>__<landing>)."""
     n = _plan_mod().names(p)
     out = [n["silver"], n["control"]] + ([n["staging"], n["snap"]] if gateway_route(p) else [])
+    if any(_plan_mod().bronze_makes(L) for L in p.settings.landings) and n["staging"] not in out:
+        out.insert(2, n["staging"])   # a bronze landing's pipelines make stage in it (no snapshot copies)
     if len(p.settings.landings) > 1:
         out += [n["landing_silvers"][L.name] for L in p.settings.landings]
     return out
@@ -246,6 +248,22 @@ def gateway_landings(d: dict) -> dict:
     """{gateway name: its landing's name} from the record's landings (a record with one landing: {} -> rounds.landing_view
     returns the record as it is)."""
     return {g: x["name"] for x in d.get("landings") or [] for g in x["gateways"]}
+
+
+def bronze_schemas(session, config, d: dict, have: dict) -> list:
+    """Each tenant's bronze schema of an lfc_bronze landing (<bronze catalog>.<schema with {tenant}>) made if missing and
+    recorded as a schema row (remove() drops the ones apply made); the ones there before are left as they are.
+    have: the manifest's rows by (kind, name). -> the schemas (quoted names)."""
+    b = d["bronze"]
+    names = sorted({b["schema"].format(tenant=t["tenant"]) for t in d["tenants"]})
+    there = _existing_schemas(session, b["catalog"], names)
+    key = {x: f"{_q(b['catalog'])}.{_q(x)}" for x in names}
+    _records(session, config, [
+        ("schema", key[x], x, have[("schema", key[x])]["created"] if ("schema", key[x]) in have else x.lower() not in there,
+         None) for x in names])
+    for x in names:
+        session.sql(f"CREATE SCHEMA IF NOT EXISTS {key[x]}").collect()
+    return [key[x] for x in names]
 
 
 def record_of(p) -> dict:
@@ -411,6 +429,9 @@ def refusals(p) -> list:
         elif L.route not in ROUTES:
             out.append(f"transport {L.route}: apply makes the {' and '.join(ROUTES)} routes")
     route = p.settings.route
+    out += [f"lfc_bronze pipelines make with continuous false: not in this cut (a triggered ingestion is never scheduled "
+            "here; use continuous true, or pipelines existing)" for L in lands
+            if _plan_mod().bronze_makes(L) and not L.bronze["continuous"]]
     if len(lands) > 1 and p.hot:   # the applier refuses this too, at silver time: refused here, before any object is made
         out.append("hot tables (flowthrough.method auto_cdc) with more than one landing: refused in this first cut "
                    "(one landing, or no auto_cdc tables)")
@@ -630,7 +651,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     n, d = _plan_mod().names(p), record_of(p)
     if cs.route == "lfc_bronze":   # the tenants' bronze schemas' keys and columns, read before anything is made
         from . import bronze_schema
-        d["bronze"]["tables"] = bronze_schema.read_tables(session, p, lands[0])
+        d["bronze"]["tables"] = bronze_schema.read_tables(session, p, lands[0], d["tenants"])
     d["jobs"] = jobs_of(p)   # the jobs this deployment's record says it has (a check reads them, not a plan again)
     timings = {} if timings is None else timings
     timings["plan_check_s"] = round(time.time() - t0, 1)
@@ -675,6 +696,17 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
             if not landing_debezium(p, L):
                 out("Debezium Server (deployed by you) writes into: " + json.dumps(debezium_settings(p, L)))
     timings["change_log_s"] = round(time.time() - t, 1)
+
+    if cs.route == "lfc_bronze" and lands[0].bronze["pipelines"] == "make":   # 2b. the bronze gateway and ingestion pipeline
+        from . import bronze_pipelines
+        t = time.time()
+        bronze_schemas(session, cs, d, have)   # the tenants' bronze schemas: the ingestion pipeline writes into them
+        pipe_rows = [r for (kind, _), r in have.items() if kind == "pipeline"]
+        pipes = bronze_pipelines.make(api, d, p, pipe_rows, lambda nm, role, id_, created, conn: _record(
+            session, cs, "pipeline", nm, id_, created, {"role": role, "connection": conn}))
+        for ids in pipes:
+            out(f"bronze pipelines for {ids['connection']}: gateway {ids['gateway']}, ingestion {ids['ingestion']}")
+        timings["bronze_pipelines_s"] = round(time.time() - t, 1)
 
     t = time.time()   # 3. gateways: made or reused by name, our task, up (each on its own landing's log and database)
     from lfc_change_source.producer import Spec
