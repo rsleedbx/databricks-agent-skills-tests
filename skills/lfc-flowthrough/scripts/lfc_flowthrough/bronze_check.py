@@ -53,7 +53,29 @@ class BronzeCheck(cc.ConnCheck):
             self.bronze_pending = False
         return super().land(mark)
 
+    def pipelines_up(self) -> None:
+        """With flowthrough.bronze.pipelines make: apply made the gateway and the ingestion pipeline. The gateway is up and
+        the ingestion pipeline's first update running (COMPLETED when it isn't continuous), then every bronze table has
+        its first commit, before the snapshot land reads them. existing: the tenants' pipelines are not this check's."""
+        from lfc_rest import Rest
+        from . import bronze_pipelines, deploy
+        if self.d["bronze"].get("pipelines") != "make":
+            return
+        rows = deploy.mine(self.session, deploy.settings(self.config))
+        ids = {r["detail"]["role"]: r["id"] for r in rows if r["kind"] == "pipeline" and "role" in (r["detail"] or {})}
+        bronze_pipelines.wait_up(Rest.of(self.w), ids, ingestion_done="RUNNING" if self.d["bronze"]["continuous"] else "COMPLETED",
+                                 wait_s=self.snapshot_wait_s, every_s=self.every_s, clock=self.clock, sleep=self.sleep)
+        keys = [(t["tenant"], x) for t in self.d["tenants"] for x in self.d["tables"]]
+        t0 = self.clock()
+        while any(v is None for v in self.bronze_versions(keys).values()):
+            if self.clock() - t0 > self.snapshot_wait_s:
+                raise RuntimeError(f"bronze tables have no first commit after {self.snapshot_wait_s:.0f} s "
+                                   "(the ingestion pipeline's first update didn't write them)")
+            self.sleep(self.every_s)
+
     def snapshot_all(self) -> None:
-        """No gateway snapshots: one land pass hydrates every table (land.bronze_hydrate) and lands what bronze holds."""
+        """No gateway snapshots: the pipelines make (pipelines_up) first, then one land pass hydrates every table
+        (land.bronze_hydrate) and lands what bronze holds."""
+        self.pipelines_up()
         self.land()
         self.mark("snapshot_landed")

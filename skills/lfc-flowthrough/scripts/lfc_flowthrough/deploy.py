@@ -676,6 +676,15 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
                 out("Debezium Server (deployed by you) writes into: " + json.dumps(debezium_settings(p, L)))
     timings["change_log_s"] = round(time.time() - t, 1)
 
+    if cs.route == "lfc_bronze" and lands[0].bronze["pipelines"] == "make":   # 2b. the bronze gateway and ingestion pipeline
+        from . import bronze_pipelines
+        t = time.time()
+        known = {nm: (r["id"], r["created"]) for (kind, nm), r in have.items() if kind == "pipeline"}
+        ids = bronze_pipelines.make(api, d, p, known, lambda nm, role, id_, created: _record(
+            session, cs, "pipeline", nm, id_, created, {"role": role}))
+        out(f"bronze pipelines: gateway {ids['gateway']}, ingestion {ids['ingestion']}")
+        timings["bronze_pipelines_s"] = round(time.time() - t, 1)
+
     t = time.time()   # 3. gateways: made or reused by name, our task, up (each on its own landing's log and database)
     from lfc_change_source.producer import Spec
 

@@ -91,4 +91,10 @@ lfc_flowthrough.bronze_check.BronzeCheck.bronze_versions: each (tenant, table)'s
 lfc_flowthrough.bronze_check.BronzeCheck.write: the round's source writes (conn_check.write) after the bronze versions of the tables it changes are read | check, round -> write row [x]
 lfc_flowthrough.bronze_check.BronzeCheck.wait_bronze: until every table the round changed has a bronze version past its version before the writes; refused after wait_s | check -> none [x]
 lfc_flowthrough.bronze_check.BronzeCheck.land: conn_check.land after the round's changes are in bronze (wait_bronze once per round) | check, mark -> rows added [x]
-lfc_flowthrough.bronze_check.BronzeCheck.snapshot_all: the snapshot is one land pass (it hydrates each table) and its mark | check -> none [x]
+lfc_flowthrough.bronze_check.BronzeCheck.pipelines_up: with pipelines make, the gateway up and the ingestion pipeline's first update running (completed when not continuous), then every bronze table has a commit; none for existing | check -> none [x]
+lfc_flowthrough.bronze_check.BronzeCheck.snapshot_all: the pipelines (pipelines_up) first, then the snapshot is one land pass (it hydrates each table) and its mark | check -> none [x]
+lfc_flowthrough.bronze_pipelines.names: the lfc_bronze landing's gateway and ingestion pipeline names (<base>_bgw_<epoch>, <base>_bap_<epoch>) | plan -> {role: name} -
+lfc_flowthrough.bronze_pipelines.gateway_spec: the gateway's body: a continuous gateway on the tenants' connection, staging in the deployment's staging schema | record, name -> spec -
+lfc_flowthrough.bronze_pipelines.ingestion_spec: the ingestion pipeline's body: every tenant's table into its bronze schema, SCD type 2 when history is kept | record, name, gateway id -> spec -
+lfc_flowthrough.bronze_pipelines.make: the gateway, then the ingestion pipeline reading it, each recorded before it's created; a pipeline already named is reused | api, record, plan, known, record fn -> {role: pipeline id} [x]
+lfc_flowthrough.bronze_pipelines.wait_up: starts the gateway and waits for its update to run, then the ingestion's first update to reach ingestion_done; a failed or canceled update refused at once | api, ids -> none [x]
