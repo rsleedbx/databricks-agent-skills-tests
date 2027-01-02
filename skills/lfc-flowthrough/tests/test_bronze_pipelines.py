@@ -136,6 +136,28 @@ class WaitUp(unittest.TestCase):
             self.wait(["QUEUED"], ["RUNNING"], wait_s=100)
 
 
+class BronzeSchemas(unittest.TestCase):
+    """deploy.bronze_schemas: each tenant's bronze schema made when missing and recorded as apply's; one there before is
+    recorded as not made (remove() leaves it)."""
+
+    def test_the_missing_schema_is_made_and_recorded_as_ours_the_existing_one_as_not(self):
+        from lfc_flowthrough import deploy
+        session = mock.Mock()
+        session.sql.return_value.collect.return_value = []
+        d = deployment()
+        d["bronze"]["schema"] = "{tenant}_bronze"
+        rows = []
+        with mock.patch.object(deploy, "_existing_schemas", return_value={"t001_bronze"}), \
+             mock.patch.object(deploy, "_records", side_effect=lambda s, c, r: rows.extend(r)):
+            got = deploy.bronze_schemas(session, {"state": "x"}, d, {})
+        self.assertEqual(got, ["`bronze_cat`.`t001_bronze`", "`bronze_cat`.`t002_bronze`"])
+        self.assertEqual([(r[0], r[2], r[3]) for r in rows],
+                         [("schema", "t001_bronze", False), ("schema", "t002_bronze", True)])
+        made = [str(c.args[0]) for c in session.sql.call_args_list]
+        self.assertEqual(made, ["CREATE SCHEMA IF NOT EXISTS `bronze_cat`.`t001_bronze`",
+                                "CREATE SCHEMA IF NOT EXISTS `bronze_cat`.`t002_bronze`"])
+
+
 class SnapshotWaits(unittest.TestCase):
     """BronzeCheck.pipelines_up / snapshot_all: with make the pipelines are waited for before the snapshot land; existing
     waits for nothing here (the tenants' pipelines aren't this check's)."""

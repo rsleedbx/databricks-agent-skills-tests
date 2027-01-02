@@ -199,6 +199,8 @@ def schemas_of(p) -> list:
     with more than one landing each landing's silver schema (<silver>__<landing>)."""
     n = _plan_mod().names(p)
     out = [n["silver"], n["control"]] + ([n["staging"], n["snap"]] if gateway_route(p) else [])
+    if any(_plan_mod().bronze_makes(L) for L in p.settings.landings) and n["staging"] not in out:
+        out.insert(2, n["staging"])   # a bronze landing's pipelines make stage in it (no snapshot copies)
     if len(p.settings.landings) > 1:
         out += [n["landing_silvers"][L.name] for L in p.settings.landings]
     return out
@@ -246,6 +248,22 @@ def gateway_landings(d: dict) -> dict:
     """{gateway name: its landing's name} from the record's landings (a record with one landing: {} -> rounds.landing_view
     returns the record as it is)."""
     return {g: x["name"] for x in d.get("landings") or [] for g in x["gateways"]}
+
+
+def bronze_schemas(session, config, d: dict, have: dict) -> list:
+    """Each tenant's bronze schema of an lfc_bronze landing (<bronze catalog>.<schema with {tenant}>) made if missing and
+    recorded as a schema row (remove() drops the ones apply made); the ones there before are left as they are.
+    have: the manifest's rows by (kind, name). -> the schemas (quoted names)."""
+    b = d["bronze"]
+    names = sorted({b["schema"].format(tenant=t["tenant"]) for t in d["tenants"]})
+    there = _existing_schemas(session, b["catalog"], names)
+    key = {x: f"{_q(b['catalog'])}.{_q(x)}" for x in names}
+    _records(session, config, [
+        ("schema", key[x], x, have[("schema", key[x])]["created"] if ("schema", key[x]) in have else x.lower() not in there,
+         None) for x in names])
+    for x in names:
+        session.sql(f"CREATE SCHEMA IF NOT EXISTS {key[x]}").collect()
+    return [key[x] for x in names]
 
 
 def record_of(p) -> dict:
@@ -679,6 +697,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     if cs.route == "lfc_bronze" and lands[0].bronze["pipelines"] == "make":   # 2b. the bronze gateway and ingestion pipeline
         from . import bronze_pipelines
         t = time.time()
+        bronze_schemas(session, cs, d, have)   # the tenants' bronze schemas: the ingestion pipeline writes into them
         known = {nm: (r["id"], r["created"]) for (kind, nm), r in have.items() if kind == "pipeline"}
         ids = bronze_pipelines.make(api, d, p, known, lambda nm, role, id_, created: _record(
             session, cs, "pipeline", nm, id_, created, {"role": role}))

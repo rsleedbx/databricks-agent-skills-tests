@@ -16,10 +16,17 @@ class BronzeCheck(cc.ConnCheck):
         self.bronze_pending = False     # this round's writes are not yet in the land's reads (wait_bronze runs first)
 
     def bronze_versions(self, keys) -> dict:
-        """{(tenant, table): the bronze table's latest version, or None while it has no commit}."""
+        """{(tenant, table): the bronze table's latest version, or None while it has no commit (or no table yet)}."""
         from lfc_change_source import lfc_bronze
-        return {k: lfc_bronze.version(lfc_bronze.latest_commit(self.session, bronze_landing.tenant_fq(self.d, k[0], k[1])))
-                for k in keys}
+        out = {}
+        for k in keys:
+            try:
+                out[k] = lfc_bronze.version(lfc_bronze.latest_commit(self.session, bronze_landing.tenant_fq(self.d, k[0], k[1])))
+            except Exception as e:   # the ingestion pipeline hasn't created the table yet: no commit
+                if "TABLE_OR_VIEW_NOT_FOUND" not in str(e) and "not found" not in str(e).lower():
+                    raise
+                out[k] = None
+        return out
 
     def write(self, r: int) -> dict:
         """The round's writes (conn_check.write), after the bronze versions of the tables it changes are read: the land
@@ -57,10 +64,10 @@ class BronzeCheck(cc.ConnCheck):
         """With flowthrough.bronze.pipelines make: apply made the gateway and the ingestion pipeline. The gateway is up and
         the ingestion pipeline's first update running (COMPLETED when it isn't continuous), then every bronze table has
         its first commit, before the snapshot land reads them. existing: the tenants' pipelines are not this check's."""
-        from lfc_rest import Rest
         from . import bronze_pipelines, deploy
         if self.d["bronze"].get("pipelines") != "make":
             return
+        from lfc_rest import Rest
         rows = deploy.mine(self.session, deploy.settings(self.config))
         ids = {r["detail"]["role"]: r["id"] for r in rows if r["kind"] == "pipeline" and "role" in (r["detail"] or {})}
         bronze_pipelines.wait_up(Rest.of(self.w), ids, ingestion_done="RUNNING" if self.d["bronze"]["continuous"] else "COMPLETED",
