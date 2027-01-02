@@ -75,4 +75,15 @@ lfc_flowthrough.job.dbz_inputs_of: one Debezium landing's inputs from its log an
 lfc_flowthrough.conn_check.breakdown: one line of a mixed round's seconds: each landing's setup steps and round, then the once-only steps of its pass | round number, round row -> str
 lfc_flowthrough.rounds.record_copies: one INSERT of the copies' positions into the shared state table, one statement at a time across landings [x] | session, deployment settings, [(key, (snapshot table, position))] -> none
 lfc_flowthrough.applier.check_landing_names: raises when a landing's name cannot name its silver schema (lower-case letters, digits, _) | [str] -> none (raises)
-lfc_flowthrough.bronze_landing.read_tables: an lfc_bronze landing's tables' primary key and columns, read through its connection (sqlserver; one read per tenant schema; tenants must match, a keyless table refused) | session, plan, landing -> {table: {keys, columns}} [x]
+lfc_flowthrough.bronze_schema.read_tables: an lfc_bronze landing's tables' primary key and columns, read through its connection (sqlserver; one read per tenant schema; tenants must match, a keyless table refused) | session, plan, landing -> {table: {keys, columns}} [x]
+lfc_flowthrough.bronze_landing.hydrated: each table's start recorded for every tenant (refused when some tenants have one and others don't) | session, record -> {table: bool} [x]
+lfc_flowthrough.bronze_landing.land: hydrates each table no tenant has started, then lands every tenant's bronze changes into the log | session, record -> {table: {rows, held}} [x]
+lfc_flowthrough.bronze_landing.inputs: the silver round's members, snapshot views and positions (the log's round position for every member, from its commits) | session, record -> {ready, members, extra, to} [x]
+lfc_flowthrough.bronze_landing.silver: one silver round over the landing (views of the snapshots, then applier.apply_round); nothing written until every table is hydrated | session, record -> {silver_s, routes, moves} | {silver: None} [x]
+lfc_flowthrough.bronze_landing.member: a tenant's silver member label, <database>.<tenant> (the gateway route's rounds.member) | record, tenant -> label -
+lfc_flowthrough.bronze_landing.tenants: the record's tenant names in config order | record -> [tenant] -
+lfc_flowthrough.bronze_landing.tenant_fq: one tenant's bronze table, quoted (<bronze catalog>.<bronze schema with {tenant}>.<table>) | record, tenant, table -> table name -
+lfc_flowthrough.bronze_landing.snapshot_fq: a table's hydrated snapshot (every tenant's rows, the tenant in _source) in the control schema | record, table -> table name [x]
+lfc_flowthrough.bronze_landing.member_view: one tenant's rows of a table's snapshot as a view without _source (the silver member's snapshot table) | record, table, tenant -> view name -
+lfc_flowthrough.bronze_landing.sources: a table's lfc_bronze.Bronze sources, one per tenant, keys and columns from the record | record, table -> [Bronze] -
+lfc_flowthrough.bronze_landing.dests: a table's change log destinations, <tenant>.<table> | record, table -> [destination] -

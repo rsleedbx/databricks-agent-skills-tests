@@ -56,3 +56,5 @@ routes:
     - lfc_fanin.fanin
     - zerobus_debezium
     - lfc_flowthrough.dbz_landing
+  lfc_bronze:
+    - lfc_flowthrough.bronze_landing

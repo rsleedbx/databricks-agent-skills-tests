@@ -324,7 +324,9 @@ class BronzeLanding(unittest.TestCase):
         self.assertIn("bz (flowthrough_gateways entry): route lfc_bronze on <bronze-connection>, bronze <bronze-catalog>."
                       "{tenant}_bronze, pipelines existing, continuous; reads each tenant's bronze change data feed", text)
         self.assertIn("cdc_log_bz; silver", text)
-        self.assertEqual([j["name"] for j in p.jobs if "bz" in j["name"]], [])   # no job of FlowThrough's for it yet
+        land = [j for j in p.jobs if "bz" in j["name"]]   # its one land job: the tenants' bronze feeds into its log
+        self.assertEqual([j["name"] for j in land], ["_gateway_connection__land_bz_1"])
+        self.assertIn("land each tenant's bronze change data feed", land[0]["does"])
 
 
 class Settings(unittest.TestCase):

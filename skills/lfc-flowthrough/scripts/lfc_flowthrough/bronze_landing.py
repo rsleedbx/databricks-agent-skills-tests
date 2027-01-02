@@ -1,33 +1,136 @@
-"""bronze_landing: FlowThrough's lfc_bronze landing, the tenants' bronze tables read for their change data feed (the
-landing adapter is lfc_change_source.land.bronze). This module reads what the record needs before any object is made:
-each table's primary key and columns, through the landing's own connection (read_tables). The land step and the
-silver inputs are in the rest of this module's callers (job.py, applier.py)."""
+"""bronze_landing: FlowThrough's lfc_bronze landing, the tenants' bronze tables read for their change data feed into the
+landing's change log (the adapter is lfc_change_source.land.bronze). land: each table's bronze changes into the log,
+hydrating a table first when no tenant has a start recorded yet (apply reads the keys and columns first: bronze_schema).
+silver: the round's inputs and apply_round.
+
+The round's position is the log's commit version, as the gateway route's (cdc_log.round_position): one number for the
+whole log. A bronze version (the progress table's, the hydrate's) only says what the land copies next; it is not a silver
+position. A member's position before its snapshot is the log's first version: the log holds no rows before the hydrate,
+so the snapshot covers everything the log doesn't.
+"""
 from __future__ import annotations
 
-SOURCE_TYPES = ("sqlserver",)   # the only source a bronze landing is read for in this first cut
+
+def member(d: dict, tenant: str) -> str:
+    """A tenant's silver member label: <database>.<tenant> (rounds.member, the gateway route's)."""
+    return f"{d['database']}.{tenant}"
 
 
-def read_tables(session, p, L) -> dict:
-    """{table: {"keys": [its primary key's columns], "columns": {name: Databricks type}}} of a bronze landing's tables,
-    read through its connection (zerobus_debezium.remote_schema.columns, one read per tenant schema). The tenants'
-    columns of a table must match (the hydrate writes one table); a table with no primary key is refused (its changes
-    are keyed by it). Refused for another source type, and for a tenant or table the connection doesn't show."""
-    from zerobus_debezium import remote_schema
-    if p.settings.type not in SOURCE_TYPES:
-        raise ValueError(f"transport lfc_bronze: its source must be one of {', '.join(SOURCE_TYPES)}, not {p.settings.type!r}")
-    per = {t: remote_schema.columns(session, "sqlserver", L.connection, L.database, t, tables=list(p.tables))
-           for t in L.tenants}
+def tenants(d: dict) -> list:
+    """The record's tenant names, in config order (a record's tenants: dicts with "tenant")."""
+    return [t["tenant"] for t in d["tenants"]]
+
+
+def tenant_fq(d: dict, tenant: str, table: str) -> str:
+    """One tenant's bronze table, quoted: <bronze catalog>.<bronze schema with {tenant}>.<table>."""
+    from lfc_change_source.contract import quote
+    b = d["bronze"]
+    return f"{quote(b['catalog'])}.{quote(b['schema'].format(tenant=tenant))}.{quote(table)}"
+
+
+def snapshot_fq(d: dict, table: str) -> str:
+    """A table's hydrated snapshot (every tenant's rows, the tenant in _source), in the control schema."""
+    from lfc_change_source.contract import quote
+    return f"{quote(d['catalog'])}.{quote(d['control'])}.{quote(table + '__bronze_snapshot')}"
+
+
+def member_view(d: dict, table: str, tenant: str) -> str:
+    """One tenant's rows of a table's snapshot, as a view without _source (the silver member's snapshot table)."""
+    from lfc_change_source.contract import quote
+    return f"{quote(d['catalog'])}.{quote(d['control'])}.{quote(table + '__bronze_' + tenant)}"
+
+
+def sources(d: dict, table: str) -> list:
+    """The table's lfc_bronze.Bronze sources, one per tenant (name = the tenant), keys and columns from the record."""
+    from lfc_change_source.lfc_bronze import Bronze
+    info = d["bronze"]["tables"][table]
+    return [Bronze(t, tenant_fq(d, t, table), table, list(info["keys"]), list(info["columns"])) for t in tenants(d)]
+
+
+def dests(d: dict, table: str) -> list:
+    """The change log destinations of a table's tenants: <tenant>.<table>."""
+    return [f"{t}.{table}" for t in tenants(d)]
+
+
+def hydrated(session, d: dict) -> dict:
+    """{table: True when every tenant has a start recorded for it}. Some tenants started and some not: a hydrate that
+    failed part way, when the log holds no row of the table (the land hydrates it again); a row in the log is a table
+    added to a running landing, refused (not in this cut)."""
+    from lfc_change_source import land
     out = {}
-    for table in p.tables:
-        shapes = {t: [(c["name"], c["type"]) for c in per[t].get(table, [])] for t in L.tenants}
-        absent = [t for t, s in shapes.items() if not s]
-        if absent:
-            raise ValueError(f"{table}: not in {', '.join(absent)} through {L.connection}")
-        first = shapes[L.tenants[0]]
-        if any(s != first for s in shapes.values()):
-            raise ValueError(f"{table}: the tenants' columns differ (the hydrate writes one table)")
-        keys = [c["name"] for c in per[L.tenants[0]][table] if c["pk"]]
-        if not keys:
-            raise ValueError(f"{table}: no primary key (a bronze table's changes are keyed by it)")
-        out[table] = {"keys": keys, "columns": dict(first)}
+    for table in d["tables"]:
+        have = land.landed_versions(session, d["log"], dests(d, table))
+        got = [t for t in tenants(d) if f"{t}.{table}" in have]
+        if got and len(got) != len(tenants(d)):
+            dl = ", ".join(f"'{x}'" for x in dests(d, table))
+            rows = session.sql(f"SELECT count(*) FROM {d['log']} WHERE destination IN ({dl})").collect()[0][0]
+            if rows:
+                missing = [t for t in tenants(d) if t not in got]
+                raise ValueError(f"{table}: {', '.join(missing)} has no start recorded while {', '.join(got)} has, and the "
+                                 "log holds its rows: a tenant added to a running landing isn't in this cut (remove the "
+                                 "landing and apply again)")
+            got = []   # a failed hydrate: no row of the table in the log, so it is hydrated again
+        out[table] = bool(got)
     return out
+
+
+def land(w, session, d: dict) -> dict:
+    """Each table's bronze changes into the landing's log (land.bronze): a table no tenant has started is hydrated first
+    (land.bronze_hydrate, each tenant at its newest version). {table: {"rows": rows added, "held": held destinations}}."""
+    from lfc_change_source import land as L
+    from lfc_change_source import lfc_bronze
+    out, name = {}, d.get("landing") or d["route"]
+    L.ensure_progress(session, d["log"])
+    started = hydrated(session, d)
+    for table in d["tables"]:
+        srcs = sources(d, table)
+        if not started[table]:
+            versions = {s.name: lfc_bronze.version(lfc_bronze.latest_commit(session, s.fq)) for s in srcs}
+            L.bronze_hydrate(session, snapshot_fq(d, table), srcs, versions, d["log"])
+        rows, held = L.bronze(session, d["log"], name, srcs)
+        out[table] = {"rows": rows, "held": list(held)}
+    return out
+
+
+def inputs(session, d: dict) -> dict:
+    """The silver round's inputs: {ready, members {table: {member: BronzeLog}}, extra {table: {snapshot_table, position}},
+    to {member: the log's round position}}. ready is False while a table has no start recorded (its hydrate hasn't run)."""
+    from lfc_change_source import cdc_log
+    from lfc_change_source.bronze_log import from_bronze
+    from lfc_change_source.contract import Position
+    if not all(hydrated(session, d).values()):
+        return {"ready": False, "members": {}, "extra": {}, "to": {}}
+    at = cdc_log.round_position(session, d["log"])   # the log's newest commit: one position for every member
+    members, extra, to = {}, {}, {}
+    for table in d["tables"]:
+        info = d["bronze"]["tables"][table]
+        mem, ex = {}, {"snapshot_table": {}, "position": {}}
+        for s in sources(d, table):
+            m = member(d, s.name)
+            mem[m] = from_bronze(m, d["log"], f"{s.name}.{table}", info["keys"], info["columns"])
+            ex["snapshot_table"][m] = member_view(d, table, s.name)
+            ex["position"][m] = Position(cdc_log.VERSION_KIND, "0")
+            if at is not None:
+                to[m] = at
+        members[table], extra[table] = mem, ex
+    return {"ready": True, "members": members, "extra": extra, "to": to}
+
+
+def _views(session, d: dict) -> None:
+    """Each tenant's member view of every table's snapshot (CREATE OR REPLACE: a rerun makes it again)."""
+    for table in d["tables"]:
+        for t in tenants(d):
+            session.sql(f"CREATE OR REPLACE VIEW {member_view(d, table, t)} AS SELECT * EXCEPT (_source) FROM "
+                        f"{snapshot_fq(d, table)} WHERE _source = '{t.replace(chr(39), chr(39) * 2)}'").collect()
+
+
+def silver(w, session, d: dict) -> dict:
+    """One silver round over the landing (inputs, then applier.apply_round). Writes nothing until every table has its
+    start recorded: the land step hydrates them."""
+    from lfc_flowthrough.applier import apply_round
+    got = inputs(session, d)
+    if not got["ready"]:
+        return {"silver": None, "why": "a table has no start recorded yet: the land step hydrates it first"}
+    _views(session, d)
+    ran = apply_round(session, d, got["members"], got["extra"], got["to"], history=d.get("history", True))
+    return {"silver_s": ran["silver_s"], "routes": ran.get("routes"), "moves": len(ran.get("moves") or [])}

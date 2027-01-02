@@ -782,8 +782,9 @@ def _landing_jobs(p: Plan, L: Landing, only: bool) -> list:
                          + (" (first starting each integrated pipeline's next validate-only update)"
                             if L.route == "integrated_cdc" else ""),
                  "schedule": f"every {s.round_minutes} min, before silver"}]
-    if L.route == BRONZE_ROUTE:   # the tenants' ingestion pipelines are the bronze tables' writers: no job of FlowThrough's
-        return []
+    if L.route == BRONZE_ROUTE:   # the tenants' ingestion pipelines write the bronze tables; this job copies their changes in
+        return [{"name": f"{b}_land{sfx}_{e}", "does": f"land each tenant's bronze change data feed into {log}",
+                 "schedule": f"every {s.round_minutes} min, before silver"}]
     if L.route == "debezium_zerobus":
         d, where = _placement(p, L)
         who = "every tenant" if set(L.tenants) >= set(p.tenants) else (   # this landing's tenants only, as many as named

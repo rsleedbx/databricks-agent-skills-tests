@@ -85,6 +85,10 @@ DEBEZIUM_SNAPSHOTS = ("debezium", "jdbc")
 # (adopt the tenants' ingestion pipelines; make is not yet); continuous: the ingestion pipelines run continuously (default true).
 BRONZE_ROUTE = "lfc_bronze"
 BRONZE_PREFIX = "flowthrough.bronze."
+# the routes whose round is on the version bound: the shared change log's commit version is the round's position, and
+# the log carries the change data feed it reads (cdc_log.round_position, create_props). STAGED is the routes a land job
+# copies into the log; a bronze landing is on the bound without a copy of its own (its land adds the rows).
+BOUND_ROUTES = ("gateway", "integrated_cdc", BRONZE_ROUTE)
 BRONZE_KEYS = ("catalog", "schema", "pipelines", "continuous")
 BRONZE_PIPELINES = ("existing", "make")
 

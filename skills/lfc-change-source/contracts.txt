@@ -161,3 +161,4 @@ lfc_change_source.fanin_state.not_yet: whether an error is a Volume folder not w
 lfc_change_source.fanin_state.fq: a backquoted catalog.schema.table name | catalog, schema, table -> str
 lfc_change_source.fanin_state.quoted: a catalog.schema.table name quoted part by part (a name already in backticks is kept) | name -> str
 lfc_change_source.fanin_state.lit: a value as a Spark SQL literal: NULL, true or false, a number, or text in single quotes with \ and ' escaped | value -> sql literal
+lfc_change_source.land.ensure_progress: makes a change log's bronze progress table if it isn't there (CREATE IF NOT EXISTS), so a reader before the first land finds it empty | session, change log -> none [x]
