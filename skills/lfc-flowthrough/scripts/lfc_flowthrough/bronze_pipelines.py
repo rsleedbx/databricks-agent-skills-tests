@@ -22,14 +22,10 @@ ROLES = ("gateway", "ingestion")
 
 
 def new_name(p, role: str, connection: str, taken: set) -> str:
-    """A connection's pipeline name when none is recorded for it: <base>_bgw_<epoch> (<base>_bap_<epoch> for the
-    ingestion) when that name is free, else with the connection's slug, so two connections never share a name."""
-    stem = f"{p.base}_{'bgw' if role == 'gateway' else 'bap'}"
-    name = f"{stem}_{p.epoch}"
-    if name in taken:
-        slug = re.sub(r"[^a-z0-9]+", "_", connection.lower()).strip("_")[:40]
-        name = f"{stem}_{slug}_{p.epoch}"
-    return name
+    """A connection's pipeline name when none is recorded for it (the plan's rule: lfc_log_silver's
+    bronze_pipeline_name, so the plan text shows the names apply makes)."""
+    from lfc_log_silver import flowthrough_plan
+    return flowthrough_plan.bronze_pipeline_name(p.base, role, p.epoch, connection, taken)
 
 
 def gateway_spec(d: dict, name: str, connection: str) -> dict:
@@ -83,6 +79,7 @@ def make(api, d: dict, p, rows: list, record) -> list:
                 pipeline.edit(api, ids[role], spec)
                 continue
             record(name, role, None, True, conn)
+            # created from its spec and never put again here: a put restarts the pipeline's running update
             ids[role] = pipeline.create(api, spec, view_group="users")   # CAN_VIEW for the users group
             record(name, role, ids[role], True, conn)
         out.append(ids)
@@ -104,28 +101,51 @@ def _update_for(api, pid: str, want: str) -> str:
     return pipeline.start_update(api, pid)
 
 
-def _wait_one(api, role: str, pid: str, want: str, wait_s: float, every_s: float, clock, sleep) -> None:
+GRACE_S = 120   # a FAILED or CANCELED update fails a wait only when no newer update has started within this long
+
+
+def _wait_one(api, role: str, pid: str, want: str, wait_s: float, every_s: float, clock, sleep,
+              grace_s: float = GRACE_S) -> list:
+    """Waits for the pipeline, not for one update: each poll reads the newest update. A FAILED or CANCELED update fails the
+    wait only when no newer update has started within grace_s (a continuous pipeline can cancel its update and start
+    another on its own), or at once when the pipeline's own state is FAILED. -> the update ids seen, in order."""
     from lfc_change_source import pipeline
-    upd = _update_for(api, pid, want)
+    seen = [_update_for(api, pid, want)]
     t0 = clock()
+    bad_since = None
     while True:
-        state = str(pipeline.get_update(api, pid, upd).get("state") or "")
+        if str(pipeline.get(api, pid).get("state") or "") == "FAILED":
+            raise RuntimeError(f"{role} pipeline {pid}: the pipeline is FAILED (updates seen: {', '.join(seen)})")
+        newest = pipeline.newest_update(api, pid) or seen[-1]
+        if newest not in seen:
+            seen.append(newest)
+            bad_since = None   # a newer update started: its state decides from here
+        state = str(pipeline.get_update(api, pid, newest).get("state") or "")
         if state == want:
-            return
+            return seen
         if state in ("FAILED", "CANCELED"):
-            raise RuntimeError(f"{role} pipeline {pid}: update {upd} {state}")
+            bad_since = clock() if bad_since is None else bad_since
+            if clock() - bad_since > grace_s:
+                raise RuntimeError(f"{role} pipeline {pid}: update {newest} {state} and no newer update in "
+                                   f"{grace_s:.0f} s (updates seen: {', '.join(seen)})")
+        else:
+            bad_since = None
         if clock() - t0 > wait_s:
-            raise RuntimeError(f"{role} pipeline {pid}: update {upd} still {state or 'not started'} after "
-                               f"{wait_s:.0f} s (waiting for {want})")
+            raise RuntimeError(f"{role} pipeline {pid}: update {newest} still {state or 'not started'} after "
+                               f"{wait_s:.0f} s (waiting for {want}; updates seen: {', '.join(seen)})")
         sleep(every_s)
 
 
 def wait_up(api, pipelines: list, ingestion_done: str = "COMPLETED", wait_s: float = 1800, every_s: float = 15,
-            clock=time.time, sleep=time.sleep) -> None:
+            clock=time.time, sleep=time.sleep, grace_s: float = GRACE_S) -> dict:
     """For each connection's {"gateway": id, "ingestion": id}: the gateway's update runs (the gateway is up), then the
-    ingestion pipeline's first update reaches ingestion_done (COMPLETED for a triggered ingestion, RUNNING for a continuous
-    one: its update never completes; the check then waits for the tables' first commits, bronze_check). A failed or
-    canceled update is refused at once; each wait is wait_s at most."""
+    ingestion pipeline's reaches ingestion_done (COMPLETED for a triggered ingestion, RUNNING for a continuous one: its
+    update never completes; the check then waits for the tables' first commits, bronze_check). -> {pipeline id: the
+    update ids seen}. Each wait is wait_s at most; see _wait_one for failed and canceled updates."""
+    seen = {}
     for ids in pipelines:
-        _wait_one(api, "gateway", ids["gateway"], "RUNNING", wait_s, every_s, clock, sleep)
-        _wait_one(api, "ingestion", ids["ingestion"], ingestion_done, wait_s, every_s, clock, sleep)
+        seen[ids["gateway"]] = _wait_one(api, "gateway", ids["gateway"], "RUNNING", wait_s, every_s, clock, sleep,
+                                         grace_s)
+        seen[ids["ingestion"]] = _wait_one(api, "ingestion", ids["ingestion"], ingestion_done, wait_s, every_s, clock,
+                                           sleep, grace_s)
+    return seen
