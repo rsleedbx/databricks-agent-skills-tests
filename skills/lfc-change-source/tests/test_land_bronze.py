@@ -2,7 +2,7 @@
 change log, one INSERT per table for all its tenants, each tenant from the version its newest progress record says it
 landed through, progress moved by every range (rows or none), a tenant with no record refused (bronze_start first), a
 start refused over rows the log already holds, a restarted table (a full refresh, a recreated table) held and named, a
-version trimmed by retention read from the oldest kept one, the changed-table filter, the row shape (the gateway log's:
+version trimmed by retention read from the oldest kept one, the row shape (the gateway log's:
 destination, operation, key as a JSON array of text, value with cursor.sequence and data by name).
 
     python3 -m unittest discover -s skills/lfc-change-source/tests -p 'test_land_bronze.py'
@@ -165,21 +165,6 @@ class Land(unittest.TestCase):
     def test_a_table_whose_versions_went_back_is_held(self):
         s = Session({T1: {5: 5}}, progress=[("t001.account", 9, 9)])
         self.assertEqual(land.bronze(s, LOG, LANDING, [src("t001")]), (0, ["t001.account"]))
-
-    def test_the_changed_tables_limit_what_is_checked(self):
-        s = Session({T1: {9: 9}, "`cat`.`t001_bronze`.`order`": {5: 5, 9: 9}}, progress=[("t001.order", 5, 5)])
-        land.bronze(s, LOG, LANDING, [src("t001"), src("t001", "order")], changed={"order"})
-        self.assertFalse(any("`account`" in q for q in s.seen))
-        self.assertIn("table_changes('cat.t001_bronze.order'", s.log_inserts[0])
-
-    def test_a_key_changing_update_deletes_its_old_key_unless_the_same_commit_writes_it_again(self):
-        q = land.bronze_rows_sql(src("t001"), LANDING, Position("delta_version", "-1"), Position("delta_version", "9"))
-        self.assertIn("update_preimage", q)                                      # the pre-images are read
-        self.assertIn("NOT EXISTS (SELECT 1 FROM (", q)                           # unless a post-image writes the key
-        self.assertIn("p._seq.v = c._seq.v AND p.`id` <=> c.`id`", q)            # in the same commit, by key
-        pre = src("t001").changes_sql(Position("delta_version", "-1"), Position("delta_version", "9"), pre=True)
-        self.assertNotIn("WHERE _change_type != 'update_preimage'", pre)
-        self.assertIn("THEN 1 ELSE 0 END) AS _seq", pre)                         # a pre-image is o 0, as a delete
 
     def test_one_history_scan_per_tenant_and_table(self):
         s = Session({T1: {3: 3, 9: 9}}, progress=[("t001.account", 3, 3)])

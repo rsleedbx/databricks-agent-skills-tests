@@ -28,6 +28,8 @@ SLICED.add(BronzeLog)   # its events are a landed log's rows: a round slice hold
 def from_bronze(name: str, log: str, destination: str, keys: list[str], columns: dict) -> BronzeLog:
     """A tenant's bronze table in the landed change log: columns {name: SQL type} read from value:data by name, the keys
     (in key order), positions bronze_version."""
-    exprs = {c: f"value:data.{quote(c)}::{t} AS {quote(c)}" for c, t in columns.items()}
+    # a BINARY column arrives as base64 text (the land's to_json writes binary so): decoded here
+    exprs = {c: (f"unbase64(value:data.{quote(c)}::STRING) AS {quote(c)}" if t.upper() == "BINARY"
+                 else f"value:data.{quote(c)}::{t} AS {quote(c)}") for c, t in columns.items()}
     return BronzeLog(name, log, destination.split(".")[-1], destination, list(keys), dict(columns),
                      seq="bronze_version", exprs=exprs)

@@ -405,14 +405,18 @@ def bronze_start(session, log: str, src, version: int) -> None:
                 f"({_lit(dest)}, {version}, {us}, current_timestamp())").collect()
 
 
-def bronze(session, log: str, name: str, sources: list, changed=None) -> tuple:
+def bronze(session, log: str, name: str, sources: list) -> tuple:
     """Each tenant's bronze table's change data feed landed into the landing's change log (lfc_bronze.Bronze, name = the
     tenant, the table its source table name), per table: one INSERT of every tenant's rows of it, each tenant from the
     version its newest progress record (bronze_start, or a land's) says it landed through, up to its table's latest
     commit, then the progress written (a range with no rows moves it too). A tenant with no record is refused: its start
     is recorded first (bronze_start). A tenant whose table's history restarted (its landed version is another commit, or
-    gone with older versions remaining: a full refresh or a recreated table) is held and named, not read. changed: the
-    table names to check (None: every table). Returns (rows added, held destinations)."""
+    gone with older versions remaining: a full refresh or a recreated table) is held and named, not read. Returns (rows
+    added, held destinations).
+
+    Trade-off: every table is checked each round, one DESCRIBE HISTORY metadata read per tenant table (no batched
+    read gives each table's latest version). A changed-table signal would save those reads, but flow_progress carries
+    no dataset name on a Lakeflow Connect ingestion pipeline, so it can't name the tables that changed."""
     from .contract import Position
     from .lfc_bronze import KIND
     _progress_table(session, log)
@@ -421,8 +425,6 @@ def bronze(session, log: str, name: str, sources: list, changed=None) -> tuple:
         by_table.setdefault(s.table, []).append(s)
     added, held = 0, []
     for table, group in sorted(by_table.items()):
-        if changed is not None and table not in changed:
-            continue
         dests = [f"{s.name}.{table}" for s in group]
         landed = landed_versions(session, log, dests)
         parts, progress = [], []
