@@ -390,19 +390,26 @@ def _landed_state(h: dict, last: int, at) -> str:
     return "trimmed" if h["oldest"] > last else "restarted"
 
 
-def bronze_start(session, log: str, src, version: int) -> None:
-    """Records the version a tenant's bronze table is landed from: the snapshot it was hydrated from. The next land reads
-    after it. Refused when the log already holds the tenant's table's rows (a restart: its old rows would sort above the
-    new ones, so they are removed first, by a re-hydrate)."""
+def _start_us(session, log: str, src, version: int) -> int:
+    """The commit time of the version a start would be recorded at, after the checks a start needs: the log holds none of
+    the tenant's table's rows (a restart's old rows would sort above the new ones), and the version is in the history."""
     dest = f"{src.name}.{src.table}"
     if session.sql(f"SELECT 1 FROM {log} WHERE destination = {_lit(dest)} LIMIT 1").collect():
-        raise ValueError(f"{dest}: the log holds its rows: a start can't be recorded over them (a restart is re-hydrated)")
+        raise ValueError(f"{dest}: the log holds its rows: a start can't be recorded over them (a restart of a held table "
+                         "needs its rows removed first: not built yet)")
     us = _history(session, src.fq, version)["last_us"]
     if us is None:
         raise ValueError(f"{dest}: no version {version} in its history")
+    return us
+
+
+def bronze_start(session, log: str, src, version: int) -> None:
+    """Records the version a tenant's bronze table is landed from: the snapshot it was hydrated from. The next land reads
+    after it. Refused over rows the log already holds (_start_us)."""
+    us = _start_us(session, log, src, version)
     _progress_table(session, log)
     session.sql(f"INSERT INTO {bronze_progress(log)} (destination, version, commit_us, at) VALUES "
-                f"({_lit(dest)}, {version}, {us}, current_timestamp())").collect()
+                f"({_lit(f'{src.name}.{src.table}')}, {version}, {us}, current_timestamp())").collect()
 
 
 def bronze(session, log: str, name: str, sources: list) -> tuple:
@@ -455,3 +462,28 @@ def bronze(session, log: str, name: str, sources: list) -> tuple:
             session.sql(f"INSERT INTO {bronze_progress(log)} (destination, version, commit_us, at) VALUES "
                         + ", ".join(f"({_lit(d)}, {v}, {us}, current_timestamp())" for d, v, us in progress)).collect()
     return added, held
+
+
+def bronze_hydrate(session, snapshot: str, sources: list, versions: dict, log: str) -> int:
+    """A table's snapshot from its tenants' bronze tables, each read at its own version: one CREATE OR REPLACE of the
+    union of every tenant's rows (the tenant in _source), then each tenant's start recorded at its version (bronze_start),
+    so the land reads the changes after it. Every check comes before the snapshot is written: one source table, the same
+    columns for every tenant (the union is by place), each version in its table's history, and no rows of a tenant in the
+    log (a held tenant's restart is not hydrated yet: its old rows would need removing first). sources: lfc_bronze.Bronze
+    of one table, each named by its tenant; versions: {tenant: version}. Returns the snapshot's row count."""
+    from .contract import quote
+    if len({s.table for s in sources}) != 1:
+        raise ValueError("bronze_hydrate: one table's tenants (one source table each)")
+    if len({tuple(s.columns) for s in sources}) != 1:
+        raise ValueError("bronze_hydrate: the tenants' columns differ: a snapshot is one column list, by place")
+    for s in sources:
+        if s.name not in versions:
+            raise ValueError(f"{s.name}: no version to hydrate from")
+        _start_us(session, log, s, int(versions[s.name]))   # the checks a start needs, before anything is written
+    parts = [f"SELECT {', '.join(quote(c) for c in s.columns)}, {_lit(s.name)} AS _source FROM {s.fq} "
+             f"VERSION AS OF {int(versions[s.name])}" for s in sources]
+    session.sql(f"CREATE OR REPLACE TABLE {snapshot} AS " + " UNION ALL ".join(parts)).collect()
+    for s in sources:
+        bronze_start(session, log, s, int(versions[s.name]))
+    rows = session.sql(f"SELECT count(*) FROM {snapshot}").collect()
+    return int(rows[0][0])

@@ -58,7 +58,7 @@ class Session:
             last = int(q.split("WHEN version = ", 1)[1].split(" ", 1)[0])
             h = self.history[fq]
             return Frame([Row([max(h), min(h), h[max(h)], h.get(last)])])
-        if q.startswith("CREATE TABLE IF NOT EXISTS"):
+        if q.startswith("CREATE TABLE IF NOT EXISTS") or q.startswith("CREATE OR REPLACE TABLE"):
             return Frame([])
         if q.startswith(f"SELECT 1 FROM {LOG} WHERE destination = "):
             dest = q.split("destination = ", 1)[1].split(" LIMIT", 1)[0].strip("'")
@@ -189,6 +189,50 @@ class Land(unittest.TestCase):
         self.assertIsNotNone(from_bronze("t001.account", LOG, "t001.account", ["id"], {"id": "BIGINT"}))
         # a delete at version 3 (o 0) sorts before an insert of version 3 (o 1): the insert wins a replacement
         self.assertLess(f"{3:020d}0", f"{3:020d}1")
+
+
+class Hydrate(unittest.TestCase):
+    def test_each_tenant_is_read_at_its_own_version_and_its_start_recorded_there(self):
+        class Counting(Session):
+            def sql(self, q):
+                if q.startswith("SELECT count(*) FROM"):
+                    return Frame([Row([7])])
+                return super().sql(q)
+
+        s = Counting({T1: {5: 5, 9: 9}, T2: {7: 7, 9: 9}})
+        n = land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), src("t002")],
+                                {"t001": 5, "t002": 7}, LOG)
+        ctas = [q for q in s.seen if q.startswith("CREATE OR REPLACE TABLE")][0]
+        self.assertIn("FROM `cat`.`t001_bronze`.`account` VERSION AS OF 5", ctas)
+        self.assertIn("FROM `cat`.`t002_bronze`.`account` VERSION AS OF 7", ctas)
+        self.assertIn("'t001' AS _source", ctas)
+        self.assertIn("UNION ALL", ctas)
+        self.assertIn("('t001.account', 5, 5, current_timestamp())", s.progress_inserts[0])
+        self.assertIn("('t002.account', 7, 7, current_timestamp())", s.progress_inserts[1])
+        self.assertEqual(n, 7)
+
+    def test_the_checks_come_before_the_snapshot_is_written(self):
+        s = Session({T1: {5: 5}, T2: {7: 7}}, log_rows=["t002.account"])
+        with self.assertRaisesRegex(ValueError, "the log holds its rows"):
+            land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), src("t002")], {"t001": 5, "t002": 7}, LOG)
+        self.assertFalse(any(q.startswith("CREATE OR REPLACE") for q in s.seen))
+        s = Session({T1: {5: 5}, T2: {7: 7}})
+        with self.assertRaisesRegex(ValueError, "no version 9 in its history"):
+            land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), src("t002")], {"t001": 5, "t002": 9}, LOG)
+        self.assertFalse(any(q.startswith("CREATE OR REPLACE") for q in s.seen))
+
+    def test_the_tenants_columns_must_match(self):
+        s = Session({T1: {5: 5}, T2: {7: 7}})
+        other = Bronze("t002", T2, "account", ["id"], ["v", "id"])
+        with self.assertRaisesRegex(ValueError, "the tenants' columns differ"):
+            land.bronze_hydrate(s, "`c`.`snap`.`account`", [src("t001"), other], {"t001": 5, "t002": 7}, LOG)
+
+    def test_one_table_and_a_version_for_every_tenant(self):
+        s = Session({T1: {5: 5}})
+        with self.assertRaisesRegex(ValueError, "one table's tenants"):
+            land.bronze_hydrate(s, "`c`.`snap`.`a`", [src("t001"), src("t001", "order")], {"t001": 5}, LOG)
+        with self.assertRaisesRegex(ValueError, "no version to hydrate from"):
+            land.bronze_hydrate(s, "`c`.`snap`.`a`", [src("t001")], {}, LOG)
 
 
 if __name__ == "__main__":
