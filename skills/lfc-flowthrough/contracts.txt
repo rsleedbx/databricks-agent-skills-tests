@@ -75,3 +75,4 @@ lfc_flowthrough.job.dbz_inputs_of: one Debezium landing's inputs from its log an
 lfc_flowthrough.conn_check.breakdown: one line of a mixed round's seconds: each landing's setup steps and round, then the once-only steps of its pass | round number, round row -> str
 lfc_flowthrough.rounds.record_copies: one INSERT of the copies' positions into the shared state table, one statement at a time across landings [x] | session, deployment settings, [(key, (snapshot table, position))] -> none
 lfc_flowthrough.applier.check_landing_names: raises when a landing's name cannot name its silver schema (lower-case letters, digits, _) | [str] -> none (raises)
+lfc_flowthrough.bronze_landing.read_tables: an lfc_bronze landing's tables' primary key and columns, read through its connection (sqlserver; one read per tenant schema; tenants must match, a keyless table refused) | session, plan, landing -> {table: {keys, columns}} [x]
