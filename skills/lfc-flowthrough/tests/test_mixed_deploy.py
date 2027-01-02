@@ -99,13 +99,29 @@ class Refusals(unittest.TestCase):
 
 
 class Bronze(unittest.TestCase):
-    def test_an_lfc_bronze_landing_is_refused_at_apply_until_its_wiring_comes(self):
+    def test_an_lfc_bronze_landing_beside_another_is_refused_at_apply(self):
         with open(EXAMPLE) as fh:
             c = yaml.safe_load(fh)
         c["flowthrough_gateways"][0] = {"name": "dz", "connection_name": "<bronze-connection>", "configuration": {
             "flowthrough.transport": "lfc_bronze", "flowthrough.bronze.catalog": "<bronze-catalog>"}}
         p = fp.plan(c, epoch=EPOCH)
-        self.assertEqual(dp.refusals(p), ["lfc_bronze: apply wiring comes in a later change"])
+        self.assertEqual(dp.refusals(p), ["lfc_bronze with more than one landing: not in this cut (a bronze landing is "
+                                          "the config's own)"])
+
+    def test_the_config_own_bronze_landing_has_no_refusal_and_one_land_and_one_silver_job(self):
+        with open(EXAMPLE) as fh:
+            c = yaml.safe_load(fh)
+        c.pop("flowthrough_gateways", None)
+        for o in c["ingestion_definition"]["objects"]:   # each table's entry names a gateway of the config's own: none here
+            (o.get("schema") or {}).get("table_configuration", {}).pop("flowthrough.gateway", None)
+        c["configuration"] = {**c["configuration"], "flowthrough.transport": "lfc_bronze",
+                              "flowthrough.bronze.catalog": "<bronze-catalog>"}
+        c["configuration"].pop("flowthrough.capture", None)
+        p = fp.plan(c, epoch=EPOCH)
+        self.assertEqual(dp.refusals(p), [])
+        self.assertEqual([what for what, _, _ in dp.job_plan(p)], ["land", "silver"])
+        self.assertEqual(p.settings.landings[0].route, "lfc_bronze")
+        self.assertEqual(dp.record_of(p)["bronze"]["catalog"], "<bronze-catalog>")
 
 
 class Jobs(unittest.TestCase):

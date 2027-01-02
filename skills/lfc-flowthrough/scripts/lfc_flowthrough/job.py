@@ -15,6 +15,13 @@ def run(w, session, d: dict, what: str, landing: str | None = None, applied: dic
         return run_landings(w, session, d, what, landing, applied)
     if landing is not None:
         raise ValueError(f"landing {landing!r}: this deployment has one landing")
+    if d.get("route") == "lfc_bronze":   # the tenants' bronze tables: the land step copies their changes, silver rounds them
+        from lfc_flowthrough import bronze_landing
+        if what == "land":
+            return {"land": bronze_landing.land(w, session, d)}
+        if what == "silver":
+            return bronze_landing.silver(w, session, d)
+        raise ValueError(f"lfc_bronze: land or silver, not {what!r}")
     if d.get("route", "gateway") == "debezium_zerobus":
         from lfc_flowthrough import dbz_landing
         if what != "silver":

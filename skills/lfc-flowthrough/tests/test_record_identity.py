@@ -27,7 +27,7 @@ from test_deploy import v1  # noqa: E402
 
 EX = os.path.join(HERE, "..", "examples")
 BASELINE = os.path.join(HERE, "record_baseline.json")
-NEW = {"mixed-landings.yaml"}   # this change's example: no main baseline
+NEW = {"mixed-landings.yaml", "bronze-own-landing.yaml"}   # this change's examples: no main baseline
 EPOCH = 1000
 
 

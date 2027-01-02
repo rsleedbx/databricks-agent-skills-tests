@@ -114,6 +114,15 @@ class Bound(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "type the members alike"):
             GroupLog.of({"t001.account": a, "t002.account": b})
 
+    def test_a_bronze_landing_is_staged_by_gateway_so_a_round_of_it_is_on_the_version_bound(self):
+        # history on the bound (#379) takes a round whose sources are all gateway-staged: a lfc_bronze landing's is one
+        from lfc_change_source.group_log import GroupLog, kind_of, staged_by_gateway
+        a = bronze("t001.account", "t001.account")
+        self.assertTrue(staged_by_gateway([a]))
+        self.assertEqual(kind_of(Position("bronze_version", landed_text(3, False))), "bronze_version")
+        b = bronze("t002.account", "t002.account")
+        self.assertTrue(staged_by_gateway([GroupLog.of({"t001.account": a, "t002.account": b})]))
+
 
 if __name__ == "__main__":
     unittest.main()

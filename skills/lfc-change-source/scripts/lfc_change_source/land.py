@@ -338,6 +338,12 @@ def _progress_table(session, log: str) -> None:
                 "landed through'").collect()
 
 
+def ensure_progress(session, log: str) -> None:
+    """The log's bronze progress table, made if it isn't (CREATE IF NOT EXISTS): apply makes it with the log, so a reader
+    before the first land finds it empty rather than missing."""
+    _progress_table(session, log)
+
+
 def landed_versions(session, log: str, destinations: list) -> dict:
     """{destination: (the bronze version landed through, its commit_us)}: the newest progress record written for each (the
     one a restart's recorded start made last, bronze_start, counts). Destinations with no record are left out."""

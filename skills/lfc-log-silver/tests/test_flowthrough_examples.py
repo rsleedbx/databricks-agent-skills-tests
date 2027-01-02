@@ -21,7 +21,7 @@ from lfc_log_silver import flowthrough_plan as fp  # noqa: E402
 
 REPO = os.path.join(HERE, "..", "..", "..")
 BASELINE = os.path.join(HERE, "flowthrough_examples_baseline.json")
-NEW = {"mixed-landings.yaml"}        # examples this change adds: no main baseline (test_flowthrough_landings covers them)
+NEW = {"mixed-landings.yaml", "bronze-own-landing.yaml"}   # examples this change adds: no main baseline (their tests cover them)
 ADDED = ("landings", "databases")    # the Settings fields the landings added
 
 

@@ -14,6 +14,14 @@ The log carries changes only: each table's snapshot is a table of its own
 | Debezium Server through Zerobus | rows Zerobus writes into the log | the source's own (LSN, binlog position, SCN, ...) | Zerobus: no landing compute | `cdc_log` |
 | CockroachDB changefeed (`format='json'`, `initial_scan = 'no'`) | JSON files in cloud storage or a Volume, a folder a table | the HLC | `COPY INTO` (`land.changefeed`) | `changefeed_log` |
 
+## SCD type 2 on an lfc_bronze landing
+
+An lfc_bronze landing reads each tenant's bronze change data feed per LFC commit: its rows carry the net change of
+each key over that commit, and the landing keeps one version per key per commit. Changes in between within one commit
+aren't kept. The gateway and Debezium routes keep every change, so their SCD type 2 history has each version. A bronze
+landing with SCD type 2 plans and applies like a gateway landing on the version bound
+(design-no-full-refresh.md); its history is at the granularity of the LFC commit.
+
 ## Schema changes
 
 A source's schema change is one more event in the log, at its position, from the source's own record of it: SQL

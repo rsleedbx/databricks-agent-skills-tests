@@ -254,10 +254,24 @@ class BronzeLanding(unittest.TestCase):
     def test_make_is_not_yet_and_existing_is_the_only_pipelines_mode(self):
         self.assertIn("flowthrough.bronze.pipelines: make is not yet", errors(bronze(**{"flowthrough.bronze.pipelines": "make"})))
 
-    def test_an_scd2_bronze_tenant_is_refused(self):
+    def test_an_scd2_bronze_tenant_is_accepted_on_the_version_bound_like_a_gateway_landing(self):
+        # history on the version bound (#379) takes a bronze landing's log as it takes a gateway's: no refusal here
         c = bronze()
-        c["ingestion_definition"]["objects"][1]["schema"]["table_configuration"]["scd_type"] = "SCD_TYPE_2"
-        self.assertIn("lfc_bronze with SCD_TYPE_2: a bronze table's change feed rows are versions, not changes", errors(c))
+        for o in c["ingestion_definition"]["objects"]:   # every tenant shares one scd_type (they share silver tables)
+            if "schema" in o:
+                o["schema"].setdefault("table_configuration", {})["scd_type"] = "SCD_TYPE_2"
+        fc.load(c)   # no refusal
+        self.assertTrue(fc.settings(c).history)
+
+    def test_the_plan_says_a_bronze_scd2_history_keeps_one_version_per_commit(self):
+        c = bronze()
+        for o in c["ingestion_definition"]["objects"]:
+            if "schema" in o:
+                o["schema"].setdefault("table_configuration", {})["scd_type"] = "SCD_TYPE_2"
+        text = fp.plan(c, epoch=1).summary()
+        self.assertIn("SCD type 2 history keeps one version per key per LFC commit (changes in between within one "
+                      "commit aren't kept; the gateway and Debezium routes keep every change)", text)
+        self.assertNotIn("SCD type 2", fp.plan(bronze(), epoch=1).summary())
 
     def test_hybrid_and_auto_cdc_with_a_bronze_landing_are_refused_as_any_multi_landing(self):
         for mode in ("auto_cdc", "hybrid"):
@@ -267,18 +281,32 @@ class BronzeLanding(unittest.TestCase):
                           "landing are refused", errors(c))
 
     def test_a_bronze_key_on_the_config_or_another_route_is_refused(self):
-        c = bronze()
+        c = mixed()   # the config's own transport is gateway: the bronze keys need lfc_bronze
         c["configuration"]["flowthrough.bronze.catalog"] = "<bronze-catalog>"
-        self.assertIn("configuration.flowthrough.bronze.catalog: a per-landing key", errors(c))
+        self.assertIn("configuration.flowthrough.bronze.catalog: needs transport lfc_bronze", errors(c))
         c = mixed()
         c["flowthrough_gateways"][0]["configuration"]["flowthrough.bronze.catalog"] = "<bronze-catalog>"
         self.assertIn("flowthrough_gateways.0.configuration: flowthrough.bronze.* needs transport lfc_bronze (got "
                       "debezium_zerobus)", errors(c))
 
-    def test_lfc_bronze_as_the_config_own_transport_is_refused(self):
-        c = mixed()
-        c["configuration"]["flowthrough.transport"] = "lfc_bronze"
-        self.assertIn("configuration.flowthrough.transport: lfc_bronze is a landing of its own", errors(c))
+    def test_lfc_bronze_as_the_config_own_transport_is_its_landing(self):
+        # the config's own landing on lfc_bronze: its bronze keys at the top level, no capture, no cdc_log of its own name
+        c = cfg(tenants=("t016", "t017"), tables=("account",), hot=(), transport="lfc_bronze",
+                bronze__catalog="<bronze-catalog>")
+        c["configuration"].pop("flowthrough.capture", None)
+        s = fc.settings(c)
+        self.assertEqual((s.route, s.capture), ("lfc_bronze", None))
+        own = s.landings[0]
+        self.assertEqual((own.route, own.spec, own.capture), ("lfc_bronze", None, None))
+        self.assertEqual(own.bronze["catalog"], "<bronze-catalog>")
+        self.assertEqual(own.tenants, ["t016", "t017"])
+
+    def test_the_config_own_bronze_landing_has_no_capture_and_its_settings_are_checked(self):
+        c = cfg(tenants=("t016",), tables=("account",), hot=(), transport="lfc_bronze")
+        c["configuration"].pop("flowthrough.capture", None)
+        self.assertIn("flowthrough.bronze.catalog: required for transport lfc_bronze", errors(c))
+        c["configuration"]["flowthrough.capture"] = "cdc"
+        self.assertIn("configuration.flowthrough.capture: lfc_bronze reads the bronze tables' change data feed", errors(c))
 
     def test_a_bronze_landing_takes_no_capture(self):
         self.assertIn("flowthrough_gateways.0.configuration.flowthrough.capture: lfc_bronze reads the bronze tables' change "
@@ -296,7 +324,9 @@ class BronzeLanding(unittest.TestCase):
         self.assertIn("bz (flowthrough_gateways entry): route lfc_bronze on <bronze-connection>, bronze <bronze-catalog>."
                       "{tenant}_bronze, pipelines existing, continuous; reads each tenant's bronze change data feed", text)
         self.assertIn("cdc_log_bz; silver", text)
-        self.assertEqual([j["name"] for j in p.jobs if "bz" in j["name"]], [])   # no job of FlowThrough's for it yet
+        land = [j for j in p.jobs if "bz" in j["name"]]   # its one land job: the tenants' bronze feeds into its log
+        self.assertEqual([j["name"] for j in land], ["_gateway_connection__land_bz_1"])
+        self.assertIn("land each tenant's bronze change data feed", land[0]["does"])
 
 
 class Settings(unittest.TestCase):

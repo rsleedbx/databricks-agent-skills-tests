@@ -27,6 +27,7 @@ parts:
     - lfc_flowthrough.rounds
   test:
     - lfc_flowthrough.harness
+    - lfc_flowthrough.bronze_check
     - lfc_flowthrough.hot_check
     - lfc_flowthrough.conn_check
     - lfc_flowthrough.ladder
@@ -56,3 +57,5 @@ routes:
     - lfc_fanin.fanin
     - zerobus_debezium
     - lfc_flowthrough.dbz_landing
+  lfc_bronze:
+    - lfc_flowthrough.bronze_landing

@@ -1,0 +1,31 @@
+# An lfc_bronze own landing (docs/flowthrough-parts.md): the tenants' bronze tables, written by their own Lakeflow Connect
+# ingestion pipelines (pipelines: existing), are read for their change data feed into the landing's change log. t001 and
+# t002 land through it; FlowThrough makes no gateway and no ingestion pipeline. Its source is read for each table's
+# primary key and columns (sqlserver only). Placeholders only: fill in the connection, the bronze catalog and the silver
+# target. Run the plan first: python3 skills/lfc-log-silver/scripts/lfc_log_silver/flowthrough_plan.py examples/bronze-own-landing.yaml
+name: flowthrough-bronze
+catalog: <catalog>
+schema: <schema>
+configuration:
+  flowthrough.transport: lfc_bronze
+  flowthrough.bronze.catalog: <bronze-catalog>
+  flowthrough.bronze.schema: "{tenant}_bronze"
+  flowthrough.bronze.pipelines: existing
+  flowthrough.bronze.continuous: "true"
+ingestion_definition:
+  connection_name: <source-connection>
+  connector_type: FLOWTHROUGH
+  source_type: SQLSERVER
+  objects:
+    - schema:
+        source_catalog: <database>
+        source_schema: t001
+        destination_catalog: <catalog>
+        destination_schema: <schema>
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]
+    - schema:
+        source_catalog: <database>
+        source_schema: t002
+        destination_catalog: <catalog>
+        destination_schema: <schema>
+        include_tables: [{exact_name: trade}, {exact_name: settlement}]

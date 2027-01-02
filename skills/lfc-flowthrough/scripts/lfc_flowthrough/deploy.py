@@ -104,7 +104,7 @@ def settings(config):
     return config if isinstance(config, flowthrough_config.Settings) else flowthrough_config.settings(config)
 
 
-ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus")   # crdb_changefeed: refused (lfc_fanin fanin_crdb_cdf, not wired here yet)
+ROUTES = ("gateway", "integrated_cdc", "debezium_zerobus", "lfc_bronze")   # crdb_changefeed: refused (lfc_fanin fanin_crdb_cdf, not wired here yet)
 
 
 def jobs_of(p) -> list:
@@ -277,6 +277,8 @@ def record_of(p) -> dict:
                   "gateways": list(h.gateways)} for h in p.hot],
          "gateways": [{"name": g.name, "id": None, "connection": g.connection or s.connection,
                        "read_from": g.read_from, "tenants": list(g.tenants)} for g in p.gateways]}
+    if s.route == "lfc_bronze":   # the landing's settings; apply adds each table's keys and columns (bronze_landing.read_tables)
+        d["bronze"] = dict(lands[0].bronze)
     if len(lands) > 1:
         conn = {t: c for c, t in groups}
         landings = []
@@ -287,6 +289,7 @@ def record_of(p) -> dict:
                 "database": L.database, "log": n["landing_logs"][L.name],
                 "silver": f"{_q(n['catalog'])}.{_q(n['landing_silvers'][L.name])}",
                 "debezium": landing_debezium(p, L) if L.route == "debezium_zerobus" else None,
+                **({"bronze": dict(L.bronze)} if L.route == "lfc_bronze" else {}),
                 "gateways": [g.name for g in p.gateways if g.tenants and g.tenants[0] in L.tenants]})
         d["landings"] = landings
     return d
@@ -403,8 +406,8 @@ def refusals(p) -> list:
             if snapshot_engine(p.settings.type) == "oracle":
                 out.append(f"{len(L.tenants)} tenants on Oracle: the connector takes one database schema (the first tenant's)")
     for L in lands:
-        if L.route == "lfc_bronze":   # planned (flowthrough_plan), not yet wired: nothing half-deploys
-            out.append("lfc_bronze: apply wiring comes in a later change")
+        if L.route == "lfc_bronze" and len(lands) > 1:   # one bronze landing per deployment in this cut (a record's landings)
+            out.append("lfc_bronze with more than one landing: not in this cut (a bronze landing is the config's own)")
         elif L.route not in ROUTES:
             out.append(f"transport {L.route}: apply makes the {' and '.join(ROUTES)} routes")
     route = p.settings.route
@@ -625,6 +628,9 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
     if not yes and ask("Type yes to create them: ").strip().lower() != "yes":
         raise Refused("not confirmed")
     n, d = _plan_mod().names(p), record_of(p)
+    if cs.route == "lfc_bronze":   # the tenants' bronze schemas' keys and columns, read before anything is made
+        from . import bronze_schema
+        d["bronze"]["tables"] = bronze_schema.read_tables(session, p, lands[0])
     d["jobs"] = jobs_of(p)   # the jobs this deployment's record says it has (a check reads them, not a plan again)
     timings = {} if timings is None else timings
     timings["plan_check_s"] = round(time.time() - t0, 1)
@@ -650,7 +656,7 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
 
     t = time.time()   # 2. the change log, one per landing (the Zerobus envelope's for a Debezium landing)
     from lfc_change_source import land
-    from lfc_log_silver.flowthrough_config import STAGED
+    from lfc_log_silver.flowthrough_config import BOUND_ROUTES
     for L in lands:
         log = n["landing_logs"][L.name]
         if L.route == "debezium_zerobus":
@@ -659,9 +665,11 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
             for st in zerobus_log_sql(log, principal):
                 session.sql(st).collect()
         else:
-            land.ensure_log(session, log, cdf=L.route in STAGED)
+            land.ensure_log(session, log, cdf=L.route in BOUND_ROUTES)   # the bound reads the log's change data feed
+            if L.route == "lfc_bronze":   # its landing's progress table: a reader before the first land finds it empty
+                land.ensure_progress(session, log)
         _record(session, cs, "table", log, log, made[n["control"]])
-        if L.route not in STAGED:   # debezium_zerobus: the Volume its side fills (_sources.yaml, _schema/)
+        if L.route == "debezium_zerobus":   # the Volume its side fills (_sources.yaml, _schema/)
             vol = n["landing_volumes"][L.name].rsplit("/", 1)[1]
             session.sql(f"CREATE VOLUME IF NOT EXISTS {_q(n['catalog'])}.{_q(n['control'])}.{_q(vol)}").collect()
             if not landing_debezium(p, L):

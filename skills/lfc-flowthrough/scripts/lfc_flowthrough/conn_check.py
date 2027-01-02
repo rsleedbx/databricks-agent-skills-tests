@@ -1377,8 +1377,8 @@ def refusals(p) -> list:
     out = []
     if (p.settings.type or "").lower() not in ("", "sqlserver"):
         out.append(f"source {p.settings.type}: the check writes SQL Server only so far")
-    if p.settings.route not in ("gateway", "debezium_zerobus"):
-        out.append(f"transport {p.settings.route}: the check runs the gateway and debezium_zerobus routes")
+    if p.settings.route not in ("gateway", "debezium_zerobus", "lfc_bronze"):
+        out.append(f"transport {p.settings.route}: the check runs the gateway, debezium_zerobus and lfc_bronze routes")
     if p.settings.route == "debezium_zerobus":
         from . import deploy
         try:
