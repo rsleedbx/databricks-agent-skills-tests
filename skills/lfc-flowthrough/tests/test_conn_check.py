@@ -440,7 +440,7 @@ class Harness(unittest.TestCase):
         made = []
 
         class Fake:
-            def __init__(self, text, w, session, runner, rounds, keep, profile=None):
+            def __init__(self, text, w, session, runner, rounds, keep, profile=None, **kw):
                 made.append((rounds, keep, runner.cmd, profile))
 
             def run(self):
@@ -469,7 +469,7 @@ class Harness(unittest.TestCase):
                                 "  connector_type: FLOWTHROUGH\n  table_configuration: {scd_type: SCD_TYPE_2}")
 
         class Fake:
-            def __init__(self, text, w, session, runner, rounds, keep, profile=None):
+            def __init__(self, text, w, session, runner, rounds, keep, profile=None, **kw):
                 pass
 
             def run(self):
@@ -509,7 +509,7 @@ class Harness(unittest.TestCase):
 
     def test_a_failed_run_writes_the_marks_it_got_with_failed_at_and_the_error(self):   # B24
         class Fake:
-            def __init__(self, text, w, session, runner, rounds, keep, profile=None):
+            def __init__(self, text, w, session, runner, rounds, keep, profile=None, **kw):
                 pass
 
             def run(self):

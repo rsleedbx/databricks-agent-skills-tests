@@ -141,7 +141,13 @@ flowthrough_test:
   source: connection
   hold: {landing: dz, rounds: 1}   # a debezium_zerobus landing's name: the flowthrough_gateways entry's, or the config's own route
   faster: gateway                  # optional: the landing the not_held_back claim holds to be no slower
+  wait_s: 900                      # optional, source connection: seconds a change round may take to reach silver (default 900)
+  snapshot_wait_s: 1800            # optional: seconds the snapshot may take (default 1800)
 ```
+
+`wait_s` and `snapshot_wait_s` are the connection check's waits (positive whole seconds). On a customer source a round
+reaches silver on the customer's LFC cycle, not FlowThrough's, so set `wait_s` to that cycle when it is longer than the
+default; a round that misses the wait fails the run ("bronze history didn't move" or "silver not caught up").
 
 A mixed run is named `mixed` (`mixed_<variant>`); its stage expectations are `partial` (no bands yet, not gating). A
 one-landing run has no claims and no per-tenant rows: its results are as before. Examples: [examples/e2e-merge-connection.yaml](examples/e2e-merge-connection.yaml) (the full end-to-end test,

@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -537,6 +538,17 @@ class Ladder(unittest.TestCase):
             fc.load(yaml_text(GATE + "\n  synth: {shape: s, master: c.m}\n  ladder: {start: 2, target: 8}\n"
                               "  warehouse: [{size: xs}, {size: s}]"))
 
+    def test_the_waits_must_be_positive_whole_seconds(self):
+        from lfc_log_silver import flowthrough_config as fc
+
+        def errs(test):
+            return fc.test_rules({"flowthrough_test": test})
+        self.assertIn("flowthrough_test.wait_s: a positive whole number of seconds", errs({"wait_s": 0}))
+        self.assertIn("flowthrough_test.snapshot_wait_s: a positive whole number of seconds", errs({"snapshot_wait_s": -5}))
+        self.assertIn("flowthrough_test.wait_s: a positive whole number of seconds", errs({"wait_s": 1.5}))
+        self.assertIn("flowthrough_test.wait_s: a positive whole number of seconds", errs({"wait_s": True}))
+        self.assertFalse([x for x in errs({"wait_s": 1200, "snapshot_wait_s": 2400}) if "wait" in x])
+
     def test_the_skills_example_is_valid(self):
         from lfc_log_silver import flowthrough_config as fc
         ex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lfc-perf-method", "examples", "ladder.yaml")
@@ -545,6 +557,56 @@ class Ladder(unittest.TestCase):
         self.assertEqual(lad.steps(s.test["ladder"]), [50, 100, 200, 400, 800])
         self.assertTrue(h.gate_of(s.test))
 
+
+
+class ConnectionWaits(unittest.TestCase):
+    """connection_main hands the check the config's waits (flowthrough_test.wait_s, snapshot_wait_s) or the defaults, and
+    the plan text shows them."""
+
+    class Fake:
+        made = []
+
+        def __init__(self, text, w, session, runner, **kw):
+            self.kw = kw
+            ConnectionWaits.Fake.made.append(self)
+
+        def run(self):
+            pass
+
+        def result(self):
+            return {"ok": True, "measured": {"latency_s": 1.0, "steady_rounds": 1}}
+
+        def times_text(self):
+            return ""
+
+    def run_with(self, test):
+        from lfc_log_silver import flowthrough_config as fc
+        ex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "e2e-merge-connection.yaml")
+        with open(ex) as f:
+            text = f.read()
+        s = fc.settings(fc.load(text))
+        a = SimpleNamespace(cmd="run", yes=True, profile="P", out_dir=tempfile.mkdtemp())
+        self.Fake.made = []
+        out = io.StringIO()
+        with mock.patch.object(h, "connection_refusals", return_value=[]), \
+             mock.patch.object(h, "workspace", return_value=object()), \
+             mock.patch.object(h, "source_runner", return_value=None), \
+             mock.patch.object(h, "Warehouse") as wh, mock.patch("lfc_rest.Rest.of", return_value=object()), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            wh.pick.return_value = SimpleNamespace(id="w1")
+            h.connection_main(a, text, s, test, check=self.Fake)
+        return self.Fake.made[0].kw, out.getvalue()
+
+    def test_the_configured_waits_reach_the_check_and_the_plan_text(self):
+        kw, out = self.run_with({"rounds": 3, "wait_s": 1200, "snapshot_wait_s": 2400})
+        self.assertEqual((kw["wait_s"], kw["snapshot_wait_s"]), (1200.0, 2400.0))
+        self.assertIn("waits: a change round reaches silver within 1200 s (flowthrough_test.wait_s), the snapshot within "
+                      "2400 s (flowthrough_test.snapshot_wait_s)", out)
+
+    def test_without_them_the_defaults_are_the_checks(self):
+        kw, out = self.run_with({"rounds": 3})
+        self.assertEqual((kw["wait_s"], kw["snapshot_wait_s"]), (900.0, 1800.0))
+        self.assertIn("a change round reaches silver within 900 s", out)
 
 
 class HistoryRecord(unittest.TestCase):

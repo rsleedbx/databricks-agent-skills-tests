@@ -499,6 +499,10 @@ def test_rules(c: dict) -> list:
         out.append("flowthrough_test.synth.tenants: required without a ladder")
     if syn and ladder and syn.get("tenants") is not None:
         out.append("flowthrough_test.synth.tenants: the ladder gives the tenants; leave it out")
+    for k in ("wait_s", "snapshot_wait_s"):   # the connection check's waits: whole seconds above 0
+        v = t.get(k)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v <= 0):
+            out.append(f"flowthrough_test.{k}: a positive whole number of seconds")
     if not ladder:
         return out
     if ladder["target"] < ladder["start"]:

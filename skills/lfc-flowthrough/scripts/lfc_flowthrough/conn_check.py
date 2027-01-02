@@ -319,9 +319,13 @@ def breakdown(n: int, row: dict) -> str:
     return f"round {n} steps: {'; '.join(parts) or 'none'}" + (f"; once: {tail}" if tail else "")
 
 
+WAIT_S = 900            # a change round's wait to reach silver (flowthrough_test.wait_s)
+SNAPSHOT_WAIT_S = 1800   # the snapshot's wait (flowthrough_test.snapshot_wait_s)
+
+
 class ConnCheck:
-    def __init__(self, config, w, session, runner, rounds: int = 4, keep: bool = False, wait_s: float = 900,
-                 snapshot_wait_s: float = 1800, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep,
+    def __init__(self, config, w, session, runner, rounds: int = 4, keep: bool = False, wait_s: float = WAIT_S,
+                 snapshot_wait_s: float = SNAPSHOT_WAIT_S, every_s: float = 15, out=print, clock=time.time, sleep=time.sleep,
                  profile: str | None = None, spawn=None):
         """config: the flowthrough config (YAML text); w: a signed-in WorkspaceClient (apply's); session: the
         warehouse; runner(sql, database) -> output: the source's SQL command (srcsql.Runner); rounds: rounds of

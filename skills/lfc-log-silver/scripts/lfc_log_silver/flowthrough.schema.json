@@ -358,6 +358,18 @@
           "minimum": 2,
           "maximum": 9007199254740991
         },
+        "wait_s": {
+          "description": "A connection run: seconds a change round may take to reach silver (default 900). On a customer source the round is the customer's LFC cycle, not FlowThrough's: set it to that cycle.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "snapshot_wait_s": {
+          "description": "A connection run: seconds the snapshot may take to reach silver (default 1800).",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
         "keep": {
           "description": "Keep what the test made (default false: removed after the run, results kept).",
           "type": "boolean"
