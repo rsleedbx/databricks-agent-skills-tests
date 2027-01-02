@@ -36,12 +36,12 @@ def gateway_spec(d: dict, name: str, connection: str) -> dict:
 
 def ingestion_spec(d: dict, name: str, gateway_id: str, tenants: list) -> dict:
     """The ingestion pipeline's body: each of the given tenants' listed tables, from the source's tenant schema into the
-    tenant's bronze schema (<bronze catalog>.<bronze schema with {tenant}>), SCD type 2 when the deployment keeps history."""
+    tenant's bronze schema (<bronze catalog>.<bronze schema with {tenant}>), always SCD type 1: the lfc_bronze route reads
+    bronze as one row a key and keeps the history itself (one version per key per LFC commit)."""
     from lfc_change_source import cdc_pipeline
     b = d["bronze"]
-    scd = "SCD_TYPE_2" if d.get("history") else "SCD_TYPE_1"
     objs = [cdc_pipeline.table(d["database"], t["tenant"], table, b["catalog"], b["schema"].format(tenant=t["tenant"]),
-                               scd=scd)
+                               scd="SCD_TYPE_1")
             for t in tenants for table in d["tables"]]
     return cdc_pipeline.ingestion(name, b["catalog"], b["schema"].format(tenant=tenants[0]["tenant"]), objs,
                                   gateway_id=gateway_id, continuous=bool(b.get("continuous", True)))
