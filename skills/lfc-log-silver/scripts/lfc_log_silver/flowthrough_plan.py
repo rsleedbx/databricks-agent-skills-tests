@@ -143,7 +143,7 @@ class Plan:
             who = "the config's own" if L.spec is None else "flowthrough_gateways entry"
             if L.route == BRONZE_ROUTE:   # the tenants' bronze tables, read for their change data feed (no capture)
                 b = L.bronze
-                made = (" (apply makes a gateway and an ingestion pipeline, each tenant's tables into its bronze schema)"
+                made = (" (apply makes a gateway and an ingestion pipeline per source connection, each tenant's tables into its bronze schema)"
                         if b["pipelines"] == "make" else "")
                 how = (f"bronze {b['catalog']}.{b['schema']}, pipelines {b['pipelines']}{made}, "
                        f"{'continuous' if b['continuous'] else 'triggered'}; reads each tenant's bronze change data feed"

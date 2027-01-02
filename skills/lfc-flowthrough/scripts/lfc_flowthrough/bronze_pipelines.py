@@ -1,62 +1,78 @@
-"""bronze_pipelines: the Lakeflow Connect pipelines an lfc_bronze landing makes when its pipelines are make (apply): one
-standard gateway (its staging schema in the deployment's staging) and one continuous ingestion pipeline reading it, writing
-each tenant's tables into its bronze schema. make() records each pipeline before it is created (remove() finds it by
-name when no id was kept, as for the gateway route); wait_up() starts the gateway and its first ingestion update and waits
-for them (the check, path 3: the snapshot land waits for it). A library module: apply and the check call it; the route's
-module doesn't."""
+"""bronze_pipelines: the Lakeflow Connect pipelines an lfc_bronze landing makes when its pipelines are make (apply). Per
+source connection (tenants on different connections don't share a source): one standard gateway (its staging in the
+deployment's staging schema) and one continuous ingestion pipeline reading it, writing each of that connection's tenants'
+tables into the tenant's bronze schema. make() records each pipeline before it is created (remove() finds it by name when
+no id was kept, as for the gateway route); wait_up() starts each gateway and its first ingestion update and waits for
+them (the check, path 3: the snapshot land waits for all of them). A library module: apply and the check call it."""
 from __future__ import annotations
 
 import time
 
 
-def names(p) -> dict:
-    """The pipelines' names: {"gateway", "ingestion"}, the plan's base and epoch (one deployment's)."""
-    return {"gateway": f"{p.base}_bgw_{p.epoch}", "ingestion": f"{p.base}_bap_{p.epoch}"}
+def groups(d: dict) -> list:
+    """The landing's tenants by source connection, in config order: [(connection, [tenant entry, ...]), ...]."""
+    out: dict = {}
+    for t in d["tenants"]:
+        out.setdefault(t["connection"], []).append(t)
+    return list(out.items())
 
 
-def gateway_spec(d: dict, name: str) -> dict:
-    """The gateway's body: a continuous gateway on the landing's connection (its tenants' connection), staging in the
-    deployment's staging schema."""
+def names(p, n: int) -> list:
+    """The pipelines' names per connection: [{"gateway", "ingestion"}, ...] from the plan's base and epoch. One connection
+    keeps the names a single gateway has always had (<base>_bgw_<epoch>, <base>_bap_<epoch>); more are numbered."""
+    if n == 1:
+        return [{"gateway": f"{p.base}_bgw_{p.epoch}", "ingestion": f"{p.base}_bap_{p.epoch}"}]
+    return [{"gateway": f"{p.base}_bgw{i}_{p.epoch}", "ingestion": f"{p.base}_bap{i}_{p.epoch}"}
+            for i in range(1, n + 1)]
+
+
+def gateway_spec(d: dict, name: str, connection: str) -> dict:
+    """The gateway's body: a continuous gateway on the connection, staging in the deployment's staging schema."""
     from lfc_change_source import cdc_pipeline
-    return cdc_pipeline.gateway(name, d["tenants"][0]["connection"], d["catalog"], d["staging"])
+    return cdc_pipeline.gateway(name, connection, d["catalog"], d["staging"])
 
 
-def ingestion_spec(d: dict, name: str, gateway_id: str) -> dict:
-    """The ingestion pipeline's body: every tenant's listed table, from the source's tenant schema into the tenant's bronze
-    schema (<bronze catalog>.<bronze schema with {tenant}>), SCD type 2 when the deployment keeps history."""
+def ingestion_spec(d: dict, name: str, gateway_id: str, tenants: list) -> dict:
+    """The ingestion pipeline's body: each of the given tenants' listed tables, from the source's tenant schema into the
+    tenant's bronze schema (<bronze catalog>.<bronze schema with {tenant}>), SCD type 2 when the deployment keeps history."""
     from lfc_change_source import cdc_pipeline
     b = d["bronze"]
     scd = "SCD_TYPE_2" if d.get("history") else "SCD_TYPE_1"
     objs = [cdc_pipeline.table(d["database"], t["tenant"], table, b["catalog"], b["schema"].format(tenant=t["tenant"]),
                                scd=scd)
-            for t in d["tenants"] for table in d["tables"]]
-    return cdc_pipeline.ingestion(name, b["catalog"], b["schema"].format(tenant=d["tenants"][0]["tenant"]), objs,
+            for t in tenants for table in d["tables"]]
+    return cdc_pipeline.ingestion(name, b["catalog"], b["schema"].format(tenant=tenants[0]["tenant"]), objs,
                                   gateway_id=gateway_id, continuous=bool(b.get("continuous", True)))
 
 
-def make(api, d: dict, p, known: dict, record) -> dict:
-    """The gateway, then the ingestion pipeline reading it: {role: pipeline id}. Every pipeline's spec is (re)put from the
-    config (edit) when it's kept (known: {name: (id, created)} from an earlier apply) or found by name (one an earlier apply
-    stopped before recording its id, or someone else's: not ours to remove); a new one is recorded before it's created
-    (id None) and again with its id (record(name, role, id, created))."""
+def make(api, d: dict, p, known: dict, record) -> list:
+    """Per connection, the gateway then the ingestion pipeline reading it: [{"connection", "gateway", "ingestion"}] (the
+    ids). Every pipeline's spec is (re)put from the config (edit) when it's kept (known: {name: (id, created)} from an
+    earlier apply) or found by name (one an earlier apply stopped before recording its id, or someone else's: not ours to
+    remove); a new one is recorded before it's created (id None) and again with its id.
+    record(name, role, id, created, connection)."""
     from lfc_change_source import pipeline
-    n, ids = names(p), {}
-    for role, name in (("gateway", n["gateway"]), ("ingestion", n["ingestion"])):
-        spec = gateway_spec(d, name) if role == "gateway" else ingestion_spec(d, name, ids["gateway"])
-        if name in known and known[name][0]:
-            ids[role] = known[name][0]
-            pipeline.edit(api, ids[role], spec)
-            continue
-        found = pipeline.find(api, name)
-        if found:
-            ids[role] = found[0]
-            record(name, role, found[0], False)
-            pipeline.edit(api, ids[role], spec)
-            continue
-        record(name, role, None, True)
-        ids[role] = pipeline.create(api, spec, view_group="users")   # CAN_VIEW for the users group
-        record(name, role, ids[role], True)
-    return ids
+    out = []
+    for nm, (conn, tenants) in zip(names(p, len(groups(d))), groups(d)):
+        ids = {"connection": conn}
+        for role, name in (("gateway", nm["gateway"]), ("ingestion", nm["ingestion"])):
+            spec = (gateway_spec(d, name, conn) if role == "gateway"
+                    else ingestion_spec(d, name, ids["gateway"], tenants))
+            if name in known and known[name][0]:
+                ids[role] = known[name][0]
+                pipeline.edit(api, ids[role], spec)
+                continue
+            found = pipeline.find(api, name)
+            if found:
+                ids[role] = found[0]
+                record(name, role, found[0], False, conn)
+                pipeline.edit(api, ids[role], spec)
+                continue
+            record(name, role, None, True, conn)
+            ids[role] = pipeline.create(api, spec, view_group="users")   # CAN_VIEW for the users group
+            record(name, role, ids[role], True, conn)
+        out.append(ids)
+    return out
 
 
 ACTIVE = ("QUEUED", "CREATED", "WAITING_FOR_RESOURCES", "INITIALIZING", "SETTING_UP_TABLES", "RUNNING", "STOPPING")
@@ -74,23 +90,28 @@ def _update_for(api, pid: str, want: str) -> str:
     return pipeline.start_update(api, pid)
 
 
-def wait_up(api, ids: dict, ingestion_done: str = "COMPLETED", wait_s: float = 1800, every_s: float = 15,
-            clock=time.time, sleep=time.sleep) -> None:
-    """Starts the gateway and waits for its update to be RUNNING (the gateway is up), then starts the ingestion pipeline's
-    first update and waits for it to reach ingestion_done: COMPLETED for a triggered ingestion, RUNNING for a continuous
-    one (its update never completes; the check then waits for the tables' first commits, bronze_check). A failed or
-    canceled update is refused at once; each wait is wait_s at most."""
+def _wait_one(api, role: str, pid: str, want: str, wait_s: float, every_s: float, clock, sleep) -> None:
     from lfc_change_source import pipeline
-    for role, want in (("gateway", "RUNNING"), ("ingestion", ingestion_done)):
-        upd = _update_for(api, ids[role], want)
-        t0 = clock()
-        while True:
-            state = str(pipeline.get_update(api, ids[role], upd).get("state") or "")
-            if state == want:
-                break
-            if state in ("FAILED", "CANCELED"):
-                raise RuntimeError(f"{role} pipeline {ids[role]}: update {upd} {state}")
-            if clock() - t0 > wait_s:
-                raise RuntimeError(f"{role} pipeline {ids[role]}: update {upd} still {state or 'not started'} after "
-                                   f"{wait_s:.0f} s (waiting for {want})")
-            sleep(every_s)
+    upd = _update_for(api, pid, want)
+    t0 = clock()
+    while True:
+        state = str(pipeline.get_update(api, pid, upd).get("state") or "")
+        if state == want:
+            return
+        if state in ("FAILED", "CANCELED"):
+            raise RuntimeError(f"{role} pipeline {pid}: update {upd} {state}")
+        if clock() - t0 > wait_s:
+            raise RuntimeError(f"{role} pipeline {pid}: update {upd} still {state or 'not started'} after "
+                               f"{wait_s:.0f} s (waiting for {want})")
+        sleep(every_s)
+
+
+def wait_up(api, pipelines: list, ingestion_done: str = "COMPLETED", wait_s: float = 1800, every_s: float = 15,
+            clock=time.time, sleep=time.sleep) -> None:
+    """For each connection's {"gateway": id, "ingestion": id}: the gateway's update runs (the gateway is up), then the
+    ingestion pipeline's first update reaches ingestion_done (COMPLETED for a triggered ingestion, RUNNING for a continuous
+    one: its update never completes; the check then waits for the tables' first commits, bronze_check). A failed or
+    canceled update is refused at once; each wait is wait_s at most."""
+    for ids in pipelines:
+        _wait_one(api, "gateway", ids["gateway"], "RUNNING", wait_s, every_s, clock, sleep)
+        _wait_one(api, "ingestion", ids["ingestion"], ingestion_done, wait_s, every_s, clock, sleep)

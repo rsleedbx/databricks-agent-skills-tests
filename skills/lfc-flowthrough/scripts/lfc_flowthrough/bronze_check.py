@@ -61,16 +61,22 @@ class BronzeCheck(cc.ConnCheck):
         return super().land(mark)
 
     def pipelines_up(self) -> None:
-        """With flowthrough.bronze.pipelines make: apply made the gateway and the ingestion pipeline. The gateway is up and
-        the ingestion pipeline's first update running (COMPLETED when it isn't continuous), then every bronze table has
-        its first commit, before the snapshot land reads them. existing: the tenants' pipelines are not this check's."""
+        """With flowthrough.bronze.pipelines make: apply made a gateway and an ingestion pipeline per source connection.
+        Each gateway is up and each ingestion pipeline's first update running (COMPLETED when it isn't continuous), then
+        every bronze table has its first commit, before the snapshot land reads them. existing: the tenants' pipelines
+        are not this check's."""
         from . import bronze_pipelines, deploy
         if self.d["bronze"].get("pipelines") != "make":
             return
         from lfc_rest import Rest
         rows = deploy.mine(self.session, deploy.settings(self.config))
-        ids = {r["detail"]["role"]: r["id"] for r in rows if r["kind"] == "pipeline" and "role" in (r["detail"] or {})}
-        bronze_pipelines.wait_up(Rest.of(self.w), ids, ingestion_done="RUNNING" if self.d["bronze"]["continuous"] else "COMPLETED",
+        by_conn: dict = {}
+        for r in rows:
+            det = r["detail"] or {}
+            if r["kind"] == "pipeline" and "role" in det:
+                by_conn.setdefault(det["connection"], {})[det["role"]] = r["id"]
+        bronze_pipelines.wait_up(Rest.of(self.w), list(by_conn.values()),
+                                 ingestion_done="RUNNING" if self.d["bronze"]["continuous"] else "COMPLETED",
                                  wait_s=self.snapshot_wait_s, every_s=self.every_s, clock=self.clock, sleep=self.sleep)
         keys = [(t["tenant"], x) for t in self.d["tenants"] for x in self.d["tables"]]
         t0 = self.clock()

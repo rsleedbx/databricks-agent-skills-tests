@@ -702,9 +702,10 @@ def apply(config, w, session, yes: bool = False, scheduled: bool = False, coeffi
         t = time.time()
         bronze_schemas(session, cs, d, have)   # the tenants' bronze schemas: the ingestion pipeline writes into them
         known = {nm: (r["id"], r["created"]) for (kind, nm), r in have.items() if kind == "pipeline"}
-        ids = bronze_pipelines.make(api, d, p, known, lambda nm, role, id_, created: _record(
-            session, cs, "pipeline", nm, id_, created, {"role": role}))
-        out(f"bronze pipelines: gateway {ids['gateway']}, ingestion {ids['ingestion']}")
+        pipes = bronze_pipelines.make(api, d, p, known, lambda nm, role, id_, created, conn: _record(
+            session, cs, "pipeline", nm, id_, created, {"role": role, "connection": conn}))
+        for ids in pipes:
+            out(f"bronze pipelines for {ids['connection']}: gateway {ids['gateway']}, ingestion {ids['ingestion']}")
         timings["bronze_pipelines_s"] = round(time.time() - t, 1)
 
     t = time.time()   # 3. gateways: made or reused by name, our task, up (each on its own landing's log and database)
